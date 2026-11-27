@@ -338,7 +338,7 @@ pub(crate) fn prepare_stroke_for_context<'a>(
     dark_mode: bool,
     context: InkRenderContext,
 ) -> PreparedStroke<'a> {
-    prepare_stroke_inner(stroke, dark_mode, Some(context), None, false, None)
+    prepare_stroke_inner(stroke, dark_mode, Some(context), FountainPreparation::Saved)
 }
 
 /// Prepare a saved Fountain V16 stroke with the caller's explicit uniform
@@ -353,9 +353,7 @@ pub(crate) fn prepare_stroke_for_context_with_fountain_v16_output_scale<'a>(
         stroke,
         false,
         Some(context),
-        None,
-        false,
-        Some(output_scale),
+        FountainPreparation::V16OutputScale(output_scale),
     );
     if paint.support == InkSupport::Reconstructed
         && paint.profile == Some("FountainPen")
@@ -406,7 +404,12 @@ pub(crate) fn prepare_stroke_for_context_with_fountain_v16_rainbow_ignored<'a>(
     stroke: &'a Stroke,
     context: InkRenderContext,
 ) -> PreparedStroke<'a> {
-    prepare_stroke_inner(stroke, false, Some(context), None, true, None)
+    prepare_stroke_inner(
+        stroke,
+        false,
+        Some(context),
+        FountainPreparation::V16IgnoreRainbow(None),
+    )
 }
 
 pub(crate) fn prepare_stroke_for_context_with_fountain_v16_rainbow_ignored_output_scale<'a>(
@@ -414,8 +417,12 @@ pub(crate) fn prepare_stroke_for_context_with_fountain_v16_rainbow_ignored_outpu
     context: InkRenderContext,
     output_scale: f32,
 ) -> PreparedStroke<'a> {
-    let mut paint =
-        prepare_stroke_inner(stroke, false, Some(context), None, true, Some(output_scale));
+    let mut paint = prepare_stroke_inner(
+        stroke,
+        false,
+        Some(context),
+        FountainPreparation::V16IgnoreRainbow(Some(output_scale)),
+    );
     if paint.support == InkSupport::Reconstructed
         && paint.profile == Some("FountainPen")
         && paint.dot_radii.is_some()
@@ -443,13 +450,11 @@ pub(crate) fn prepare_stroke_for_context_with_fountain_v17_rainbow<'a>(
         stroke,
         false,
         Some(context),
-        Some(fountain::V17Rainbow {
+        FountainPreparation::V17Rainbow(fountain::V17Rainbow {
             palette_argb,
             period,
             offset,
         }),
-        false,
-        None,
     );
     if prepared.fountain_v17_rgb.is_some() {
         prepared.fountain_output_scale = output_scale;
@@ -672,6 +677,21 @@ impl PreparedStroke<'_> {
         }))
     }
 
+    fn apply_disk_ink(
+        &mut self,
+        points: Vec<crate::Point>,
+        sample_ends: Option<Vec<usize>>,
+        radii: Vec<f64>,
+        opacity: f64,
+    ) {
+        self.points = Cow::Owned(points);
+        self.sample_ends = sample_ends;
+        self.dot_radii = Some(radii);
+        self.segment_widths = None;
+        self.opacity = opacity;
+        self.support = InkSupport::Reconstructed;
+    }
+
     /// Atomically replace geometry so no channels from the previous native profile survive.
     pub(crate) fn replace_geometry(&mut self, geometry: PreparedGeometry) {
         self.sample_ends = None;
@@ -758,174 +778,170 @@ pub struct PreparedInkPen2V9 {
 /// Prepare a verified native geometry profile when its saved inputs match.
 /// Other profiles retain the explicit pressure approximation.
 pub fn prepare_stroke(stroke: &Stroke, dark_mode: bool) -> PreparedStroke<'_> {
-    prepare_stroke_inner(stroke, dark_mode, None, None, false, None)
+    prepare_stroke_inner(stroke, dark_mode, None, FountainPreparation::Saved)
+}
+
+enum FountainPreparation<'a> {
+    Saved,
+    V16OutputScale(f32),
+    V16IgnoreRainbow(Option<f32>),
+    V17Rainbow(fountain::V17Rainbow<'a>),
+}
+
+impl FountainPreparation<'_> {
+    fn prepare(self, stroke: &Stroke) -> Option<fountain::Dots> {
+        match self {
+            Self::Saved => fountain::prepare(stroke),
+            Self::V16OutputScale(scale) => fountain::prepare_with_output_scale(stroke, scale),
+            Self::V16IgnoreRainbow(Some(scale)) => {
+                fountain::prepare_v16_rainbow_ignored_with_output_scale(stroke, Some(scale))
+            }
+            Self::V16IgnoreRainbow(None) => fountain::prepare_v16_rainbow_ignored(stroke),
+            Self::V17Rainbow(profile) => fountain::prepare_v17_rainbow(stroke, profile),
+        }
+    }
 }
 
 fn prepare_stroke_inner<'a>(
     stroke: &'a Stroke,
     dark_mode: bool,
     context: Option<InkRenderContext>,
-    fountain_v17_rainbow: Option<fountain::V17Rainbow<'_>>,
-    fountain_v16_ignore_rainbow_flag: bool,
-    fountain_v16_output_scale: Option<f32>,
+    fountain: FountainPreparation<'_>,
 ) -> PreparedStroke<'a> {
-    let mut paint = stroke_paint(stroke, dark_mode);
-    let defaultpen = context.and_then(|_| defaultpen::prepare(stroke));
-    let oblique = context.and_then(|context| prepare_oblique_stroke(stroke, context));
-    let marker3 = context.and_then(|_| marker3::prepare_for_page(stroke));
-    let mut fountain = match fountain_v17_rainbow {
-        Some(profile) => fountain::prepare_v17_rainbow(stroke, profile),
-        None if fountain_v16_ignore_rainbow_flag => match fountain_v16_output_scale {
-            Some(scale) => {
-                fountain::prepare_v16_rainbow_ignored_with_output_scale(stroke, Some(scale))
-            }
-            None => fountain::prepare_v16_rainbow_ignored(stroke),
-        },
-        None => match fountain_v16_output_scale {
-            Some(scale) => fountain::prepare_with_output_scale(stroke, scale),
-            None => fountain::prepare(stroke),
-        },
-    };
-    if fountain.is_some()
-        && stroke.color.is_none()
-        && stroke
-            .rendering
-            .as_ref()
-            .and_then(|rendering| rendering.style.color_argb)
-            .is_none()
-    {
-        // Native Fountain ObjectStroke defaults an omitted ARGB color to
-        // opaque black. Apply the existing canvas dark-mode adaptation.
-        paint.color = if dark_mode { "#ffffff" } else { "#000000" }.into();
-    }
-    let dot_directions = fountain.as_mut().and_then(|ink| ink.directions.take());
-    let fountain_v17_rgb = fountain.as_mut().and_then(|ink| ink.rgb.take());
-    let native = fountain
-        .map(|ink| {
-            let opacity = stroke
-                .rendering
-                .as_ref()
-                .and_then(|r| r.style.color_argb)
-                .map_or(1., |argb| ((argb >> 24) as f32 / 255.) as f64);
-            (ink.points, ink.sample_ends, ink.radii, opacity)
-        })
-        .or_else(|| {
-            marker2::prepare(stroke)
-                .map(|ink| (ink.points, ink.sample_ends, ink.radii, ink.opacity))
-        })
-        .or_else(|| marker3.map(|ink| (ink.points, ink.sample_ends, ink.radii, ink.opacity)));
-    let rect = marker4::prepare(stroke);
-    let rect_stamp = rect.as_ref().map(|ink| ink.stamp);
-    let generic_opacity = || {
-        if pencil_source::saved_pencil3_v3_transparent(stroke) {
-            0.0
-        } else {
-            saved_inkpen_argb(stroke)
-                .or_else(|| saved_legacy_marker_argb(stroke))
-                .map_or(1., |argb| f64::from((argb >> 24) as u8) / 255.)
-        }
-    };
-    let (points, sample_ends, dot_radii, ordered_disk_replay, opacity) =
-        if let Some(ink) = defaultpen.as_ref() {
-            paint.segment_widths = None;
-            (
-                Cow::Owned(
-                    ink.points
-                        .iter()
-                        .map(|point| crate::Point {
-                            x: f64::from(point[0]),
-                            y: f64::from(point[1]),
-                        })
-                        .collect(),
-                ),
-                None,
-                Some(ink.points.iter().map(|point| f64::from(point[2])).collect()),
-                Some(OrderedDiskReplay {
-                    redraw_ends: ink.redraw_ends.clone(),
-                    terminal_start: ink.terminal_start,
-                    terminal_part: stroke.points.len(),
-                }),
-                1.0,
-            )
-        } else if let Some(ink) = oblique.as_ref() {
-            paint.segment_widths = None;
-            (
-                Cow::Borrowed(stroke.points.as_slice()),
-                None,
-                None,
-                None,
-                ink.opacity,
-            )
-        } else if let Some((points, ends, radii, opacity)) = native {
-            paint.segment_widths = None;
-            (Cow::Owned(points), Some(ends), Some(radii), None, opacity)
-        } else if let Some(ink) = rect {
-            paint.segment_widths = None;
-            (
-                Cow::Owned(ink.points),
-                Some(ink.sample_ends),
-                None,
-                None,
-                ink.opacity,
-            )
-        } else {
-            if saved_legacy_marker_argb(stroke).is_some()
-                && let Some(size) = stroke.rendering.as_ref().and_then(|r| r.style.pen_size)
-                && size.is_finite()
-                && size.clamp(0.4, 800.0).trunc() >= 2.0
-            {
-                paint.width = f64::from(size.clamp(0.4, 800.0).trunc());
-                paint.segment_widths = None;
-            }
-            (
-                Cow::Borrowed(stroke.points.as_slice()),
-                None,
-                None,
-                None,
-                generic_opacity(),
-            )
-        };
-    let profile = stroke
-        .rendering
-        .as_ref()
+    let paint = stroke_paint(stroke, dark_mode);
+    let rendering = stroke.rendering.as_ref();
+    let profile = rendering
         .and_then(|r| r.pen_name.as_deref())
         .and_then(|name| {
             name.strip_prefix("com.samsung.android.sdk.pen.pen.preload.")
                 .or_else(|| (name == "Eraser").then_some("Eraser"))
         })
         .and_then(|name| PEN_PROFILES.iter().find(|p| p.name == name));
-    let (coverage_mesh, oblique_bounds, oblique_color, has_oblique) = match oblique {
-        Some(ink) => {
-            let bounds = ink.mesh.bounds;
-            (Some(ink.mesh), bounds, Some(ink.color), true)
-        }
-        None => (None, None, None, false),
+    let mut prepared = PreparedStroke {
+        points: Cow::Borrowed(&stroke.points),
+        sample_ends: None,
+        dot_radii: None,
+        ordered_disk_replay: None,
+        inkpen2_v9: None,
+        fountain_v17_rgb: None,
+        fountain_output_scale: None,
+        dot_directions: None,
+        rect_stamp: None,
+        coverage_mesh: None,
+        segment_widths: paint.segment_widths,
+        width: paint.width,
+        bounds: None,
+        color: paint.color,
+        opacity: 1.0,
+        top_layer: rendering.is_some_and(|r| r.properties.top_layer_pen),
+        profile: profile.map(|p| p.name),
+        support: InkSupport::Approximate,
     };
+
+    if let Some(ink) = context.and_then(|_| defaultpen::prepare(stroke)) {
+        let (points, radii) = ink
+            .points
+            .into_iter()
+            .map(|[x, y, radius]| {
+                (
+                    crate::Point {
+                        x: f64::from(x),
+                        y: f64::from(y),
+                    },
+                    f64::from(radius),
+                )
+            })
+            .unzip();
+        prepared.apply_disk_ink(points, None, radii, 1.0);
+        prepared.ordered_disk_replay = Some(OrderedDiskReplay {
+            redraw_ends: ink.redraw_ends,
+            terminal_start: ink.terminal_start,
+            terminal_part: stroke.points.len(),
+        });
+    } else if let Some(ink) = context.and_then(|context| prepare_oblique_stroke(stroke, context)) {
+        prepared.coverage_mesh = Some(ink.mesh);
+        prepared.segment_widths = None;
+        prepared.color = ink.color;
+        prepared.opacity = ink.opacity;
+        prepared.support = InkSupport::Reconstructed;
+    } else if let Some(ink) = fountain.prepare(stroke) {
+        let argb = rendering.and_then(|r| r.style.color_argb);
+        if stroke.color.is_none() && argb.is_none() {
+            // Native Fountain ObjectStroke defaults an omitted ARGB color to
+            // opaque black. Apply the existing canvas dark-mode adaptation.
+            prepared.color = if dark_mode { "#ffffff" } else { "#000000" }.into();
+        }
+        let opacity = argb.map_or(1.0, |argb| f64::from((argb >> 24) as f32 / 255.0));
+        prepared.apply_disk_ink(ink.points, Some(ink.sample_ends), ink.radii, opacity);
+        prepared.dot_directions = ink.directions;
+        prepared.fountain_v17_rgb = ink.rgb;
+    } else if let Some(ink) = marker2::prepare(stroke) {
+        prepared.apply_disk_ink(ink.points, Some(ink.sample_ends), ink.radii, ink.opacity);
+    } else if let Some(ink) = context.and_then(|_| marker3::prepare_for_page(stroke)) {
+        prepared.apply_disk_ink(ink.points, Some(ink.sample_ends), ink.radii, ink.opacity);
+    } else if let Some(ink) = marker4::prepare(stroke) {
+        prepared.points = Cow::Owned(ink.points);
+        prepared.sample_ends = Some(ink.sample_ends);
+        prepared.rect_stamp = Some(ink.stamp);
+        prepared.segment_widths = None;
+        prepared.opacity = ink.opacity;
+    } else {
+        let legacy_marker_argb = saved_legacy_marker_argb(stroke);
+        if legacy_marker_argb.is_some()
+            && let Some(size) = rendering.and_then(|r| r.style.pen_size)
+            && size.is_finite()
+        {
+            let width = size.clamp(0.4, 800.0).trunc();
+            if width >= 2.0 {
+                prepared.width = f64::from(width);
+                prepared.segment_widths = None;
+            }
+        }
+        prepared.opacity = if pencil_source::saved_pencil3_v3_transparent(stroke) {
+            0.0
+        } else {
+            saved_inkpen_argb(stroke)
+                .or(legacy_marker_argb)
+                .map_or(1.0, |argb| f64::from((argb >> 24) as u8) / 255.0)
+        };
+    }
+    prepared.bounds = prepared
+        .coverage_mesh
+        .as_ref()
+        .and_then(|mesh| mesh.bounds)
+        .or_else(|| point_bounds(&prepared));
+    prepared
+}
+
+fn point_bounds(prepared: &PreparedStroke<'_>) -> Option<BoundingBox> {
+    let rect_extents = prepared.rect_stamp.map(|stamp| {
+        let (sin, cos) = stamp.angle.sin_cos();
+        (
+            (cos.abs() * stamp.width + sin.abs() * stamp.height) / 2.0,
+            (sin.abs() * stamp.width + cos.abs() * stamp.height) / 2.0,
+        )
+    });
     let mut bounds: Option<BoundingBox> = None;
-    for (index, point) in points.iter().enumerate() {
-        // A vertex belongs to its incoming and outgoing segment. Include both
-        // widths so rapidly changing pressure cannot clip the larger cap.
-        let radius = dot_radii.as_ref().map_or_else(
-            || {
-                paint.segment_widths.as_ref().map_or(paint.width, |widths| {
-                    widths
-                        .get(index.saturating_sub(1))
-                        .copied()
-                        .unwrap_or(paint.width)
-                        .max(widths.get(index).copied().unwrap_or(0.0))
-                }) / 2.0
-            },
-            |radii| radii[index],
-        );
+    for (index, point) in prepared.points.iter().enumerate() {
         if !point.x.is_finite() || !point.y.is_finite() {
             continue;
         }
-        let (rx, ry) = rect_stamp.map_or((radius, radius), |s| {
-            let (sin, cos) = s.angle.sin_cos();
-            (
-                (cos.abs() * s.width + sin.abs() * s.height) / 2.,
-                (sin.abs() * s.width + cos.abs() * s.height) / 2.,
-            )
+        let (rx, ry) = rect_extents.unwrap_or_else(|| {
+            // A vertex belongs to its incoming and outgoing segment. Include both
+            // widths so rapidly changing pressure cannot clip the larger cap.
+            let radius = if let Some(radii) = &prepared.dot_radii {
+                radii[index]
+            } else if let Some(widths) = &prepared.segment_widths {
+                let incoming = widths
+                    .get(index.saturating_sub(1))
+                    .copied()
+                    .unwrap_or(prepared.width);
+                let outgoing = widths.get(index).copied().unwrap_or(0.0);
+                incoming.max(outgoing) / 2.0
+            } else {
+                prepared.width / 2.0
+            };
+            (radius, radius)
         });
         let next = BoundingBox {
             x_min: point.x - rx,
@@ -942,35 +958,7 @@ fn prepare_stroke_inner<'a>(
             bounds = Some(next);
         }
     }
-    PreparedStroke {
-        support: if dot_radii.is_some() || has_oblique {
-            InkSupport::Reconstructed
-        } else {
-            InkSupport::Approximate
-        },
-        points,
-        sample_ends,
-        dot_radii,
-        ordered_disk_replay,
-        inkpen2_v9: None,
-        fountain_v17_rgb,
-        fountain_output_scale: None,
-        dot_directions,
-        rect_stamp,
-        coverage_mesh,
-        segment_widths: paint.segment_widths,
-        width: paint.width,
-        bounds: oblique_bounds.or(bounds),
-        // DefaultPen has no native coverage mesh. Retain the public stroke
-        // color/theme resolution used by the ordinary vector renderer.
-        color: oblique_color.unwrap_or(paint.color),
-        opacity,
-        top_layer: stroke
-            .rendering
-            .as_ref()
-            .is_some_and(|r| r.properties.top_layer_pen),
-        profile: profile.map(|p| p.name),
-    }
+    bounds
 }
 
 pub(crate) fn saved_airbrush_argb(stroke: &Stroke) -> Option<u32> {
@@ -2107,6 +2095,19 @@ mod tests {
         );
     }
     #[test]
+    fn nonfinite_source_points_do_not_expand_fallback_bounds() {
+        let input = stroke(&[(f64::NAN, 1.0), (2.0, 3.0), (4.0, f64::INFINITY)]);
+        assert_eq!(
+            prepare_stroke(&input, false).bounds,
+            Some(BoundingBox {
+                x_min: 1.5,
+                y_min: 2.5,
+                x_max: 2.5,
+                y_max: 3.5,
+            })
+        );
+    }
+    #[test]
     fn oblique_canonical_admission_checks_supported_settings_and_context() {
         let input = oblique_stroke();
         let context_free = prepare_stroke(&input, false);
@@ -2118,6 +2119,7 @@ mod tests {
         assert_eq!(ink.opacity, 128.0 / 255.0);
         assert_eq!(ink.color, "#336699");
         let mesh = ink.coverage_mesh.as_ref().expect("native Oblique mesh");
+        assert_eq!(ink.bounds, mesh.bounds);
         assert!(!mesh.triangles.is_empty());
         assert_eq!(mesh.terminal_end, mesh.triangles.len());
         assert!(ink.dot_radii.is_none());
@@ -2133,11 +2135,21 @@ mod tests {
             .unwrap()
             .properties
             .fixed_width = true;
-        assert!(
-            prepare_stroke_for_context(&fixed_width, false, InkRenderContext::CanonicalPage,)
-                .coverage_mesh
-                .is_none()
-        );
+        fixed_width.pressures = vec![0.25, 0.8];
+        let rejected =
+            prepare_stroke_for_context(&fixed_width, false, InkRenderContext::CanonicalPage);
+        let fallback = prepare_stroke(&fixed_width, false);
+        assert!(rejected.coverage_mesh.is_none());
+        assert_eq!(rejected.support, InkSupport::Approximate);
+        assert!(std::ptr::eq(
+            rejected.points.as_ptr(),
+            fixed_width.points.as_ptr()
+        ));
+        assert_eq!(rejected.bounds, fallback.bounds);
+        assert!(rejected.segment_widths.is_some());
+        assert_eq!(rejected.segment_widths, fallback.segment_widths);
+        assert_eq!(rejected.color, fallback.color);
+        assert_eq!(rejected.opacity, fallback.opacity);
         assert_eq!(
             ink.coverage_mesh,
             prepare_oblique_mesh(&input.points, 5.0, false, 0, [1.0, 1.0])
