@@ -1,5 +1,5 @@
 import type { ConverterClientPort, ProgressListener } from './client';
-import type { ExportRequest } from './export-options';
+import { exportsAsZip, type ExportRequest } from './export-options';
 import { createExportManifest, createZip, pageFilename, svgToPng, textBytes } from './files';
 import { pendingProgress, type WorkListener } from './progress';
 import type { ColorMode, PageRenderReport } from './protocol';
@@ -45,7 +45,7 @@ export async function buildDocumentExport({
 		const json = await client.exportJson();
 		assertCurrent();
 		blob = new Blob([json], { type: 'application/json' });
-	} else if (format !== 'everything' && indices.length === 1) {
+	} else if (!exportsAsZip(format, indices.length)) {
 		const result = await client.renderPage(indices[0], colorMode, onProgress);
 		assertCurrent();
 		reports.push(pageReport(result));

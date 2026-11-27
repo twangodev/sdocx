@@ -8,7 +8,7 @@
 	import type { ProcessingProgress as WorkProgress, WorkListener } from '$converter/progress';
 	import RenderNotices from '../RenderNotices.svelte';
 	import IconButton from './IconButton.svelte';
-	import { exportDetails, type ExportFormat, type ExportRequest } from '$converter/export-options';
+	import { exportDetails, requiresWholeDocument, type ExportFormat, type ExportRequest } from '$converter/export-options';
 	import { sanitizeStem } from '$converter/files';
 
 	interface Props {
@@ -57,7 +57,7 @@
 	let error = $state('');
 	let submitting = $state(false);
 	let downloaded = $state(false);
-	const wholeDocument = $derived(format === 'json' || format === 'everything');
+	const wholeDocument = $derived(requiresWholeDocument(format));
 	const includesPng = $derived(format === 'png' || format === 'everything');
 	const custom = $derived(!wholeDocument && model.pageCount > 1 && scope === 'range');
 	const pageIndices = $derived(wholeDocument || model.pageCount === 1 || scope === 'all'

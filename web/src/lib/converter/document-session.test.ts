@@ -244,6 +244,33 @@ describe('render report scopes', () => {
 	});
 });
 
+it.each([
+	{ format: 'svg', mediaType: 'image/svg+xml' },
+	{ format: 'png', mediaType: 'image/png' }
+] as const)('downloads single $format pages directly and selected pages as a ZIP', async ({ format, mediaType }) => {
+	const client = clientWith(vi.fn(async () => ({ pageCount: 3, inspection: {} })));
+	client.renderPage = vi.fn(async index => svgResult(index));
+	vi.spyOn(files, 'svgToPng').mockResolvedValue(new Blob(['png'], { type: 'image/png' }));
+	const download = vi.spyOn(files, 'downloadBlob').mockImplementation(() => {});
+	const session = new DocumentSession({ createClient: () => client });
+	session.start();
+	try {
+		await session.load(file('note.sdocx', Promise.resolve(new ArrayBuffer(1))));
+		await session.downloadExport({ format, pageIndices: [1], pngScale: 1 });
+		await session.downloadExport({ format, pageIndices: [0, 2], pngScale: 1 });
+
+		expect(download.mock.calls.map(([blob, name]) => [blob.type, name])).toEqual([
+			[mediaType, `note-page-002.${format}`],
+			['application/zip', `note-selected-${format}.zip`]
+		]);
+		const { unzipSync } = await import('fflate');
+		const archive = unzipSync(new Uint8Array(await download.mock.calls[1][0].arrayBuffer()));
+		expect(Object.keys(archive)).toEqual([`note-page-001.${format}`, `note-page-003.${format}`]);
+	} finally {
+		session.destroy();
+	}
+});
+
 it('snapshots archive pages and colors while settings change', async () => {
 	const client = clientWith(vi.fn(async () => ({ pageCount: 3, inspection: {} })));
 	client.renderPage = vi.fn(async index => svgResult(index));

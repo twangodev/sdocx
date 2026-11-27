@@ -9,12 +9,20 @@ export interface ExportRequest {
 	colorMode?: ColorMode;
 }
 
+export function requiresWholeDocument(format: ExportFormat): boolean {
+	return format === 'json' || format === 'everything';
+}
+
+export function exportsAsZip(format: ExportFormat, selectedPageCount: number): boolean {
+	return format === 'everything' ||
+		((format === 'png' || format === 'svg') && selectedPageCount > 1);
+}
+
 export function exportDetails(request: ExportRequest, pageCount: number, stem: string) {
 	const { format, pageIndices } = request;
-	const wholeDocument = format === 'json' || format === 'everything';
-	const count = wholeDocument ? pageCount : pageIndices.length;
+	const count = requiresWholeDocument(format) ? pageCount : pageIndices.length;
 	const all = count === pageCount;
-	const zip = format === 'everything' || ((format === 'png' || format === 'svg') && count > 1);
+	const zip = exportsAsZip(format, count);
 	let filename: string;
 	if (format === 'json') filename = `${stem}.json`;
 	else if (format === 'everything') filename = `${stem}-everything.zip`;

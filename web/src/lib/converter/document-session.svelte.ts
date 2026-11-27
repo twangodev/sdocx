@@ -15,7 +15,7 @@ import {
 	type SvgRenderResult,
 	type WorkerPhase
 } from './protocol';
-import { exportDetails, type ExportRequest } from './export-options';
+import { exportDetails, requiresWholeDocument, type ExportRequest } from './export-options';
 import { toInspectionView, type InspectionView } from './view-model';
 import { pageReport } from './render-reports';
 import { pendingProgress, type ProcessingProgress, type WorkListener } from './progress';
@@ -219,7 +219,7 @@ export class DocumentSession {
 		const colorMode = request.colorMode ?? this.colorMode;
 		const client = this.requireClient();
 		const { format, pngScale } = request;
-		const indices = format === 'json' || format === 'everything'
+		const indices = requiresWholeDocument(format)
 			? Array.from({ length: pageCount }, (_, index) => index)
 			: [...request.pageIndices];
 		const { filename } = exportDetails({ format, pageIndices: indices, pngScale }, pageCount, stem);
