@@ -19,16 +19,14 @@ use std::{
     env, fs,
 };
 
+use support::binary_records;
+
 const NOTE_WIDTH: u32 = 1812;
 const NOTE_HEIGHT: u32 = 15_372;
 const SEGMENT_HEIGHT: u32 = 1527;
 const PDF_BINDING: u32 = 42;
 const SOURCE_WIDTH: f32 = 726.204_3;
 const SOURCE_HEIGHT: f32 = 595.440_06;
-
-#[allow(dead_code)]
-#[path = "support/binary_records.rs"]
-mod binary_records;
 
 fn parsed_body(text: &str, size: f32) -> RichTextBox {
     parsed_body_optional_size(text, Some(size))

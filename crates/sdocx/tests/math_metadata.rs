@@ -3,21 +3,7 @@ mod support;
 use sdocx::{
     DiagnosticCode, Error, MathAngleType, MathMetadata, ObjectType, ParseLimits, PlotMetadata,
 };
-use support::{archive, object, page};
-
-fn frame(kind: i16, properties: &[u8], fields: &[u8], fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
-    let offset = 12 + properties.len() + fields.len() + fixed.len();
-    let mut bytes = ((offset + flexible.len()) as u32).to_le_bytes().to_vec();
-    bytes.extend(kind.to_le_bytes());
-    bytes.extend((offset as u32).to_le_bytes());
-    bytes.push(properties.len() as u8);
-    bytes.extend(properties);
-    bytes.push(fields.len() as u8);
-    bytes.extend(fields);
-    bytes.extend(fixed);
-    bytes.extend(flexible);
-    bytes
-}
+use support::{archive, binary_records::frame_with_masks, object, page};
 
 fn base() -> Vec<u8> {
     let mut fixed = 5500_u32.to_le_bytes().to_vec();
@@ -28,11 +14,15 @@ fn base() -> Vec<u8> {
         fixed.extend(value.to_le_bytes());
     }
     fixed.extend([0; 5]);
-    frame(0, &[1 << 3], &[1], &fixed, &15.5_f32.to_le_bytes())
+    frame_with_masks(0, &[1 << 3], &[1], &fixed, &15.5_f32.to_le_bytes())
 }
 
 fn math(properties: &[u8], fields: &[u8], fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
-    [base(), frame(21, properties, fields, fixed, flexible)].concat()
+    [
+        base(),
+        frame_with_masks(21, properties, fields, fixed, flexible),
+    ]
+    .concat()
 }
 
 fn decode(payload: &[u8]) -> sdocx::Result<MathMetadata> {
@@ -47,8 +37,12 @@ fn decode_with_limits(payload: &[u8], limits: &ParseLimits) -> sdocx::Result<Mat
 
 fn formulas() -> Vec<Vec<u8>> {
     vec![
-        [base(), frame(11, &[1], &[], &[0xa1, 0xa2], &[])].concat(),
-        [base(), frame(11, &[], &[128], &[], &[0xb1, 0xb2, 0xb3])].concat(),
+        [base(), frame_with_masks(11, &[1], &[], &[0xa1, 0xa2], &[])].concat(),
+        [
+            base(),
+            frame_with_masks(11, &[], &[128], &[], &[0xb1, 0xb2, 0xb3]),
+        ]
+        .concat(),
     ]
 }
 
@@ -123,7 +117,7 @@ fn every_math_field_is_optional_and_truncated_fields_cannot_borrow_later_frames(
         for length in 0..data.len() {
             let payload = [
                 math(&[], &[1 << bit], &[], &data[..length]),
-                frame(99, &[], &[], &[0; 1024], &[]),
+                frame_with_masks(99, &[], &[], &[0; 1024], &[]),
             ]
             .concat();
             assert!(decode(&payload).is_err(), "bit {bit}, length {length}");
@@ -220,9 +214,13 @@ fn math_metadata_requires_the_declared_object_type_and_complete_frame_chain() {
     for length in 0..payload.len() {
         assert!(decode(&payload[..length]).is_err(), "length {length}");
     }
-    let wrong_chain = [base(), frame(11, &[], &[], &[], &[])].concat();
+    let wrong_chain = [base(), frame_with_masks(11, &[], &[], &[], &[])].concat();
     assert!(decode(&wrong_chain).is_err());
-    let wrong_base = [frame(99, &[], &[], &[], &[]), frame(21, &[], &[], &[], &[])].concat();
+    let wrong_base = [
+        frame_with_masks(99, &[], &[], &[], &[]),
+        frame_with_masks(21, &[], &[], &[], &[]),
+    ]
+    .concat();
     assert!(decode(&wrong_base).is_err());
 }
 
@@ -240,7 +238,7 @@ fn invalid_math_values_and_declared_lengths_fail_inside_their_field() {
 }
 
 fn plot(fields: &[u8], flexible: &[u8]) -> Vec<u8> {
-    [base(), frame(20, &[0], fields, &[], flexible)].concat()
+    [base(), frame_with_masks(20, &[0], fields, &[], flexible)].concat()
 }
 
 fn decode_plot(payload: &[u8], limits: &ParseLimits) -> sdocx::Result<PlotMetadata> {
@@ -335,7 +333,7 @@ fn plot_fields_reject_all_truncated_prefixes_even_with_a_following_frame() {
         for length in 0..data.len() {
             let payload = [
                 plot(&[1 << bit], &data[..length]),
-                frame(99, &[], &[], &[0; 512], &[]),
+                frame_with_masks(99, &[], &[], &[0; 512], &[]),
             ]
             .concat();
             assert!(
@@ -351,7 +349,7 @@ fn plot_future_masks_unknown_enums_and_visibility_bytes_are_preserved() {
     let limits = ParseLimits::default();
     let payload = [
         base(),
-        frame(
+        frame_with_masks(
             20,
             &[0, 0, 0, 0, 1],
             &[32, 0, 0, 0, 2],
@@ -460,6 +458,6 @@ fn plot_inspection_checks_outer_type_payload_size_and_utf8() {
     let mut invalid = [1_u32.to_le_bytes().to_vec(), graph("x", 0, 1.0, 1, &[])].concat();
     invalid[6] = 255;
     assert!(decode_plot(&plot(&[16], &invalid), &ParseLimits::default()).is_err());
-    let wrong_frame = [base(), frame(21, &[], &[], &[], &[])].concat();
+    let wrong_frame = [base(), frame_with_masks(21, &[], &[], &[], &[])].concat();
     assert!(decode_plot(&wrong_frame, &ParseLimits::default()).is_err());
 }

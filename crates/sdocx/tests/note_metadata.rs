@@ -7,19 +7,11 @@ use sdocx::{
 #[allow(dead_code)]
 mod support;
 
+use support::binary_records::fixed_frame;
+
 fn string(value: &str) -> Vec<u8> {
     let mut bytes = (value.encode_utf16().count() as u16).to_le_bytes().to_vec();
     bytes.extend(value.encode_utf16().flat_map(u16::to_le_bytes));
-    bytes
-}
-
-fn frame(kind: i16, fixed: &[u8]) -> Vec<u8> {
-    let size = (12 + fixed.len()) as u32;
-    let mut bytes = size.to_le_bytes().to_vec();
-    bytes.extend(kind.to_le_bytes());
-    bytes.extend(size.to_le_bytes());
-    bytes.extend([0, 0]);
-    bytes.extend(fixed);
     bytes
 }
 
@@ -42,7 +34,12 @@ fn note(fields: &[(usize, Vec<u8>)]) -> Vec<u8> {
     let mut base = 5500_u32.to_le_bytes().to_vec();
     base.extend([1, 0, b't']);
     base.extend([0; 45]);
-    let text = [frame(0, &base), frame(6, &[]), frame(7, &[])].concat();
+    let text = [
+        fixed_frame(0, &base),
+        fixed_frame(6, &[]),
+        fixed_frame(7, &[]),
+    ]
+    .concat();
     for _ in 0..2 {
         bytes.extend((text.len() as u32).to_le_bytes());
         bytes.extend(&text);

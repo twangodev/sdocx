@@ -7,21 +7,9 @@ use sdocx::{
     DiagnosticCode, Error, FormulaLabelRelationKind, FormulaMetadata, MathAngleType, ObjectType,
     ParseLimits, ParseOptions,
 };
-use support::{archive, object, page};
-
-fn frame(kind: i16, properties: &[u8], fields: &[u8], fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
-    let offset = 12 + properties.len() + fields.len() + fixed.len();
-    let mut bytes = ((offset + flexible.len()) as u32).to_le_bytes().to_vec();
-    bytes.extend(kind.to_le_bytes());
-    bytes.extend((offset as u32).to_le_bytes());
-    bytes.push(properties.len() as u8);
-    bytes.extend(properties);
-    bytes.push(fields.len() as u8);
-    bytes.extend(fields);
-    bytes.extend(fixed);
-    bytes.extend(flexible);
-    bytes
-}
+#[cfg(feature = "render")]
+use support::binary_records::fixed_frame;
+use support::{archive, binary_records::frame_with_masks, object, page};
 
 fn bbox(values: [f64; 4]) -> Vec<u8> {
     values.into_iter().flat_map(f64::to_le_bytes).collect()
@@ -34,11 +22,15 @@ fn base() -> Vec<u8> {
     fixed.extend(1234_i64.to_le_bytes());
     fixed.extend(bbox([10.0, 20.0, 300.0, 400.0]));
     fixed.extend([0; 5]);
-    frame(0, &[1 << 3], &[1], &fixed, &15.5_f32.to_le_bytes())
+    frame_with_masks(0, &[1 << 3], &[1], &fixed, &15.5_f32.to_le_bytes())
 }
 
 fn formula(mask: u16, flexible: &[u8]) -> Vec<u8> {
-    [base(), frame(11, &[3], &mask.to_le_bytes(), &[], flexible)].concat()
+    [
+        base(),
+        frame_with_masks(11, &[3], &mask.to_le_bytes(), &[], flexible),
+    ]
+    .concat()
 }
 
 fn latex_list(values: &[&str]) -> Vec<u8> {
@@ -67,8 +59,8 @@ fn stroke(color: u32) -> Vec<u8> {
     let style = [color.to_le_bytes(), 2.5_f32.to_le_bytes()].concat();
     [
         base(),
-        frame(1, &[0], &[12], &fixed, &style),
-        frame(99, &[], &[], &[0xaa], &[]),
+        frame_with_masks(1, &[0], &[12], &fixed, &style),
+        frame_with_masks(99, &[], &[], &[0xaa], &[]),
     ]
     .concat()
 }
@@ -169,21 +161,10 @@ fn note_with_pen_id(pen_name_id: u32) -> Vec<u8> {
     let mut common = 5500_u32.to_le_bytes().to_vec();
     common.extend([1, 0, b't']);
     common.extend([0; 45]);
-    let note_frame = |kind: i16, fixed: &[u8]| {
-        let size = (12 + fixed.len()) as u32;
-        [
-            size.to_le_bytes().as_slice(),
-            kind.to_le_bytes().as_slice(),
-            size.to_le_bytes().as_slice(),
-            &[0, 0],
-            fixed,
-        ]
-        .concat()
-    };
     let text = [
-        note_frame(0, &common),
-        note_frame(6, &[]),
-        note_frame(7, &[]),
+        fixed_frame(0, &common),
+        fixed_frame(6, &[]),
+        fixed_frame(7, &[]),
     ]
     .concat();
     for _ in 0..2 {
@@ -262,7 +243,11 @@ fn distinct_stroke(color: u32, x: f64, y: f64, visible: bool) -> Vec<u8> {
     .concat();
     let mut common = base();
     common[11] = u8::from(visible) << 3;
-    [common, frame(1, &[1 << 3], &[140], &fixed, &style)].concat()
+    [
+        common,
+        frame_with_masks(1, &[1 << 3], &[140], &fixed, &style),
+    ]
+    .concat()
 }
 
 fn formula_with_strokes(image_id: i32, parent_visible: bool) -> Vec<u8> {
@@ -303,7 +288,7 @@ fn formula_with_strokes_and_result_rect(
     } else {
         (&[3][..], &[0x84, 1][..])
     };
-    [parent, frame(11, properties, fields, &[], &flex)].concat()
+    [parent, frame_with_masks(11, properties, fields, &[], &flex)].concat()
 }
 
 #[cfg(feature = "render")]
@@ -759,7 +744,7 @@ fn every_formula_field_is_optional_and_truncated_fields_cannot_borrow_later_fram
         for length in 0..data.len() {
             let payload = [
                 formula(1 << bit, &data[..length]),
-                frame(99, &[], &[], &[0; 1024], &[]),
+                frame_with_masks(99, &[], &[], &[0; 1024], &[]),
             ]
             .concat();
             assert!(
@@ -772,7 +757,7 @@ fn every_formula_field_is_optional_and_truncated_fields_cannot_borrow_later_fram
 
 #[test]
 fn absent_formula_fields_unknown_values_and_frame_extensions_remain_distinct() {
-    let mut payload = [base(), frame(11, &[0], &[0, 0], &[], &[])].concat();
+    let mut payload = [base(), frame_with_masks(11, &[0], &[0, 0], &[], &[])].concat();
     let start = base().len();
     payload[start + 6..start + 10].copy_from_slice(&0_u32.to_le_bytes());
     let value = FormulaMetadata::parse_bytes(&payload).unwrap();
@@ -802,7 +787,7 @@ fn absent_formula_fields_unknown_values_and_frame_extensions_remain_distinct() {
     ] {
         let payload = [
             base(),
-            frame(
+            frame_with_masks(
                 11,
                 &[2, 128],
                 &[32, 0, 1],
@@ -1080,8 +1065,12 @@ fn formula_inspection_checks_types_payload_bounds_and_direct_input_limits() {
     stored.payload_offset = usize::MAX;
     assert!(stored.formula_metadata(&bytes).is_err());
     for chain in [
-        [base(), frame(21, &[], &[], &[], &[])].concat(),
-        [frame(99, &[], &[], &[], &[]), frame(11, &[], &[], &[], &[])].concat(),
+        [base(), frame_with_masks(21, &[], &[], &[], &[])].concat(),
+        [
+            frame_with_masks(99, &[], &[], &[], &[]),
+            frame_with_masks(11, &[], &[], &[], &[]),
+        ]
+        .concat(),
     ] {
         assert!(FormulaMetadata::parse_bytes(&chain).is_err());
     }
@@ -1096,7 +1085,7 @@ fn embedded_math_formulas_can_be_inspected_without_changing_envelope_parsing() {
         payload,
     ]
     .concat();
-    let math = [base(), frame(21, &[1], &[1], &[], &flexible)].concat();
+    let math = [base(), frame_with_masks(21, &[1], &[1], &[], &flexible)].concat();
     let bytes = page(&[vec![object(21, &math, &[])]], 0, &[]);
     let stored = sdocx::parse_stored_page_bytes(&bytes).unwrap();
     let math = stored.layers.layers[0].objects[0]

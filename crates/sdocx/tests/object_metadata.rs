@@ -5,19 +5,10 @@ use sdocx::{
     ObjectMetadata, ObjectResizeMode, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Result, RichTextObjectSpan, parse_stored_page_bytes,
 };
+use support::binary_records::frame_with_masks;
 
-fn frame(properties: &[u8], fields: &[u8], fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
-    let offset = 12 + properties.len() + fields.len() + fixed.len();
-    let mut bytes = ((offset + flexible.len()) as u32).to_le_bytes().to_vec();
-    bytes.extend(0_i16.to_le_bytes());
-    bytes.extend((offset as u32).to_le_bytes());
-    bytes.push(properties.len() as u8);
-    bytes.extend(properties);
-    bytes.push(fields.len() as u8);
-    bytes.extend(fields);
-    bytes.extend(fixed);
-    bytes.extend(flexible);
-    bytes
+fn base_frame(properties: &[u8], fields: &[u8], fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
+    frame_with_masks(0, properties, fields, fixed, flexible)
 }
 
 fn fixed() -> Vec<u8> {
@@ -60,8 +51,8 @@ fn embedded_object_metadata_reuses_the_bounded_base_decoder() {
         .flat_map(f32::to_le_bytes)
         .collect();
     let data = [
-        frame(&[8], &[0, 1], &fixed(), &maximum_size),
-        frame(&[], &[], &[0x99; 10], &[]),
+        base_frame(&[8], &[0, 1], &fixed(), &maximum_size),
+        base_frame(&[], &[], &[0x99; 10], &[]),
     ]
     .concat();
     let span = object_span(data.clone());
@@ -81,7 +72,7 @@ fn synthetic_embedded_object_has_no_retained_metadata() {
 
 #[test]
 fn malformed_embedded_metadata_reports_errors_without_changing_raw_data() {
-    let valid = frame(&[], &[], &fixed(), &[]);
+    let valid = base_frame(&[], &[], &fixed(), &[]);
     let mut wrong_kind = valid.clone();
     wrong_kind[4..6].copy_from_slice(&23_i16.to_le_bytes());
     for data in [vec![1, 2, 3], valid[..valid.len() - 1].to_vec(), wrong_kind] {
@@ -96,8 +87,8 @@ fn common_metadata_preserves_identity_raw_values_and_bounded_extensions() {
     let fixed = [fixed(), vec![0x81, 0x82]].concat();
     let flexible = [(-15.5_f32).to_le_bytes().to_vec(), vec![0x91, 0x92]].concat();
     let payload = [
-        frame(&[0xff, 0xff, 0, 0, 1], &[3, 0, 0, 0, 2], &fixed, &flexible),
-        frame(&[], &[], &[0x99; 10], &[]),
+        base_frame(&[0xff, 0xff, 0, 0, 1], &[3, 0, 0, 0, 2], &fixed, &flexible),
+        base_frame(&[], &[], &[0x99; 10], &[]),
     ]
     .concat();
     let value = metadata(&payload).unwrap();
@@ -122,7 +113,7 @@ fn native_property_bits_are_independent_and_removable_is_inverted() {
     for bit in 0..40 {
         let mut mask = [0; 5];
         mask[bit / 8] = 1 << (bit % 8);
-        let value = metadata(&frame(&mask, &[], &fixed(), &[])).unwrap();
+        let value = metadata(&base_frame(&mask, &[], &fixed(), &[])).unwrap();
         let properties = [
             value.rotatable,
             value.selectable,
@@ -152,7 +143,7 @@ fn resize_modes_preserve_values_outside_the_native_getters_supported_range() {
     ] {
         let mut data = fixed();
         *data.last_mut().unwrap() = raw;
-        let value = metadata(&frame(&[8], &[], &data, &[])).unwrap();
+        let value = metadata(&base_frame(&[8], &[], &data, &[])).unwrap();
         assert_eq!(value.resize_mode_raw, raw);
         assert_eq!(value.resize_mode(), expected);
     }
@@ -161,7 +152,7 @@ fn resize_modes_preserve_values_outside_the_native_getters_supported_range() {
 #[test]
 fn short_property_masks_zero_extend_without_defaulting_objects_to_visible() {
     for mask in [vec![], vec![0], vec![0, 0]] {
-        let mut payload = frame(&mask, &[], &fixed(), &[]);
+        let mut payload = base_frame(&mask, &[], &fixed(), &[]);
         payload[6..10].fill(0);
         let value = metadata(&payload).unwrap();
         assert!(!value.visible);
@@ -171,7 +162,7 @@ fn short_property_masks_zero_extend_without_defaulting_objects_to_visible() {
         assert_eq!(value.property_mask, mask);
         assert!(value.flexible_trailing_data.is_empty());
     }
-    let value = metadata(&frame(&[8], &[], &fixed(), &[])).unwrap();
+    let value = metadata(&base_frame(&[8], &[], &fixed(), &[])).unwrap();
     assert!(value.visible);
     assert!(!value.locked);
     assert!(value.removable);
@@ -179,7 +170,7 @@ fn short_property_masks_zero_extend_without_defaulting_objects_to_visible() {
 
 #[test]
 fn undecoded_flexible_fields_survive_without_a_rotation_field() {
-    let value = metadata(&frame(&[8], &[0xfe, 255], &fixed(), &[1, 2, 3, 4])).unwrap();
+    let value = metadata(&base_frame(&[8], &[0xfe, 255], &fixed(), &[1, 2, 3, 4])).unwrap();
     assert_eq!(value.rotation_degrees, None);
     assert_eq!(value.flexible_trailing_data, [1, 2, 3, 4]);
 }
@@ -189,8 +180,8 @@ fn fixed_fields_cannot_borrow_from_flexible_data_or_the_next_frame() {
     let data = fixed();
     for length in 0..data.len() {
         let payload = [
-            frame(&[8], &[1], &data[..length], &[0; 256]),
-            frame(&[], &[], &[0; 256], &[]),
+            base_frame(&[8], &[1], &data[..length], &[0; 256]),
+            base_frame(&[], &[], &[0; 256], &[]),
         ]
         .concat();
         assert!(metadata(&payload).is_err(), "fixed length {length}");
@@ -201,8 +192,8 @@ fn fixed_fields_cannot_borrow_from_flexible_data_or_the_next_frame() {
 fn rotation_cannot_borrow_from_the_next_frame() {
     for length in 0..4 {
         let payload = [
-            frame(&[8], &[1], &fixed(), &15.5_f32.to_le_bytes()[..length]),
-            frame(&[], &[], &[0; 256], &[]),
+            base_frame(&[8], &[1], &fixed(), &15.5_f32.to_le_bytes()[..length]),
+            base_frame(&[], &[], &[0; 256], &[]),
         ]
         .concat();
         assert!(metadata(&payload).is_err(), "rotation length {length}");
@@ -212,6 +203,6 @@ fn rotation_cannot_borrow_from_the_next_frame() {
 #[test]
 fn nonfinite_rotation_is_rejected() {
     for rotation in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        assert!(metadata(&frame(&[8], &[1], &fixed(), &rotation.to_le_bytes())).is_err());
+        assert!(metadata(&base_frame(&[8], &[1], &fixed(), &rotation.to_le_bytes())).is_err());
     }
 }

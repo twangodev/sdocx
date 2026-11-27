@@ -1,5 +1,8 @@
 use std::io::{Cursor, Write};
 
+#[allow(dead_code)]
+pub mod binary_records;
+
 pub fn object(kind: u8, payload: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
     let mut bytes = vec![kind];
     bytes.extend_from_slice(&(children.len() as u16).to_le_bytes());
