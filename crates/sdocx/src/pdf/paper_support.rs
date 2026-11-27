@@ -3,7 +3,7 @@
 mod graph_import;
 mod tagged_output;
 
-use graph_import::{AnnotationPlan, GraphCloner};
+use graph_import::{GraphCloner, SourceImport};
 use std::collections::{HashMap, HashSet};
 use tagged_output::TaggedOutput;
 
@@ -1918,18 +1918,17 @@ fn validate_assembly_inputs<'a>(
 
 /// All identities needed before cloning catalog or page graphs. Annotation
 /// occurrence IDs remain distinct from canonical IDs used by cross-page links.
-struct AssemblyIdentities {
+struct AssemblyIdentities<'a> {
     pages_root_id: ObjectId,
     output_page_ids: Vec<ObjectId>,
     tagged: TaggedOutput,
-    page_remaps: std::collections::BTreeMap<String, HashMap<ObjectId, ObjectId>>,
-    annotation_plans: std::collections::BTreeMap<String, AnnotationPlan>,
+    source_imports: std::collections::BTreeMap<&'a str, SourceImport<'a>>,
 }
 
-fn reserve_assembly_identities(
-    inputs: &ValidatedAssemblyInputs<'_>,
+fn reserve_assembly_identities<'a>(
+    inputs: &ValidatedAssemblyInputs<'a>,
     output: &mut Document,
-) -> Result<AssemblyIdentities, String> {
+) -> Result<AssemblyIdentities<'a>, String> {
     let pages_root_id = output.new_object_id();
     let output_page_ids = (0..inputs.pages.len())
         .map(|_| output.new_object_id())
@@ -1946,35 +1945,14 @@ fn reserve_assembly_identities(
         }
     }
 
-    // A selected source page may be repeated. Cross-page references resolve to
-    // its first output occurrence; each explicit output entry still owns a
-    // distinct page object and annotation /P target.
-    let mut page_remaps =
-        std::collections::BTreeMap::<String, std::collections::HashMap<ObjectId, ObjectId>>::new();
-    for (page, output_id) in inputs.pages.iter().zip(&output_page_ids) {
-        if let Some(imported) = &page.imported {
-            page_remaps
-                .entry(imported.source_key.to_owned())
-                .or_default()
-                .entry(imported.source_page_id)
-                .or_insert(*output_id);
-        }
-    }
-
-    let annotation_plans = graph_import::reserve_annotation_plans(
-        &inputs.pages,
-        &output_page_ids,
-        &page_remaps,
-        &inputs.selected_sources,
-        output,
-    )?;
+    let source_imports =
+        graph_import::reserve_source_imports(&inputs.pages, &output_page_ids, output)?;
 
     Ok(AssemblyIdentities {
         pages_root_id,
         output_page_ids,
         tagged,
-        page_remaps,
-        annotation_plans,
+        source_imports,
     })
 }
 
@@ -1988,40 +1966,23 @@ fn assemble_prepared_output_pages(
         pages_root_id,
         output_page_ids,
         mut tagged,
-        page_remaps,
-        mut annotation_plans,
+        mut source_imports,
     } = reserve_assembly_identities(&inputs, &mut output)?;
-    let mut object_maps = std::collections::BTreeMap::<String, HashMap<ObjectId, ObjectId>>::new();
 
     // Clone the retained source catalog before page graphs so cycles and
     // references to selected pages can be remapped consistently.
     let retained_catalog_id =
         if let Some((&first_source_key, &source)) = inputs.selected_sources.iter().next() {
-            ensure_catalog_context_supported(&source.doc)?;
-            let root_id = source
-                .doc
-                .trailer
-                .get(b"Root")
-                .map_err(|e| e.to_string())?
-                .as_reference()
-                .map_err(|e| e.to_string())?;
-            let source_catalog = source
-                .doc
-                .get_dictionary(root_id)
-                .map_err(|e| e.to_string())?;
+            let source_catalog = supported_source_catalog(&source.doc)?;
+            let source_import = source_imports
+                .get_mut(first_source_key)
+                .expect("validated source has an import plan");
             let mut catalog = Dictionary::new();
             for (key, value) in source_catalog.iter() {
                 if key == b"Type" || key == b"Pages" {
                     continue;
                 }
-                let mut cloner = GraphCloner::new(
-                    source,
-                    &mut output,
-                    page_remaps.get(first_source_key),
-                    object_maps.entry(first_source_key.to_owned()).or_default(),
-                    pages_root_id,
-                );
-                cloner.plan = annotation_plans.get_mut(first_source_key);
+                let mut cloner = source_import.cloner(&mut output, pages_root_id);
                 catalog.set(key.clone(), cloner.clone_object(value, None)?);
             }
             catalog.set("Type", "Catalog");
@@ -2046,16 +2007,10 @@ fn assemble_prepared_output_pages(
                 } else {
                     None
                 };
-                let mut cloner = GraphCloner::new(
-                    source,
-                    &mut output,
-                    page_remaps.get(imported.source_key),
-                    object_maps
-                        .entry(imported.source_key.to_owned())
-                        .or_default(),
-                    pages_root_id,
-                );
-                cloner.plan = annotation_plans.get_mut(imported.source_key);
+                let mut cloner = source_imports
+                    .get_mut(imported.source_key)
+                    .expect("validated source has an import plan")
+                    .cloner(&mut output, pages_root_id);
                 let mut page = cloner.clone_page(page_dict, *output_id)?;
                 drop(cloner);
                 let form_id = add_overlay_form(
@@ -2192,14 +2147,8 @@ fn overlay_catalog_is_graftable(doc: &Document) -> Result<bool, String> {
     Ok(true)
 }
 
-fn ensure_catalog_context_supported(doc: &Document) -> Result<(), String> {
-    let root = doc
-        .trailer
-        .get(b"Root")
-        .map_err(|e| e.to_string())?
-        .as_reference()
-        .map_err(|e| e.to_string())?;
-    let catalog = doc.get_dictionary(root).map_err(|e| e.to_string())?;
+fn supported_source_catalog(doc: &Document) -> Result<&Dictionary, String> {
+    let catalog = doc.catalog().map_err(|e| e.to_string())?;
     for (key, value) in catalog.iter() {
         match key.as_slice() {
             b"Type" | b"Pages" | b"Version" | b"OCProperties" | b"Metadata" | b"OutputIntents"
@@ -2239,7 +2188,7 @@ fn ensure_catalog_context_supported(doc: &Document) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    Ok(catalog)
 }
 
 /// The single-source catalog copier can safely retain the /Dests name tree:
@@ -5015,7 +4964,7 @@ mod tests {
                 dictionary! { "Dests" => Dictionary::new(), "JavaScript" => Dictionary::new() },
             );
         assert!(
-            ensure_catalog_context_supported(&unsupported_names)
+            supported_source_catalog(&unsupported_names)
                 .unwrap_err()
                 .contains("unsupported name-tree context")
         );
@@ -5037,7 +4986,7 @@ mod tests {
             .unwrap()
             .set("OpenAction", action_id);
         assert!(
-            ensure_catalog_context_supported(&unsupported_action)
+            supported_source_catalog(&unsupported_action)
                 .unwrap_err()
                 .contains("unsupported action entries")
         );
@@ -5058,7 +5007,7 @@ mod tests {
             .as_dict_mut()
             .unwrap()
             .set("OpenAction", action_id);
-        ensure_catalog_context_supported(&named_action)
+        supported_source_catalog(&named_action)
             .expect("named GoTo destinations are retained as name/string references");
     }
 
