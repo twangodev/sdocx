@@ -589,41 +589,86 @@ fn nine_patch_admission_is_independent_of_image_warning_presence() {
 #[cfg(feature = "pdf")]
 #[test]
 fn parsed_nine_patch_reaches_public_svg_and_pdf() {
-    let mut fill_data = fill(7);
-    for (index, value) in [1_i32, 1, 3, 3, 100].into_iter().enumerate() {
-        let offset = 42 + index * 4;
-        fill_data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-    }
-    let payload = image_with_fill(2, &fill_data, 0, &[], &frame(3, 0, &[], &[]));
-    let png = uniform_rgba_png(4, 4, [10, 20, 30, 255]);
-    let parsed = sdocx::parse_bytes_detailed(&archive(
-        &one_page(vec![object(3, &payload, &[])]),
-        Some(&[(7, "main.png")]),
-        &[("main.png", &png)],
-    ))
-    .unwrap();
-    assert!(
-        parsed
-            .report
-            .diagnostics
-            .iter()
-            .any(|d| d.code == DiagnosticCode::UnsupportedImageFeature)
-    );
-    let svg = sdocx::render_document_svg(&parsed.document, &Default::default())
-        .remove(0)
-        .svg;
-    assert_eq!(
-        roxmltree::Document::parse(&svg)
-            .unwrap()
+    for (cuts, reference_width, source_size, center) in [
+        ([1_i32, 1, 3, 3], 100, 4, Some(["1", "1", "2", "2"])),
+        ([2, 2, 6, 6], 0, 8, Some(["2", "2", "4", "4"])),
+        ([2, 2, 8, 6], 0, 8, None),
+    ] {
+        let mut fill_data = fill(7);
+        for (index, value) in cuts.into_iter().chain([reference_width]).enumerate() {
+            let offset = 42 + index * 4;
+            fill_data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let payload = image_with_fill(2, &fill_data, 0, &[], &frame(3, 0, &[], &[]));
+        let png = uniform_rgba_png(source_size, source_size, [10, 20, 30, 255]);
+        let parsed = sdocx::parse_bytes_detailed(&archive(
+            &one_page(vec![object(3, &payload, &[])]),
+            Some(&[(7, "main.png")]),
+            &[("main.png", &png)],
+        ))
+        .unwrap();
+        assert!(
+            parsed
+                .report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == DiagnosticCode::UnsupportedImageFeature)
+        );
+        let image = placed(parsed.document.pages[0].elements().next().unwrap());
+        assert_eq!(image.nine_patch, Some((cuts, reference_width)));
+        assert_eq!(image.media_index, Some(0));
+
+        let svg = sdocx::render_document_svg(&parsed.document, &Default::default())
+            .remove(0)
+            .svg;
+        let xml = roxmltree::Document::parse(&svg).unwrap();
+        let images: Vec<_> = xml
             .descendants()
-            .filter(|n| n.has_tag_name("use"))
-            .count(),
-        9
-    );
-    assert!(
-        sdocx::render_document_pdf(&parsed.document, &Default::default(), &Default::default())
-            .is_ok()
-    );
+            .filter(|n| n.has_tag_name("image"))
+            .collect();
+        assert_eq!(images.len(), 1);
+        let patch_count = if let Some(expected) = center {
+            let view_box = expected.join(" ");
+            let patch = xml
+                .descendants()
+                .find(|node| node.attribute("viewBox") == Some(view_box.as_str()))
+                .expect("center nine-patch viewport");
+            assert_image_geometry(patch, expected);
+            9
+        } else {
+            // These ordered cuts touch the right edge of the source. The
+            // original image still draws at the saved placement.
+            assert_image_geometry(images[0], ["-10", "20", "100", "80"]);
+            assert_eq!(images[0].attribute("transform"), Some("rotate(30 40 60)"));
+            0
+        };
+        assert_eq!(
+            xml.descendants().filter(|n| n.has_tag_name("use")).count(),
+            patch_count,
+            "{cuts:?} at reference width {reference_width}"
+        );
+
+        let pdf =
+            sdocx::render_document_pdf(&parsed.document, &Default::default(), &Default::default())
+                .unwrap();
+        let pdf = lopdf::Document::load_mem(&pdf).unwrap();
+        let content = pdf.get_page_content(pdf.get_pages()[&1]).unwrap();
+        let operations = lopdf::content::Content::decode(&content)
+            .unwrap()
+            .operations;
+        assert_eq!(
+            operations.iter().filter(|op| op.operator == "Do").count(),
+            patch_count.max(1),
+            "{cuts:?} at reference width {reference_width}"
+        );
+    }
+}
+
+#[cfg(feature = "pdf")]
+fn assert_image_geometry(node: roxmltree::Node<'_, '_>, expected: [&str; 4]) {
+    for (attribute, value) in ["x", "y", "width", "height"].into_iter().zip(expected) {
+        assert_eq!(node.attribute(attribute), Some(value), "{attribute}");
+    }
 }
 
 #[test]
