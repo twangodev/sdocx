@@ -1316,7 +1316,10 @@ impl RenderBudgets {
 #[derive(Clone, Copy)]
 enum PageStrokeOutput {
     FullPage,
-    Replay(usize),
+    Replay {
+        index: usize,
+        slice: Option<PageSlice>,
+    },
     Slice(PageSlice),
 }
 
@@ -1384,7 +1387,10 @@ fn render_object(
             let replay_index = context.replay.then_some(*stroke_index);
             let target = if native_allowed {
                 let output = if let Some(index) = replay_index {
-                    PageStrokeOutput::Replay(index)
+                    PageStrokeOutput::Replay {
+                        index,
+                        slice: context.slice,
+                    }
                 } else if let Some(slice) = context.slice {
                     PageStrokeOutput::Slice(slice)
                 } else {
@@ -2540,7 +2546,7 @@ fn render_stroke(
     let full_page = matches!(output, PageStrokeOutput::FullPage);
     let (replay_index, slice) = match output {
         PageStrokeOutput::FullPage => (None, None),
-        PageStrokeOutput::Replay(index) => (Some(index), None),
+        PageStrokeOutput::Replay { index, slice } => (Some(index), slice),
         PageStrokeOutput::Slice(slice) => (None, Some(slice)),
     };
 

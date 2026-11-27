@@ -66,7 +66,7 @@ pub(super) fn try_render(
         PageStrokeOutput::FullPage => None,
         PageStrokeOutput::Slice(slice) => Some(slice),
         // The stamps lack source-sample and terminal boundaries for replay.
-        PageStrokeOutput::Replay(_) => return StrokeDispatch::Fallback,
+        PageStrokeOutput::Replay { .. } => return StrokeDispatch::Fallback,
     };
 
     let (scale, remaining_stamps) = match profile {
