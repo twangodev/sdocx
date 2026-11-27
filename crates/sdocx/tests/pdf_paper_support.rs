@@ -2259,6 +2259,71 @@ fn public_pdf_paper_preserves_cross_page_annotation_reply_identity() {
 }
 
 #[test]
+fn public_pdf_paper_rejects_metadata_annotation_owned_by_unselected_page() {
+    let mut document = document_with_records(
+        true,
+        None,
+        0,
+        1,
+        false,
+        &[[PDF_BINDING as i32, 0, 0, 0, NOTE_WIDTH as i32, 1485]],
+        &[[SOURCE_WIDTH, SOURCE_HEIGHT], [640.0, 480.0]],
+    );
+    let resource = &document.metadata.archive_resources[0];
+    let ArchiveResourceContent::Opaque { data } = &resource.content else {
+        panic!("expected PDF resource")
+    };
+    let mut source = PdfDocument::load_mem(data).unwrap();
+    let pages = source.get_pages();
+    let annotation = source.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text",
+        "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+    });
+    // The metadata references the annotation without an /Annots occurrence.
+    let metadata = source.add_object(Stream::new(
+        dictionary! { "Type" => "Metadata", "Subtype" => "XML", "LinkedAnnotation" => annotation },
+        br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></x:xmpmeta>"#.to_vec(),
+    ));
+    source
+        .get_dictionary_mut(pages[&1])
+        .unwrap()
+        .set("Metadata", metadata);
+
+    let mut export_with_owner = |owner: ObjectId| {
+        source
+            .get_dictionary_mut(annotation)
+            .unwrap()
+            .set("P", owner);
+        let mut data = Vec::new();
+        source.save_to(&mut data).unwrap();
+        document.metadata.archive_resources[0].content = ArchiveResourceContent::Opaque { data };
+        export(&document, &[0], 96.0)
+    };
+
+    let output = export_with_owner(pages[&1]).unwrap();
+    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+    let selected = pdf.get_pages()[&1];
+    let page = pdf.get_dictionary(selected).unwrap();
+    let metadata_id = page.get(b"Metadata").unwrap().as_reference().unwrap();
+    let metadata = pdf.get_object(metadata_id).unwrap().as_stream().unwrap();
+    let annotation_id = metadata
+        .dict
+        .get(b"LinkedAnnotation")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let annotation = pdf.get_dictionary(annotation_id).unwrap();
+    assert_eq!(
+        annotation.get(b"P").unwrap().as_reference().unwrap(),
+        selected
+    );
+    assert!(matches!(
+        export_with_owner(pages[&2]),
+        Err(PdfError::InvalidPageSize { page_index: 0 })
+    ));
+}
+
+#[test]
 fn public_pdf_paper_maps_contiguous_records_to_their_source_pages_and_physical_boxes() {
     let records = [
         [PDF_BINDING as i32, 0, 0, 0, NOTE_WIDTH as i32, 1485],
