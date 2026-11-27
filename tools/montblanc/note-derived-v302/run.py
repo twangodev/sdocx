@@ -12,6 +12,17 @@ import zlib
 from pathlib import Path
 
 
+def restrict_baseline_width(render_source):
+    legacy_gate = "(0.5..=2.5).contains(&stroke.pen_width)"
+    canonical_gate = "(Self::TwoPixelsPerPageUnit, 10..=24) if (0.5..=2.5).contains(&pen_width)"
+    gate_counts = (render_source.count(legacy_gate), render_source.count(canonical_gate))
+    if gate_counts == (2, 0):
+        return render_source.replace(legacy_gate, legacy_gate.replace("2.5", "2.0"))
+    if gate_counts == (0, 1):
+        return render_source.replace(canonical_gate, canonical_gate.replace("2.5", "2.0"))
+    raise ValueError(f"unexpected Montblanc 2× width gates: {gate_counts}")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Replay the retained Montblanc note-derived controls."
@@ -185,14 +196,7 @@ def main():
             f.write_text(s)
             if mode == "baseline":
                 r = dest / "crates/sdocx/src/render.rs"
-                rs = r.read_text()
-                assert rs.count("(0.5..=2.5).contains(&stroke.pen_width)") == 2
-                r.write_text(
-                    rs.replace(
-                        "(0.5..=2.5).contains(&stroke.pen_width)",
-                        "(0.5..=2.0).contains(&stroke.pen_width)",
-                    )
-                )
+                r.write_text(restrict_baseline_width(r.read_text()))
             package = dest / "tools/montblanc/many-point-public"
             package.mkdir(parents=True)
             shutil.copy(
