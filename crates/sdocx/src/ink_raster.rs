@@ -35,7 +35,18 @@ pub struct InkRasterContext {
 impl InkRasterContext {
     /// Validate the context and return the bounded destination pixel count.
     pub fn pixel_count(self) -> Result<usize, InkRasterError> {
-        pixel_count(self)
+        let count = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .ok_or(InkRasterError::InvalidContext)?;
+        if count == 0
+            || count > MAX_PIXELS
+            || self.width > 8192
+            || self.height > 8192
+            || !matches!(self.pixels_per_unit, 1 | 2)
+        {
+            return Err(InkRasterError::InvalidContext);
+        }
+        Ok(count)
     }
 }
 
@@ -188,17 +199,43 @@ pub struct BrushPenPaintContext<'a> {
     pub grain: BrushPenTexture<'a>,
 }
 
-/// Destination pixels in top-origin premultiplied RGBA8 order.
-pub struct InkRasterCanvas {
-    context: InkRasterContext,
-    pixels: Vec<[u8; 4]>,
+#[derive(Clone, Copy)]
+struct PaintBudget {
     remaining_work: usize,
     remaining_submissions: usize,
 }
 
+impl PaintBudget {
+    fn check_submission(self) -> Result<(), InkRasterError> {
+        if self.remaining_submissions == 0 {
+            return Err(InkRasterError::WorkLimit);
+        }
+        Ok(())
+    }
+
+    fn after_submission(self, work: usize) -> Result<Self, InkRasterError> {
+        self.check_submission()?;
+        let remaining_work = self
+            .remaining_work
+            .checked_sub(work)
+            .ok_or(InkRasterError::WorkLimit)?;
+        Ok(Self {
+            remaining_work,
+            remaining_submissions: self.remaining_submissions - 1,
+        })
+    }
+}
+
+/// Destination pixels in top-origin premultiplied RGBA8 order.
+pub struct InkRasterCanvas {
+    context: InkRasterContext,
+    pixels: Vec<[u8; 4]>,
+    budget: PaintBudget,
+}
+
 impl InkRasterCanvas {
     pub fn new(context: InkRasterContext, clear: [u8; 4]) -> Result<Self, InkRasterError> {
-        let count = pixel_count(context)?;
+        let count = context.pixel_count()?;
         if !premultiplied(clear) {
             return Err(InkRasterError::InvalidBackdrop);
         }
@@ -207,7 +244,7 @@ impl InkRasterCanvas {
             .try_reserve_exact(count)
             .map_err(|_| InkRasterError::Allocation)?;
         pixels.resize(count, clear);
-        Self::from_pixels(context, pixels)
+        Ok(Self::from_validated_pixels(context, pixels))
     }
 
     /// Pixels use top-origin row order and premultiplied RGBA8 channels.
@@ -215,16 +252,22 @@ impl InkRasterCanvas {
         context: InkRasterContext,
         pixels: Vec<[u8; 4]>,
     ) -> Result<Self, InkRasterError> {
-        let count = pixel_count(context)?;
+        let count = context.pixel_count()?;
         if pixels.len() != count || pixels.iter().any(|&pixel| !premultiplied(pixel)) {
             return Err(InkRasterError::InvalidBackdrop);
         }
-        Ok(Self {
+        Ok(Self::from_validated_pixels(context, pixels))
+    }
+
+    fn from_validated_pixels(context: InkRasterContext, pixels: Vec<[u8; 4]>) -> Self {
+        Self {
             context,
             pixels,
-            remaining_work: MAX_WORK,
-            remaining_submissions: MAX_SUBMISSIONS,
-        })
+            budget: PaintBudget {
+                remaining_work: MAX_WORK,
+                remaining_submissions: MAX_SUBMISSIONS,
+            },
+        }
     }
 
     pub fn context(&self) -> InkRasterContext {
@@ -244,6 +287,17 @@ impl InkRasterCanvas {
 
     pub fn pixels(&self) -> &[[u8; 4]] {
         &self.pixels
+    }
+
+    fn paint_replacement(
+        &mut self,
+        work: usize,
+        render: impl FnOnce(&[[u8; 4]]) -> Result<Vec<[u8; 4]>, InkRasterError>,
+    ) -> Result<(), InkRasterError> {
+        let budget = self.budget.after_submission(work)?;
+        self.pixels = render(&self.pixels)?;
+        self.budget = budget;
+        Ok(())
     }
 
     /// Paint one cold OilBrush3 GLV1 host control onto a transparent 1920x1080 canvas.
@@ -293,19 +347,16 @@ impl InkRasterCanvas {
             return Err(InkRasterError::InvalidContext);
         }
         let work = 1920 * 1080 + 128 * 1024;
-        if self.remaining_submissions == 0 || self.remaining_work < work {
-            return Err(InkRasterError::WorkLimit);
-        }
-        let pixels = if initial == [0; 4] {
-            crate::ink::oilbrush3::paint::paint_source(stroke, mask, depth)
-        } else {
-            crate::ink::oilbrush3::paint::paint_source_with_initial(stroke, mask, depth, initial)
-        }
-        .map_err(InkRasterError::UnsupportedStroke)?;
-        self.pixels = pixels;
-        self.remaining_work -= work;
-        self.remaining_submissions -= 1;
-        Ok(())
+        self.paint_replacement(work, |_| {
+            if initial == [0; 4] {
+                crate::ink::oilbrush3::paint::paint_source(stroke, mask, depth)
+            } else {
+                crate::ink::oilbrush3::paint::paint_source_with_initial(
+                    stroke, mask, depth, initial,
+                )
+            }
+            .map_err(InkRasterError::UnsupportedStroke)
+        })
     }
 
     /// Paint atomically: failed source validation or exhausted work preserves pixels.
@@ -314,9 +365,7 @@ impl InkRasterCanvas {
         stroke: &Stroke,
         profile: InkRasterProfile,
     ) -> Result<(), InkRasterError> {
-        if self.remaining_submissions == 0 {
-            return Err(InkRasterError::WorkLimit);
-        }
+        self.budget.check_submission()?;
         match profile {
             InkRasterProfile::ColoredPencilV4Host {
                 pen_data_width,
@@ -353,13 +402,9 @@ impl InkRasterCanvas {
             source_origin,
             paint_argb,
             direct,
-            self.remaining_work,
+            self.budget.remaining_work,
         )?;
-        let pixels = plan.render(&self.pixels)?;
-        self.remaining_work -= plan.work();
-        self.remaining_submissions -= 1;
-        self.pixels = pixels;
-        Ok(())
+        self.paint_replacement(plan.work(), |pixels| plan.render(pixels))
     }
 
     fn paint_watercolor(
@@ -384,13 +429,9 @@ impl InkRasterCanvas {
             [self.context.width, self.context.height],
             matrix,
             argb,
-            self.remaining_work,
+            self.budget.remaining_work,
         )?;
-        let pixels = plan.render(&self.pixels)?;
-        self.remaining_work -= plan.work();
-        self.remaining_submissions -= 1;
-        self.pixels = pixels;
-        Ok(())
+        self.paint_replacement(plan.work(), |pixels| plan.render(pixels))
     }
     /// Paint a caller-owned direct Fountain snapshot over the current pixels.
     /// The canvas scale must match the scale used to create the snapshot.
@@ -404,21 +445,15 @@ impl InkRasterCanvas {
         source_origin: [i32; 2],
         paint_argb: u32,
     ) -> Result<(), InkRasterError> {
-        if self.remaining_submissions == 0 {
-            return Err(InkRasterError::WorkLimit);
-        }
+        self.budget.check_submission()?;
         let plan = crate::ink::fountain_v14::raster::prepare_snapshot(
             snapshot,
             self.context,
             source_origin,
             paint_argb,
-            self.remaining_work,
+            self.budget.remaining_work,
         )?;
-        let pixels = plan.render(&self.pixels)?;
-        self.remaining_work -= plan.work();
-        self.remaining_submissions -= 1;
-        self.pixels = pixels;
-        Ok(())
+        self.paint_replacement(plan.work(), |pixels| plan.render(pixels))
     }
 
     /// Paint Pencil2 with a translation in framebuffer pixels, with positive X
@@ -434,13 +469,7 @@ impl InkRasterCanvas {
         inverse_scale: InkRasterInverseScale,
         translation: [f32; 2],
     ) -> Result<(), InkRasterError> {
-        if translation
-            .iter()
-            .any(|v| !v.is_finite() || v.abs() > 16_384.)
-        {
-            return Err(InkRasterError::InvalidContext);
-        }
-        self.paint_with_pencil_translation(stroke, inverse_scale, translation, [0., 0.])
+        self.paint_pencil2_with_grain_offset(stroke, inverse_scale, translation, [0., 0.])
     }
 
     /// Paint one Pencil2 submission with an explicitly captured native grain offset.
@@ -462,16 +491,6 @@ impl InkRasterCanvas {
         translation: [f32; 2],
         grain_offset: [f32; 2],
     ) -> Result<(), InkRasterError> {
-        self.paint_with_pencil_translation(stroke, inverse_scale, translation, grain_offset)
-    }
-
-    fn paint_with_pencil_translation(
-        &mut self,
-        stroke: &Stroke,
-        inverse_scale: InkRasterInverseScale,
-        translation: [f32; 2],
-        grain_offset: [f32; 2],
-    ) -> Result<(), InkRasterError> {
         if translation
             .iter()
             .chain(grain_offset.iter())
@@ -479,9 +498,7 @@ impl InkRasterCanvas {
         {
             return Err(InkRasterError::InvalidContext);
         }
-        if self.remaining_submissions == 0 {
-            return Err(InkRasterError::WorkLimit);
-        }
+        self.budget.check_submission()?;
         let inverse_scale = match inverse_scale {
             InkRasterInverseScale::One => 1.,
             InkRasterInverseScale::Half => 0.5,
@@ -499,30 +516,26 @@ impl InkRasterCanvas {
                 }
             })?;
         let records: Vec<_> = sampled.into_iter().map(|record| record.lanes).collect();
-        let mut context = device_context(self.context);
-        context.translation = translation;
-        context.grain_offset = grain_offset;
-        let plan = device_raster::prepare_with_work_limit(&records, context, self.remaining_work)
-            .map_err(|error| match error {
-            device_raster::RasterError::Context => InkRasterError::InvalidContext,
-            device_raster::RasterError::Record => {
-                InkRasterError::InvalidStroke("unrepresentable derived stamp")
-            }
-            device_raster::RasterError::WorkLimit => InkRasterError::WorkLimit,
-            device_raster::RasterError::Allocation => InkRasterError::Allocation,
-        })?;
-        let work = plan.work();
-        let remaining = self
-            .remaining_work
-            .checked_sub(work)
-            .ok_or(InkRasterError::WorkLimit)?;
-        let pixels = plan
-            .render(Some(&self.pixels))
-            .ok_or(InkRasterError::Allocation)?;
-        self.pixels = pixels;
-        self.remaining_work = remaining;
-        self.remaining_submissions -= 1;
-        Ok(())
+        let context = device_raster::Context {
+            frame: [self.context.width, self.context.height],
+            scale: self.context.pixels_per_unit as f32,
+            translation,
+            grain_offset,
+            y_up: self.context.origin == InkRasterOrigin::BottomLeft,
+        };
+        let plan =
+            device_raster::prepare_with_work_limit(&records, context, self.budget.remaining_work)
+                .map_err(|error| match error {
+                device_raster::RasterError::Context => InkRasterError::InvalidContext,
+                device_raster::RasterError::Record => {
+                    InkRasterError::InvalidStroke("unrepresentable derived stamp")
+                }
+                device_raster::RasterError::WorkLimit => InkRasterError::WorkLimit,
+                device_raster::RasterError::Allocation => InkRasterError::Allocation,
+            })?;
+        self.paint_replacement(plan.work(), |pixels| {
+            plan.render(Some(pixels)).ok_or(InkRasterError::Allocation)
+        })
     }
 
     /// Paint a sampled GLV10 stroke using caller-supplied native textures and
@@ -536,9 +549,7 @@ impl InkRasterCanvas {
         context: BrushPenPaintContext<'_>,
     ) -> Result<(), InkRasterError> {
         use crate::ink::brushpen::paint::{self, Context, Error, Rgba8};
-        if self.remaining_submissions == 0 {
-            return Err(InkRasterError::WorkLimit);
-        }
+        self.budget.check_submission()?;
         let records =
             crate::sample_brushpen_glv10_host(stroke, context.screen_width, context.screen_height)
                 .ok_or(InkRasterError::UnsupportedStroke(
@@ -550,10 +561,7 @@ impl InkRasterCanvas {
             .checked_mul(self.pixels.len())
             .and_then(|n| n.checked_add(self.pixels.len()))
             .ok_or(InkRasterError::WorkLimit)?;
-        let remaining = self
-            .remaining_work
-            .checked_sub(work)
-            .ok_or(InkRasterError::WorkLimit)?;
+        let budget = self.budget.after_submission(work)?;
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(self.pixels.len() * 4)
@@ -599,8 +607,7 @@ impl InkRasterCanvas {
                 pixel.copy_from_slice(rgba);
             }
         }
-        self.remaining_work = remaining;
-        self.remaining_submissions -= 1;
+        self.budget = budget;
         Ok(())
     }
 
@@ -644,22 +651,16 @@ impl InkRasterCanvas {
         pen_data: [u32; 2],
         depth: Option<colored_pencil::raster::DepthMap<'_>>,
     ) -> Result<(), InkRasterError> {
-        if self.remaining_submissions == 0 {
-            return Err(InkRasterError::WorkLimit);
-        }
+        self.budget.check_submission()?;
         let (rows, argb) = colored_pencil::prepare_stroke(stroke, pen_data)?;
         let plan = colored_pencil::raster::prepare_depth(
             &rows,
             self.context,
             argb,
-            self.remaining_work,
+            self.budget.remaining_work,
             depth,
         )?;
-        let pixels = plan.render(&self.pixels)?;
-        self.remaining_work -= plan.work();
-        self.remaining_submissions -= 1;
-        self.pixels = pixels;
-        Ok(())
+        self.paint_replacement(plan.work(), |pixels| plan.render(pixels))
     }
 
     /// Encode straight-alpha PNG for display at the destination's intrinsic size.
@@ -725,31 +726,6 @@ fn premultiplied([r, g, b, a]: [u8; 4]) -> bool {
     r <= a && g <= a && b <= a
 }
 
-fn pixel_count(context: InkRasterContext) -> Result<usize, InkRasterError> {
-    let count = (context.width as usize)
-        .checked_mul(context.height as usize)
-        .ok_or(InkRasterError::InvalidContext)?;
-    if count == 0
-        || count > MAX_PIXELS
-        || context.width > 8192
-        || context.height > 8192
-        || !matches!(context.pixels_per_unit, 1 | 2)
-    {
-        return Err(InkRasterError::InvalidContext);
-    }
-    Ok(count)
-}
-
-fn device_context(context: InkRasterContext) -> device_raster::Context {
-    device_raster::Context {
-        frame: [context.width, context.height],
-        scale: context.pixels_per_unit as f32,
-        translation: [0., 0.],
-        grain_offset: [0., 0.],
-        y_up: context.origin == InkRasterOrigin::BottomLeft,
-    }
-}
-
 #[cfg(all(test, feature = "serde"))]
 mod pencil_budget_atomic_tests {
     use super::*;
@@ -798,17 +774,17 @@ mod pencil_budget_atomic_tests {
         // Sampling succeeds independently; the raster's base pixel cost exceeds
         // this budget, so the second submission is rejected at raster preflight.
         assert!(pencil2::prepare_stroke(&stroke, 1.).is_ok());
-        canvas.remaining_work = 1;
+        canvas.budget.remaining_work = 1;
         let before = canvas.pixels.clone();
-        let work = canvas.remaining_work;
-        let submissions = canvas.remaining_submissions;
+        let work = canvas.budget.remaining_work;
+        let submissions = canvas.budget.remaining_submissions;
         assert!(matches!(
             canvas.paint(&stroke, profile),
             Err(InkRasterError::WorkLimit)
         ));
         assert_eq!(canvas.pixels, before);
-        assert_eq!(canvas.remaining_work, work);
-        assert_eq!(canvas.remaining_submissions, submissions);
+        assert_eq!(canvas.budget.remaining_work, work);
+        assert_eq!(canvas.budget.remaining_submissions, submissions);
     }
 }
 
@@ -875,7 +851,7 @@ mod fountain_snapshot_budget_tests {
             .outgoing_direction();
         assert_eq!(actual, expected);
         scene.reset();
-        canvas.remaining_submissions = 0;
+        canvas.budget.remaining_submissions = 0;
         assert!(
             canvas
                 .paint_fountain_v14_page_stroke(&mut scene, &page, 0, 9, 0, [0, 0], 0xff000000)
@@ -959,22 +935,22 @@ mod fountain_snapshot_budget_tests {
         let prepared =
             FountainV14Prepared::new(&stroke, context, crate::Point { x: 0., y: 1. }).unwrap();
         let mut canvas = InkRasterCanvas::new(context, [0; 4]).unwrap();
-        canvas.remaining_work = 123;
-        canvas.remaining_submissions = 7;
+        canvas.budget.remaining_work = 123;
+        canvas.budget.remaining_submissions = 7;
         let pixels = canvas.pixels.clone();
 
         canvas.set_pixels_per_unit(2).unwrap();
         assert_eq!(canvas.context.pixels_per_unit, 2);
         assert_eq!(canvas.pixels, pixels);
-        assert_eq!(canvas.remaining_work, 123);
-        assert_eq!(canvas.remaining_submissions, 7);
+        assert_eq!(canvas.budget.remaining_work, 123);
+        assert_eq!(canvas.budget.remaining_submissions, 7);
         assert!(matches!(
             canvas.paint_fountain_v14_prepared(&prepared, [0, 0], 0xff000000),
             Err(InkRasterError::InvalidContext)
         ));
         assert_eq!(canvas.pixels, pixels);
-        assert_eq!(canvas.remaining_work, 123);
-        assert_eq!(canvas.remaining_submissions, 7);
+        assert_eq!(canvas.budget.remaining_work, 123);
+        assert_eq!(canvas.budget.remaining_submissions, 7);
 
         assert!(matches!(
             canvas.set_pixels_per_unit(3),
@@ -982,8 +958,8 @@ mod fountain_snapshot_budget_tests {
         ));
         assert_eq!(canvas.context.pixels_per_unit, 2);
         assert_eq!(canvas.pixels, pixels);
-        assert_eq!(canvas.remaining_work, 123);
-        assert_eq!(canvas.remaining_submissions, 7);
+        assert_eq!(canvas.budget.remaining_work, 123);
+        assert_eq!(canvas.budget.remaining_submissions, 7);
     }
 
     #[test]
@@ -1003,16 +979,16 @@ mod fountain_snapshot_budget_tests {
         let prepared =
             FountainV14Prepared::new(&stroke, context, crate::Point { x: 0., y: 1. }).unwrap();
         let mut canvas = InkRasterCanvas::new(context, [0; 4]).unwrap();
-        canvas.remaining_work = 0;
+        canvas.budget.remaining_work = 0;
         let before = canvas.pixels.clone();
-        let submissions = canvas.remaining_submissions;
+        let submissions = canvas.budget.remaining_submissions;
         assert!(matches!(
             canvas.paint_fountain_v14_prepared(&prepared, [0, 0], 0xff000000),
             Err(InkRasterError::WorkLimit)
         ));
         assert_eq!(canvas.pixels, before);
-        assert_eq!(canvas.remaining_work, 0);
-        assert_eq!(canvas.remaining_submissions, submissions);
+        assert_eq!(canvas.budget.remaining_work, 0);
+        assert_eq!(canvas.budget.remaining_submissions, submissions);
     }
 }
 
@@ -1055,8 +1031,8 @@ mod oilbrush3_opaque_rejection_tests {
         };
         let mut canvas = InkRasterCanvas::new(context, [41, 83, 127, 255]).unwrap();
         let before = canvas.pixels.clone();
-        let work = canvas.remaining_work;
-        let submissions = canvas.remaining_submissions;
+        let work = canvas.budget.remaining_work;
+        let submissions = canvas.budget.remaining_submissions;
         let mut bad_mask = mask.clone();
         bad_mask[0] ^= 1;
         assert!(matches!(
@@ -1069,7 +1045,10 @@ mod oilbrush3_opaque_rejection_tests {
         ));
         assert_eq!(canvas.pixels, before);
         assert_eq!(
-            (canvas.remaining_work, canvas.remaining_submissions),
+            (
+                canvas.budget.remaining_work,
+                canvas.budget.remaining_submissions
+            ),
             (work, submissions)
         );
         canvas.context.origin = InkRasterOrigin::BottomLeft;
@@ -1086,28 +1065,37 @@ mod oilbrush3_opaque_rejection_tests {
         canvas.pixels[0] = [41, 83, 127, 255];
         assert_eq!(canvas.pixels, before);
         assert_eq!(
-            (canvas.remaining_work, canvas.remaining_submissions),
+            (
+                canvas.budget.remaining_work,
+                canvas.budget.remaining_submissions
+            ),
             (work, submissions)
         );
-        canvas.remaining_work = 0;
+        canvas.budget.remaining_work = 0;
         assert!(matches!(
             canvas.paint_oilbrush3_opaque_host(&stroke, &mask, &depth),
             Err(InkRasterError::WorkLimit)
         ));
         assert_eq!(canvas.pixels, before);
         assert_eq!(
-            (canvas.remaining_work, canvas.remaining_submissions),
+            (
+                canvas.budget.remaining_work,
+                canvas.budget.remaining_submissions
+            ),
             (0, submissions)
         );
-        canvas.remaining_work = work;
-        canvas.remaining_submissions = 0;
+        canvas.budget.remaining_work = work;
+        canvas.budget.remaining_submissions = 0;
         assert!(matches!(
             canvas.paint_oilbrush3_opaque_host(&stroke, &mask, &depth),
             Err(InkRasterError::WorkLimit)
         ));
         assert_eq!(canvas.pixels, before);
         assert_eq!(
-            (canvas.remaining_work, canvas.remaining_submissions),
+            (
+                canvas.budget.remaining_work,
+                canvas.budget.remaining_submissions
+            ),
             (work, 0)
         );
     }
