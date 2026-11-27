@@ -1,7 +1,7 @@
 use super::{
     AlphaState, SampledRecord, SamplerError, SavedInput, sample, sample_with_inverse_scale,
 };
-use crate::{Stroke, StrokeStyle};
+use crate::Stroke;
 
 pub(crate) fn plan_stroke(stroke: &Stroke, inverse_scale: f32) -> Result<usize, SamplerError> {
     let rendering = stroke
@@ -9,62 +9,23 @@ pub(crate) fn plan_stroke(stroke: &Stroke, inverse_scale: f32) -> Result<usize, 
         .as_ref()
         .ok_or(SamplerError::Unsupported("missing saved settings"))?;
     let style = &rendering.style;
-    let props = rendering.properties;
     if rendering.pen_name.as_deref() != Some("com.samsung.android.sdk.pen.pen.preload.Pencil2")
         || !matches!(rendering.advanced_settings.as_deref(), Some("" | "14;"))
         || rendering.tool_type_raw != 2
-        || !props.compressed
-        || !props.stylus_channels
-        || props.replay_only
-        || props.eraser
-        || props.fixed_width
-        || props.millisecond_timestamps
-        || props.top_layer_pen
-        || props.alpha_lock
-        || props.binary_added
-        || props.generated
-        || props.fixed_opacity
-        || props.rainbow_effect
-        || props.straighten
-        || props.reveal_mode
-        || style.size_level.unwrap_or(0) != 0
-        || style.stroke_type_raw.unwrap_or(0) != 0
-        || style.color_type_raw.unwrap_or(0) != 0
-        || style.line_type_raw.unwrap_or(0) != 0
+        || !rendering.properties.matches_stylus_curve_source()
+        || !style.has_default_source_modes()
     {
         return Err(SamplerError::Unsupported(
             "fresh V14 source-0 stylus profile",
         ));
     }
     if rendering.metadata.as_ref().is_some_and(|metadata| {
-        metadata.flip_enabled
-            || metadata.rotation_degrees.is_some_and(|v| v != 0.)
-            || metadata.property_mask.iter().enumerate().any(|(i, &byte)| {
-                byte & !match i {
-                    0 => 0x7f,
-                    1 => 0x13,
-                    _ => 0,
-                } != 0
-            })
-            || metadata.field_mask.iter().any(|&byte| byte != 0)
-            || !metadata.fixed_trailing_data.is_empty()
-            || !metadata.flexible_trailing_data.is_empty()
+        metadata.has_flip_rotation_or_trailing_data()
+            || metadata.has_raw_transform_or_extension_bits()
     }) {
         return Err(SamplerError::Unsupported("object transform or extension"));
     }
-    let expected = StrokeStyle {
-        legacy_pen_name_id: style.legacy_pen_name_id,
-        advanced_pen_setting_id: style.advanced_pen_setting_id,
-        pen_name_id: style.pen_name_id,
-        color_argb: style.color_argb,
-        pen_size: style.pen_size,
-        size_level: style.size_level,
-        stroke_type_raw: style.stroke_type_raw,
-        color_type_raw: style.color_type_raw,
-        line_type_raw: style.line_type_raw,
-        ..StrokeStyle::default()
-    };
-    if *style != expected {
+    if !style.has_only_basic_source_fields() {
         return Err(SamplerError::Unsupported("saved style extension"));
     }
     let color = style

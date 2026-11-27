@@ -39,6 +39,28 @@ pub struct StrokeProperties {
 }
 
 impl StrokeProperties {
+    pub(crate) fn matches_stylus_curve_source(self) -> bool {
+        matches!(
+            self,
+            Self {
+                compressed: true,
+                replay_only: false,
+                stylus_channels: true,
+                eraser: false,
+                fixed_width: false,
+                millisecond_timestamps: false,
+                top_layer_pen: false,
+                alpha_lock: false,
+                binary_added: false,
+                generated: false,
+                fixed_opacity: false,
+                rainbow_effect: false,
+                straighten: false,
+                reveal_mode: false,
+            }
+        )
+    }
+
     pub(crate) fn read(mask: Mask<'_>) -> Self {
         Self {
             compressed: mask.contains(0),
@@ -211,6 +233,29 @@ impl StoredObject {
 }
 
 impl StrokeStyle {
+    pub(crate) fn has_default_source_modes(&self) -> bool {
+        self.size_level.unwrap_or(0) == 0
+            && self.stroke_type_raw.unwrap_or(0) == 0
+            && self.color_type_raw.unwrap_or(0) == 0
+            && self.line_type_raw.unwrap_or(0) == 0
+    }
+
+    pub(crate) fn has_only_basic_source_fields(&self) -> bool {
+        let basic_fields = Self {
+            legacy_pen_name_id: self.legacy_pen_name_id,
+            advanced_pen_setting_id: self.advanced_pen_setting_id,
+            pen_name_id: self.pen_name_id,
+            color_argb: self.color_argb,
+            pen_size: self.pen_size,
+            size_level: self.size_level,
+            stroke_type_raw: self.stroke_type_raw,
+            color_type_raw: self.color_type_raw,
+            line_type_raw: self.line_type_raw,
+            ..Self::default()
+        };
+        *self == basic_fields
+    }
+
     pub(crate) fn read_prefix<'a>(frame: &Frame<'a>) -> Result<(Self, Reader<'a>)> {
         let mut reader = Reader::new(frame.flexible, "stroke style");
         let mut style = Self::default();
