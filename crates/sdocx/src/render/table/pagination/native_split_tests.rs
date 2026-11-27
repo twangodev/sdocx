@@ -136,7 +136,7 @@ fn native_row_split_updates_preserve_owner_caches_and_stale_later_rectangles() {
                 .map(|cell| {
                     cell.bands.as_ref().map(|bands| {
                         bands
-                            .rectangles
+                            .rectangles()
                             .iter()
                             .copied()
                             .map(rect_bits)

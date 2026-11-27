@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use super::{
-    ObjectDiagnosticKind, PreparedTable, RenderTheme, RichTextTable, TextLayout, TextRenderer,
-    VerticalExclusion, native_add, native_f32_value, native_sub,
+    CellPosition, ObjectDiagnosticKind, PreparedTable, PreparedTableCell, RenderTheme,
+    RichTextTable, TextLayout, TextRenderer, VerticalExclusion, native_add, native_f32_value,
+    native_sub,
 };
 use crate::BoundingBox;
 
@@ -33,7 +36,7 @@ const FLOAT_EPSILON: f64 = f32::EPSILON as f64;
 
 #[derive(Clone, Default)]
 pub(super) struct BandList {
-    pub rectangles: Vec<BoundingBox>,
+    rectangles: Option<Arc<[BoundingBox]>>,
 }
 
 /// One cell's projection of ordered padding into line and cursor constraints.
@@ -88,12 +91,18 @@ impl BandList {
         {
             return Err(ObjectDiagnosticKind::InvalidBounds);
         }
-        Ok(Self { rectangles })
+        Ok(Self {
+            rectangles: (!rectangles.is_empty()).then(|| Arc::from(rectangles)),
+        })
+    }
+
+    pub fn rectangles(&self) -> &[BoundingBox] {
+        self.rectangles.as_deref().unwrap_or_default()
     }
 
     pub fn padding_rectangles(&self) -> Vec<&BoundingBox> {
         let mut rectangles = self
-            .rectangles
+            .rectangles()
             .iter()
             .filter(|rect| rect.x_min < rect.x_max && rect.y_min < rect.y_max)
             .collect::<Vec<_>>();
@@ -124,7 +133,7 @@ impl BandList {
 
     fn for_row(&self, top: f64) -> Result<Self, ObjectDiagnosticKind> {
         Self::new(
-            self.rectangles
+            self.rectangles()
                 .iter()
                 .filter(|rect| rect.y_min >= top)
                 .map(|rect| {
@@ -142,10 +151,12 @@ impl BandList {
         if std::ptr::eq(self, other) {
             return true;
         }
-        if self.rectangles.len() != other.rectangles.len() {
+        let left = self.rectangles();
+        let right = other.rectangles();
+        if left.len() != right.len() {
             return false;
         }
-        let (Some(left), Some(right)) = (self.rectangles.first(), other.rectangles.first()) else {
+        let (Some(left), Some(right)) = (left.first(), right.first()) else {
             return false;
         };
         [
@@ -166,29 +177,34 @@ pub(super) fn cold(
     renderer: &TextRenderer<'_>,
 ) -> Result<(), ObjectDiagnosticKind> {
     let renderer = plan.cell_measurement_renderer(renderer);
-    cold_from_row_using(plan, 0, |plan, position| {
-        plan.layout_cell(position, table, theme, &renderer)
+    cold_from_row_using(plan, 0, |cell, position| {
+        cell.measure(position, table, theme, &renderer)
     })
 }
 
 fn cold_from_row_using(
     plan: &mut PreparedTable,
     start: usize,
-    mut measure: impl FnMut(&mut PreparedTable, super::CellPosition) -> Result<(), ObjectDiagnosticKind>,
+    mut measure: impl FnMut(&mut PreparedTableCell, CellPosition) -> Result<(), ObjectDiagnosticKind>,
 ) -> Result<(), ObjectDiagnosticKind> {
     for row_index in start..plan.rows.len() {
         let mut growth = 0.0_f64;
-        for column_index in 0..plan.rows[row_index].cells.len() {
-            let top = plan.rows[row_index].cells[column_index].frame.y_min;
-            plan.rows[row_index].cells[column_index].bands = Some(plan.bands.for_row(top)?);
+        let mut previous_top_bits = None;
+        let mut row_bands = BandList::default();
+        for (column, cell) in plan.rows[row_index].cells.iter_mut().enumerate() {
+            let top_bits = cell.frame.y_min.to_bits();
+            if previous_top_bits != Some(top_bits) {
+                row_bands = plan.bands.for_row(cell.frame.y_min)?;
+                previous_top_bits = Some(top_bits);
+            }
+            cell.bands = Some(row_bands.clone());
             measure(
-                plan,
-                super::CellPosition {
+                cell,
+                CellPosition {
                     row: row_index,
-                    column: column_index,
+                    column,
                 },
             )?;
-            let cell = &plan.rows[row_index].cells[column_index];
             let height = native_sub(cell.frame.y_max, cell.frame.y_min)?;
             growth = growth.max(native_sub(cell.metrics.measured_height, height)?);
         }
@@ -208,8 +224,8 @@ pub(super) fn warm(
 ) -> Result<(), ObjectDiagnosticKind> {
     let renderer = plan.cell_measurement_renderer(renderer);
     warm_rows_using(plan, table, |plan, row_index| {
-        layout_row_using(plan, row_index, table, &renderer, |plan, position| {
-            plan.layout_cell(position, table, theme, &renderer)
+        layout_row_using(plan, row_index, table, &renderer, |cell, position| {
+            cell.measure(position, table, theme, &renderer)
         })
         .map(|_| ())
     })
@@ -262,7 +278,7 @@ fn first_split(
     Ok(cell
         .bands
         .as_ref()
-        .and_then(|bands| bands.rectangles.first())
+        .and_then(|bands| bands.rectangles().first())
         .copied())
 }
 
@@ -271,10 +287,7 @@ fn layout_row_using(
     row_index: usize,
     table: &RichTextTable,
     renderer: &TextRenderer<'_>,
-    mut relayout: impl FnMut(
-        &mut PreparedTable,
-        super::CellPosition,
-    ) -> Result<(), ObjectDiagnosticKind>,
+    mut relayout: impl FnMut(&mut PreparedTableCell, CellPosition) -> Result<(), ObjectDiagnosticKind>,
 ) -> Result<bool, ObjectDiagnosticKind> {
     if update_split(plan, row_index)? {
         adjust_first_line(plan, row_index, table, renderer)?;
@@ -313,7 +326,7 @@ fn layout_row_using(
             column: column_index,
         };
         if plan.topology.frame_owner(position) == Some(position) {
-            relayout(plan, position)?;
+            relayout(&mut plan.rows[row_index].cells[column_index], position)?;
         }
     }
     Ok(true)
@@ -435,7 +448,7 @@ fn last_intersect_split(
     let Some(bands) = &first.bands else {
         return Ok(None);
     };
-    for band in &bands.rectangles {
+    for band in bands.rectangles() {
         if band.y_min > height {
             break;
         }
@@ -505,16 +518,36 @@ mod tests {
         assert!(old.same_native(&old));
         assert!(old.same_native(&bands(&[(10.0, 30.0), (60.0, 90.0)])));
         assert!(!old.same_native(&bands(&[(10.0, 30.0)])));
-        assert!(!BandList::default().same_native(&BandList::default()));
-        let mut wider = old.clone();
-        wider.rectangles[0].x_max = 1081.0;
-        assert!(!old.same_native(&wider));
+        let empty = BandList::default();
+        assert!(empty.same_native(&empty));
+        assert!(!empty.same_native(&empty.clone()));
+        let mut wider = old.rectangles().to_vec();
+        wider[0].x_max = 1081.0;
+        assert!(!old.same_native(&BandList::new(wider).unwrap()));
         let zero = bands(&[(0.0, 30.0)]);
-        let mut boundary = zero.clone();
-        boundary.rectangles[0].y_min = CHANGE_EPSILON;
-        assert!(zero.same_native(&boundary));
-        boundary.rectangles[0].y_min = f64::from(f32::from_bits(0.001_f32.to_bits() + 1));
-        assert!(!zero.same_native(&boundary));
+        assert!(zero.same_native(&bands(&[(CHANGE_EPSILON, 30.0)])));
+        let beyond_epsilon = f64::from(f32::from_bits(0.001_f32.to_bits() + 1));
+        assert!(!zero.same_native(&bands(&[(beyond_epsilon, 30.0)])));
+    }
+
+    #[test]
+    fn cold_shares_bands_only_for_identical_cell_tops() {
+        let mut plan = prepared(&grid(&[100.0], &[200.0; 3]));
+        let top = plan.rows[0].cells[0].frame.y_min;
+        let after_top = top.next_up();
+        assert_eq!(after_top as f32, top as f32);
+        plan.rows[0].cells[2].frame.y_min = after_top;
+        plan.bands = bands(&[(top, top + 10.0)]);
+        cold_from_row_using(&mut plan, 0, |_, _| Ok(())).unwrap();
+
+        let [first, second, third] = plan.rows[0].cells.as_slice() else {
+            panic!("expected three cells");
+        };
+        let first = first.bands.as_ref().unwrap().rectangles();
+        let second = second.bands.as_ref().unwrap().rectangles();
+        assert_eq!(first.len(), 1);
+        assert!(std::ptr::eq(first, second));
+        assert!(third.bands.as_ref().unwrap().rectangles().is_empty());
     }
 
     #[test]
@@ -525,7 +558,7 @@ mod tests {
         plan.bands = bands(&[(10.5, 30.5), (60.5, 90.5)]);
         assert!(!update_split(&mut plan, 0).unwrap());
         assert_eq!(
-            plan.rows[0].cells[0].bands.as_ref().unwrap().rectangles[1].y_min,
+            plan.rows[0].cells[0].bands.as_ref().unwrap().rectangles()[1].y_min,
             50.0
         );
     }
@@ -636,7 +669,7 @@ mod tests {
             assert_eq!(plan.rows[1].cells[0].frame.y_min, expected_top);
             assert_eq!(plan.rows[1].pending_gap, expected_pending);
             assert_eq!(
-                plan.rows[1].cells[0].bands.as_ref().unwrap().rectangles[0].y_min,
+                plan.rows[1].cells[0].bands.as_ref().unwrap().rectangles()[0].y_min,
                 10.0
             );
         }

@@ -107,6 +107,21 @@ impl PreparedTable {
         pagination::warm(self, table, theme, renderer)?;
         self.update_geometry(table, renderer)
     }
+
+    fn cell_measurement_renderer<'fonts>(
+        &self,
+        renderer: &TextRenderer<'fonts>,
+    ) -> TextRenderer<'fonts> {
+        let native_page_bands = renderer
+            .native_object_page_obstacles
+            .filter(|_| self.constraint == ObjectSpanLayoutConstraint::OverPages)
+            .and_then(|page| {
+                page.certify_cell_bands(self.callback_top, &self.bands.padding_rectangles())
+            });
+        renderer
+            .clone()
+            .with_native_cell_page_obstacles(native_page_bands)
+    }
 }
 
 pub(super) struct PreparedTableRow {
@@ -762,23 +777,8 @@ fn cell_text_bounds(frame: BoundingBox) -> Result<BoundingBox, ObjectDiagnosticK
     })
 }
 
-impl PreparedTable {
-    fn cell_measurement_renderer<'fonts>(
-        &self,
-        renderer: &TextRenderer<'fonts>,
-    ) -> TextRenderer<'fonts> {
-        let native_page_bands = renderer
-            .native_object_page_obstacles
-            .filter(|_| self.constraint == ObjectSpanLayoutConstraint::OverPages)
-            .and_then(|page| {
-                page.certify_cell_bands(self.callback_top, &self.bands.padding_rectangles())
-            });
-        renderer
-            .clone()
-            .with_native_cell_page_obstacles(native_page_bands)
-    }
-
-    fn layout_cell(
+impl PreparedTableCell {
+    fn measure(
         &mut self,
         position: CellPosition,
         table: &RichTextTable,
@@ -789,13 +789,12 @@ impl PreparedTable {
             row: row_index,
             column: column_index,
         } = position;
-        let cell = &mut self.rows[row_index].cells[column_index];
-        let bands = cell
+        let bands = self
             .bands
             .as_ref()
             .ok_or(ObjectDiagnosticKind::UnsupportedContent)?;
         let source = &table.rows[row_index].cells[column_index];
-        let bounds = cell_text_bounds(cell.frame)?;
+        let bounds = cell_text_bounds(self.frame)?;
         let constraints = bands.cell_constraints(bounds.x_max as i32);
         let styled = StyledText::new(&source.content, TextContext::Flow, renderer.settings);
         let theme = CellFill::resolve(&table.style, table.rows[row_index].index, source, theme)
@@ -848,16 +847,18 @@ impl PreparedTable {
                     .pixels(source.content.margins.unwrap_or([0.0; 4])[3]),
             )?
         };
-        layout.translate(cell.frame.x_min, cell.frame.y_min);
-        cell.layout = layout;
-        cell.metrics = CellMetrics {
+        layout.translate(self.frame.x_min, self.frame.y_min);
+        self.layout = layout;
+        self.metrics = CellMetrics {
             measured_height,
             first_line_height,
             last_line_bottom,
         };
         Ok(())
     }
+}
 
+impl PreparedTable {
     fn row_height(&self, row_index: usize) -> Result<f64, ObjectDiagnosticKind> {
         let frame = self.rows[row_index].cells[0].frame;
         native_sub(frame.y_max, frame.y_min)
@@ -1377,7 +1378,7 @@ pub(super) mod tests {
                 .unwrap(),
             );
             assert_eq!(
-                prepared.layout_cell(position, &table, theme, &renderer),
+                prepared.rows[0].cells[0].measure(position, &table, theme, &renderer),
                 expected
             );
         }
@@ -2110,7 +2111,7 @@ pub(super) mod tests {
                     .bands
                     .as_ref()
                     .unwrap()
-                    .rectangles
+                    .rectangles()
                     .is_empty()
             );
             assert!(

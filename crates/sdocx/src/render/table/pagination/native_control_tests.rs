@@ -117,7 +117,7 @@ fn assert_state(
             .iter()
             .flat_map(|row| &row.cells)
             .map(|cell| cell.bands.as_ref().map(|bands| bands
-                .rectangles
+                .rectangles()
                 .iter()
                 .copied()
                 .map(rect_bits)

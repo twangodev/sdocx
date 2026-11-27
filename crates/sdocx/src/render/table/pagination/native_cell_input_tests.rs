@@ -137,8 +137,9 @@ fn native_cell_frames_bands_and_integer_text_dimensions_match() {
                 .unwrap();
             assert_eq!(
                 local_bands
-                    .rectangles
-                    .into_iter()
+                    .rectangles()
+                    .iter()
+                    .copied()
                     .map(bits)
                     .collect::<Vec<_>>(),
                 call.rectangles

@@ -98,7 +98,7 @@ fn assert_state(plan: &PreparedTable, selected: &[usize], state: &State, label: 
             .iter()
             .flat_map(|r| &r.cells)
             .map(|c| c.bands.as_ref().map(|b| b
-                .rectangles
+                .rectangles()
                 .iter()
                 .copied()
                 .map(bits)
@@ -210,12 +210,10 @@ fn native_public_table_lifecycle_matches_composed_rust_phases() {
         let columns = case.widths.len();
         slots += case.spans.len();
         let mut selected = Vec::new();
-        cold_from_row_using(&mut plan, 0, |plan, position| {
+        cold_from_row_using(&mut plan, 0, |cell, position| {
             let slot = position.row * columns + position.column;
             selected.push(slot);
-            plan.rows[position.row].cells[position.column]
-                .metrics
-                .measured_height = f64::from(case.measured_heights[slot]);
+            cell.metrics.measured_height = f64::from(case.measured_heights[slot]);
             Ok(())
         })
         .unwrap();

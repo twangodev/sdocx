@@ -180,9 +180,8 @@ fn native_cold_rows_measure_raw_cells_and_only_grow_frames() {
             run_count += 1;
             plan.bands = BandList::new(run.rectangles.iter().copied().map(rect).collect()).unwrap();
             let mut observed = Vec::new();
-            cold_from_row_using(&mut plan, run.start, |plan, position| {
+            cold_from_row_using(&mut plan, run.start, |cell, position| {
                 let slot = position.row * case.widths.len() + position.column;
-                let cell = &mut plan.rows[position.row].cells[position.column];
                 observed.push(Call {
                     slot,
                     dimensions: [
@@ -194,7 +193,7 @@ fn native_cold_rows_measure_raw_cells_and_only_grow_frames() {
                         .bands
                         .as_ref()
                         .unwrap()
-                        .rectangles
+                        .rectangles()
                         .iter()
                         .map(|r| [r.x_min, r.y_min, r.x_max, r.y_max].map(|v| v as f32))
                         .collect(),
@@ -255,7 +254,7 @@ fn native_cold_rows_measure_raw_cells_and_only_grow_frames() {
                     .iter()
                     .flat_map(|row| &row.cells)
                     .map(|cell| cell.bands.as_ref().map(|bands| bands
-                        .rectangles
+                        .rectangles()
                         .iter()
                         .copied()
                         .map(bits)

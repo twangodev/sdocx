@@ -182,7 +182,7 @@ fn native_row_bottom_compression_uses_owner_bands_and_last_lines() {
             .map(|cell| {
                 cell.bands.as_ref().map(|bands| {
                     bands
-                        .rectangles
+                        .rectangles()
                         .iter()
                         .copied()
                         .map(rect_bits)
