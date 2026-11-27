@@ -720,13 +720,16 @@ fn modern_composition_flags_preserve_native_styling_in_every_text_context() {
             );
             let inspected = PdfComposition::read(&retained.bytes);
             inspected.assert_source("A B C D", &context);
-            let colors = inspected.fill_colors;
-            for expected in [[37, 37, 37], [52, 101, 120]] {
-                assert!(
-                    colors.contains(&expected),
-                    "{context}: retained PDF lost {expected:?}: {colors:?}"
-                );
-            }
+            inspected.assert_background(
+                &[[37; 3]],
+                Some(([37; 3], 25.0 / 255.0, svg_rectangle_bounds(*tag_background))),
+                &context,
+            );
+            assert!(
+                inspected.fill_colors.contains(&[52, 101, 120]),
+                "{context}: retained PDF lost the ordinary background: {:?}",
+                inspected.fill_colors
+            );
         }
     }
 }
@@ -1047,7 +1050,7 @@ fn add_composition_image_asset(document: &mut Document) {
     });
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(feature = "pdf", feature = "serde"))]
 fn svg_style_point(node: roxmltree::Node<'_, '_>) -> [f64; 2] {
     let coordinate = |name| {
         node.ancestors()
@@ -1070,6 +1073,17 @@ fn svg_style_point(node: roxmltree::Node<'_, '_>) -> [f64; 2] {
         }
     }
     point
+}
+
+#[cfg(feature = "pdf")]
+fn svg_rectangle_bounds(node: roxmltree::Node<'_, '_>) -> [f64; 4] {
+    let [x, y] = svg_style_point(node);
+    [
+        x,
+        y,
+        node.attribute("width").unwrap().parse().unwrap(),
+        node.attribute("height").unwrap().parse().unwrap(),
+    ]
 }
 
 #[cfg(feature = "serde")]
@@ -1192,7 +1206,7 @@ fn composing_tag_object_bands_use_the_measured_object_line() {
                     )
                     .unwrap();
                     let pdf = PdfComposition::read(&retained.bytes);
-                    pdf.assert_object_background(
+                    pdf.assert_background(
                         &[[37; 3]],
                         (context != "Flow").then_some((
                             [37; 3],
@@ -1303,25 +1317,9 @@ fn mixed_object_backgrounds_survive_transparent_glyph_overwrites_in_widget_conte
             )
             .unwrap();
             let pdf = PdfComposition::read(&retained.bytes);
-            let expected = (context == "Table").then(|| {
-                let band = bands[0];
-                let point = svg_style_point(band);
-                (
-                    [37; 3],
-                    25.0 / 255.0,
-                    [
-                        point[0],
-                        point[1],
-                        band.attribute("width").unwrap().parse().unwrap(),
-                        band.attribute("height").unwrap().parse().unwrap(),
-                    ],
-                )
-            });
-            pdf.assert_object_background(
-                &[[17, 34, 51], [18, 52, 86], [37; 3]],
-                expected,
-                &context,
-            );
+            let expected = (context == "Table")
+                .then(|| ([37; 3], 25.0 / 255.0, svg_rectangle_bounds(bands[0])));
+            pdf.assert_background(&[[17, 34, 51], [18, 52, 86], [37; 3]], expected, &context);
             assert_eq!(pdf.source, "AB", "{context}: selectable source");
             assert_eq!(pdf.image_resources, 1, "{context}: image preserved");
             for glyph in &pdf.text_positions {
@@ -1469,26 +1467,15 @@ fn object_backgrounds_keep_converter_guards_and_span_overwrite_order() {
                 } else {
                     widget_color
                 };
-                pdf.assert_object_background(
+                pdf.assert_background(
                     &[[17, 34, 51], [18, 52, 86], [37; 3]],
                     expected.map(|color| {
-                        let band = bands[0];
-                        let point = svg_style_point(band);
                         let (rgb, alpha) = match color {
                             "#112233" => ([17, 34, 51], 1.0),
                             "#252525" => ([37; 3], 25.0 / 255.0),
                             _ => unreachable!(),
                         };
-                        (
-                            rgb,
-                            alpha,
-                            [
-                                point[0],
-                                point[1],
-                                band.attribute("width").unwrap().parse().unwrap(),
-                                band.attribute("height").unwrap().parse().unwrap(),
-                            ],
-                        )
+                        (rgb, alpha, svg_rectangle_bounds(bands[0]))
                     }),
                     &format!("{context}: {name}"),
                 );
@@ -1936,7 +1923,7 @@ struct PdfRectangle {
 
 #[cfg(feature = "pdf")]
 impl PdfComposition {
-    fn assert_object_background(
+    fn assert_background(
         &self,
         colors: &[[u8; 3]],
         expected: Option<([u8; 3], f64, [f64; 4])>,
@@ -1956,7 +1943,7 @@ impl PdfComposition {
             let rectangle = backgrounds[0];
             assert_eq!(
                 rectangle.fill_color, color,
-                "{context}: retained ordinary background"
+                "{context}: painted background color"
             );
             assert!(
                 (rectangle.opacity - opacity).abs() < 0.00001,
