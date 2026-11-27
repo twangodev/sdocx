@@ -1,5 +1,8 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[path = "support/svg_fonts.rs"]
 mod svg_fonts;
 
@@ -22,26 +25,17 @@ const UNITS: f64 = 2048.0;
 
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 510.0,
-            y_max: 620.0,
-        },
-        rotation_degrees: None,
-        text: value.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
-        font_size: Some(SIZE as f32),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..text_fixture::plain_text(
+            value,
+            BoundingBox {
+                x_min: 10.0,
+                y_min: 20.0,
+                x_max: 510.0,
+                y_max: 620.0,
+            },
+            SIZE as f32,
+        )
     }
 }
 

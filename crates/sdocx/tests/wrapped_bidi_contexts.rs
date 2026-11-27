@@ -1,5 +1,8 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, Page, PageElement, RenderedPage, RichTextBox,
     RichTextSpan, RichTextSpanType, TextDiagnosticKind,
@@ -13,20 +16,7 @@ enum Context {
 
 fn render(context: Context, source: &str, width: u32, replay: bool) -> RenderedPage {
     let mut text = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 10.0 + f64::from(width),
-            y_max: 320.0,
-        },
-        rotation_degrees: None,
-        text: source.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
-        font_size: Some(20.0),
-        runs: Vec::new(),
         spans: vec![RichTextSpan {
             kind: RichTextSpanType::BackgroundColor,
             start_utf16: 0,
@@ -34,11 +24,16 @@ fn render(context: Context, source: &str, width: u32, replay: bool) -> RenderedP
             interval_type: sdocx::SpanIntervalType::ClosedOpen,
             payload: 0xff00ff00_u32.to_le_bytes().to_vec(),
         }],
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..text_fixture::plain_text(
+            source,
+            BoundingBox {
+                x_min: 10.0,
+                y_min: 20.0,
+                x_max: 10.0 + f64::from(width),
+                y_max: 320.0,
+            },
+            20.0,
+        )
     };
     if matches!(context, Context::Flow) {
         text.bbox = BoundingBox::default();

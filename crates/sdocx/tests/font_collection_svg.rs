@@ -1,5 +1,8 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 use std::sync::Arc;
 
 use base64::Engine;
@@ -22,25 +25,6 @@ fn document(family: &str) -> Document {
     payload.extend_from_slice(family.as_bytes());
     payload.push(0);
     let content = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 310.0,
-            y_max: 120.0,
-        },
-        rotation_degrees: None,
-        text: "iiiWWW".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(45.0),
-        runs: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
         spans: vec![RichTextSpan {
             kind: RichTextSpanType::FontName,
             start_utf16: 0,
@@ -48,6 +32,16 @@ fn document(family: &str) -> Document {
             interval_type: SpanIntervalType::ClosedOpen,
             payload,
         }],
+        ..text_fixture::plain_text(
+            "iiiWWW",
+            BoundingBox {
+                x_min: 10.0,
+                y_min: 20.0,
+                x_max: 310.0,
+                y_max: 120.0,
+            },
+            45.0,
+        )
     };
     Document {
         metadata: Default::default(),

@@ -1,5 +1,8 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[path = "support/svg_fonts.rs"]
 mod svg_fonts;
 
@@ -13,28 +16,16 @@ use sdocx::{
 };
 
 fn text(value: &str) -> RichTextBox {
-    RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox {
+    text_fixture::plain_text(
+        value,
+        BoundingBox {
             x_min: 10.0,
             y_min: 20.0,
             x_max: 510.0,
             y_max: 620.0,
         },
-        rotation_degrees: None,
-        text: value.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(45.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    }
+        45.0,
+    )
 }
 
 fn render(mut content: RichTextBox, flow: bool, fonts: &FontBook) -> RenderedPage {
