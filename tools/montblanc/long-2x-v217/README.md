@@ -13,7 +13,8 @@ dependencies available locally. The command inherits your configured
 ```sh
 reader_python="$PWD/.venv/bin/python"
 replay_dir=$(mktemp -d /tmp/sdocx-montblanc-v217.XXXXXX)
-git worktree add --detach "$replay_dir/source" 2c9a712cbe7194d0fd098a63cbdb8a15a2119de1
+git -c core.autocrlf=false -c core.eol=lf worktree add --detach \
+    "$replay_dir/source" 2c9a712cbe7194d0fd098a63cbdb8a15a2119de1
 mkdir "$replay_dir/native" "$replay_dir/export"
 tar -xzf "$replay_dir/source/tools/montblanc/long-2x-v217/native.tar.gz" -C "$replay_dir/native"
 (
