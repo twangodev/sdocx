@@ -185,6 +185,15 @@ pub enum FontError {
     InvalidData { family: String },
 }
 
+fn requested_style_query<'a>(families: &'a [Family<'a>], bold: bool, italic: bool) -> Query<'a> {
+    Query {
+        families,
+        weight: if bold { Weight::BOLD } else { Weight::NORMAL },
+        style: if italic { Style::Italic } else { Style::Normal },
+        ..Query::default()
+    }
+}
+
 impl FontBook {
     pub fn new(database: Arc<Database>) -> Self {
         Self {
@@ -231,12 +240,7 @@ impl FontBook {
             Err(FontError::MissingFont { .. }) => {}
             Err(error) => return Err(error),
         }
-        let families = self
-            .database
-            .faces()
-            .flat_map(|face| face.families.iter().map(|(name, _)| name.as_str()))
-            .collect::<BTreeSet<_>>();
-        for fallback in families {
+        for fallback in self.sorted_family_names() {
             match self.resolve(fallback, bold, italic) {
                 Ok(face) => return Ok(selection(face, true)),
                 Err(FontError::MissingFont { .. }) => {}
@@ -258,21 +262,11 @@ impl FontBook {
         if preferred.covers(text)? {
             return Ok(preferred.clone());
         }
-        let families = self
-            .database
-            .faces()
-            .flat_map(|face| face.families.iter().map(|(name, _)| name.as_str()))
-            .collect::<BTreeSet<_>>();
         let mut candidates = self.database.as_ref().clone();
-        for family in
-            std::iter::once(Family::SansSerif).chain(families.into_iter().map(Family::Name))
-        {
-            let query = Query {
-                families: &[family],
-                weight: if bold { Weight::BOLD } else { Weight::NORMAL },
-                style: if italic { Style::Italic } else { Style::Normal },
-                ..Query::default()
-            };
+        let named = self.sorted_family_names().into_iter().map(Family::Name);
+        for family in std::iter::once(Family::SansSerif).chain(named) {
+            let families = [family];
+            let query = requested_style_query(&families, bold, italic);
             while let Some(id) = candidates.query(&query) {
                 candidates.remove_face(id);
                 let name = self.database.family_name(&family);
@@ -285,6 +279,13 @@ impl FontBook {
             }
         }
         Ok(preferred.clone())
+    }
+
+    fn sorted_family_names(&self) -> BTreeSet<&str> {
+        self.database
+            .faces()
+            .flat_map(|face| face.families.iter().map(|(name, _)| name.as_str()))
+            .collect()
     }
 
     fn can_select_face(&self, face: &ResolvedFace) -> bool {
@@ -315,12 +316,7 @@ impl FontBook {
         };
         let id = self
             .database
-            .query(&Query {
-                families: &[query_family],
-                weight: if bold { Weight::BOLD } else { Weight::NORMAL },
-                style: if italic { Style::Italic } else { Style::Normal },
-                ..Query::default()
-            })
+            .query(&requested_style_query(&[query_family], bold, italic))
             .ok_or_else(missing)?;
         self.resolve_id(id, family)
     }
@@ -385,11 +381,12 @@ impl FontBook {
                     family: family.to_owned(),
                 })?,
         };
-        let face = rustybuzz::Face::from_slice(data.as_ref().as_ref(), index).ok_or_else(|| {
-            FontError::InvalidData {
+        let bytes = data.as_ref().as_ref();
+        let face =
+            rustybuzz::Face::from_slice(bytes, index).ok_or_else(|| FontError::InvalidData {
                 family: family.to_owned(),
-            }
-        })?;
+            })?;
+        let (font_digest, svg_family) = svg_identity::digest_and_family(bytes, index);
         let resolved = ResolvedFace {
             id,
             family: info
@@ -411,8 +408,8 @@ impl FontBook {
                 .table_records
                 .into_iter()
                 .any(|record| record.tag == rustybuzz::ttf_parser::Tag::from_bytes(b"CBDT")),
-            font_digest: svg_identity::data_digest(data.as_ref().as_ref()),
-            svg_family: svg_identity::family(data.as_ref().as_ref(), index),
+            font_digest,
+            svg_family,
             cached_face_index: index,
             data,
             ink_bounds: Arc::new(Mutex::new(HashMap::new())),

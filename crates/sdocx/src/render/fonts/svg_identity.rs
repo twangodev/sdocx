@@ -4,13 +4,17 @@ use sha2::{Digest, Sha256};
 
 const FAMILY_PREFIX: &str = "sdocx-face-";
 
-pub(super) fn data_digest(data: &[u8]) -> [u8; 32] {
-    Sha256::digest(data).into()
+pub(super) fn digest_and_family(data: &[u8], index: u32) -> ([u8; 32], Arc<str>) {
+    let digest = Sha256::new_with_prefix(data);
+    let data_digest = digest.clone().finalize().into();
+    (data_digest, family_from_hasher(digest, index))
 }
 
 pub(super) fn family(data: &[u8], index: u32) -> Arc<str> {
-    let mut digest = Sha256::new();
-    digest.update(data);
+    family_from_hasher(Sha256::new_with_prefix(data), index)
+}
+
+fn family_from_hasher(mut digest: Sha256, index: u32) -> Arc<str> {
     digest.update(index.to_be_bytes());
     format!("{FAMILY_PREFIX}{:x}", digest.finalize()).into()
 }
@@ -78,6 +82,24 @@ pub fn svg_font_resolver(database: &fontdb::Database) -> usvg::FontResolver<'sta
 mod tests {
     use super::*;
     use crate::fonts::{FontBook, fontdb};
+
+    #[test]
+    fn combined_identity_hashes_original_bytes_and_index() {
+        let data = [0xa5; 65];
+        for length in [0, 51, 55, 56, 63, 64, 65] {
+            let bytes = &data[..length];
+            let index = 0x1234_abcd_u32;
+            let (data_digest, svg_family) = digest_and_family(bytes, index);
+            assert_eq!(data_digest[..], Sha256::digest(bytes)[..]);
+            let mut indexed_bytes = bytes.to_vec();
+            indexed_bytes.extend_from_slice(&index.to_be_bytes());
+            assert_eq!(
+                svg_family.as_ref(),
+                format!("{FAMILY_PREFIX}{:x}", Sha256::digest(indexed_bytes))
+            );
+            assert_eq!(svg_family, family(bytes, index));
+        }
+    }
 
     #[test]
     fn physical_family_keeps_collection_faces_distinct() {
