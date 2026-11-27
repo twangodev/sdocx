@@ -1,5 +1,8 @@
 #![cfg(feature = "render")]
 
+#[path = "support/svg.rs"]
+mod svg_support;
+
 use base64::Engine;
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, LayoutDocument, ObjectSpanLayoutConstraint,
@@ -7,6 +10,7 @@ use sdocx::{
     RichTextCodeBlock, RichTextObjectContent, RichTextObjectSpan, RichTextSection, RichTextSpan,
     RichTextSpanType,
 };
+use svg_support::svg_position;
 
 fn family(start: u32, end: u32, value: &str) -> RichTextSpan {
     RichTextSpan {
@@ -130,31 +134,7 @@ fn assert_visible_line(page: &sdocx::RenderedPage, expected: &str, source_page: 
         .filter(|node| node.has_tag_name("tspan"))
         .collect();
     assert_eq!(spans.len(), 1);
-    assert_eq!(span_position(spans[0]), (10.0, 20.0));
-}
-
-fn span_position(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
-    let value = |attribute| {
-        node.attribute(attribute)
-            .or_else(|| node.parent().unwrap().attribute(attribute))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut point = (value("x"), value("y"));
-    for ancestor in node.ancestors() {
-        if let Some(transform) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = transform.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
-    point
+    assert_eq!(svg_position(spans[0]), (10.0, 20.0));
 }
 
 fn font_css(svg: &str) -> Vec<String> {
@@ -390,7 +370,7 @@ fn assert_visible_code_body(page: &sdocx::RenderedPage) {
     // Native chrome places the body 44px below the object. Four 13.5px lines
     // plus its bottom gap and padding give 118px, despite the saved 10px box.
     for (span, expected) in spans.into_iter().zip([(20.0, 11.001), (20.0, 24.501)]) {
-        let actual = span_position(span);
+        let actual = svg_position(span);
         assert!((actual.0 - expected.0).abs() < 1e-8, "{actual:?}");
         assert!((actual.1 - expected.1).abs() < 1e-8, "{actual:?}");
     }

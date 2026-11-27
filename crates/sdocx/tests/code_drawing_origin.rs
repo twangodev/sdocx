@@ -1,11 +1,15 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/svg.rs"]
+mod svg_support;
+
 use base64::Engine;
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, LayoutDocument, MediaAsset,
     ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType, Page, PlacedImage, RichTextBox,
     RichTextCodeBlock, RichTextObjectContent, RichTextObjectSpan, RichTextSection,
 };
+use svg_support::svg_position;
 
 fn bounds(width: f64, height: f64) -> BoundingBox {
     BoundingBox {
@@ -119,30 +123,6 @@ fn render(
     }
 }
 
-fn point(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
-    let coordinate = |attribute| {
-        node.attribute(attribute)
-            .or_else(|| node.parent().unwrap().attribute(attribute))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut point = (coordinate("x"), coordinate("y"));
-    for ancestor in node.ancestors() {
-        if let Some(transform) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = transform.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
-    point
-}
-
 fn assert_page(page: &sdocx::RenderedPage, index: usize, expected: &[(&str, f64, f64)]) {
     assert_eq!(page.source_page_index, index);
     assert!(
@@ -170,7 +150,7 @@ fn assert_page(page: &sdocx::RenderedPage, index: usize, expected: &[(&str, f64,
             .filter_map(|node| node.text())
             .collect();
         assert_eq!(actual_source, source);
-        let position = point(
+        let position = svg_position(
             line.descendants()
                 .find(|node| node.has_tag_name("tspan"))
                 .unwrap(),
@@ -187,14 +167,14 @@ fn assert_page(page: &sdocx::RenderedPage, index: usize, expected: &[(&str, f64,
         panel.attribute("height").unwrap().parse::<f64>().unwrap(),
         104.5
     );
-    assert!((point(panel).1 - (30.002 - index as f64 * 100.0)).abs() <= 1e-4);
+    assert!((svg_position(panel).1 - (30.002 - index as f64 * 100.0)).abs() <= 1e-4);
     let images: Vec<_> = xml
         .descendants()
         .filter(|node| node.has_tag_name("image"))
         .collect();
     if index == 0 {
         assert_eq!(images.len(), 1);
-        assert!((point(images[0]).1 - 10.001).abs() <= 1e-4);
+        assert!((svg_position(images[0]).1 - 10.001).abs() <= 1e-4);
     } else {
         assert!(images.is_empty());
     }
@@ -297,7 +277,7 @@ fn copy_height_reserves_the_header_when_the_title_is_tiny_or_absent() {
                 .descendants()
                 .find(|node| node.has_tag_name("rect") && node.attribute("fill") == Some("#efefef"))
                 .unwrap();
-            assert!((point(panel).1 - 10.001).abs() <= 1e-4);
+            assert!((svg_position(panel).1 - 10.001).abs() <= 1e-4);
             assert_eq!(
                 second_xml
                     .descendants()

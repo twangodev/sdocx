@@ -1,10 +1,14 @@
 #![cfg(feature = "render")]
 
+#[path = "support/svg.rs"]
+mod svg_support;
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, RichTextBox, RichTextCodeBlock, RichTextObjectContent,
     RichTextObjectSpan,
 };
+use svg_support::svg_position;
 
 #[derive(Clone, Copy, Debug)]
 enum Context {
@@ -200,30 +204,6 @@ fn document(
     }
 }
 
-fn point(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
-    let coordinate = |attribute| {
-        node.attribute(attribute)
-            .or_else(|| node.parent().unwrap().attribute(attribute))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut position = (coordinate("x"), coordinate("y"));
-    for ancestor in node.ancestors() {
-        if let Some(value) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = value.parse().unwrap();
-            position = (
-                transform.a * position.0 + transform.c * position.1 + transform.e,
-                transform.b * position.0 + transform.d * position.1 + transform.f,
-            );
-        }
-    }
-    position
-}
-
 #[derive(Debug, PartialEq)]
 struct Geometry {
     panel_position: (f64, f64),
@@ -253,7 +233,7 @@ fn geometry(svg: &str) -> Geometry {
         .find(|node| node.has_tag_name("rect"))
         .unwrap();
     let baseline = |value| {
-        point(
+        svg_position(
             xml.descendants()
                 .find(|node| node.has_tag_name("tspan") && node.text() == Some(value))
                 .unwrap(),
@@ -261,7 +241,7 @@ fn geometry(svg: &str) -> Geometry {
         .1
     };
     Geometry {
-        panel_position: point(panel),
+        panel_position: svg_position(panel),
         panel_height: panel.attribute("height").unwrap().parse().unwrap(),
         baselines: [baseline("A"), baseline("B"), baseline("C")],
     }
@@ -554,9 +534,9 @@ fn nested_child_height_feedback_reaches_the_following_outer_text() {
                     };
                     for (span, expected) in spans.into_iter().zip(expected) {
                         assert!(
-                            (point(span).1 - expected).abs() < 1e-8,
+                            (svg_position(span).1 - expected).abs() < 1e-8,
                             "actual {:?}, expected {expected}",
-                            point(span)
+                            svg_position(span)
                         );
                     }
                     let heights: Vec<_> = xml

@@ -1,9 +1,13 @@
 #![cfg(feature = "render")]
 
+#[path = "support/svg.rs"]
+mod svg_support;
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, LayoutDocument, Page, PageElement, PageObjectContent,
     RichTextBox, RichTextSection,
 };
+use svg_support::svg_position;
 
 const SOURCE: &str = "AAAAAAAAAAAAAAAA";
 
@@ -116,26 +120,7 @@ fn assert_page_source(page: &sdocx::RenderedPage, physical_index: usize, expecte
         span.attribute("font-size").unwrap().parse::<f64>().unwrap(),
         10.0
     );
-    let coordinate = |attribute| {
-        span.attribute(attribute)
-            .or_else(|| span.parent().unwrap().attribute(attribute))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut point = (coordinate("x"), coordinate("y"));
-    for ancestor in span.ancestors() {
-        if let Some(transform) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = transform.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
+    let point = svg_position(span);
     // Four native 13.5px lines cross successive ±10px bands on 40px pages:
     // global baselines 20/60/100/140 become the same local baseline 20.
     assert_eq!(point, (0.0, 20.0));

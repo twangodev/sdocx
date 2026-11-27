@@ -1,10 +1,14 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/svg.rs"]
+mod svg_support;
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, RichTextBox, RichTextObjectContent, RichTextObjectSpan,
     RichTextTable, RichTextTableCell, RichTextTableRow, TableBorder, TableEdgeStyle,
 };
+use svg_support::svg_position;
 
 fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
     BoundingBox {
@@ -123,30 +127,6 @@ fn embedded_table(doc: &mut Document) -> &mut RichTextTable {
     table
 }
 
-fn point(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
-    let coordinate = |attribute| {
-        node.attribute(attribute)
-            .or_else(|| node.parent().unwrap().attribute(attribute))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut point = (coordinate("x"), coordinate("y"));
-    for ancestor in node.ancestors() {
-        if let Some(transform) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = transform.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
-    point
-}
-
 fn assert_page(
     page: &sdocx::RenderedPage,
     expected: &[(&str, f64, f64)],
@@ -177,7 +157,7 @@ fn assert_page(
             .filter_map(|node| node.text())
             .collect();
         assert_eq!(actual, source);
-        let position = point(
+        let position = svg_position(
             line.descendants()
                 .find(|node| node.has_tag_name("tspan"))
                 .unwrap(),
@@ -202,7 +182,7 @@ fn assert_page(
         .find(|node| node.has_tag_name("rect") && node.attribute("fill") == Some("#abcdef"))
         .unwrap();
     for (node, expected) in [(panel, table), (background, cell)] {
-        let (x, y) = point(node);
+        let (x, y) = svg_position(node);
         let width: f64 = node.attribute("width").unwrap().parse().unwrap();
         let height: f64 = node.attribute("height").unwrap().parse().unwrap();
         assert_eq!([x, y, x + width, y + height], expected);
@@ -302,7 +282,7 @@ fn normal_artwork_retains_saved_rectangles_and_model_border_segments() {
                         node.has_tag_name("rect") && node.attribute("fill") == Some("#abcdef")
                     })
                     .unwrap();
-                let (x, y) = point(fill);
+                let (x, y) = svg_position(fill);
                 let width: f64 = fill.attribute("width").unwrap().parse().unwrap();
                 let height: f64 = fill.attribute("height").unwrap().parse().unwrap();
                 let normal = constraint == ObjectSpanLayoutConstraint::Normal;
