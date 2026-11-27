@@ -1201,7 +1201,7 @@ struct CompositionContext<'a> {
     slice: Option<PageSlice>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum MontblancMode {
     Disabled,
     HostUnitScale,
@@ -1209,17 +1209,24 @@ enum MontblancMode {
 }
 
 impl MontblancMode {
-    fn supports_stroke(self, stroke: &Stroke) -> bool {
-        match self {
-            Self::Disabled => false,
-            Self::HostUnitScale => true,
-            Self::TwoPixelsPerPageUnit => {
-                (stroke.points.len() <= 11
-                    || ((12..=24).contains(&stroke.points.len())
-                        && (0.5..=2.5).contains(&stroke.pen_width)))
-                    && (!(10..=11).contains(&stroke.points.len())
-                        || (0.5..=2.5).contains(&stroke.pen_width))
-            }
+    fn from_options(options: &RenderOptions) -> Self {
+        match (
+            options.montblanc_profile,
+            options.montblanc_two_pixels_per_page_unit,
+        ) {
+            (Some(MontblancRenderProfile::HostUnitScale), false) => Self::HostUnitScale,
+            (None, true) => Self::TwoPixelsPerPageUnit,
+            _ => Self::Disabled,
+        }
+    }
+
+    fn output_scale_for_stroke(self, point_count: usize, pen_width: f32) -> Option<f64> {
+        // The sampler checks the stroke format and model-specific limits at either scale.
+        match (self, point_count) {
+            (Self::HostUnitScale, _) => Some(1.0),
+            (Self::TwoPixelsPerPageUnit, ..=9) => Some(2.0),
+            (Self::TwoPixelsPerPageUnit, 10..=24) if (0.5..=2.5).contains(&pen_width) => Some(2.0),
+            _ => None,
         }
     }
 }
@@ -1235,16 +1242,7 @@ impl<'a> BrushPolicy<'a> {
         Self {
             options,
             simplebrush_profile: simplebrush::resolve_profile(options),
-            montblanc_mode: match (
-                options.montblanc_profile,
-                options.montblanc_two_pixels_per_page_unit,
-            ) {
-                (Some(MontblancRenderProfile::HostUnitScale), false) => {
-                    MontblancMode::HostUnitScale
-                }
-                (None, true) => MontblancMode::TwoPixelsPerPageUnit,
-                _ => MontblancMode::Disabled,
-            },
+            montblanc_mode: MontblancMode::from_options(options),
         }
     }
 }
@@ -2401,19 +2399,16 @@ fn try_render_montblanc_profile(
     montblanc_mode: MontblancMode,
     montblanc_remaining_patches: &Cell<usize>,
 ) -> StrokeDispatch {
-    if montblanc_mode.supports_stroke(stroke)
-        && viewport.iter().all(|d| *d > 0)
+    if let Some(pixels_per_page_unit) =
+        montblanc_mode.output_scale_for_stroke(stroke.points.len(), stroke.pen_width)
+        && !viewport.contains(&0)
         && let Some((buffers, color)) = crate::ink::montblanc::prepare(stroke)
         && montblanc_candidate::render(
             svg,
             &buffers,
             &theme.foreground(Some(color)),
             montblanc_remaining_patches,
-            if montblanc_mode == MontblancMode::TwoPixelsPerPageUnit {
-                2.0
-            } else {
-                1.0
-            },
+            pixels_per_page_unit,
         )
     {
         return StrokeDispatch::Handled;
