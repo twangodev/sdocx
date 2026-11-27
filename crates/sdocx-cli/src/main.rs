@@ -225,9 +225,18 @@ fn print_info(doc: &Document, layout: &LayoutDocument) {
     );
     for (i, layout_page) in layout.pages.iter().enumerate() {
         let page = &layout_page.page;
-        let total_points: usize = page.strokes().map(|s| s.points.len()).sum();
-        let colors: std::collections::HashSet<_> = page.strokes().map(|s| s.color).collect();
-        let with_pressure = page.strokes().filter(|s| !s.pressures.is_empty()).count();
+        let mut stroke_count = 0usize;
+        let mut point_count = 0usize;
+        let mut colors = std::collections::HashSet::new();
+        let mut strokes_with_pressure = 0usize;
+        for stroke in page.strokes() {
+            stroke_count += 1;
+            point_count += stroke.points.len();
+            colors.insert(stroke.color);
+            if !stroke.pressures.is_empty() {
+                strokes_with_pressure += 1;
+            }
+        }
         eprintln!(
             "  Page {}: {} x {}, background {}, template {}, {} strokes, {} points, {} colors, {} with pressure",
             i,
@@ -247,10 +256,10 @@ fn print_info(doc: &Document, layout: &LayoutDocument) {
                     format_template(template, source_index)
                 })
                 .unwrap_or_else(|| "none".to_string()),
-            page.strokes().count(),
-            total_points,
+            stroke_count,
+            point_count,
             colors.len(),
-            with_pressure,
+            strokes_with_pressure,
         );
     }
 }
@@ -268,18 +277,6 @@ fn format_template(template: PageTemplate, source_index: Option<i32>) -> String 
     }
 }
 
-fn write_svg(path: &std::path::Path, svg: &str) -> Result<(), String> {
-    write_page_bytes(path, svg.as_bytes())
-}
-
-fn write_png(
-    path: &std::path::Path,
-    svg: &str,
-    options: &resvg::usvg::Options<'_>,
-) -> Result<(), String> {
-    write_page_bytes(path, &svg_to_png(svg, options)?)
-}
-
 fn write_page_bytes(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes)
         .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
@@ -295,8 +292,8 @@ enum PageWriter<'a> {
 impl PageWriter<'_> {
     fn write(&self, path: &std::path::Path, svg: &str) -> Result<(), String> {
         match self {
-            Self::Svg => write_svg(path, svg),
-            Self::Png(options) => write_png(path, svg, options),
+            Self::Svg => write_page_bytes(path, svg.as_bytes()),
+            Self::Png(options) => write_page_bytes(path, &svg_to_png(svg, options)?),
         }
     }
 }
@@ -417,16 +414,16 @@ fn convert(cli: Cli) -> Result<(), String> {
     if rendered_pages.len() == 1 {
         writer.write(&output_base, &rendered_pages[0].svg)?;
     } else {
-        for (i, rendered_page) in page_indices.iter().zip(&rendered_pages) {
-            let stem = output_base
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy();
-            let ext = output_base
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or(format.ext());
-            let path = output_base.with_file_name(format!("{stem}_page{i}.{ext}"));
+        let stem = output_base
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy();
+        let ext = output_base
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or(format.ext());
+        for (index, rendered_page) in page_indices.iter().zip(rendered_pages) {
+            let path = output_base.with_file_name(format!("{stem}_page{index}.{ext}"));
             writer.write(&path, &rendered_page.svg)?;
         }
     }
