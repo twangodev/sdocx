@@ -1,15 +1,19 @@
 #![cfg(feature = "render")]
 
 use std::path::Path;
-#[cfg(feature = "pdf")]
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use sdocx::fonts::{FontBook, FontError, UnicodeBuffer, fontdb};
 use serde::Deserialize;
+#[cfg(feature = "pdf")]
+use serde::de::IgnoredAny;
 use sha2::{Digest, Sha256};
 #[cfg(feature = "pdf")]
 use svgtypes::Transform;
+
+#[cfg(feature = "pdf")]
+#[path = "helpers/locked_corpus.rs"]
+mod corpus;
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -108,20 +112,39 @@ fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+#[cfg(feature = "pdf")]
+fn native_reference_assets(reference: &NativeReference) -> (corpus::Asset, corpus::Asset) {
+    let corpus::Fixture {
+        sdocx,
+        reference_pdf,
+        expected: _expectations,
+        ..
+    } = corpus::parse_manifest::<IgnoredAny>(corpus::MANIFEST)
+        .unwrap()
+        .fixtures
+        .into_iter()
+        .find(|fixture| fixture.id == reference.fixture)
+        .expect("native text reference must name a locked corpus fixture");
+    assert_eq!(sdocx.sha256, reference.sdocx_sha256, "source archive");
+    assert_eq!(reference_pdf.sha256, reference.pdf_sha256, "native PDF");
+    (sdocx, reference_pdf)
+}
+
+#[test]
+#[cfg(feature = "pdf")]
+fn native_text_reference_pins_locked_corpus_assets() {
+    native_reference_assets(&fixture().native_reference);
+}
+
 #[test]
 #[cfg(feature = "pdf")]
 #[ignore = "requires the external Hugging Face compatibility corpus"]
 fn native_first_five_page_text_origins_match_independent_pdf_layout() {
     let reference = fixture().native_reference;
-    let root = std::env::var_os("SDOCX_CORPUS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../hf"))
-        .canonicalize()
-        .expect("corpus directory; see conformance/README.md");
-    let source = std::fs::read(root.join(format!("{}.sdocx", reference.fixture))).unwrap();
-    let pdf = std::fs::read(root.join(format!("{}.pdf", reference.fixture))).unwrap();
-    assert_eq!(sha256(&source), reference.sdocx_sha256, "source archive");
-    assert_eq!(sha256(&pdf), reference.pdf_sha256, "native reference PDF");
+    let (sdocx, reference_pdf) = native_reference_assets(&reference);
+    let root = corpus::corpus_root().expect("corpus directory; see conformance/README.md");
+    let (_, source) = sdocx.read_verified(&root).unwrap();
+    let (_, pdf) = reference_pdf.read_verified(&root).unwrap();
 
     let native_pdf = lopdf::Document::load_mem(&pdf).unwrap();
     let pages = native_pdf.get_pages();
