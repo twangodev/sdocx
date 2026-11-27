@@ -165,6 +165,18 @@ impl PdfPageDiagnostics {
             background_diagnostics: Vec::new(),
         }
     }
+
+    fn from_rendered_page(page_index: usize, page: RenderedPage) -> Self {
+        Self {
+            page_index,
+            source_page_index: page.source_page_index,
+            text_diagnostics: page.text_diagnostics,
+            object_diagnostics: page.object_diagnostics,
+            geometry_diagnostics: page.geometry_diagnostics,
+            paint_diagnostics: page.paint_diagnostics,
+            background_diagnostics: page.background_diagnostics,
+        }
+    }
 }
 
 /// Rendering error page indices are zero-based output ordinals, including repeated selections.
@@ -396,17 +408,9 @@ pub fn render_layout_pages_pdf_detailed_with_cache_and_progress(
         .iter()
         .copied()
         .zip(scenes)
-        .map(|(page_index, scene)| PdfPageDiagnostics {
-            page_index,
-            source_page_index: scene.page.source_page_index,
-            text_diagnostics: scene.page.text_diagnostics,
-            object_diagnostics: scene.page.object_diagnostics,
-            geometry_diagnostics: scene.page.geometry_diagnostics,
-            paint_diagnostics: scene.page.paint_diagnostics,
-            background_diagnostics: scene.page.background_diagnostics,
-        })
+        .map(|(page_index, scene)| PdfPageDiagnostics::from_rendered_page(page_index, scene.page))
         .collect();
-    Ok(PdfOutput { bytes, pages })
+    Ok(PdfOutput::new(bytes, pages))
 }
 
 pub fn render_svg_pages_pdf(

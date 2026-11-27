@@ -1,97 +1,10 @@
+mod render_warnings;
+
 use clap::{Parser, ValueEnum};
+use render_warnings::{PageWarnings, report_render_warnings};
 use sdocx::{Document, LayoutDocument, PageTemplate, PageTemplateSource, RenderOptions};
 use std::fs;
 use std::path::PathBuf;
-
-#[derive(Default)]
-struct RenderWarnings {
-    pages: std::collections::HashSet<usize>,
-}
-
-impl RenderWarnings {
-    fn report(
-        &mut self,
-        page: (usize, usize),
-        text: &[sdocx::TextDiagnostic],
-        objects: &[sdocx::ObjectDiagnostic],
-        geometry: &[sdocx::GeometryDiagnostic],
-        paint: &[sdocx::PaintDiagnostic],
-        backgrounds: &[sdocx::BackgroundDiagnostic],
-    ) {
-        let (page_index, source_page_index) = page;
-        if !self.pages.insert(page_index) {
-            return;
-        }
-        for diagnostic in text {
-            let codepoints = diagnostic
-                .codepoints
-                .iter()
-                .map(|value| format!("U+{value:04X}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let affected = if codepoints.is_empty() {
-                String::new()
-            } else {
-                format!("; codepoints {codepoints}")
-            };
-            eprintln!(
-                "Warning [{:?}] visible page {}: font {:?}{affected}",
-                diagnostic.kind,
-                page_index + 1,
-                diagnostic.family,
-            );
-        }
-        for diagnostic in objects {
-            eprintln!(
-                "Warning [{:?}] visible page {}: object at UTF-16 offset {}",
-                diagnostic.kind,
-                page_index + 1,
-                diagnostic.anchor_utf16,
-            );
-        }
-        for diagnostic in paint {
-            let source = match diagnostic.source_offset {
-                Some(offset) => format!("page payload byte offset {offset}"),
-                None => "no retained page payload byte offset".into(),
-            };
-            eprintln!(
-                "Warning [{:?}] visible page {} (source page {}): {:?} paint object UUID {:?}, {source}",
-                diagnostic.kind,
-                page_index + 1,
-                source_page_index + 1,
-                diagnostic.role,
-                diagnostic.object_uuid,
-            );
-        }
-        for diagnostic in backgrounds {
-            match diagnostic {
-                sdocx::BackgroundDiagnostic::PdfPaperOmitted { .. } => eprintln!(
-                    "Warning [PdfPaperOmitted] visible page {} (source page {}): imported PDF background is omitted from this output",
-                    page_index + 1,
-                    source_page_index + 1,
-                ),
-                _ => eprintln!(
-                    "Warning [{diagnostic:?}] visible page {} (source page {})",
-                    page_index + 1,
-                    source_page_index + 1,
-                ),
-            }
-        }
-        for diagnostic in geometry {
-            let source = match diagnostic.source_offset {
-                Some(offset) => format!("page payload byte offset {offset}"),
-                None => "no retained page payload byte offset".into(),
-            };
-            eprintln!(
-                "Warning [{:?}] visible page {} (source page {}): geometry object UUID {:?}, {source}",
-                diagnostic.kind,
-                page_index + 1,
-                source_page_index + 1,
-                diagnostic.object_uuid,
-            );
-        }
-    }
-}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 enum Format {
@@ -446,7 +359,6 @@ fn convert(cli: Cli) -> Result<(), String> {
             .map_err(|error| error.to_string())?,
         None => (0..layout.pages.len()).collect(),
     };
-    let mut render_warnings = RenderWarnings::default();
 
     let png_options;
     let writer = match format {
@@ -465,16 +377,7 @@ fn convert(cli: Cli) -> Result<(), String> {
                 &fonts,
             )
             .map_err(|error| error.to_string())?;
-            for page in &output.pages {
-                render_warnings.report(
-                    (page.page_index, page.source_page_index),
-                    &page.text_diagnostics,
-                    &page.object_diagnostics,
-                    &page.geometry_diagnostics,
-                    &page.paint_diagnostics,
-                    &page.background_diagnostics,
-                );
-            }
+            report_render_warnings(output.pages.iter().map(PageWarnings::from_pdf));
             let page_count = output.pages.len();
             let pdf = output.bytes;
             fs::write(&output_base, &pdf)
@@ -503,16 +406,13 @@ fn convert(cli: Cli) -> Result<(), String> {
                 .expect("validated visible page index")
         })
         .collect();
-    for (&page_index, page) in page_indices.iter().zip(&rendered_pages) {
-        render_warnings.report(
-            (page_index, page.source_page_index),
-            &page.text_diagnostics,
-            &page.object_diagnostics,
-            &page.geometry_diagnostics,
-            &page.paint_diagnostics,
-            &page.background_diagnostics,
-        );
-    }
+    report_render_warnings(
+        page_indices
+            .iter()
+            .copied()
+            .zip(&rendered_pages)
+            .map(|(page_index, page)| PageWarnings::from_svg(page_index, page)),
+    );
 
     if rendered_pages.len() == 1 {
         writer.write(&output_base, &rendered_pages[0].svg)?;

@@ -1625,15 +1625,7 @@ pub(super) fn render_singlex_pdf_paper_plan(
         .map_err(|_| super::PdfError::InvalidPageSize { page_index: 0 })?;
     let pages = scenes
         .into_iter()
-        .map(|scene| super::PdfPageDiagnostics {
-            page_index: 0,
-            source_page_index: scene.page.source_page_index,
-            text_diagnostics: scene.page.text_diagnostics,
-            object_diagnostics: scene.page.object_diagnostics,
-            geometry_diagnostics: scene.page.geometry_diagnostics,
-            paint_diagnostics: scene.page.paint_diagnostics,
-            background_diagnostics: scene.page.background_diagnostics,
-        })
+        .map(|scene| super::PdfPageDiagnostics::from_rendered_page(0, scene.page))
         .collect();
     Ok(super::PdfOutput::new(assembled, pages))
 }
