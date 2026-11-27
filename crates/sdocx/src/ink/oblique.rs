@@ -1,6 +1,6 @@
 //! Typed Oblique V4 saved-redraw geometry; production preparation remains gated.
 
-use super::path::{P, Quad};
+use super::path::{Cubic, P, Quad};
 use std::ops::Range;
 
 pub(super) const DEFAULT_K: f32 = f32::from_bits(0x3f35_04f3);
@@ -153,7 +153,7 @@ fn cubic_samples(start: P, c1: P, c2: P, end: P, width: f32, used: &mut usize) -
     let path = Cubic::new([start, c1, c2, end]);
     // endPen's zero-length terminal cubic takes its endpoint fallback instead
     // of calling getPosTan (which has no subdivision records to search).
-    if path.length == 0.0 || path.segs.is_empty() {
+    if path.is_empty() {
         reserve_samples(used, 1)?;
         return Some(vec![end]);
     }
@@ -252,80 +252,6 @@ fn saved_redraw_paths(input: ObliqueInput<'_>) -> Option<(Vec<Vec<P>>, Vec<P>)> 
             saved,
             quadratic_samples(start, control, end, width, true, &mut used_samples)?,
         ))
-    }
-}
-
-struct Cubic {
-    p: [P; 4],
-    segs: Vec<(f32, u16)>,
-    length: f32,
-}
-
-impl Cubic {
-    fn new(p: [P; 4]) -> Self {
-        let mut path = Self {
-            p,
-            segs: Vec::new(),
-            length: 0.0,
-        };
-        path.split(p, 0, 32767);
-        path
-    }
-
-    fn split(&mut self, p: [P; 4], t0: u16, t1: u16) {
-        let line = |a: P, b: P, t: f32| P {
-            x: (b.x - a.x).mul_add(t, a.x),
-            y: (b.y - a.y).mul_add(t, a.y),
-        };
-        let one = line(p[0], p[3], f32::from_bits(0x3eaa_aaab));
-        let two = line(p[0], p[3], f32::from_bits(0x3f2a_aaab));
-        let dev1 = (p[1].x - one.x).abs().max((p[1].y - one.y).abs());
-        let dev2 = (p[2].x - two.x).abs().max((p[2].y - two.y).abs());
-        if t1 - t0 >= 1024 && (dev1 > 0.5 || dev2 > 0.5) {
-            let a = p[0].mid(p[1]);
-            let b = p[1].mid(p[2]);
-            let c = p[2].mid(p[3]);
-            let d = a.mid(b);
-            let e = b.mid(c);
-            let f = d.mid(e);
-            let t = (t0 + t1) / 2;
-            self.split([p[0], a, d, f], t0, t);
-            self.split([f, e, c, p[3]], t, t1);
-        } else {
-            let next = self.length + p[0].sub(p[3]).len();
-            if next > self.length {
-                self.length = next;
-                self.segs.push((next, t1));
-            }
-        }
-    }
-
-    fn at(&self, d: f32) -> P {
-        let i = self
-            .segs
-            .partition_point(|&(end, _)| end < d)
-            .min(self.segs.len() - 1);
-        let (start, t0) = if i == 0 { (0.0, 0) } else { self.segs[i - 1] };
-        let (end, t1) = self.segs[i];
-        let scale = f32::from_bits(0x3800_00fd);
-        let t0 = t0 as f32 * scale;
-        let t1 = t1 as f32 * scale;
-        let t = t0 + (d - start) * (t1 - t0) / (end - start);
-        let eval = |a: f32, b: f32, c: f32, e: f32| {
-            if t == 0.0 {
-                return a;
-            }
-            let x = (b - a).mul_add(t, a);
-            let y = (c - b).mul_add(t, b);
-            let z = (e - c).mul_add(t, c);
-            let q = (y - x).mul_add(t, x);
-            let r = (z - y).mul_add(t, y);
-            (r - q).mul_add(t, q)
-        };
-        P {
-            x: eval(self.p[0].x, self.p[1].x, self.p[2].x, self.p[3].x),
-            y: eval(self.p[0].y, self.p[1].y, self.p[2].y, self.p[3].y),
-        }
     }
 }
 

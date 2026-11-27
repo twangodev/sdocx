@@ -1,7 +1,6 @@
 //! Experimental bounded Montblanc sampler from synthetic native captures.
 //! General saved-note behavior and device parity remain unverified.
 use super::path::{P, Quad};
-mod cubic;
 #[cfg(test)]
 use sha2::{Digest, Sha256};
 use std::fmt;

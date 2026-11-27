@@ -1,5 +1,5 @@
-use super::cubic::Cubic;
 use super::*;
+use crate::ink::path::Cubic;
 
 pub(super) fn four_point(input: Input<'_>) -> Result<Vec<RtRecord>, Error> {
     if input.points.len() != 4 {
