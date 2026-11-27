@@ -1,4 +1,4 @@
-use super::{document, sha256_hex};
+use super::sha256_hex;
 use crate::render::{
     self, RenderOptions, RenderTheme, render_document_svg, render_layout_page_replay_svg,
     render_layout_page_svg,

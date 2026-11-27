@@ -1,4 +1,3 @@
-use super::document;
 use crate::render::{
     self, ChineseBrushFwidthOutputProfile, ChineseBrushRenderProfile, RenderOptions, RenderTheme,
     render_document_svg,
