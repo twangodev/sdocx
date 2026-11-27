@@ -54,17 +54,12 @@ fn parse_archive_from_reader<R: Read + Seek>(
     let tail = ArchiveTail::read(&mut reader)?;
     let mut report = ParseReport::default();
     let mut integrity = options.verify_integrity.then(IntegrityVerifier::default);
-    let appended_tag = tail
-        .end_tag
-        .as_deref()
-        .map(|data| {
-            parse_optional_end_tag(data, EndTagSource::Appended, &options.limits, &mut report)
-        })
-        .transpose()?
-        .flatten();
-    if appended_tag.as_ref().is_some_and(has_encryption_data) {
-        return Err(Error::ProtectedDocument);
-    }
+    let appended_tag = parse_optional_end_tag(
+        tail.end_tag.as_deref(),
+        EndTagSource::Appended,
+        &options.limits,
+        &mut report,
+    )?;
     let mut archive = match zip::ZipArchive::new(ArchiveReader::new(reader, tail.archive_length)?) {
         Ok(archive) => archive,
         Err(_) if protected_marker => return Err(Error::ProtectedDocument),
@@ -72,30 +67,23 @@ fn parse_archive_from_reader<R: Read + Seek>(
     };
     validate_archive(&mut archive, &options.limits)?;
 
-    let mut metadata = DocumentMetadata::default();
-    let (end_tag, end_tag_source) = if let Some(tag) = appended_tag {
-        (Some(tag), Some(EndTagSource::Appended))
-    } else {
-        let tag = read_optional_entry(&mut archive, "end_tag.bin", &options.limits)?
-            .map(|data| {
-                parse_optional_end_tag(
-                    &data,
-                    EndTagSource::ArchiveEntry,
-                    &options.limits,
-                    &mut report,
-                )
-            })
-            .transpose()?
-            .flatten();
-        let source = tag.as_ref().map(|_| EndTagSource::ArchiveEntry);
-        (tag, source)
+    let selected_tag = match appended_tag {
+        Some(tag) => Some(tag),
+        None => parse_optional_end_tag(
+            read_optional_entry(&mut archive, "end_tag.bin", &options.limits)?.as_deref(),
+            EndTagSource::ArchiveEntry,
+            &options.limits,
+            &mut report,
+        )?,
     };
-    if let Some(tag) = &end_tag {
-        if has_encryption_data(tag) {
-            return Err(Error::ProtectedDocument);
+    let mut metadata = DocumentMetadata::default();
+    let (end_tag, end_tag_source) = match selected_tag {
+        Some((tag, source)) => {
+            apply_end_tag_metadata(&tag, &mut metadata);
+            (Some(tag), Some(source))
         }
-        apply_end_tag_metadata(tag, &mut metadata);
-    }
+        None => (None, None),
+    };
 
     let mut note = None;
     let mut stroke_resources = crate::StrokeResources::default();
@@ -479,18 +467,23 @@ fn check_u64_limit(resource: &'static str, limit: u64, actual: u64) -> Result<()
 }
 
 fn parse_optional_end_tag(
-    data: &[u8],
+    data: Option<&[u8]>,
     source: EndTagSource,
     limits: &ParseLimits,
     report: &mut ParseReport,
-) -> Result<Option<StoredEndTag>> {
+) -> Result<Option<(StoredEndTag, EndTagSource)>> {
+    let Some(data) = data else {
+        return Ok(None);
+    };
     let parsed = parse_end_tag_bytes_with_limits(data, limits).and_then(|tag| {
-        tag.encryption_info()?;
+        if tag.encryption_info()?.is_some() {
+            return Err(Error::ProtectedDocument);
+        }
         Ok(tag)
     });
     match parsed {
-        Ok(tag) => Ok(Some(tag)),
-        Err(error @ Error::LimitExceeded { .. }) => Err(error),
+        Ok(tag) => Ok(Some((tag, source))),
+        Err(error @ (Error::LimitExceeded { .. } | Error::ProtectedDocument)) => Err(error),
         Err(error) => {
             report.warning(
                 DiagnosticCode::InvalidEndTag,
@@ -500,12 +493,6 @@ fn parse_optional_end_tag(
             Ok(None)
         }
     }
-}
-
-fn has_encryption_data(tag: &StoredEndTag) -> bool {
-    tag.encryption_data
-        .as_ref()
-        .is_some_and(|data| !data.is_empty())
 }
 
 fn apply_end_tag_metadata(tag: &StoredEndTag, metadata: &mut DocumentMetadata) {
