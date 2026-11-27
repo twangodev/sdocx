@@ -177,7 +177,8 @@ fn legacy_marker_argb_alpha_survives_svg_and_pdf() {
             RenderTheme::for_canvas(false),
             PageStrokeTarget::Canonical {
                 page_size: [1920, 1080],
-                output: PageStrokeOutput::FullPage,
+                replay_index: None,
+                slice: None,
             },
             &mut crate::ink::calligraphy::CalligraphySession::new(),
             &BrushPolicy::new(&options),

@@ -1313,25 +1313,28 @@ impl RenderBudgets {
     }
 }
 
-#[derive(Clone, Copy)]
-enum PageStrokeOutput {
-    FullPage,
-    Replay {
-        index: usize,
-        slice: Option<PageSlice>,
-    },
-    Slice(PageSlice),
-}
-
-#[derive(Clone, Copy)]
 enum PageStrokeTarget {
     Canonical {
         page_size: [u32; 2],
-        output: PageStrokeOutput,
+        replay_index: Option<usize>,
+        slice: Option<PageSlice>,
     },
     Compatibility {
         replay_index: Option<usize>,
     },
+}
+
+impl PageStrokeTarget {
+    fn is_canonical_full_page(&self) -> bool {
+        matches!(
+            self,
+            Self::Canonical {
+                replay_index: None,
+                slice: None,
+                ..
+            }
+        )
+    }
 }
 
 fn render_pass(
@@ -1386,31 +1389,16 @@ fn render_object(
         PageObjectContent::Stroke(stroke) => {
             let replay_index = context.replay.then_some(*stroke_index);
             let target = if native_allowed {
-                let output = if let Some(index) = replay_index {
-                    PageStrokeOutput::Replay {
-                        index,
-                        slice: context.slice,
-                    }
-                } else if let Some(slice) = context.slice {
-                    PageStrokeOutput::Slice(slice)
-                } else {
-                    PageStrokeOutput::FullPage
-                };
                 PageStrokeTarget::Canonical {
                     page_size: [context.page.width, context.page.height],
-                    output,
+                    replay_index,
+                    slice: context.slice,
                 }
             } else {
                 PageStrokeTarget::Compatibility { replay_index }
             };
-            let handled = matches!(
-                target,
-                PageStrokeTarget::Canonical {
-                    output: PageStrokeOutput::FullPage,
-                    ..
-                }
-            ) && try_render_full_page_stroke(svg, stroke, context)
-                == StrokeDispatch::Handled;
+            let handled = target.is_canonical_full_page()
+                && try_render_full_page_stroke(svg, stroke, context) == StrokeDispatch::Handled;
             if !handled {
                 render_stroke(
                     svg,
@@ -2529,20 +2517,19 @@ fn render_stroke(
         return;
     }
 
-    let (viewport, output) = match target {
-        PageStrokeTarget::Canonical { page_size, output } => (page_size, output),
+    let full_page = target.is_canonical_full_page();
+    let (viewport, replay_index, slice) = match target {
+        PageStrokeTarget::Canonical {
+            page_size,
+            replay_index,
+            slice,
+        } => (page_size, replay_index, slice),
         PageStrokeTarget::Compatibility { replay_index } => {
             let mut paint = crate::prepare_stroke(stroke, false);
             apply_context_stroke_theme(stroke, theme, &mut paint);
             render_page_stroke_paint(svg, &paint, replay_index, None);
             return;
         }
-    };
-    let full_page = matches!(output, PageStrokeOutput::FullPage);
-    let (replay_index, slice) = match output {
-        PageStrokeOutput::FullPage => (None, None),
-        PageStrokeOutput::Replay { index, slice } => (Some(index), slice),
-        PageStrokeOutput::Slice(slice) => (None, Some(slice)),
     };
 
     let inkpen2_profile = policy.options.inkpen2_profile;
@@ -2637,15 +2624,17 @@ fn render_stroke(
     {
         return;
     }
-    if simplebrush::try_render(
-        svg,
-        stroke,
-        theme,
-        viewport,
-        output,
-        policy.simplebrush_profile,
-        budgets,
-    ) == StrokeDispatch::Handled
+    // SimpleBrush stamps lack source-sample and terminal boundaries for replay.
+    if replay_index.is_none()
+        && simplebrush::try_render(
+            svg,
+            stroke,
+            theme,
+            viewport,
+            slice,
+            policy.simplebrush_profile,
+            budgets,
+        ) == StrokeDispatch::Handled
     {
         return;
     }

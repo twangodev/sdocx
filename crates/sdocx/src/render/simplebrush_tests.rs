@@ -422,7 +422,8 @@ fn stamp_budget_is_cumulative_and_rejection_is_atomic() {
             theme,
             super::PageStrokeTarget::Canonical {
                 page_size: [100, 100],
-                output: super::PageStrokeOutput::FullPage,
+                replay_index: None,
+                slice: None,
             },
             &mut session,
             &super::BrushPolicy::new(&options),

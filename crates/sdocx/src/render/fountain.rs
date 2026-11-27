@@ -2862,7 +2862,8 @@ mod tests {
                 crate::RenderTheme::for_canvas(false),
                 crate::render::PageStrokeTarget::Canonical {
                     page_size: [64, 64],
-                    output: crate::render::PageStrokeOutput::FullPage,
+                    replay_index: None,
+                    slice: None,
                 },
                 &mut calligraphy_session,
                 &crate::render::BrushPolicy::new(&options),

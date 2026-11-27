@@ -7,8 +7,7 @@ use super::vector::{
     Circle, ColorValue, Definitions, Gradient, Group, Paint, RadialGradient, Scene, Stop, Styled,
 };
 use super::{
-    PageStrokeOutput, RenderBudgets, RenderOptions, RenderTheme, SimpleBrushRenderProfile,
-    StrokeDispatch,
+    PageSlice, RenderBudgets, RenderOptions, RenderTheme, SimpleBrushRenderProfile, StrokeDispatch,
 };
 use crate::Stroke;
 pub(super) use crate::ink::simplebrush::Profile;
@@ -52,7 +51,7 @@ pub(super) fn try_render(
     stroke: &Stroke,
     theme: RenderTheme,
     viewport: [u32; 2],
-    output: PageStrokeOutput,
+    slice: Option<PageSlice>,
     profile: Option<Profile>,
     budgets: &RenderBudgets,
 ) -> StrokeDispatch {
@@ -62,12 +61,6 @@ pub(super) fn try_render(
     if viewport.contains(&0) {
         return StrokeDispatch::Fallback;
     }
-    let slice = match output {
-        PageStrokeOutput::FullPage => None,
-        PageStrokeOutput::Slice(slice) => Some(slice),
-        // The stamps lack source-sample and terminal boundaries for replay.
-        PageStrokeOutput::Replay { .. } => return StrokeDispatch::Fallback,
-    };
 
     let (scale, remaining_stamps) = match profile {
         Profile::HostV25 => (1.0, &budgets.simplebrush_remaining_stamps),
