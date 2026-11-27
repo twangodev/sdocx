@@ -1,6 +1,7 @@
 use crate::binary::Reader;
 use crate::decode::{decode_stroke, decode_stroke_after_base};
 use crate::error::{Error, Result};
+use crate::formula::FormulaResources;
 use crate::image::{decode_image, decode_text_images};
 use crate::media::MediaResolver;
 use crate::note::parse_page_text_box;
@@ -23,7 +24,7 @@ pub(crate) fn parse_page(
     archive_entry: &str,
     report: &mut ParseReport,
     media: &MediaResolver,
-    document_metadata: &crate::DocumentMetadata,
+    formula_resources: &FormulaResources<'_>,
     stroke_resources: &crate::StrokeResources,
     observer: &mut dyn FnMut(Progress),
 ) -> Result<Page> {
@@ -60,7 +61,7 @@ pub(crate) fn parse_page(
         limits,
         archive_entry,
         report,
-        formula_resources: crate::formula::FormulaResources::new(document_metadata),
+        formula_resources,
         stroke_resources,
         progress: WorkProgress::new(observer, ProgressStage::Objects, total),
     };
@@ -87,18 +88,18 @@ fn count_objects(objects: &[StoredObject]) -> usize {
         .sum()
 }
 
-struct PageDecoder<'a, 'p> {
+struct PageDecoder<'a, 'doc, 'p> {
     page_uuid: &'a str,
     media: &'a MediaResolver,
     limits: &'a ParseLimits,
     archive_entry: &'a str,
     report: &'a mut ParseReport,
-    formula_resources: crate::formula::FormulaResources<'a>,
+    formula_resources: &'a FormulaResources<'doc>,
     stroke_resources: &'a crate::StrokeResources,
     progress: WorkProgress<'p>,
 }
 
-impl PageDecoder<'_, '_> {
+impl PageDecoder<'_, '_, '_> {
     fn decode_formula_content(
         &mut self,
         data: &[u8],
@@ -116,7 +117,7 @@ impl PageDecoder<'_, '_> {
                     )),
                     error => error,
                 })?;
-        match formula.select_render_source(&self.formula_resources, false, None) {
+        match formula.select_render_source(self.formula_resources, false, None) {
             crate::formula::FormulaRenderSelection::StrokeFallback => {
                 content = Some(PageObjectContent::Container(
                     formula
@@ -570,6 +571,7 @@ mod provenance_tests {
         let media = MediaResolver::new(None, &[], &HashSet::new());
         let limits = ParseLimits::default();
         let document_metadata = crate::DocumentMetadata::default();
+        let formula_resources = FormulaResources::new(&document_metadata);
         let stroke_resources = crate::StrokeResources::default();
         let mut report = ParseReport::default();
         let mut observer = |_| {};
@@ -579,7 +581,7 @@ mod provenance_tests {
             limits: &limits,
             archive_entry: "page.page",
             report: &mut report,
-            formula_resources: crate::formula::FormulaResources::new(&document_metadata),
+            formula_resources: &formula_resources,
             stroke_resources: &stroke_resources,
             progress: WorkProgress::new(&mut observer, ProgressStage::Objects, 2),
         };

@@ -5,6 +5,7 @@ use std::path::Path;
 use crate::archive_tail::{ArchiveReader, ArchiveTail};
 use crate::end_tag::{EndTagSource, StoredEndTag, parse_end_tag_bytes_with_limits};
 use crate::error::{Error, Result};
+use crate::formula::FormulaResources;
 use crate::image::decode_text_images;
 use crate::integrity::IntegrityVerifier;
 use crate::media::{MediaResolver, media_archive_id, parse_media_manifest_bytes_with_limits};
@@ -172,6 +173,7 @@ fn parse_archive_from_reader<R: Read + Seek>(
         metadata.note_text = Some(note.body);
     }
 
+    let formula_resources = FormulaResources::new(&metadata);
     let mut page_records = Vec::with_capacity(page_names.len());
     observer(Progress::new(
         ProgressStage::Pages,
@@ -191,7 +193,7 @@ fn parse_archive_from_reader<R: Read + Seek>(
             name,
             &mut report,
             &media,
-            &metadata,
+            &formula_resources,
             &stroke_resources,
             observer,
         )?;

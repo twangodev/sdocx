@@ -23,7 +23,10 @@ pub(crate) struct MediaBindings {
 }
 
 impl MediaBindings {
-    pub(crate) fn new(manifest: Option<&MediaManifest>, names: &HashSet<&str>) -> Self {
+    pub(crate) fn new<'a>(
+        manifest: Option<&MediaManifest>,
+        names: impl Iterator<Item = &'a str>,
+    ) -> Self {
         let records: Vec<_> = if let Some(manifest) = manifest {
             manifest
                 .entries
@@ -32,26 +35,16 @@ impl MediaBindings {
                 .collect()
         } else {
             names
-                .iter()
                 .filter(|name| name.starts_with("media/"))
-                .filter_map(|name| media_archive_id(name).map(|id| (id, (*name).to_owned())))
+                .filter_map(|name| media_archive_id(name).map(|id| (id, name.to_owned())))
                 .collect()
         };
         let mut bindings = HashMap::new();
         for (id, name) in records {
-            let resolved = if names.contains(name.as_str()) {
-                Ok(name)
-            } else {
-                Err(ArchiveResourceError::MissingEntry { id, name })
-            };
-            match bindings.entry(id) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(resolved);
-                }
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    *entry.get_mut() = Err(ArchiveResourceError::AmbiguousBinding { id });
-                }
-            }
+            bindings
+                .entry(id)
+                .and_modify(|binding| *binding = Err(ArchiveResourceError::AmbiguousBinding { id }))
+                .or_insert(Ok(name));
         }
         Self {
             names: bindings,
@@ -59,7 +52,7 @@ impl MediaBindings {
         }
     }
 
-    pub(crate) fn resolve(
+    pub(crate) fn bound_name(
         &self,
         id: u32,
     ) -> std::result::Result<(&str, bool), ArchiveResourceError> {
@@ -83,9 +76,12 @@ impl MediaResolver {
             .enumerate()
             .map(|(i, asset)| (asset.name.as_str(), i))
             .collect();
-        let source = MediaBindings::new(manifest, names);
+        let source = MediaBindings::new(manifest, names.iter().copied());
         for (id, name) in source.names {
             let resolved = name.map_err(ImageMediaError::Binding).and_then(|name| {
+                if !names.contains(name.as_str()) {
+                    return Err(ArchiveResourceError::MissingEntry { id, name }.into());
+                }
                 indexes
                     .get(name.as_str())
                     .copied()

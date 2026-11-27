@@ -3,8 +3,9 @@ use crate::frame::Frame;
 use crate::math::{checked_payload, read_count, read_latex};
 use crate::object::ObjectBaseSource;
 use crate::{
-    ArchiveResourceContent, ArchiveResourceError, BoundingBox, DocumentMetadata, Error,
-    MathAngleType, ObjectMetadata, ObjectType, ParseLimits, Result, StoredObject, Stroke,
+    ArchiveResource, ArchiveResourceContent, ArchiveResourceError, ArchiveResourceResolver,
+    BoundingBox, DocumentMetadata, Error, MathAngleType, ObjectMetadata, ObjectType, ParseLimits,
+    Result, StoredObject, Stroke,
 };
 
 pub(crate) mod bounds;
@@ -166,20 +167,34 @@ impl From<u32> for FormulaLabelRelationKind {
 
 pub(crate) struct FormulaResources<'a> {
     metadata: &'a DocumentMetadata,
-    inferred: std::cell::OnceCell<crate::ArchiveResourceResolver<'a>>,
+    archive: std::cell::OnceCell<ArchiveResourceResolver<'a>>,
 }
 
 impl<'a> FormulaResources<'a> {
     pub(crate) fn new(metadata: &'a DocumentMetadata) -> Self {
         Self {
             metadata,
-            inferred: std::cell::OnceCell::new(),
+            archive: std::cell::OnceCell::new(),
         }
     }
 
-    fn inferred(&self) -> &crate::ArchiveResourceResolver<'a> {
-        self.inferred
-            .get_or_init(|| self.metadata.archive_resource_resolver())
+    fn resolve(
+        &self,
+        id: u32,
+    ) -> std::result::Result<Option<&'a ArchiveResource>, ArchiveResourceError> {
+        let archive = self
+            .archive
+            .get_or_init(|| self.metadata.archive_resource_resolver());
+        if self.metadata.media_manifest.is_none() {
+            return archive.resolve(id).map(|resolved| Some(resolved.resource));
+        }
+
+        let (name, _) = archive.bound_name(id)?;
+        // The media directory prefix alone represents an empty manifest filename.
+        if name == "media/" {
+            return Ok(None);
+        }
+        archive.resource_for_name(id, name).map(Some)
     }
 }
 
@@ -215,67 +230,34 @@ impl FormulaMetadata {
         let Some(media_id) = self.latex_image_media_id.filter(|id| *id >= 0) else {
             return FormulaRenderSelection::StrokeFallback;
         };
-        let resource = if let Some(manifest) = &metadata.media_manifest {
-            let mut entries = manifest
-                .entries
-                .iter()
-                .filter(|entry| entry.bind_id == media_id as u32);
-            let Some(entry) = entries.next() else {
-                return FormulaRenderSelection::StrokeFallback;
-            };
-            if entries.next().is_some() {
-                return FormulaRenderSelection::Unsupported(
-                    FormulaRenderUnsupported::AmbiguousImageBinding,
-                );
-            }
-            let name = format!("media/{}", entry.file_name);
-            if entry.file_name.is_empty() {
+        let resource = match resources.resolve(media_id as u32) {
+            Ok(Some(resource)) => resource,
+            Ok(None) | Err(ArchiveResourceError::UnboundId { .. }) => {
                 return FormulaRenderSelection::StrokeFallback;
             }
-            let mut resources = metadata
-                .archive_resources
-                .iter()
-                .filter(|resource| resource.name == name);
-            let Some(resource) = resources.next() else {
-                return if runtime_cache_available {
-                    FormulaRenderSelection::CachedImageSelected {
-                        result_rect: self.latex_result_rect,
-                    }
-                } else {
-                    FormulaRenderSelection::StrokeFallback
+            Err(ArchiveResourceError::MissingEntry { .. }) if !runtime_cache_available => {
+                return FormulaRenderSelection::StrokeFallback;
+            }
+            Err(ArchiveResourceError::MissingEntry { .. }) if metadata.media_manifest.is_some() => {
+                return FormulaRenderSelection::CachedImageSelected {
+                    result_rect: self.latex_result_rect,
                 };
-            };
-            if resources.next().is_some() {
+            }
+            Err(
+                ArchiveResourceError::AmbiguousBinding { .. }
+                | ArchiveResourceError::AmbiguousEntry { .. },
+            ) => {
                 return FormulaRenderSelection::Unsupported(
                     FormulaRenderUnsupported::AmbiguousImageBinding,
                 );
             }
-            resource
-        } else {
-            match resources.inferred().resolve(media_id as u32) {
-                Ok(resolved) => resolved.resource,
-                Err(ArchiveResourceError::UnboundId { .. }) => {
-                    return FormulaRenderSelection::StrokeFallback;
-                }
-                Err(ArchiveResourceError::MissingEntry { .. }) if !runtime_cache_available => {
-                    return FormulaRenderSelection::StrokeFallback;
-                }
-                Err(
-                    ArchiveResourceError::AmbiguousBinding { .. }
-                    | ArchiveResourceError::AmbiguousEntry { .. },
-                ) => {
-                    return FormulaRenderSelection::Unsupported(
-                        FormulaRenderUnsupported::AmbiguousImageBinding,
-                    );
-                }
-                Err(
-                    ArchiveResourceError::DataUnavailable { .. }
-                    | ArchiveResourceError::MissingEntry { .. },
-                ) => {
-                    return FormulaRenderSelection::Unsupported(
-                        FormulaRenderUnsupported::UnsupportedImageResource,
-                    );
-                }
+            Err(
+                ArchiveResourceError::DataUnavailable { .. }
+                | ArchiveResourceError::MissingEntry { .. },
+            ) => {
+                return FormulaRenderSelection::Unsupported(
+                    FormulaRenderUnsupported::UnsupportedImageResource,
+                );
             }
         };
         let (mime_type, data) = match &resource.content {
@@ -775,25 +757,6 @@ mod tests {
         }
     }
 
-    fn manifest_without_file() -> DocumentMetadata {
-        DocumentMetadata {
-            media_manifest: Some(MediaManifest {
-                format_version: 3002,
-                entries: vec![MediaManifestEntry {
-                    bind_id: 12,
-                    file_name: "latex@abc.png".to_owned(),
-                    sha256: None,
-                    reference_count: 1,
-                    modified_time_raw: 0,
-                    is_attached: false,
-                    trailing_data: Vec::new(),
-                }],
-                trailing_data: Vec::new(),
-            }),
-            ..DocumentMetadata::default()
-        }
-    }
-
     fn fallback_ids(
         selection: FormulaRenderSelection<'_>,
         formula: FormulaMetadata,
@@ -808,48 +771,48 @@ mod tests {
     }
 
     #[test]
-    fn formula_resources_prepare_inference_only_after_admission_and_reuse_it() {
-        let mut metadata = media_document();
-        let manifest_resources = FormulaResources::new(&metadata);
-        formula(Some(12)).select_render_source(&manifest_resources, false, Some(true));
-        assert!(manifest_resources.inferred.get().is_none());
-
-        metadata.media_manifest = None;
-        metadata.media_assets[0].name = "media/12@latex.png".into();
-        metadata.archive_resources[0].name = "media/12@latex.png".into();
-        let resources = FormulaResources::new(&metadata);
-        let mut hidden = formula(Some(12));
-        hidden.base.visible = false;
-        assert!(matches!(
-            hidden.select_render_source(&resources, false, Some(true)),
-            FormulaRenderSelection::Hidden
-        ));
-        for id in [None, Some(-1)] {
+    fn formula_resources_prepare_the_archive_index_only_after_admission_and_reuse_it() {
+        for inferred in [false, true] {
+            let mut metadata = media_document();
+            let resource_name = if inferred {
+                metadata.media_manifest = None;
+                metadata.media_assets[0].name = "media/12@latex.png".into();
+                metadata.archive_resources[0].name = "media/12@latex.png".into();
+                "media/12@latex.png"
+            } else {
+                "media/latex@abc.png"
+            };
+            let resources = FormulaResources::new(&metadata);
+            let mut hidden = formula(Some(12));
+            hidden.base.visible = false;
             assert!(matches!(
-                formula(id).select_render_source(&resources, false, Some(true)),
+                hidden.select_render_source(&resources, false, Some(true)),
+                FormulaRenderSelection::Hidden
+            ));
+            for id in [None, Some(-1)] {
+                assert!(matches!(
+                    formula(id).select_render_source(&resources, false, Some(true)),
+                    FormulaRenderSelection::StrokeFallback
+                ));
+            }
+            assert!(resources.archive.get().is_none());
+            let selected = formula(Some(12)).select_render_source(&resources, false, Some(true));
+            assert!(matches!(
+                selected,
+                FormulaRenderSelection::ImageSelected { resource_name: name, data: PNG, .. }
+                    if name == resource_name
+            ));
+            let prepared = resources.archive.get().unwrap();
+            assert!(matches!(
+                formula(Some(99)).select_render_source(&resources, true, Some(true)),
                 FormulaRenderSelection::StrokeFallback
             ));
+            assert!(matches!(
+                formula(Some(12)).select_render_source(&resources, true, Some(true)),
+                FormulaRenderSelection::CachedImageSelected { .. }
+            ));
+            assert!(std::ptr::eq(resources.archive.get().unwrap(), prepared));
         }
-        assert!(resources.inferred.get().is_none());
-        let selected = formula(Some(12)).select_render_source(&resources, false, Some(true));
-        assert!(matches!(
-            selected,
-            FormulaRenderSelection::ImageSelected {
-                resource_name: "media/12@latex.png",
-                data: PNG,
-                ..
-            }
-        ));
-        let prepared = resources.inferred.get().unwrap() as *const _;
-        assert!(matches!(
-            formula(Some(99)).select_render_source(&resources, true, Some(true)),
-            FormulaRenderSelection::StrokeFallback
-        ));
-        assert!(matches!(
-            formula(Some(12)).select_render_source(&resources, true, Some(true)),
-            FormulaRenderSelection::CachedImageSelected { .. }
-        ));
-        assert_eq!(resources.inferred.get().unwrap() as *const _, prepared);
     }
 
     #[test]
@@ -996,20 +959,73 @@ mod tests {
     #[test]
     fn path_gate_precedes_runtime_cache_and_cache_precedes_file_decode() {
         let value = formula(Some(12));
-        let metadata = manifest_without_file();
+        let mut metadata = media_document();
+        metadata.media_assets[0].name = "media/12@different.png".into();
+        metadata.archive_resources[0].name = "media/12@different.png".into();
+        let resources = FormulaResources::new(&metadata);
         assert!(matches!(
-            value.select_render_source(&FormulaResources::new(&metadata), false, None),
+            value.select_render_source(&resources, false, Some(true)),
             FormulaRenderSelection::StrokeFallback
         ));
         assert!(matches!(
-            value.select_render_source(&FormulaResources::new(&metadata), true, None),
+            value.select_render_source(&resources, true, None),
             FormulaRenderSelection::CachedImageSelected { .. }
         ));
 
         let unbound = formula(Some(404));
         assert!(matches!(
-            unbound.select_render_source(&FormulaResources::new(&metadata), true, None),
+            unbound.select_render_source(&resources, true, None),
             FormulaRenderSelection::StrokeFallback
+        ));
+    }
+
+    #[test]
+    fn explicit_empty_path_ignores_runtime_cache_but_duplicate_bind_ids_remain_ambiguous() {
+        let value = formula(Some(12));
+        let mut metadata = media_document();
+        metadata.media_manifest.as_mut().unwrap().entries[0]
+            .file_name
+            .clear();
+        for include_directory in [false, true] {
+            if include_directory {
+                metadata.archive_resources[0].name = "media/".into();
+            }
+            assert!(matches!(
+                value.select_render_source(&FormulaResources::new(&metadata), true, Some(true)),
+                FormulaRenderSelection::StrokeFallback
+            ));
+        }
+
+        let manifest = metadata.media_manifest.as_mut().unwrap();
+        manifest.entries.push(manifest.entries[0].clone());
+        assert!(matches!(
+            value.select_render_source(&FormulaResources::new(&metadata), true, Some(true)),
+            FormulaRenderSelection::Unsupported(FormulaRenderUnsupported::AmbiguousImageBinding)
+        ));
+    }
+
+    #[test]
+    fn explicit_duplicate_files_precede_the_cache_but_stale_assets_allow_it() {
+        let value = formula(Some(12));
+        let mut metadata = media_document();
+        metadata
+            .archive_resources
+            .push(metadata.archive_resources[0].clone());
+        assert!(matches!(
+            value.select_render_source(&FormulaResources::new(&metadata), true, Some(true)),
+            FormulaRenderSelection::Unsupported(FormulaRenderUnsupported::AmbiguousImageBinding)
+        ));
+
+        metadata.archive_resources.pop();
+        metadata.media_assets[0].name = "media/stale.png".into();
+        let resources = FormulaResources::new(&metadata);
+        assert!(matches!(
+            value.select_render_source(&resources, false, Some(true)),
+            FormulaRenderSelection::Unsupported(FormulaRenderUnsupported::StaleImageResource)
+        ));
+        assert!(matches!(
+            value.select_render_source(&resources, true, Some(false)),
+            FormulaRenderSelection::CachedImageSelected { .. }
         ));
     }
 }
