@@ -42,10 +42,7 @@ impl From<PageElement> for PageObject {
 
 impl Page {
     pub fn strokes(&self) -> impl Iterator<Item = &Stroke> {
-        ObjectIter::new(&self.objects).filter_map(|object| match object.content.leaf() {
-            PageObjectContent::Stroke(stroke) => Some(stroke),
-            _ => None,
-        })
+        ObjectIter::new(self.objects.iter()).filter_map(|entry| entry.object.content.as_stroke())
     }
 
     pub fn strokes_mut(&mut self) -> impl Iterator<Item = &mut Stroke> {
@@ -56,7 +53,7 @@ impl Page {
     }
 
     pub fn elements(&self) -> impl Iterator<Item = &PageElement> {
-        ObjectIter::new(&self.objects).filter_map(|object| match object.content.leaf() {
+        ObjectIter::new(self.objects.iter()).filter_map(|entry| match entry.object.content.leaf() {
             PageObjectContent::Element(element) => Some(element),
             _ => None,
         })
@@ -82,55 +79,43 @@ impl Page {
     }
 }
 
-#[cfg(feature = "render")]
-#[derive(Clone, Copy)]
-enum TraversalOrder {
-    Stored,
-    Paint,
-}
-
-#[cfg(feature = "render")]
 struct ContextualObject<'a> {
     object: &'a PageObject,
     native_geometry_allowed: bool,
 }
 
 #[cfg(feature = "render")]
+impl<'a> ContextualObject<'a> {
+    fn stroke(self) -> Option<(&'a PageObject, &'a Stroke, bool)> {
+        Some((
+            self.object,
+            self.object.content.as_stroke()?,
+            self.native_geometry_allowed,
+        ))
+    }
+}
+
+#[cfg(feature = "render")]
 impl Page {
     /// Accepted objects in paint order, including selected container parents.
     pub fn composed_objects(&self) -> impl Iterator<Item = &PageObject> {
-        use crate::composition::RenderPass;
-        [RenderPass::Base, RenderPass::Top, RenderPass::Masking]
-            .into_iter()
-            .flat_map(move |pass| {
-                self.objects
-                    .iter()
-                    .filter(move |root| root.render_pass() == Some(pass))
-                    .flat_map(|root| ObjectIter::new(std::slice::from_ref(root)))
-            })
+        self.composed_in_paint_order().map(|entry| entry.object)
     }
 
     /// Accepted objects in paint order with inherited native-geometry
     /// admission, including container parents and non-stroke objects. This
     /// permits callers to interleave their own handling of mixed page content.
     pub fn composed_objects_with_context(&self) -> Vec<(&PageObject, bool)> {
-        let mut objects = Vec::new();
-        self.visit_contextual_objects(TraversalOrder::Paint, |entry| {
-            objects.push((entry.object, entry.native_geometry_allowed));
-        });
-        objects
+        self.composed_in_paint_order()
+            .map(|entry| (entry.object, entry.native_geometry_allowed))
+            .collect()
     }
 
     /// Strokes accepted by root composition, in stored traversal order.
     pub fn composed_strokes(&self) -> impl Iterator<Item = (&PageObject, &Stroke)> {
-        self.objects
-            .iter()
-            .filter(|root| root.render_pass().is_some())
-            .flat_map(|root| ObjectIter::new(std::slice::from_ref(root)))
-            .filter_map(|object| match object.content.leaf() {
-                PageObjectContent::Stroke(stroke) => Some((object, stroke)),
-                _ => None,
-            })
+        self.composed_in_stored_order()
+            .filter_map(ContextualObject::stroke)
+            .map(|(object, stroke, _)| (object, stroke))
     }
 
     /// Strokes accepted by root composition with the renderer's inherited
@@ -138,7 +123,9 @@ impl Page {
     /// geometry for its entire subtree, including descendants inside a
     /// container.
     pub fn composed_strokes_with_context(&self) -> Vec<(&PageObject, &Stroke, bool)> {
-        self.contextual_strokes(TraversalOrder::Stored)
+        self.composed_in_stored_order()
+            .filter_map(ContextualObject::stroke)
+            .collect()
     }
 
     /// Accepted strokes in composition paint order, with the renderer's
@@ -148,73 +135,37 @@ impl Page {
     pub fn composed_strokes_in_paint_order_with_context(
         &self,
     ) -> Vec<(&PageObject, &Stroke, bool)> {
-        self.contextual_strokes(TraversalOrder::Paint)
+        self.composed_in_paint_order()
+            .filter_map(ContextualObject::stroke)
+            .collect()
     }
 
-    fn contextual_strokes(&self, order: TraversalOrder) -> Vec<(&PageObject, &Stroke, bool)> {
-        let mut strokes = Vec::new();
-        self.visit_contextual_objects(order, |entry| {
-            if let Some(stroke) = entry.object.content.as_stroke() {
-                strokes.push((entry.object, stroke, entry.native_geometry_allowed));
-            }
-        });
-        strokes
+    fn composed_in_stored_order(&self) -> impl Iterator<Item = ContextualObject<'_>> {
+        ObjectIter::new(
+            self.objects
+                .iter()
+                .filter(|root| root.render_pass().is_some()),
+        )
     }
 
-    fn visit_contextual_objects<'a>(
-        &'a self,
-        order: TraversalOrder,
-        mut emit: impl FnMut(ContextualObject<'a>),
-    ) {
-        fn visit<'a>(
-            object: &'a PageObject,
-            native_geometry_allowed: bool,
-            emit: &mut impl FnMut(ContextualObject<'a>),
-        ) {
-            let native_geometry_allowed = native_geometry_allowed
-                && !matches!(object.content, PageObjectContent::Descendant(_));
-            emit(ContextualObject {
-                object,
-                native_geometry_allowed,
-            });
-            if let Some(children) = object.content.children() {
-                for child in children {
-                    visit(child, native_geometry_allowed, emit);
-                }
-            }
-        }
-
-        match order {
-            TraversalOrder::Stored => {
-                for root in self
-                    .objects
+    fn composed_in_paint_order(&self) -> impl Iterator<Item = ContextualObject<'_>> {
+        use crate::composition::RenderPass;
+        let roots = [RenderPass::Base, RenderPass::Top, RenderPass::Masking]
+            .into_iter()
+            .flat_map(|pass| {
+                self.objects
                     .iter()
-                    .filter(|root| root.render_pass().is_some())
-                {
-                    visit(root, true, &mut emit);
-                }
-            }
-            TraversalOrder::Paint => {
-                use crate::composition::RenderPass;
-                for pass in [RenderPass::Base, RenderPass::Top, RenderPass::Masking] {
-                    for root in self
-                        .objects
-                        .iter()
-                        .filter(|root| root.render_pass() == Some(pass))
-                    {
-                        visit(root, true, &mut emit);
-                    }
-                }
-            }
-        }
+                    .filter(move |root| root.render_pass() == Some(pass))
+            });
+        ObjectIter::new(roots)
     }
 }
 
 #[cfg(feature = "render")]
 impl PageObject {
     pub(crate) fn stroke_count(&self) -> usize {
-        ObjectIter::new(std::slice::from_ref(self))
-            .filter(|object| matches!(object.content.leaf(), PageObjectContent::Stroke(_)))
+        ObjectIter::new(std::iter::once(self))
+            .filter_map(ContextualObject::stroke)
             .count()
     }
 }
@@ -257,40 +208,52 @@ impl PageObjectContent {
     }
 
     fn children(&self) -> Option<&[PageObject]> {
-        match self {
+        match self.leaf() {
             Self::Container(children) => Some(children),
-            Self::Descendant(content) => content.children(),
             _ => None,
         }
     }
 }
 
-struct ObjectIter<'a> {
-    stack: Vec<std::slice::Iter<'a, PageObject>>,
+struct ObjectIter<'a, Roots> {
+    roots: Roots,
+    children: Vec<(std::slice::Iter<'a, PageObject>, bool)>,
 }
 
-impl<'a> ObjectIter<'a> {
-    fn new(objects: &'a [PageObject]) -> Self {
+impl<'a, Roots> ObjectIter<'a, Roots> {
+    fn new(roots: Roots) -> Self {
         Self {
-            stack: vec![objects.iter()],
+            roots,
+            children: Vec::new(),
         }
     }
 }
 
-impl<'a> Iterator for ObjectIter<'a> {
-    type Item = &'a PageObject;
+impl<'a, Roots: Iterator<Item = &'a PageObject>> Iterator for ObjectIter<'a, Roots> {
+    type Item = ContextualObject<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while let Some(objects) = self.stack.last_mut() {
-            if let Some(object) = objects.next() {
-                if let Some(children) = object.content.children() {
-                    self.stack.push(children.iter());
-                }
-                return Some(object);
+        let (object, inherited_native_geometry) = loop {
+            let Some((children, native_allowed)) = self.children.last_mut() else {
+                break (self.roots.next()?, true);
+            };
+            if let Some(object) = children.next() {
+                break (object, *native_allowed);
             }
-            self.stack.pop();
+            self.children.pop();
+        };
+        let entry = ContextualObject {
+            object,
+            native_geometry_allowed: inherited_native_geometry
+                && !matches!(object.content, PageObjectContent::Descendant(_)),
+        };
+        if let Some(children) = object.content.children()
+            && !children.is_empty()
+        {
+            self.children
+                .push((children.iter(), entry.native_geometry_allowed));
         }
-        None
+        Some(entry)
     }
 }
 
@@ -551,12 +514,15 @@ mod tests {
     #[cfg(feature = "render")]
     #[test]
     fn scene_stroke_planning_order_matches_rendered_passes_and_nested_admission() {
-        use crate::{BoundingBox, Color, Document, RenderOptions, render_document_svg};
+        use crate::{
+            BoundingBox, Color, Document, RenderOptions, layout_document, render_document_svg,
+            render_layout_page_replay_svg,
+        };
 
         fn object(red: u8, layer: ObjectRenderLayer) -> PageObject {
             PageObject {
                 render_layer: layer,
-                source_offset: None,
+                source_offset: Some(usize::from(red)),
                 content: PageObjectContent::Stroke(Stroke {
                     points: vec![
                         crate::Point { x: 10., y: 10. },
@@ -573,18 +539,28 @@ mod tests {
                 }),
             }
         }
+        let boundary = PageObject {
+            render_layer: ObjectRenderLayer::Base,
+            source_offset: Some(0x18),
+            content: PageObjectContent::Element(PageElement::Image {
+                bbox: BoundingBox::default(),
+                media_index: 0,
+            }),
+        };
+        assert!(boundary.standard_batch_boundary().is_some());
         let container = PageObject {
             render_layer: ObjectRenderLayer::Base,
-            source_offset: None,
+            source_offset: Some(0x20),
             content: PageObjectContent::Container(vec![
                 object(0x22, ObjectRenderLayer::Masking),
                 PageObject {
                     render_layer: ObjectRenderLayer::Top,
-                    source_offset: None,
+                    source_offset: Some(0x30),
                     content: PageObjectContent::Descendant(Box::new(PageObjectContent::Container(
                         vec![object(0x33, ObjectRenderLayer::Top)],
                     ))),
                 },
+                object(0x38, ObjectRenderLayer::Unresolved),
             ]),
         };
         let page = Page {
@@ -593,16 +569,43 @@ mod tests {
             height: 192,
             objects: vec![
                 object(0x44, ObjectRenderLayer::Top),
+                object(0x66, ObjectRenderLayer::Unresolved),
                 object(0x55, ObjectRenderLayer::Masking),
                 object(0x11, ObjectRenderLayer::Base),
+                boundary,
                 container,
-                object(0x66, ObjectRenderLayer::Unresolved),
             ],
             background_color: None,
             content_bbox: BoundingBox::default(),
             template: None,
             background: Default::default(),
         };
+        let object_order: Vec<_> = page
+            .composed_objects_with_context()
+            .into_iter()
+            .map(|(object, allowed)| (object.source_offset.unwrap(), allowed))
+            .collect();
+        assert_eq!(
+            object_order,
+            [
+                (0x11, true),
+                (0x18, true),
+                (0x20, true),
+                (0x22, true),
+                (0x30, false),
+                (0x33, false),
+                (0x38, true),
+                (0x44, true),
+                (0x55, true)
+            ]
+        );
+        assert_eq!(
+            page.composed_strokes()
+                .map(|(object, _)| object.source_offset.unwrap())
+                .collect::<Vec<_>>(),
+            [0x44, 0x55, 0x11, 0x22, 0x33, 0x38]
+        );
+
         let planned: Vec<_> = page
             .composed_strokes_in_paint_order_with_context()
             .iter()
@@ -614,6 +617,7 @@ mod tests {
                 (0x11, true),
                 (0x22, true),
                 (0x33, false),
+                (0x38, true),
                 (0x44, true),
                 (0x55, true)
             ]
@@ -634,5 +638,37 @@ mod tests {
             .collect();
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{svg}");
         assert!(!svg.contains("#660000"));
+
+        let layout = layout_document(&document);
+        let replay =
+            render_layout_page_replay_svg(&document, &layout, 0, &RenderOptions::default())
+                .unwrap()
+                .svg;
+        let xml = roxmltree::Document::parse(&replay).unwrap();
+        let replay_order: Vec<_> = xml
+            .descendants()
+            .filter_map(|node| {
+                let index = node
+                    .attribute("data-replay-stroke")?
+                    .parse::<usize>()
+                    .unwrap();
+                let color = node
+                    .descendants()
+                    .find_map(|child| child.attribute("stroke"))
+                    .unwrap();
+                Some((index, color))
+            })
+            .collect();
+        assert_eq!(
+            replay_order,
+            [
+                (2, "#110000"),
+                (3, "#220000"),
+                (4, "#330000"),
+                (5, "#380000"),
+                (0, "#440000"),
+                (1, "#550000")
+            ]
+        );
     }
 }
