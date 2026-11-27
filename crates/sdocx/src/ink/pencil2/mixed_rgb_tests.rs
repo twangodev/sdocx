@@ -12,7 +12,7 @@ const SECOND: &[u8] =
 #[derive(Deserialize)]
 pub(crate) struct Frame {
     sha256: String,
-    background: [u8; 4],
+    pub(super) background: [u8; 4],
     pixels: Vec<[u32; 6]>,
 }
 
@@ -49,7 +49,15 @@ pub(crate) fn receipt() -> Receipt {
     .unwrap()
 }
 
-pub(crate) fn page_context_receipt() -> Receipt {
+#[derive(Deserialize)]
+pub(crate) struct PageContextReceipt {
+    pub(super) schema: String,
+    pub(super) frame: [u32; 2],
+    pub(super) inputs: BTreeMap<String, String>,
+    pub results: BTreeMap<String, Frame>,
+}
+
+pub(crate) fn page_context_receipt() -> PageContextReceipt {
     serde_json::from_str(include_str!(
         "../../../../../conformance/pencil2-v14-page-context-native.json"
     ))
