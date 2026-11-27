@@ -18,14 +18,16 @@ def verify_retained_artifacts(
     vector_path: Path,
     receipt: dict,
     paint: dict,
-    vector_sha256: str,
+    *,
+    vector_evidence: dict,
 ) -> None:
     vector = bytes.fromhex(paint["native_vector_hex"])
     frame = zlib.decompress(base64.b64decode(paint["readback"]["rgba8_zlib_base64"]))
+    # Resolve assertion-only receipt fields inside the assertion for legacy -O runs.
     assert (
         hashlib.sha256(vector).hexdigest()
         == paint["native_vector_sha256"]
-        == vector_sha256
+        == vector_evidence["native_vector_sha256"]
     )
     assert (
         hashlib.sha256(frame).hexdigest()
@@ -71,7 +73,7 @@ def verify_document_capture(
     assert paint["gl_errors_final"] == evidence["gl_errors_final"] == 0
     assert paint["target_initial_background"] == evidence["background"]
     verify_retained_artifacts(
-        case_directory, vector_path, receipt, paint, receipt["native_vector_sha256"]
+        case_directory, vector_path, receipt, paint, vector_evidence=receipt
     )
     print(
         "native capture matches retained source, vector, frame, uniforms, textures, "
@@ -94,6 +96,6 @@ def verify_grid_capture(
     ] == receipt["uniform_calls"]
     assert paint["gl_errors_final"] == 0
     verify_retained_artifacts(
-        case_directory, vector_path, receipt, paint, evidence["native_vector_sha256"]
+        case_directory, vector_path, receipt, paint, vector_evidence=evidence
     )
     print("native source, frame, vector, uniforms, texture allocations, blend and draw match")
