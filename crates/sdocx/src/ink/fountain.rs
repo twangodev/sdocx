@@ -142,7 +142,17 @@ pub(super) struct Dots {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct V17Rainbow<'a> {
+pub(super) enum Preparation<'a> {
+    Saved,
+    V14OutputScale(f32),
+    /// Apply scale to V16 source sampling. Saved V14 keeps ordinary geometry.
+    V16OutputScale(f32),
+    V16IgnoreRainbow(Option<f32>),
+    V17Rainbow(V17Rainbow<'a>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct V17Rainbow<'a> {
     pub palette_argb: &'a [u32],
     pub period: i32,
     pub offset: f32,
@@ -393,58 +403,17 @@ impl Pass<'_> {
     }
 }
 
-pub(super) fn prepare(s: &Stroke) -> Option<Dots> {
-    prepare_with_rainbow(s, None)
-}
-
-pub(super) fn prepare_with_output_scale(s: &Stroke, output_scale: f32) -> Option<Dots> {
-    prepare_with_rainbow_mode(s, None, false, Some(output_scale), None)
-}
-
 pub(super) fn prepare_v14_with_output_scale(s: &Stroke, output_scale: f32) -> Option<Dots> {
-    if s.rendering.as_ref()?.advanced_settings.as_deref() != Some("14;") {
-        return None;
-    }
-    prepare_with_rainbow_mode(s, None, false, None, Some(output_scale))
+    prepare(s, Preparation::V14OutputScale(output_scale))
 }
 
-pub(super) fn prepare_v16_rainbow_ignored(s: &Stroke) -> Option<Dots> {
-    prepare_v16_rainbow_ignored_with_output_scale(s, None)
-}
-
-pub(super) fn prepare_v16_rainbow_ignored_with_output_scale(
-    s: &Stroke,
-    output_scale: Option<f32>,
-) -> Option<Dots> {
-    let rendering = s.rendering.as_ref()?;
-    if rendering.advanced_settings.as_deref() != Some("18;0;100;")
-        || rendering.tool_type_raw != 2
-        || rendering.properties.fixed_width
-        || !rendering.properties.stylus_channels
-        || !rendering.properties.rainbow_effect
-    {
-        return None;
-    }
-    prepare_with_rainbow_mode(s, None, true, output_scale, None)
-}
-
-pub(crate) fn prepare_v17_rainbow(s: &Stroke, profile: V17Rainbow<'_>) -> Option<Dots> {
-    prepare_with_rainbow(s, Some(profile))
-}
-
-fn prepare_with_rainbow(s: &Stroke, profile: Option<V17Rainbow<'_>>) -> Option<Dots> {
-    prepare_with_rainbow_mode(s, profile, false, None, None)
-}
-
-fn prepare_with_rainbow_mode(
-    s: &Stroke,
-    profile: Option<V17Rainbow<'_>>,
-    ignore_glv16_rainbow_flag: bool,
-    v16_output_scale: Option<f32>,
-    v14_output_scale: Option<f32>,
-) -> Option<Dots> {
+pub(super) fn prepare(s: &Stroke, mode: Preparation<'_>) -> Option<Dots> {
     let r = s.rendering.as_ref()?;
-    let v14 = r.advanced_settings.as_deref() == Some("14;");
+    let v14 = match r.advanced_settings.as_deref() {
+        Some("14;") => true,
+        Some("18;0;100;") => false,
+        _ => return None,
+    };
     // Both saved drawable versions consume ObjectStroke's saved style size.
     // A missing native size reads as zero, then Pen::SetSize clamps it to 0.4.
     let saved_size = r.style.pen_size.unwrap_or(0.);
@@ -460,47 +429,51 @@ fn prepare_with_rainbow_mode(
     // Legacy saved pressure quantization can produce small negative values.
     // Both profiles handle these through native width and stamp-radius floors.
     let minimum_pressure = -1.;
-    let rainbow = if let Some(profile) = profile {
-        if r.advanced_settings.as_deref() != Some("18;0;100;")
-            || r.tool_type_raw != 2
-            || !r.properties.rainbow_effect
-            || r.properties.fixed_width
-            || r.properties.fixed_opacity
-            || r.properties.alpha_lock
-            || r.properties.replay_only
-            || r.properties.reveal_mode
-            || r.properties.top_layer_pen
-            || r.properties.generated
-            || !r.properties.binary_added
-            || !r.properties.stylus_channels
-            || profile.period <= 0
-            || !profile.offset.is_finite()
-            || profile.offset < 0.0
-            || !(2..=256).contains(&profile.palette_argb.len())
+    let rainbow = match mode {
+        Preparation::V14OutputScale(_) if !v14 => return None,
+        Preparation::V16IgnoreRainbow(_)
+            if v14
+                || r.tool_type_raw != 2
+                || r.properties.fixed_width
+                || !r.properties.stylus_channels
+                || !r.properties.rainbow_effect =>
         {
             return None;
         }
-        Some(profile)
-    } else {
-        None
-    };
-    if r.pen_name.as_deref() != Some("com.samsung.android.sdk.pen.pen.preload.FountainPen")
-        || (!matches!(r.advanced_settings.as_deref(), Some("14;" | "18;0;100;")))
-        || (rainbow.is_some() && v14)
-        || !input_supported
-        || !fixed_width_supported
-        || r.properties.eraser
-        || r.properties.straighten
-        || (r.properties.rainbow_effect && rainbow.is_none() && !ignore_glv16_rainbow_flag)
-        || (rainbow.is_some()
-            && (r.properties.fixed_opacity
+        Preparation::V17Rainbow(profile) => {
+            if v14
+                || r.tool_type_raw != 2
+                || !r.properties.rainbow_effect
+                || r.properties.fixed_width
+                || r.properties.fixed_opacity
                 || r.properties.alpha_lock
                 || r.properties.replay_only
                 || r.properties.reveal_mode
                 || r.properties.top_layer_pen
+                || r.properties.generated
+                || !r.properties.binary_added
                 || !r.properties.stylus_channels
                 || r.style.stroke_type_raw.is_some_and(|value| value != 0)
-                || r.style.line_type_raw.is_some_and(|value| value != 0)))
+                || r.style.line_type_raw.is_some_and(|value| value != 0)
+                || profile.period <= 0
+                || !profile.offset.is_finite()
+                || profile.offset < 0.0
+                || !(2..=256).contains(&profile.palette_argb.len())
+            {
+                return None;
+            }
+            Some(profile)
+        }
+        _ => None,
+    };
+    if r.pen_name.as_deref() != Some("com.samsung.android.sdk.pen.pen.preload.FountainPen")
+        || !input_supported
+        || !fixed_width_supported
+        || r.properties.eraser
+        || r.properties.straighten
+        || (r.properties.rainbow_effect
+            && rainbow.is_none()
+            && !matches!(mode, Preparation::V16IgnoreRainbow(_)))
         || s.points.is_empty()
         || s.pressures.len() != s.points.len()
         || s.timestamps.len() != s.points.len()
@@ -540,7 +513,7 @@ fn prepare_with_rainbow_mode(
         return None;
     }
     if v14 {
-        if let Some(scale) = v14_output_scale {
+        if let Preparation::V14OutputScale(scale) = mode {
             let repeat = REPEAT * inverse_scale(scale)?;
             if !repeat.is_finite()
                 || repeat <= 0.
@@ -554,7 +527,12 @@ fn prepare_with_rainbow_mode(
         }
         return Some(super::fountain_v14::prepare(s, size, tolerance));
     }
-    let repeat = match v16_output_scale {
+    let output_scale = match mode {
+        Preparation::V16OutputScale(scale) => Some(scale),
+        Preparation::V16IgnoreRainbow(scale) => scale,
+        _ => None,
+    };
+    let repeat = match output_scale {
         Some(scale) => {
             let inverse_scale = inverse_scale(scale)?;
             if scale == 1.0 {
@@ -571,7 +549,7 @@ fn prepare_with_rainbow_mode(
     // Scaled sampling can increase the source-generated stamp count. Bound
     // this opt-in route before it can expand a modest stroke into unbounded
     // SVG work; the unscaled compatibility path keeps its historical budget.
-    let max_stamps: Option<usize> = v16_output_scale.map(|_| 32_000);
+    let max_stamps: Option<usize> = output_scale.map(|_| 32_000);
     let stylus = r.tool_type_raw == 2;
     let pressure_at = |i| if stylus { s.pressures[i] as f32 } else { 0.5 };
     let first = P::from(s.points[0]);
@@ -765,7 +743,7 @@ mod tests {
                     // before Drawing applies the saved Pen::SetSize clamp.
                     super::super::fountain_v14::prepare(&stroke, case.size, case.tolerance)
                 } else {
-                    prepare(&stroke).unwrap_or_else(|| {
+                    prepare(&stroke, Preparation::Saved).unwrap_or_else(|| {
                         panic!("{} unexpectedly used fallback geometry", case.name)
                     })
                 };
@@ -817,7 +795,7 @@ mod tests {
         assert_eq!(stroke.points.len(), 204);
         for case in fixture["cases"].as_array().unwrap() {
             let q = case["q"].as_f64().unwrap() as f32;
-            let actual = prepare_with_output_scale(&stroke, q).unwrap();
+            let actual = prepare(&stroke, Preparation::V16OutputScale(q)).unwrap();
             let expected = case["xy_radius_f32_bits"].as_array().unwrap();
             assert_eq!(actual.points.len(), expected.len(), "native count at q={q}");
             for ((point, radius), expected) in actual.points.iter().zip(&actual.radii).zip(expected)
@@ -838,7 +816,7 @@ mod tests {
             assert_eq!(actual.sample_ends.last().copied(), Some(expected.len()));
             assert!(actual.sample_ends.windows(2).all(|pair| pair[0] <= pair[1]));
             if q == 1.0 {
-                let canonical = prepare(&stroke).unwrap();
+                let canonical = prepare(&stroke, Preparation::Saved).unwrap();
                 assert_eq!(actual.points, canonical.points);
                 assert_eq!(actual.radii, canonical.radii);
                 assert_eq!(actual.sample_ends, canonical.sample_ends);
@@ -866,15 +844,19 @@ mod tests {
             stroke.timestamps.push(time);
         }
 
-        let canonical = prepare(&stroke).expect("canonical native-backed V16 geometry");
-        let unit = prepare_with_output_scale(&stroke, 1.0).expect("explicit unit profile");
+        let canonical =
+            prepare(&stroke, Preparation::Saved).expect("canonical native-backed V16 geometry");
+        let unit =
+            prepare(&stroke, Preparation::V16OutputScale(1.0)).expect("explicit unit profile");
         assert_eq!(canonical.sample_ends, unit.sample_ends);
         assert_eq!(canonical.points, unit.points);
         assert_eq!(canonical.radii, unit.radii);
         assert_eq!(canonical.points.len(), case.dots.len());
 
-        let down = prepare_with_output_scale(&stroke, 0.5).expect("half-scale V16 geometry");
-        let up = prepare_with_output_scale(&stroke, 2.0).expect("double-scale V16 geometry");
+        let down =
+            prepare(&stroke, Preparation::V16OutputScale(0.5)).expect("half-scale V16 geometry");
+        let up =
+            prepare(&stroke, Preparation::V16OutputScale(2.0)).expect("double-scale V16 geometry");
         assert!(down.points.len() < unit.points.len());
         assert!(up.points.len() > unit.points.len());
         for dots in [&down, &unit, &up] {
@@ -903,9 +885,9 @@ mod tests {
             stroke.tilts.push(tilt);
             stroke.timestamps.push(time);
         }
-        assert!(prepare_with_output_scale(&stroke, 1.0e30).is_none());
-        assert!(prepare_with_output_scale(&stroke, 1.0e-30).is_none());
-        assert!(prepare_with_output_scale(&stroke, 20_000.0).is_none());
+        assert!(prepare(&stroke, Preparation::V16OutputScale(1.0e30)).is_none());
+        assert!(prepare(&stroke, Preparation::V16OutputScale(1.0e-30)).is_none());
+        assert!(prepare(&stroke, Preparation::V16OutputScale(20_000.0)).is_none());
     }
 
     #[test]
@@ -987,7 +969,7 @@ mod tests {
                 );
             }
         }
-        let dots = prepare(&stroke).unwrap();
+        let dots = prepare(&stroke, Preparation::Saved).unwrap();
         let callbacks = native["drawing_addpoint_records"].as_array().unwrap();
         assert_eq!(dots.points.len(), callbacks.len());
         assert_eq!(dots.sample_ends.len(), stroke.points.len());
@@ -1060,24 +1042,27 @@ mod tests {
         rendering.style.rainbow_offset = Some(2.75);
         rendering.style.gradient_colors_argb = Some(vec![0xffff_0000, 0xff00_ff00, 0xff00_00ff]);
 
-        let plain = prepare(&stroke).expect("AS18 GLV16 plain control");
+        let plain = prepare(&stroke, Preparation::Saved).expect("AS18 GLV16 plain control");
+        assert!(prepare_v14_with_output_scale(&stroke, 1.0).is_none());
+        assert!(prepare(&stroke, Preparation::V16IgnoreRainbow(None)).is_none());
         stroke.rendering.as_mut().unwrap().properties.rainbow_effect = true;
-        let ignored =
-            prepare_v16_rainbow_ignored(&stroke).expect("bounded AS18 GLV16 rainbow-flag control");
+        assert!(prepare(&stroke, Preparation::Saved).is_none());
+        let ignored = prepare(&stroke, Preparation::V16IgnoreRainbow(None))
+            .expect("bounded AS18 GLV16 rainbow-flag control");
         assert_eq!(ignored.points, plain.points);
         assert_eq!(ignored.radii, plain.radii);
         assert_eq!(ignored.sample_ends, plain.sample_ends);
         assert!(ignored.rgb.is_none());
 
-        let unit = prepare_v16_rainbow_ignored_with_output_scale(&stroke, Some(1.0))
+        let unit = prepare(&stroke, Preparation::V16IgnoreRainbow(Some(1.0)))
             .expect("unit-scale rainbow-flag-ignored route");
         assert_eq!(unit.points, ignored.points);
         assert_eq!(unit.radii, ignored.radii);
         assert_eq!(unit.sample_ends, ignored.sample_ends);
         assert!(unit.rgb.is_none());
-        let down = prepare_v16_rainbow_ignored_with_output_scale(&stroke, Some(0.5))
+        let down = prepare(&stroke, Preparation::V16IgnoreRainbow(Some(0.5)))
             .expect("downscaled rainbow-flag-ignored route");
-        let up = prepare_v16_rainbow_ignored_with_output_scale(&stroke, Some(2.0))
+        let up = prepare(&stroke, Preparation::V16IgnoreRainbow(Some(2.0)))
             .expect("upscaled rainbow-flag-ignored route");
         assert!(down.points.len() < unit.points.len());
         assert!(up.points.len() > unit.points.len());
@@ -1205,7 +1190,8 @@ mod tests {
                 // Deliberately disagree with the native saved style. V16 geometry
                 // must follow style.pen_size, not the display/public width field.
                 stroke.pen_width = 99.;
-                let dots = prepare(&stroke).unwrap_or_else(|| panic!("{name} rejected"));
+                let dots = prepare(&stroke, Preparation::Saved)
+                    .unwrap_or_else(|| panic!("{name} rejected"));
                 let native = case["v16_rtv5_addpoint_host_boundary"].as_array().unwrap();
                 assert_eq!(dots.points.len(), native.len(), "{name} record count");
                 for (index, ((point, radius), callback)) in
@@ -1321,7 +1307,8 @@ mod tests {
                 .map(|value| value.as_i64().unwrap())
                 .collect();
 
-            let dots = prepare(&stroke).unwrap_or_else(|| panic!("{name} rejected"));
+            let dots =
+                prepare(&stroke, Preparation::Saved).unwrap_or_else(|| panic!("{name} rejected"));
             let native = case["rtv_addpoint_entries"].as_array().unwrap();
             assert_eq!(dots.points.len(), native.len(), "{name} RTV4 count");
             let directions = dots.directions.as_ref().unwrap();
@@ -1399,12 +1386,18 @@ mod tests {
         stroke.rendering.as_mut().unwrap().style.initial_tolerance = None;
         for size in [-0.1, f32::NAN, f32::INFINITY] {
             stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
-            assert!(prepare(&stroke).is_none(), "{size:?}");
+            assert!(prepare(&stroke, Preparation::Saved).is_none(), "{size:?}");
         }
         stroke.rendering.as_mut().unwrap().style.pen_size = None;
-        assert_eq!(prepare(&stroke).unwrap().radii, vec![f64::from(0.1f32)]);
+        assert_eq!(
+            prepare(&stroke, Preparation::Saved).unwrap().radii,
+            vec![f64::from(0.1f32)]
+        );
         stroke.rendering.as_mut().unwrap().style.pen_size = Some(900.);
-        assert_eq!(prepare(&stroke).unwrap().radii, vec![200.]);
+        assert_eq!(
+            prepare(&stroke, Preparation::Saved).unwrap().radii,
+            vec![200.]
+        );
     }
 
     #[test]
@@ -1417,10 +1410,13 @@ mod tests {
         stroke.rendering.as_mut().unwrap().style.initial_tolerance = None;
         for size in [-0.1, f32::NAN, f32::INFINITY] {
             stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
-            assert!(prepare(&stroke).is_none(), "{size:?}");
+            assert!(prepare(&stroke, Preparation::Saved).is_none(), "{size:?}");
         }
         stroke.rendering.as_mut().unwrap().style.pen_size = Some(900.);
-        assert_eq!(prepare(&stroke).unwrap().radii, vec![100.]);
+        assert_eq!(
+            prepare(&stroke, Preparation::Saved).unwrap().radii,
+            vec![100.]
+        );
     }
     #[test]
     fn unsupported_settings_and_unbounded_inputs_use_the_fallback() {
@@ -1428,25 +1424,33 @@ mod tests {
         s.points = vec![Point { x: 0., y: 0. }, Point { x: 10., y: 10. }];
         s.pressures = vec![0.5; 2];
         s.timestamps = vec![0, 8];
-        assert!(prepare(&s).is_some());
+        assert!(prepare(&s, Preparation::Saved).is_some());
+        let mut v14 = s.clone();
+        v14.rendering.as_mut().unwrap().advanced_settings = Some("14;".into());
+        let saved = prepare(&v14, Preparation::Saved).unwrap();
+        let v16_scaled = prepare(&v14, Preparation::V16OutputScale(f32::NAN)).unwrap();
+        assert_eq!(v16_scaled.points, saved.points);
+        assert_eq!(v16_scaled.radii, saved.radii);
+        assert_eq!(v16_scaled.directions, saved.directions);
+        assert_eq!(v16_scaled.sample_ends, saved.sample_ends);
         for tool in [0, 4] {
             s.rendering.as_mut().unwrap().tool_type_raw = tool;
-            assert!(prepare(&s).is_none());
+            assert!(prepare(&s, Preparation::Saved).is_none());
         }
         s.rendering.as_mut().unwrap().tool_type_raw = 2;
         s.rendering.as_mut().unwrap().advanced_settings = Some("17;0;100;".into());
-        assert!(prepare(&s).is_none());
+        assert!(prepare(&s, Preparation::Saved).is_none());
         s.rendering.as_mut().unwrap().advanced_settings = Some("18;0;100;".into());
         s.points[1].x = 1_000_000.;
-        assert!(prepare(&s).is_none());
+        assert!(prepare(&s, Preparation::Saved).is_none());
         s.points[1].x = f64::NAN;
-        assert!(prepare(&s).is_none());
+        assert!(prepare(&s, Preparation::Saved).is_none());
         s.points[1].x = 10.;
         s.pressures[0] = -1.01;
-        assert!(prepare(&s).is_none());
+        assert!(prepare(&s, Preparation::Saved).is_none());
         s.pressures[0] = 0.5;
         s.timestamps.clear();
-        assert!(prepare(&s).is_none());
+        assert!(prepare(&s, Preparation::Saved).is_none());
     }
 
     #[test]
@@ -1458,9 +1462,9 @@ mod tests {
         let r = s.rendering.as_mut().unwrap();
         r.properties.fixed_width = true;
         r.style.fixed_width = Some(3.);
-        assert_eq!(prepare(&s).unwrap().radii, vec![1.5]);
+        assert_eq!(prepare(&s, Preparation::Saved).unwrap().radii, vec![1.5]);
         s.rendering.as_mut().unwrap().advanced_settings = Some("14;".into());
-        assert_eq!(prepare(&s).unwrap().radii, vec![1.5]);
+        assert_eq!(prepare(&s, Preparation::Saved).unwrap().radii, vec![1.5]);
         for width in [
             None,
             Some(-1.),
@@ -1469,7 +1473,7 @@ mod tests {
             Some(1025.),
         ] {
             s.rendering.as_mut().unwrap().style.fixed_width = width;
-            assert!(prepare(&s).is_none(), "{width:?}");
+            assert!(prepare(&s, Preparation::Saved).is_none(), "{width:?}");
         }
     }
 
@@ -1546,7 +1550,7 @@ mod tests {
             stroke.tilts.push(tilt);
             stroke.timestamps.push(time);
         }
-        let plain = prepare(&stroke).expect("fixture's ordinary V16 sampler");
+        let plain = prepare(&stroke, Preparation::Saved).expect("fixture's ordinary V16 sampler");
         let mut profile_stroke = stroke.clone();
         profile_stroke
             .rendering
@@ -1554,13 +1558,13 @@ mod tests {
             .unwrap()
             .properties
             .rainbow_effect = true;
-        let colored = prepare_v17_rainbow(
+        let colored = prepare(
             &profile_stroke,
-            V17Rainbow {
+            Preparation::V17Rainbow(V17Rainbow {
                 palette_argb: &[0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
                 period: 3,
                 offset: 0.125,
-            },
+            }),
         )
         .expect("explicit V17 host profile");
         assert_eq!(colored.sample_ends, [0, 7, 19, 28, 48]);
@@ -1615,8 +1619,9 @@ mod tests {
             .unwrap()
             .properties
             .rainbow_effect = false;
-        let plain = prepare(&plain_stroke).expect("ordinary single-point pass");
-        let colored = prepare_v17_rainbow(&stroke, profile).expect("native V17 tap control");
+        let plain = prepare(&plain_stroke, Preparation::Saved).expect("ordinary single-point pass");
+        let colored =
+            prepare(&stroke, Preparation::V17Rainbow(profile)).expect("native V17 tap control");
         assert_eq!(colored.sample_ends, [1]);
         assert_eq!(colored.points, plain.points);
         assert_eq!(colored.radii, plain.radii);
@@ -1639,9 +1644,11 @@ mod tests {
             .unwrap()
             .properties
             .rainbow_effect = false;
-        let ordinary = prepare(&ordinary_duplicate).expect("default zero-length terminal stamp");
+        let ordinary = prepare(&ordinary_duplicate, Preparation::Saved)
+            .expect("default zero-length terminal stamp");
         assert_eq!(ordinary.points.len(), 1);
-        let colored = prepare_v17_rainbow(&duplicate, profile).expect("native zero-length tap");
+        let colored =
+            prepare(&duplicate, Preparation::V17Rainbow(profile)).expect("native zero-length tap");
         assert_eq!(colored.points.len(), 1);
         assert_eq!(
             colored.rgb.unwrap()[0].map(f32::to_bits),
@@ -1667,13 +1674,13 @@ mod tests {
             (&palette[..], 3, -0.125),
         ] {
             assert!(
-                prepare_v17_rainbow(
+                prepare(
                     &stroke,
-                    V17Rainbow {
+                    Preparation::V17Rainbow(V17Rainbow {
                         palette_argb: palette,
                         period,
                         offset,
-                    },
+                    }),
                 )
                 .is_none()
             );
@@ -1723,13 +1730,13 @@ mod tests {
             stroke.timestamps.push(time);
         }
 
-        let prepared = prepare_v17_rainbow(
+        let prepared = prepare(
             &stroke,
-            V17Rainbow {
+            Preparation::V17Rainbow(V17Rainbow {
                 palette_argb: &[0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
                 period: 3,
                 offset: 0.125,
-            },
+            }),
         )
         .expect("native skipped-line path remains supported");
         assert_eq!(prepared.points.len(), 1);

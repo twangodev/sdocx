@@ -435,7 +435,8 @@ fn current_saved_source_and_shared_addpoint_match_native_records() {
             .as_deref(),
         Some("14;")
     );
-    let dots = super::super::fountain::prepare(&stroke).unwrap();
+    let dots = super::super::fountain::prepare(&stroke, super::super::fountain::Preparation::Saved)
+        .unwrap();
     assert_eq!(dots.points.len(), 24);
     assert_eq!(
         dots.sample_ends,

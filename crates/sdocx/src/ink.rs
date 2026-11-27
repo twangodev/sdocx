@@ -338,7 +338,12 @@ pub(crate) fn prepare_stroke_for_context<'a>(
     dark_mode: bool,
     context: InkRenderContext,
 ) -> PreparedStroke<'a> {
-    prepare_stroke_inner(stroke, dark_mode, Some(context), FountainPreparation::Saved)
+    prepare_stroke_inner(
+        stroke,
+        dark_mode,
+        Some(context),
+        fountain::Preparation::Saved,
+    )
 }
 
 /// Prepare a saved Fountain V16 stroke with the caller's explicit uniform
@@ -353,7 +358,7 @@ pub(crate) fn prepare_stroke_for_context_with_fountain_v16_output_scale<'a>(
         stroke,
         false,
         Some(context),
-        FountainPreparation::V16OutputScale(output_scale),
+        fountain::Preparation::V16OutputScale(output_scale),
     );
     if paint.support == InkSupport::Reconstructed
         && paint.profile == Some("FountainPen")
@@ -408,7 +413,7 @@ pub(crate) fn prepare_stroke_for_context_with_fountain_v16_rainbow_ignored<'a>(
         stroke,
         false,
         Some(context),
-        FountainPreparation::V16IgnoreRainbow(None),
+        fountain::Preparation::V16IgnoreRainbow(None),
     )
 }
 
@@ -421,7 +426,7 @@ pub(crate) fn prepare_stroke_for_context_with_fountain_v16_rainbow_ignored_outpu
         stroke,
         false,
         Some(context),
-        FountainPreparation::V16IgnoreRainbow(Some(output_scale)),
+        fountain::Preparation::V16IgnoreRainbow(Some(output_scale)),
     );
     if paint.support == InkSupport::Reconstructed
         && paint.profile == Some("FountainPen")
@@ -450,7 +455,7 @@ pub(crate) fn prepare_stroke_for_context_with_fountain_v17_rainbow<'a>(
         stroke,
         false,
         Some(context),
-        FountainPreparation::V17Rainbow(fountain::V17Rainbow {
+        fountain::Preparation::V17Rainbow(fountain::V17Rainbow {
             palette_argb,
             period,
             offset,
@@ -778,35 +783,14 @@ pub struct PreparedInkPen2V9 {
 /// Prepare a verified native geometry profile when its saved inputs match.
 /// Other profiles retain the explicit pressure approximation.
 pub fn prepare_stroke(stroke: &Stroke, dark_mode: bool) -> PreparedStroke<'_> {
-    prepare_stroke_inner(stroke, dark_mode, None, FountainPreparation::Saved)
-}
-
-enum FountainPreparation<'a> {
-    Saved,
-    V16OutputScale(f32),
-    V16IgnoreRainbow(Option<f32>),
-    V17Rainbow(fountain::V17Rainbow<'a>),
-}
-
-impl FountainPreparation<'_> {
-    fn prepare(self, stroke: &Stroke) -> Option<fountain::Dots> {
-        match self {
-            Self::Saved => fountain::prepare(stroke),
-            Self::V16OutputScale(scale) => fountain::prepare_with_output_scale(stroke, scale),
-            Self::V16IgnoreRainbow(Some(scale)) => {
-                fountain::prepare_v16_rainbow_ignored_with_output_scale(stroke, Some(scale))
-            }
-            Self::V16IgnoreRainbow(None) => fountain::prepare_v16_rainbow_ignored(stroke),
-            Self::V17Rainbow(profile) => fountain::prepare_v17_rainbow(stroke, profile),
-        }
-    }
+    prepare_stroke_inner(stroke, dark_mode, None, fountain::Preparation::Saved)
 }
 
 fn prepare_stroke_inner<'a>(
     stroke: &'a Stroke,
     dark_mode: bool,
     context: Option<InkRenderContext>,
-    fountain: FountainPreparation<'_>,
+    fountain_mode: fountain::Preparation<'_>,
 ) -> PreparedStroke<'a> {
     let paint = stroke_paint(stroke, dark_mode);
     let rendering = stroke.rendering.as_ref();
@@ -864,7 +848,7 @@ fn prepare_stroke_inner<'a>(
         prepared.color = ink.color;
         prepared.opacity = ink.opacity;
         prepared.support = InkSupport::Reconstructed;
-    } else if let Some(ink) = fountain.prepare(stroke) {
+    } else if let Some(ink) = fountain::prepare(stroke, fountain_mode) {
         let argb = rendering.and_then(|r| r.style.color_argb);
         if stroke.color.is_none() && argb.is_none() {
             // Native Fountain ObjectStroke defaults an omitted ARGB color to
