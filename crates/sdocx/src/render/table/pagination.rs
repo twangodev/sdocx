@@ -165,8 +165,9 @@ pub(super) fn cold(
     theme: RenderTheme,
     renderer: &TextRenderer<'_>,
 ) -> Result<(), ObjectDiagnosticKind> {
+    let renderer = plan.cell_measurement_renderer(renderer);
     cold_from_row_using(plan, 0, |plan, position| {
-        plan.layout_cell(position.row, position.column, table, theme, renderer)
+        plan.layout_cell(position, table, theme, &renderer)
     })
 }
 
@@ -205,8 +206,12 @@ pub(super) fn warm(
     theme: RenderTheme,
     renderer: &TextRenderer<'_>,
 ) -> Result<(), ObjectDiagnosticKind> {
+    let renderer = plan.cell_measurement_renderer(renderer);
     warm_rows_using(plan, table, |plan, row_index| {
-        layout_row(plan, row_index, table, theme, renderer)
+        layout_row_using(plan, row_index, table, &renderer, |plan, position| {
+            plan.layout_cell(position, table, theme, &renderer)
+        })
+        .map(|_| ())
     })
 }
 
@@ -259,19 +264,6 @@ fn first_split(
         .as_ref()
         .and_then(|bands| bands.rectangles.first())
         .copied())
-}
-
-fn layout_row(
-    plan: &mut PreparedTable,
-    row_index: usize,
-    table: &RichTextTable,
-    theme: RenderTheme,
-    renderer: &TextRenderer<'_>,
-) -> Result<(), ObjectDiagnosticKind> {
-    layout_row_using(plan, row_index, table, renderer, |plan, position| {
-        plan.layout_cell(position.row, position.column, table, theme, renderer)
-    })
-    .map(|_| ())
 }
 
 fn layout_row_using(
@@ -637,13 +629,9 @@ mod tests {
             let fonts = crate::fonts::FontBook::default();
             let renderer =
                 TextRenderer::new(super::super::super::text::TextSettings::default(), &fonts);
-            layout_row(
-                &mut plan,
-                1,
-                &source,
-                RenderTheme::for_canvas(false),
-                &renderer,
-            )
+            layout_row_using(&mut plan, 1, &source, &renderer, |_, _| {
+                panic!("an unchanged row keeps its measured cell layout")
+            })
             .unwrap();
             assert_eq!(plan.rows[1].cells[0].frame.y_min, expected_top);
             assert_eq!(plan.rows[1].pending_gap, expected_pending);

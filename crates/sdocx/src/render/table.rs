@@ -763,24 +763,32 @@ fn cell_text_bounds(frame: BoundingBox) -> Result<BoundingBox, ObjectDiagnosticK
 }
 
 impl PreparedTable {
+    fn cell_measurement_renderer<'fonts>(
+        &self,
+        renderer: &TextRenderer<'fonts>,
+    ) -> TextRenderer<'fonts> {
+        let native_page_bands = renderer
+            .native_object_page_obstacles
+            .filter(|_| self.constraint == ObjectSpanLayoutConstraint::OverPages)
+            .and_then(|page| {
+                page.certify_cell_bands(self.callback_top, &self.bands.padding_rectangles())
+            });
+        renderer
+            .clone()
+            .with_native_cell_page_obstacles(native_page_bands)
+    }
+
     fn layout_cell(
         &mut self,
-        row_index: usize,
-        column_index: usize,
+        position: CellPosition,
         table: &RichTextTable,
         theme: RenderTheme,
         renderer: &TextRenderer<'_>,
     ) -> Result<(), ObjectDiagnosticKind> {
-        let native_page_bands = renderer.native_object_page_obstacles.and_then(|page| {
-            (self.constraint == ObjectSpanLayoutConstraint::OverPages)
-                .then(|| {
-                    page.certify_cell_bands(self.callback_top, &self.bands.padding_rectangles())
-                })
-                .flatten()
-        });
-        let renderer = &renderer
-            .clone()
-            .with_native_cell_page_obstacles(native_page_bands);
+        let CellPosition {
+            row: row_index,
+            column: column_index,
+        } = position;
         let cell = &mut self.rows[row_index].cells[column_index];
         let bands = cell
             .bands
@@ -1353,6 +1361,8 @@ pub(super) mod tests {
         )
         .unwrap()
         .unwrap();
+        let renderer = prepared.cell_measurement_renderer(&renderer);
+        let position = CellPosition { row: 0, column: 0 };
         for (top, expected) in [
             (0.0, Err(ObjectDiagnosticKind::UnsupportedContent)),
             (100.0, Ok(())),
@@ -1367,7 +1377,7 @@ pub(super) mod tests {
                 .unwrap(),
             );
             assert_eq!(
-                prepared.layout_cell(0, 0, &table, theme, &renderer),
+                prepared.layout_cell(position, &table, theme, &renderer),
                 expected
             );
         }
