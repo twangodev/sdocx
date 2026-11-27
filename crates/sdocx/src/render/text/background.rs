@@ -22,7 +22,7 @@ pub(in crate::render) fn render_line_backgrounds(
     viewport: Option<Viewport>,
 ) -> Vec<SourceOwner> {
     let (rectangles, issues) =
-        line_backgrounds_for_paint(styled, line, theme, viewport, svg.retains_text());
+        line_backgrounds_for_paint(styled, line, theme, viewport, svg.retains_native_paint());
     for rectangle in rectangles {
         let bounds = rectangle.bounds;
         svg.push(

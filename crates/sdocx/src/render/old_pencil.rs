@@ -254,7 +254,7 @@ pub(super) fn render_pdf(
     {
         return false;
     }
-    if !svg.retains_text() {
+    if !svg.retains_native_paint() {
         return false;
     }
     let previous_budget = budget.get();

@@ -216,7 +216,7 @@ fn changed_stored_row_height_withdraws_cached_cell_clip_provenance() {
     );
     let mut scene = crate::render::Scene::new(crate::render::Svg::new());
     #[cfg(feature = "pdf")]
-    scene.retain_text();
+    scene.retain_native_paint();
     crate::render::table::render_table(
         &mut scene,
         table,
@@ -229,7 +229,7 @@ fn changed_stored_row_height_withdraws_cached_cell_clip_provenance() {
         None,
     );
     #[cfg(feature = "pdf")]
-    assert_eq!(scene.take_native_text().iter().count(), 6);
+    assert_eq!(scene.native_text().iter().count(), 6);
     let svg = scene.finish();
     let xml = roxmltree::Document::parse(&svg).unwrap();
     let groups = xml

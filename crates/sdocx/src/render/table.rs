@@ -2640,7 +2640,7 @@ pub(super) mod tests {
         for prepared in [None, Some(super::paint::TablePaint::from(&drawing))] {
             let mut scene = super::super::Scene::new(super::super::Svg::new());
             #[cfg(feature = "pdf")]
-            scene.retain_text();
+            scene.retain_native_paint();
             super::render_table(
                 &mut scene,
                 &source,
@@ -2653,16 +2653,20 @@ pub(super) mod tests {
                 None,
             );
             #[cfg(feature = "pdf")]
-            {
-                assert!(scene.take_native_text_error().is_none());
-                let text = scene.take_native_text();
+            let svg = {
+                let retained = scene.finish_retained();
+                assert!(retained.text_error.is_none());
                 assert_eq!(
-                    text.iter()
+                    retained
+                        .text
+                        .iter()
                         .map(|(_, block)| block.source.as_ref())
                         .collect::<Vec<_>>(),
                     ["A", "C", "D"]
                 );
-            }
+                retained.svg
+            };
+            #[cfg(not(feature = "pdf"))]
             let svg = scene.finish();
             for text in [">A<", ">C<", ">D<"] {
                 assert!(svg.contains(text), "missing {text}: {svg}");

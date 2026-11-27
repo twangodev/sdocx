@@ -2,7 +2,7 @@
 //! The external capture-receipt audit and artifact exporter have been retired;
 //! the compact fixture retains the original producer and Mesa receipt identities.
 
-use super::super::vector::{ColorValue, Rectangle, Styled, Svg, ViewBox};
+use super::super::vector::{ColorValue, FinishedRetainedScene, Rectangle, Styled, Svg, ViewBox};
 use super::{Group, Paint, Scene, Transform, V16Plan, render};
 use crate::{Point, Stroke};
 use base64::Engine as _;
@@ -187,7 +187,7 @@ fn transformed_scene(prepared: &crate::ink::PreparedStroke<'_>) -> crate::render
     );
     // Use the SDK's retained-scene PDF path. Partial-coverage stamps remain
     // radial SVG gradients, without manufacturing native-ink markers.
-    scene.retain_text();
+    scene.retain_native_paint();
     // Native target clear color is premultiplied [.04,.08,.12,.4]; render the
     // same straight RGB/opacity as an SVG page background.
     scene.push(
@@ -208,9 +208,12 @@ fn transformed_scene(prepared: &crate::ink::PreparedStroke<'_>) -> crate::render
     scene.scope(Group::new().transformed(projection), |svg| {
         assert!(render(svg, prepared, false, None));
     });
-    let text = scene.take_native_text();
-    let ink = scene.take_native_ink();
-    let text_error = scene.take_native_text_error();
+    let FinishedRetainedScene {
+        svg,
+        text,
+        ink,
+        text_error,
+    } = scene.finish_retained();
     assert!(
         text_error.is_none(),
         "retained Fountain scene text state: {text_error:?}"
@@ -220,7 +223,7 @@ fn transformed_scene(prepared: &crate::ink::PreparedStroke<'_>) -> crate::render
         "partial-alpha Fountain stamps should remain SVG gradients"
     );
     crate::render::RenderedScene {
-        page: crate::RenderedPage::new(0, WIDTH, HEIGHT, scene.finish()),
+        page: crate::RenderedPage::new(0, WIDTH, HEIGHT, svg),
         text,
         ink,
         text_error,

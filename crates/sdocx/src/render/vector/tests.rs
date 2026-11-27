@@ -29,6 +29,19 @@ fn rich_text_preserves_whitespace_and_escapes_content_and_links() {
     );
 }
 
+#[cfg(feature = "pdf")]
+#[test]
+fn retained_scene_reports_the_first_paint_error() {
+    let mut scene = Scene::new(Svg::new());
+    scene.retain_native_paint();
+    scene.reject_native_paint("first failure".into());
+    scene.reject_native_paint("second failure".into());
+    assert_eq!(
+        scene.finish_retained().text_error.as_deref(),
+        Some("first failure")
+    );
+}
+
 #[test]
 fn replay_offsets_end_at_complete_serialized_subpaths() {
     let mut path = ReplayPath::default();

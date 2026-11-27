@@ -578,7 +578,7 @@ impl DocumentTextCache {
         options: &RenderOptions,
         replay: bool,
         fonts: &fonts::FontBook,
-        retain_text: bool,
+        retain_native_paint: bool,
         slice: Option<PageSlice>,
         observer: &mut dyn FnMut(Progress),
     ) -> (RenderedPage, Scene) {
@@ -596,7 +596,7 @@ impl DocumentTextCache {
             replay,
             &text_renderer,
             body_text.as_ref(),
-            retain_text,
+            retain_native_paint,
             options,
             slice,
             observer,
@@ -783,8 +783,10 @@ impl PreparedBodyText {
             svg.scope(
                 Group::new().transformed(Transform::translate(0.0, -self.page_top, 5)),
                 |svg| {
-                    let mut target =
-                        text::NativePaintTarget::new(svg.retains_text(), Some(self.viewport));
+                    let mut target = text::NativePaintTarget::new(
+                        svg.retains_native_paint(),
+                        Some(self.viewport),
+                    );
                     if let Some(lines) = native_lines {
                         target = target.with_native_lines(lines);
                     }
@@ -1101,7 +1103,7 @@ fn render_page_contents_svg(
     replay: bool,
     text_renderer: &TextRenderer<'_>,
     body_text: Option<&PreparedBodyText>,
-    retain_text: bool,
+    retain_native_paint: bool,
     options: &RenderOptions,
     slice: Option<PageSlice>,
     observer: &mut dyn FnMut(Progress),
@@ -1121,11 +1123,11 @@ fn render_page_contents_svg(
             .height(svg_h),
     );
     #[cfg(feature = "pdf")]
-    if retain_text {
-        svg.retain_text();
+    if retain_native_paint {
+        svg.retain_native_paint();
     }
     #[cfg(not(feature = "pdf"))]
-    let _ = retain_text;
+    let _ = retain_native_paint;
     let include_canvas = slice.is_none_or(PageSlice::include_canvas);
     if include_canvas {
         svg.push(
@@ -1816,12 +1818,12 @@ fn render_placed_text(
                     theme,
                     renderer,
                     text::NativePaintTarget::new(
-                        svg.retains_text(),
+                        svg.retains_native_paint(),
                         Some(Viewport::new(frame.background_bounds)),
                     ),
                 );
             });
-            let target = text::NativePaintTarget::new(svg.retains_text(), None);
+            let target = text::NativePaintTarget::new(svg.retains_native_paint(), None);
             paint_text_foreground(svg, &styled, &layout, media_assets, theme, renderer, target);
         } else {
             paint_text_layout(svg, &styled, &layout, media_assets, theme, renderer);
@@ -1849,7 +1851,7 @@ fn paint_text_layout_in_viewport(
     renderer: &TextRenderer<'_>,
     viewport: Option<Viewport>,
 ) {
-    let target = text::NativePaintTarget::new(svg.retains_text(), viewport);
+    let target = text::NativePaintTarget::new(svg.retains_native_paint(), viewport);
     paint_text_layout_with_target(svg, styled, layout, media_assets, theme, renderer, target);
 }
 
@@ -1941,7 +1943,7 @@ fn paint_text_foreground(
                     native.paint_line(svg, styled, index, line, theme, renderer);
                 } else {
                     #[cfg(feature = "pdf")]
-                    let first_block = (target.is_paper_body() && svg.retains_text())
+                    let first_block = (target.is_paper_body() && svg.retains_native_paint())
                         .then(|| svg.native_text().len());
                     target.paint_conservative(svg, |svg| {
                         render_measured_line(
@@ -2137,8 +2139,8 @@ fn render_flow_line(
         return;
     }
     #[cfg(feature = "pdf")]
-    if svg.retains_text() {
-        svg.reject_native_text("text fallback has no retained glyph plan".into());
+    if svg.retains_native_paint() {
+        svg.reject_native_paint("text fallback has no retained glyph plan".into());
         return;
     }
     let (x, anchor) = match alignment {

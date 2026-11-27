@@ -26,16 +26,20 @@ fn assert_inkpen2_pdf_export(
     transform: [f64; 6],
     options: &crate::PdfOptions,
 ) {
-    use render::vector::{Group, Scene, Styled, Svg, Transform};
+    use render::vector::{FinishedRetainedScene, Group, Scene, Styled, Svg, Transform};
 
     let mut scene = Scene::new(Svg::new().width(128).height(96));
-    scene.retain_text();
+    scene.retain_native_paint();
     scene.scope(
         Group::new().transformed(Transform::matrix_unrounded(transform)),
         |scene| render::inkpen2_vector::render(scene, ink, None),
     );
-    let text = scene.take_native_text();
-    let registered = scene.take_native_ink();
+    let FinishedRetainedScene {
+        svg,
+        text,
+        ink: registered,
+        text_error,
+    } = scene.finish_retained();
     assert_eq!(registered.len(), usize::from(ink.opacity != 0.));
     if ink.opacity != 0. {
         let (_, retained) = registered.iter().next().unwrap();
@@ -52,9 +56,7 @@ fn assert_inkpen2_pdf_export(
             _ => panic!("expected retained radial atlas"),
         }
     }
-    let text_error = scene.take_native_text_error();
     assert!(text_error.is_none(), "{text_error:?}");
-    let svg = scene.finish();
     if ink.opacity != 0. {
         let (native_id, _) = registered.iter().next().unwrap();
         assert!(

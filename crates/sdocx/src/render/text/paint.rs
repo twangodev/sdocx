@@ -254,7 +254,7 @@ pub(in crate::render) fn render_measured_line(
         return;
     }
     #[cfg(feature = "pdf")]
-    if svg.retains_text() {
+    if svg.retains_native_paint() {
         if let Err(message) = render_retained_line(
             svg,
             styled,
@@ -265,7 +265,7 @@ pub(in crate::render) fn render_measured_line(
             predefined,
             renderer,
         ) {
-            svg.reject_native_text(message);
+            svg.reject_native_paint(message);
         }
         return;
     }

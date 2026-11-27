@@ -160,12 +160,17 @@ pub(super) struct Scene {
     geometry_diagnostics: Vec<super::GeometryDiagnostic>,
     paint_diagnostics: Vec<super::PaintDiagnostic>,
     #[cfg(feature = "pdf")]
-    native_text: Option<super::text::native::NativeTextRegistry>,
-    #[cfg(feature = "pdf")]
-    native_ink: Option<super::native_ink::NativeInkRegistry>,
-    #[cfg(feature = "pdf")]
-    native_text_error: Option<String>,
+    native_paint: Option<NativePaint>,
 }
+
+#[cfg(feature = "pdf")]
+#[derive(Default)]
+struct NativePaint {
+    text: super::text::native::NativeTextRegistry,
+    ink: super::native_ink::NativeInkRegistry,
+    error: Option<String>,
+}
+
 #[cfg(feature = "pdf")]
 pub(super) struct FinishedRetainedScene {
     pub svg: String,
@@ -183,84 +188,71 @@ impl Scene {
             geometry_diagnostics: Vec::new(),
             paint_diagnostics: Vec::new(),
             #[cfg(feature = "pdf")]
-            native_text: None,
-            #[cfg(feature = "pdf")]
-            native_ink: None,
-            #[cfg(feature = "pdf")]
-            native_text_error: None,
+            native_paint: None,
         }
     }
     #[cfg(feature = "pdf")]
-    pub fn retain_text(&mut self) {
-        self.native_text = Some(Default::default());
-        self.native_ink = Some(Default::default());
+    pub fn retain_native_paint(&mut self) {
+        self.native_paint = Some(NativePaint::default());
     }
-    pub fn retains_text(&self) -> bool {
+    pub fn retains_native_paint(&self) -> bool {
         #[cfg(feature = "pdf")]
-        return self.native_text.is_some();
+        return self.native_paint.is_some();
         #[cfg(not(feature = "pdf"))]
         false
     }
     pub fn text_source(&mut self, draw: impl FnOnce(&mut Self)) {
         #[cfg(feature = "pdf")]
-        if let Some(text) = self.native_text.as_mut() {
-            text.enter_text_source();
+        if let Some(paint) = &mut self.native_paint {
+            paint.text.enter_text_source();
         }
         draw(self);
         #[cfg(feature = "pdf")]
-        if let Some(text) = self.native_text.as_mut() {
-            text.leave_text_source();
+        if let Some(paint) = &mut self.native_paint {
+            paint.text.leave_text_source();
         }
     }
     pub fn inline_text_object(&mut self, anchor: usize, draw: impl FnOnce(&mut Self)) {
         #[cfg(feature = "pdf")]
-        if let Some(text) = self.native_text.as_mut() {
-            text.enter_inline_object(anchor);
+        if let Some(paint) = &mut self.native_paint {
+            paint.text.enter_inline_object(anchor);
         }
         #[cfg(not(feature = "pdf"))]
         let _ = anchor;
         draw(self);
         #[cfg(feature = "pdf")]
-        if let Some(text) = self.native_text.as_mut() {
-            text.leave_inline_object();
+        if let Some(paint) = &mut self.native_paint {
+            paint.text.leave_inline_object();
         }
     }
     pub fn text_marker(&mut self, anchor: usize, draw: impl FnOnce(&mut Self)) {
         #[cfg(feature = "pdf")]
-        if let Some(text) = self.native_text.as_mut() {
-            text.enter_marker(anchor);
+        if let Some(paint) = &mut self.native_paint {
+            paint.text.enter_marker(anchor);
         }
         #[cfg(not(feature = "pdf"))]
         let _ = anchor;
         draw(self);
         #[cfg(feature = "pdf")]
-        if let Some(text) = self.native_text.as_mut() {
-            text.leave_marker();
+        if let Some(paint) = &mut self.native_paint {
+            paint.text.leave_marker();
         }
     }
     #[cfg(feature = "pdf")]
-    pub fn native_text(&mut self) -> &mut super::text::native::NativeTextRegistry {
-        self.native_text.as_mut().expect("retained text scene")
+    fn native_paint_mut(&mut self) -> &mut NativePaint {
+        self.native_paint.as_mut().expect("retained PDF scene")
     }
-    #[cfg(all(test, feature = "pdf"))]
-    pub fn take_native_text(&mut self) -> super::text::native::NativeTextRegistry {
-        self.native_text.take().expect("retained text scene")
+    #[cfg(feature = "pdf")]
+    pub fn native_text(&mut self) -> &mut super::text::native::NativeTextRegistry {
+        &mut self.native_paint_mut().text
     }
     #[cfg(feature = "pdf")]
     pub fn native_ink(&mut self) -> &mut super::native_ink::NativeInkRegistry {
-        self.native_ink.as_mut().expect("retained PDF scene")
-    }
-    #[cfg(all(test, feature = "pdf"))]
-    pub fn take_native_ink(&mut self) -> super::native_ink::NativeInkRegistry {
-        self.native_ink.take().expect("retained PDF scene")
+        &mut self.native_paint_mut().ink
     }
     #[cfg(feature = "pdf")]
-    pub fn reject_native_text(&mut self, message: String) {
-        self.native_text_error.get_or_insert(message);
-    }
-    #[cfg(all(test, feature = "pdf"))]
-    pub fn take_native_text_error(&mut self) -> Option<String> {
-        self.native_text_error.take()
+    pub fn reject_native_paint(&mut self, message: String) {
+        self.native_paint_mut().error.get_or_insert(message);
     }
     pub fn push(&mut self, node: impl Into<Node>) {
         let node = node.into();
@@ -321,9 +313,11 @@ impl Scene {
     }
     #[cfg(feature = "pdf")]
     pub fn finish_retained(mut self) -> FinishedRetainedScene {
-        let text = self.native_text.take().expect("retained text scene");
-        let ink = self.native_ink.take().expect("retained PDF scene");
-        let text_error = self.native_text_error.take();
+        let NativePaint {
+            text,
+            ink,
+            error: text_error,
+        } = self.native_paint.take().expect("retained PDF scene");
         let svg = self.finish();
         FinishedRetainedScene {
             svg,

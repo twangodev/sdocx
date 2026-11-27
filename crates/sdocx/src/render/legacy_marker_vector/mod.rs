@@ -566,7 +566,7 @@ pub(super) fn emit(scene: &mut super::vector::Scene, prepared: PreparedStroke) -
     };
     let [x, y, x2, y2] = prepared.bounds;
     let group = Group::new();
-    let group = if scene.retains_text() {
+    let group = if scene.retains_native_paint() {
         let bounds = crate::BoundingBox {
             x_min: f64::from(x),
             y_min: f64::from(y),
@@ -629,7 +629,10 @@ pub(super) fn render(
     let Some(size) = rendering.style.pen_size else {
         return false;
     };
-    if !size.is_finite() || !(3.0..=800.0).contains(&size) || (scene.retains_text() && size < 6.0) {
+    if !size.is_finite()
+        || !(3.0..=800.0).contains(&size)
+        || (scene.retains_native_paint() && size < 6.0)
+    {
         return false;
     }
     let size = size.trunc();

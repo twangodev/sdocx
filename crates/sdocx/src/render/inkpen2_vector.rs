@@ -47,8 +47,8 @@ fn render_per_stamp_rgb(svg: &mut Scene, ink: &PreparedInkPen2V9, replay: bool) 
 
     if !valid_record_rgb(&ink.records) {
         #[cfg(feature = "pdf")]
-        if svg.retains_text() {
-            svg.reject_native_text("InkPen2 per-stamp RGB channel is outside [0,1]".into());
+        if svg.retains_native_paint() {
+            svg.reject_native_paint("InkPen2 per-stamp RGB channel is outside [0,1]".into());
             return;
         }
         // This private route is only enabled for prepared records with valid
@@ -67,8 +67,8 @@ fn render_per_stamp_rgb(svg: &mut Scene, ink: &PreparedInkPen2V9, replay: bool) 
             Ok(atlas) => Some(atlas),
             Err(error) => {
                 #[cfg(feature = "pdf")]
-                if svg.retains_text() {
-                    svg.reject_native_text(error);
+                if svg.retains_native_paint() {
+                    svg.reject_native_paint(error);
                     return;
                 }
                 #[cfg(not(feature = "pdf"))]
@@ -84,7 +84,7 @@ fn render_per_stamp_rgb(svg: &mut Scene, ink: &PreparedInkPen2V9, replay: bool) 
     };
 
     #[cfg(feature = "pdf")]
-    let native_ink_id = if svg.retains_text() {
+    let native_ink_id = if svg.retains_native_paint() {
         match svg.native_ink().register_radial(
             &ink.records,
             ink.bounds,
@@ -93,7 +93,7 @@ fn render_per_stamp_rgb(svg: &mut Scene, ink: &PreparedInkPen2V9, replay: bool) 
         ) {
             Ok(id) => Some(id),
             Err(error) => {
-                svg.reject_native_text(format!("InkPen2 radial field: {error}"));
+                svg.reject_native_paint(format!("InkPen2 radial field: {error}"));
                 return;
             }
         }
@@ -612,9 +612,9 @@ mod tests {
             },
         };
         let mut scene = Scene::new(Svg::new().width(64).height(64));
-        scene.retain_text();
+        scene.retain_native_paint();
         render(&mut scene, &ink, None);
-        assert_eq!(scene.take_native_ink().len(), 0);
+        assert!(scene.native_ink().is_empty());
     }
 
     #[cfg(feature = "pdf")]
@@ -637,13 +637,13 @@ mod tests {
                     },
                 };
                 let mut scene = Scene::new(Svg::new().width(64).height(64));
-                scene.retain_text();
+                scene.retain_native_paint();
                 render(&mut scene, &ink, None);
-                assert_eq!(scene.take_native_ink().len(), 0);
-                assert!(scene.take_native_text_error().is_none());
-                let output = scene.finish();
-                assert!(!output.contains("sdocx-native-ink-"));
-                assert!(!output.contains("data-replay-part"));
+                let retained = scene.finish_retained();
+                assert!(retained.ink.is_empty());
+                assert!(retained.text_error.is_none());
+                assert!(!retained.svg.contains("sdocx-native-ink-"));
+                assert!(!retained.svg.contains("data-replay-part"));
             }
         }
     }
@@ -671,11 +671,12 @@ mod tests {
         };
         for ink in [base, oversized] {
             let mut scene = Scene::new(Svg::new().width(64).height(64));
-            scene.retain_text();
+            scene.retain_native_paint();
             render(&mut scene, &ink, None);
-            assert_eq!(scene.take_native_ink().len(), 0);
-            assert!(scene.take_native_text_error().is_some());
-            assert!(!scene.finish().contains("data-replay-part"));
+            let retained = scene.finish_retained();
+            assert!(retained.ink.is_empty());
+            assert!(retained.text_error.is_some());
+            assert!(!retained.svg.contains("data-replay-part"));
         }
     }
 }

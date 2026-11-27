@@ -126,7 +126,7 @@ pub(super) fn paint_line_objects(
     renderer: &TextRenderer<'_>,
     viewport: Option<Viewport>,
 ) {
-    let canonical = svg.retains_text();
+    let canonical = svg.retains_native_paint();
     let advance = line.advance_for_paint(canonical).unwrap_or(line.advance);
     let left = left + text::line_alignment_offset(advance, available_width, alignment);
     for (index, placement) in line.objects.iter().enumerate() {

@@ -692,9 +692,9 @@ impl V16Plan {
         // [0, 1]. The existing SVG gradient uses the same unit radial domain.
         // Keep partial-width circles in retained PDF scenes because PDF
         // gradient conversion preserves their legacy circle boundary better.
-        let native_quad_geometry = self.native_quad_geometry(paint, svg.retains_text());
+        let native_quad_geometry = self.native_quad_geometry(paint, svg.retains_native_paint());
         #[cfg(feature = "pdf")]
-        let native_ink_id = if svg.retains_text() {
+        let native_ink_id = if svg.retains_native_paint() {
             (paint.fountain_v17_rgb.is_some()
                 || paint.opacity == 1.0
                 || (self.inverse_scale == 1.0
@@ -788,7 +788,7 @@ impl V16Plan {
                     // SVG shape antialiasing would multiply that field again
                     // near a small quad's boundary. Keep retained PDF paint on
                     // its existing representation and sampling path.
-                    let quad = if svg.retains_text() {
+                    let quad = if svg.retains_native_paint() {
                         quad
                     } else {
                         quad.crisp_edges()
@@ -816,6 +816,8 @@ fn parse_rgb(value: &str) -> Option<crate::Color> {
 
 #[cfg(all(test, feature = "serde"))]
 mod tests {
+    #[cfg(feature = "pdf")]
+    use super::super::vector::FinishedRetainedScene;
     use super::super::vector::Svg;
     use super::*;
     use crate::{BoundingBox, Point, Stroke};
@@ -2181,11 +2183,9 @@ mod tests {
         };
         let render_retained = |paint: &PreparedStroke<'_>| {
             let mut scene = Scene::new(Svg::new().width(64).height(64));
-            scene.retain_text();
+            scene.retain_native_paint();
             assert!(render(&mut scene, paint, false, None));
-            let text = scene.take_native_text();
-            let ink = scene.take_native_ink();
-            let svg = scene.finish();
+            let FinishedRetainedScene { svg, text, ink, .. } = scene.finish_retained();
             (svg, ink, text)
         };
 
@@ -2501,9 +2501,9 @@ mod tests {
 
         let invalid = make_paint(1.01, None);
         let mut invalid_scene = Scene::new(Svg::new().width(64).height(64));
-        invalid_scene.retain_text();
+        invalid_scene.retain_native_paint();
         assert!(!render(&mut invalid_scene, &invalid, false, None));
-        assert!(invalid_scene.take_native_ink().is_empty());
+        assert!(invalid_scene.native_ink().is_empty());
     }
 
     #[cfg(feature = "pdf")]
@@ -2530,13 +2530,11 @@ mod tests {
             paint.fountain_v17_rgb = Some(vec![[0.25, 0.5, 0.75]; count]);
             let mut scene = Scene::new(Svg::new().width(64).height(64));
             if retained {
-                scene.retain_text();
+                scene.retain_native_paint();
             }
             assert!(render(&mut scene, &paint, false, None));
             if retained {
-                let ink = scene.take_native_ink();
-                let text = scene.take_native_text();
-                let svg = scene.finish();
+                let FinishedRetainedScene { svg, text, ink, .. } = scene.finish_retained();
                 return (svg, ink, text);
             }
             (

@@ -96,14 +96,14 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
     }
 
     #[cfg(feature = "pdf")]
-    if svg.retains_text() && paint.opacity == 0.0 {
+    if svg.retains_native_paint() && paint.opacity == 0.0 {
         // A fully transparent field has no PDF-visible contribution; omit it
         // before the usvg tree can prune its carrier ID.
         return true;
     }
 
     #[cfg(feature = "pdf")]
-    let native_ink_id = if svg.retains_text() {
+    let native_ink_id = if svg.retains_native_paint() {
         match svg
             .native_ink()
             .register(mesh, [color.0, color.1, color.2], paint.opacity)
@@ -442,9 +442,9 @@ mod tests {
             support: crate::InkSupport::Reconstructed,
         };
         let mut svg = Scene::new(super::super::vector::Svg::new());
-        svg.retain_text();
+        svg.retain_native_paint();
         assert!(render(&mut svg, &paint, false));
-        assert!(svg.take_native_ink().is_empty());
+        assert!(svg.native_ink().is_empty());
         assert!(!svg.finish().contains("filter"));
     }
 }

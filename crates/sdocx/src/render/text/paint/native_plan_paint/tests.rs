@@ -432,12 +432,15 @@ fn visible_source_projection_retains_cached_pdf_geometry_without_hidden_actual_t
     .unwrap();
     assert_eq!(dispatcher.groups_by_line.values().flatten().count(), 1);
     let mut scene = Scene::new(Svg::new());
-    scene.retain_text();
+    scene.retain_native_paint();
     scene.text_source(|scene| {
         dispatcher.paint_line(scene, &styled, 1, &layout.lines[1], theme, &renderer)
     });
-    let registry = scene.take_native_text();
-    let blocks = registry.iter().map(|(_, block)| block).collect::<Vec<_>>();
+    let blocks = scene
+        .native_text()
+        .iter()
+        .map(|(_, block)| block)
+        .collect::<Vec<_>>();
     assert_eq!(blocks.len(), 1);
     assert_eq!(blocks[0].source.as_ref(), "V");
     assert_eq!(blocks[0].runs.len(), 1);
@@ -457,7 +460,7 @@ fn visible_source_projection_retains_cached_pdf_geometry_without_hidden_actual_t
             captured_float(&expected["origin_bits"][1]) + translation[1]
         ]
     );
-    assert!(scene.take_native_text_error().is_none());
+    assert!(scene.finish_retained().text_error.is_none());
     assert!(renderer.diagnostics().is_empty());
 }
 
@@ -519,11 +522,11 @@ fn stacked_marks_keep_captured_pdf_glyphs_with_an_explicit_svg_projection_fallba
         )
         .unwrap();
         let mut scene = Scene::new(Svg::new());
-        scene.retain_text();
+        scene.retain_native_paint();
         scene.text_source(|scene| {
             dispatcher.paint_line(scene, &styled, 0, &layout.lines[0], theme, &renderer)
         });
-        let registry = scene.take_native_text();
+        let registry = scene.native_text();
         let block = registry.iter().next().unwrap().1;
         assert_eq!(block.source.as_ref(), content.text);
         let glyphs = &block.runs[0].glyphs;

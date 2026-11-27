@@ -260,13 +260,22 @@ fn captured_parent_placement_activates_only_the_native_per_run_text_clips() {
             let mut scene = Scene::new(Svg::new().width(width).height(height));
             #[cfg(feature = "pdf")]
             if retain_text {
-                scene.retain_text();
+                scene.retain_native_paint();
             }
-            assert_eq!(scene.retains_text(), retain_text && cfg!(feature = "pdf"));
+            assert_eq!(
+                scene.retains_native_paint(),
+                retain_text && cfg!(feature = "pdf")
+            );
             let styled = StyledText::new(&source, TextContext::Flow, renderer.settings);
             paint_text_layout(&mut scene, &styled, &layout, &[], theme, &renderer);
             #[cfg(feature = "pdf")]
-            let registry = retain_text.then(|| scene.take_native_text());
+            let (svg, registry) = if retain_text {
+                let retained = scene.finish_retained();
+                (retained.svg, Some(retained.text))
+            } else {
+                (scene.finish(), None)
+            };
+            #[cfg(not(feature = "pdf"))]
             let svg = scene.finish();
             let xml = roxmltree::Document::parse(&svg).unwrap();
             let groups = xml
