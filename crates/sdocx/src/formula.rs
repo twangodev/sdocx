@@ -1,6 +1,7 @@
 use crate::binary::Reader;
 use crate::frame::Frame;
 use crate::math::{checked_payload, read_count, read_latex};
+use crate::object::ObjectBaseSource;
 use crate::{
     ArchiveResourceContent, ArchiveResourceError, BoundingBox, DocumentMetadata, Error,
     MathAngleType, ObjectMetadata, ObjectType, ParseLimits, Result, StoredObject, Stroke,
@@ -343,12 +344,9 @@ impl FormulaMetadata {
                 actual: bytes.len() as u64,
             });
         }
-        FormulaDecoder {
-            limits,
-            entries: 0,
-            strokes: 0,
-        }
-        .parse(bytes)
+        FormulaDecoder::new(limits, FormulaReadMode::Inspection)
+            .parse(bytes)
+            .map(|(metadata, _)| metadata)
     }
 }
 
@@ -365,18 +363,57 @@ impl StoredObject {
         let payload = checked_payload(self, page_bytes, ObjectType::Formula, limits)?;
         FormulaMetadata::parse_bytes_with_limits(payload, limits)
     }
+
+    pub(crate) fn validate_formula_and_count_strokes(
+        &self,
+        page_bytes: &[u8],
+        limits: &ParseLimits,
+    ) -> Result<usize> {
+        let payload = checked_payload(self, page_bytes, ObjectType::Formula, limits)?;
+        FormulaDecoder::new(limits, FormulaReadMode::Preflight)
+            .parse(payload)
+            .map(|(_, stroke_count)| stroke_count)
+    }
+
+    pub(crate) fn formula_for_page(
+        &self,
+        page_bytes: &[u8],
+        limits: &ParseLimits,
+    ) -> Result<FormulaMetadata> {
+        let payload = checked_payload(self, page_bytes, ObjectType::Formula, limits)?;
+        FormulaDecoder::new(limits, FormulaReadMode::Page)
+            .parse(payload)
+            .map(|(metadata, _)| metadata)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormulaReadMode {
+    Inspection,
+    Page,
+    Preflight,
 }
 
 struct FormulaDecoder<'a> {
     limits: &'a ParseLimits,
+    mode: FormulaReadMode,
     entries: u64,
     strokes: usize,
 }
 
-impl FormulaDecoder<'_> {
-    fn parse(mut self, payload: &[u8]) -> Result<FormulaMetadata> {
+impl<'a> FormulaDecoder<'a> {
+    fn new(limits: &'a ParseLimits, mode: FormulaReadMode) -> Self {
+        Self {
+            limits,
+            mode,
+            entries: 0,
+            strokes: 0,
+        }
+    }
+
+    fn parse(mut self, payload: &[u8]) -> Result<(FormulaMetadata, usize)> {
         let mut reader = Reader::new(payload, "formula object");
-        let base = ObjectMetadata::read(&mut reader)?;
+        let base = ObjectBaseSource::read(&mut reader)?;
         let frame = Frame::read(&mut reader)?;
         frame.expect_kind(11)?;
         let mut flexible = Reader::new(frame.flexible, "formula flexible fields");
@@ -472,8 +509,8 @@ impl FormulaDecoder<'_> {
         } else {
             Vec::new()
         };
-        Ok(FormulaMetadata {
-            base,
+        let metadata = FormulaMetadata {
+            base: base.into_owned(),
             has_trigonometry_calculation: frame.properties.contains(0),
             plottable: frame.properties.contains(1),
             latex,
@@ -492,16 +529,21 @@ impl FormulaDecoder<'_> {
             expression_type_raw,
             label_graphs,
             substitution_latex,
-            property_mask: frame.properties.bytes().to_vec(),
-            field_mask: frame.fields.bytes().to_vec(),
-            fixed_trailing_data: frame.fixed.to_vec(),
-            flexible_trailing_data: flexible
-                .read_bytes(flexible.remaining(), "formula flexible trailing data")?
-                .to_vec(),
-            trailing_data: reader
-                .read_bytes(reader.remaining(), "formula trailing data")?
-                .to_vec(),
-        })
+            property_mask: self.inspection_bytes(frame.properties.bytes()),
+            field_mask: self.inspection_bytes(frame.fields.bytes()),
+            fixed_trailing_data: self.inspection_bytes(frame.fixed),
+            flexible_trailing_data: self.inspection_bytes(flexible.remaining_bytes()),
+            trailing_data: self.inspection_bytes(reader.remaining_bytes()),
+        };
+        Ok((metadata, self.strokes))
+    }
+
+    fn inspection_bytes(&self, bytes: &[u8]) -> Vec<u8> {
+        if self.mode == FormulaReadMode::Inspection {
+            bytes.to_vec()
+        } else {
+            Vec::new()
+        }
     }
 
     fn count(&mut self, reader: &mut Reader<'_>, minimum_record_size: usize) -> Result<usize> {
@@ -534,20 +576,30 @@ impl FormulaDecoder<'_> {
                 actual: self.strokes as u64,
             });
         }
-        let mut strokes = Vec::with_capacity(count);
+        let retain_strokes = self.mode != FormulaReadMode::Preflight;
+        let mut strokes = Vec::with_capacity(if retain_strokes { count } else { 0 });
         for _ in 0..count {
             let size = reader.read_u32("formula stroke object size")? as usize;
             let data = reader.read_bytes(size, "formula stroke object")?;
             let mut base_reader = Reader::new(data, "formula stroke");
-            let base = ObjectMetadata::read(&mut base_reader)?;
+            let base = ObjectBaseSource::read(&mut base_reader)?;
             let frames = Reader::at(data, base_reader.position(), "stroke object")?;
-            let stroke =
-                crate::decode::decode_stroke_after_base(base.clone(), frames, self.limits)?;
-            strokes.push(FormulaStroke {
-                base,
-                stroke,
-                object_data: data.to_vec(),
-            });
+            if retain_strokes {
+                let base = base.into_owned();
+                let stroke =
+                    crate::decode::decode_stroke_after_base(base.clone(), frames, self.limits)?;
+                strokes.push(FormulaStroke {
+                    base,
+                    stroke,
+                    object_data: self.inspection_bytes(data),
+                });
+            } else {
+                crate::decode::validate_stroke_after_base(
+                    base.flexible_source(),
+                    frames,
+                    self.limits,
+                )?;
+            }
         }
         Ok(strokes)
     }

@@ -481,6 +481,62 @@ fn page_stroke_budget_aggregates_formula_lists_and_ordinary_strokes() {
     ));
 }
 
+#[test]
+fn page_formula_budget_counts_hidden_and_noncurrent_formulas_before_page_properties() {
+    let hidden = object(11, &formula_with_strokes(-1, false), &[]);
+    let noncurrent = object(11, &formula_with_strokes(-1, true), &[]);
+    let bytes = archive(&page(&[vec![hidden], vec![noncurrent]], 1, &[]));
+    let options = ParseOptions {
+        limits: ParseLimits {
+            max_strokes_per_page: 3,
+            ..ParseLimits::default()
+        },
+        ..Default::default()
+    };
+    assert!(matches!(
+        sdocx::parse_bytes_with_options(&bytes, &options),
+        Err(Error::LimitExceeded {
+            resource: "strokes per page",
+            limit: 3,
+            actual: 6,
+        })
+    ));
+}
+
+#[test]
+fn malformed_noncurrent_formula_precedes_aggregate_limit_and_page_properties() {
+    let mut bad_child = stroke(0xff000000);
+    let extension_offset = bad_child.len();
+    bad_child.extend([0; 3]);
+    let list = [
+        1_u32.to_le_bytes().to_vec(),
+        (bad_child.len() as u32).to_le_bytes().to_vec(),
+        bad_child,
+    ]
+    .concat();
+    let bad_formula = object(11, &formula(1 << 8, &list), &[]);
+    let ordinary = object(1, &stroke(0xff000000), &[]);
+    let bytes = archive(&page(
+        &[vec![ordinary.clone(), ordinary], vec![bad_formula]],
+        1,
+        &[],
+    ));
+    let options = ParseOptions {
+        limits: ParseLimits {
+            max_strokes_per_page: 1,
+            ..ParseLimits::default()
+        },
+        ..Default::default()
+    };
+    assert!(matches!(
+        sdocx::parse_bytes_with_options(&bytes, &options),
+        Err(Error::Format(message))
+            if message == format!(
+                "stroke object: truncated frame size at offset 0x{extension_offset:x} (need 4 bytes, have 3)"
+            )
+    ));
+}
+
 #[cfg(feature = "render")]
 #[test]
 fn bound_formula_media_suppresses_fallback_ink_and_keeps_unsupported_diagnostic() {

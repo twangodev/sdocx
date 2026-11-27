@@ -1,5 +1,6 @@
 use crate::binary::Reader;
 use crate::frame::Frame;
+use crate::object_flexible::ObjectFlexibleSource;
 use crate::{Color, Error, ObjectMetadata, ParseLimits, Point, Result, Stroke, StrokeStyle};
 
 /// Decode a type-1 outer object's base/stroke frame chain. The caller supplies
@@ -12,85 +13,18 @@ pub(crate) fn decode_stroke(data: &[u8], limits: &ParseLimits) -> Result<Stroke>
 
 pub(crate) fn decode_stroke_after_base(
     base: ObjectMetadata,
-    mut frames: Reader<'_>,
+    frames: Reader<'_>,
     limits: &ParseLimits,
 ) -> Result<Stroke> {
-    let frame = Frame::read(&mut frames)?;
-    frame.expect_kind(1)?;
-    let channels = StrokeChannels::read(&frame, limits)?;
-    let count = usize::from(channels.point_count);
-    let encoding = channels.encoding;
-    let stylus = channels.stylus;
-    let mut fixed = Reader::new(channels.data, "stroke channels");
-
-    let mut points = Vec::with_capacity(count);
-    if count != 0 && encoding == StrokeEncoding::DeltaCompressed {
-        // NewApplyBinary stores the initial doubles in native float points,
-        // then rounds each compressed delta addition at float precision.
-        let mut x = fixed.read_f64("first x")? as f32;
-        let mut y = fixed.read_f64("first y")? as f32;
-        points.push(Point {
-            x: f64::from(x),
-            y: f64::from(y),
-        });
-        for _ in 1..count {
-            x += signed_delta(fixed.read_u16("x delta")?, 32.0) as f32;
-            y += signed_delta(fixed.read_u16("y delta")?, 32.0) as f32;
-            points.push(Point {
-                x: f64::from(x),
-                y: f64::from(y),
-            });
-        }
-    } else {
-        for _ in 0..count {
-            points.push(Point {
-                x: fixed.read_f64("x")?,
-                y: fixed.read_f64("y")?,
-            });
-        }
-    }
-    if points
-        .iter()
-        .any(|point| !point.x.is_finite() || !point.y.is_finite())
-    {
-        return Err(Error::Format(
-            "stroke contains non-finite coordinates".into(),
-        ));
-    }
-    // Both native representations store complete arrays by channel, including
-    // the uncompressed form (they are not interleaved point structs).
-    let pressures = float_channel(&mut fixed, count, encoding)?;
-    let mut timestamps = Vec::with_capacity(count);
-    if count != 0 {
-        let mut timestamp = i64::from(fixed.read_i32("first timestamp")?);
-        timestamps.push(timestamp);
-        for _ in 1..count {
-            timestamp = match encoding {
-                StrokeEncoding::DeltaCompressed => {
-                    timestamp + i64::from(fixed.read_u16("timestamp delta")?)
-                }
-                StrokeEncoding::AbsoluteSamples => i64::from(fixed.read_i32("timestamp")?),
-            };
-            timestamps.push(timestamp);
-        }
-    }
-    let (tilts, orientations) = if stylus {
-        (
-            float_channel(&mut fixed, count, encoding)?,
-            float_channel(&mut fixed, count, encoding)?,
-        )
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    let style = StrokeStyle::read(&frame, &base, limits)?;
-    Frame::skip_extensions(&mut frames)?;
+    let decoded = read_stroke_parts::<true>(base.flexible_source(), frames, limits)?;
+    let style = decoded.style;
     Ok(Stroke {
         bbox: base.bbox,
-        points,
-        pressures,
-        timestamps,
-        tilts,
-        orientations,
+        points: decoded.points,
+        pressures: decoded.pressures,
+        timestamps: decoded.timestamps,
+        tilts: decoded.tilts,
+        orientations: decoded.orientations,
         color: style.color_argb.map(|argb| Color {
             r: (argb >> 16) as u8,
             g: (argb >> 8) as u8,
@@ -101,10 +35,126 @@ pub(crate) fn decode_stroke_after_base(
             metadata: Some(Box::new(base)),
             pen_name: None,
             advanced_settings: None,
-            tool_type_raw: channels.tool_type_raw,
-            properties: crate::StrokeProperties::read(frame.properties),
+            tool_type_raw: decoded.tool_type_raw,
+            properties: decoded.properties,
             style,
         }),
+    })
+}
+
+/// Check the same frames, samples and style as the ordinary stroke decoder
+/// without materializing the channel arrays or retained style bytes.
+pub(crate) fn validate_stroke_after_base(
+    base: ObjectFlexibleSource<'_>,
+    frames: Reader<'_>,
+    limits: &ParseLimits,
+) -> Result<()> {
+    read_stroke_parts::<false>(base, frames, limits)?;
+    Ok(())
+}
+
+struct StrokeParts {
+    points: Vec<Point>,
+    pressures: Vec<f64>,
+    timestamps: Vec<i64>,
+    tilts: Vec<f64>,
+    orientations: Vec<f64>,
+    style: StrokeStyle,
+    tool_type_raw: u16,
+    properties: crate::StrokeProperties,
+}
+
+fn read_stroke_parts<const RETAIN: bool>(
+    base: ObjectFlexibleSource<'_>,
+    mut frames: Reader<'_>,
+    limits: &ParseLimits,
+) -> Result<StrokeParts> {
+    let frame = Frame::read(&mut frames)?;
+    frame.expect_kind(1)?;
+    let channels = StrokeChannels::read(&frame, limits)?;
+    let count = usize::from(channels.point_count);
+    let encoding = channels.encoding;
+    let mut fixed = Reader::new(channels.data, "stroke channels");
+    let capacity = if RETAIN { count } else { 0 };
+
+    let mut points = Vec::with_capacity(capacity);
+    let mut finite = true;
+    let mut record = |point: Point| {
+        finite &= point.x.is_finite() && point.y.is_finite();
+        if RETAIN {
+            points.push(point);
+        }
+    };
+    if count != 0 && encoding == StrokeEncoding::DeltaCompressed {
+        // NewApplyBinary stores the initial doubles in native float points,
+        // then rounds each compressed delta addition at float precision.
+        let mut x = fixed.read_f64("first x")? as f32;
+        let mut y = fixed.read_f64("first y")? as f32;
+        record(Point {
+            x: f64::from(x),
+            y: f64::from(y),
+        });
+        for _ in 1..count {
+            x += signed_delta(fixed.read_u16("x delta")?, 32.0) as f32;
+            y += signed_delta(fixed.read_u16("y delta")?, 32.0) as f32;
+            record(Point {
+                x: f64::from(x),
+                y: f64::from(y),
+            });
+        }
+    } else {
+        for _ in 0..count {
+            record(Point {
+                x: fixed.read_f64("x")?,
+                y: fixed.read_f64("y")?,
+            });
+        }
+    }
+    if !finite {
+        return Err(Error::Format(
+            "stroke contains non-finite coordinates".into(),
+        ));
+    }
+    // Both native representations store complete arrays by channel, including
+    // the uncompressed form (they are not interleaved point structs).
+    let pressures = float_channel::<RETAIN>(&mut fixed, count, encoding)?;
+    let mut timestamps = Vec::with_capacity(capacity);
+    if count != 0 {
+        let mut timestamp = i64::from(fixed.read_i32("first timestamp")?);
+        if RETAIN {
+            timestamps.push(timestamp);
+        }
+        for _ in 1..count {
+            timestamp = match encoding {
+                StrokeEncoding::DeltaCompressed => {
+                    timestamp + i64::from(fixed.read_u16("timestamp delta")?)
+                }
+                StrokeEncoding::AbsoluteSamples => i64::from(fixed.read_i32("timestamp")?),
+            };
+            if RETAIN {
+                timestamps.push(timestamp);
+            }
+        }
+    }
+    let (tilts, orientations) = if channels.stylus {
+        (
+            float_channel::<RETAIN>(&mut fixed, count, encoding)?,
+            float_channel::<RETAIN>(&mut fixed, count, encoding)?,
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let style = StrokeStyle::read::<RETAIN>(&frame, base, limits)?;
+    Frame::skip_extensions(&mut frames)?;
+    Ok(StrokeParts {
+        points,
+        pressures,
+        timestamps,
+        tilts,
+        orientations,
+        style,
+        tool_type_raw: channels.tool_type_raw,
+        properties: crate::StrokeProperties::read(frame.properties),
     })
 }
 
@@ -117,15 +167,22 @@ fn signed_delta(raw: u16, divisor: f64) -> f64 {
     }
 }
 
-fn float_channel(
+fn float_channel<const RETAIN: bool>(
     reader: &mut Reader<'_>,
     count: usize,
     encoding: StrokeEncoding,
 ) -> Result<Vec<f64>> {
-    let mut values = Vec::with_capacity(count);
+    let mut values = Vec::with_capacity(if RETAIN { count } else { 0 });
+    let mut finite = true;
+    let mut record = |value: f32| {
+        finite &= value.is_finite();
+        if RETAIN {
+            values.push(f64::from(value));
+        }
+    };
     if count != 0 {
         let mut value = reader.read_f32("first channel value")?;
-        values.push(f64::from(value));
+        record(value);
         for _ in 1..count {
             value = match encoding {
                 StrokeEncoding::DeltaCompressed => {
@@ -134,10 +191,10 @@ fn float_channel(
                 }
                 StrokeEncoding::AbsoluteSamples => reader.read_f32("channel value")?,
             };
-            values.push(f64::from(value));
+            record(value);
         }
     }
-    if values.iter().any(|value| !value.is_finite()) {
+    if !finite {
         return Err(Error::Format(
             "stroke contains non-finite channel values".into(),
         ));

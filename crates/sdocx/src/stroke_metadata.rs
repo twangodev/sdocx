@@ -1,6 +1,7 @@
 use crate::binary::Reader;
 use crate::decode::StrokeChannels;
 use crate::frame::{Frame, Mask};
+use crate::object_flexible::ObjectFlexibleSource;
 use crate::{Error, ObjectMetadata, ObjectType, ParseLimits, Result, StoredObject};
 
 #[derive(Debug, Clone)]
@@ -219,7 +220,7 @@ impl StoredObject {
         let frame = Frame::read(&mut reader)?;
         frame.expect_kind(1)?;
         let channels = StrokeChannels::read(&frame, limits)?;
-        let style = StrokeStyle::read(&frame, &base, limits)?;
+        let style = StrokeStyle::read::<true>(&frame, base.flexible_source(), limits)?;
         Ok(StrokeMetadata {
             base,
             properties: StrokeProperties::read(frame.properties),
@@ -281,9 +282,9 @@ impl StrokeStyle {
         Ok((style, reader))
     }
 
-    pub(crate) fn read(
+    pub(crate) fn read<const RETAIN: bool>(
         frame: &Frame<'_>,
-        base: &ObjectMetadata,
+        base: ObjectFlexibleSource<'_>,
         limits: &ParseLimits,
     ) -> Result<Self> {
         let (mut style, mut reader) = Self::read_prefix(frame)?;
@@ -295,10 +296,13 @@ impl StrokeStyle {
             match bit {
                 4 => style.field_4_raw = Some(reader.read_u8("field 4")?),
                 5 => {
-                    let count = partial_rectangle_count(base)?;
+                    let count = partial_rectangle_count(&base)?;
                     reserve_entries(&reader, count, &mut entries, limits)?;
                     let bytes = reader.read_bytes(count * 4, "legacy partial rectangle data")?;
-                    style.legacy_partial_rectangle_data = Some(bytes.as_chunks::<4>().0.to_vec());
+                    if RETAIN {
+                        style.legacy_partial_rectangle_data =
+                            Some(bytes.as_chunks::<4>().0.to_vec());
+                    }
                 }
                 7 => style.pen_name_id = Some(reader.read_i32("pen name ID")?),
                 8 => style.fixed_width = Some(finite_float(&mut reader, "fixed width")?),
@@ -326,15 +330,17 @@ impl StrokeStyle {
                     let count = usize::from(reader.read_u16("gradient color count")?);
                     reserve_entries(&reader, count, &mut entries, limits)?;
                     let bytes = reader.read_bytes(count * 4, "gradient colors")?;
-                    style.gradient_colors_argb = Some(
-                        bytes
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .copied()
-                            .map(u32::from_le_bytes)
-                            .collect(),
-                    );
+                    if RETAIN {
+                        style.gradient_colors_argb = Some(
+                            bytes
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .copied()
+                                .map(u32::from_le_bytes)
+                                .collect(),
+                        );
+                    }
                 }
                 25 => style.color_type_raw = Some(reader.read_u16("color type")?),
                 _ => {
@@ -343,19 +349,18 @@ impl StrokeStyle {
                 }
             }
         }
-        style.trailing_data = reader.remaining_bytes().to_vec();
+        if RETAIN {
+            style.trailing_data = reader.remaining_bytes().to_vec();
+        }
         Ok(style)
     }
 }
 
-fn partial_rectangle_count(base: &ObjectMetadata) -> Result<usize> {
+fn partial_rectangle_count(base: &ObjectFlexibleSource<'_>) -> Result<usize> {
     if !base.field_mask.first().is_some_and(|mask| mask & 2 != 0) {
         return Ok(0);
     }
-    let mut reader = Reader::new(
-        &base.flexible_trailing_data,
-        "stroke base partial rectangles",
-    );
+    let mut reader = Reader::new(base.trailing_data, "stroke base partial rectangles");
     let count = usize::from(reader.read_u16("partial rectangle count")?);
     reader.skip(count * 16, "partial rectangles")?;
     Ok(count)

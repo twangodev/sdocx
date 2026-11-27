@@ -72,13 +72,7 @@ fn count_strokes(objects: &[StoredObject], data: &[u8], limits: &ParseLimits) ->
     objects.iter().try_fold(0_usize, |count, object| {
         let own_count = match object.object_type {
             ObjectType::Stroke => 1,
-            ObjectType::Formula => {
-                let formula = object.formula_metadata_with_limits(data, limits)?;
-                formula
-                    .strokes
-                    .len()
-                    .saturating_add(formula.answer_strokes.len())
-            }
+            ObjectType::Formula => object.validate_formula_and_count_strokes(data, limits)?,
             _ => 0,
         };
         let child_count = count_strokes(&object.children, data, limits)?;
@@ -112,15 +106,16 @@ impl PageDecoder<'_, '_> {
     ) -> Result<Option<crate::PageObjectContent>> {
         use crate::{ObjectRenderLayer, PageObject, PageObjectContent};
         let mut content = None;
-        let mut formula = object
-            .formula_metadata_with_limits(data, self.limits)
-            .map_err(|error| match error {
-                Error::Format(message) => Error::Format(format!(
-                    "page {}: formula at 0x{:x}: {message}",
-                    self.page_uuid, object.payload_offset
-                )),
-                error => error,
-            })?;
+        let mut formula =
+            object
+                .formula_for_page(data, self.limits)
+                .map_err(|error| match error {
+                    Error::Format(message) => Error::Format(format!(
+                        "page {}: formula at 0x{:x}: {message}",
+                        self.page_uuid, object.payload_offset
+                    )),
+                    error => error,
+                })?;
         match formula.select_render_source(&self.formula_resources, false, None) {
             crate::formula::FormulaRenderSelection::StrokeFallback => {
                 content = Some(PageObjectContent::Container(
