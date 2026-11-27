@@ -629,7 +629,7 @@ fn changed_input_native_grain_offset_and_canvas_match() {
     ))
     .unwrap();
     let receipt: Value = serde_json::from_str(include_str!(
-        "../../../tools/pencil2-control/native-receipt.json"
+        "../src/ink/pencil2/test_assets/drawing/changed-input/native-receipt.json"
     ))
     .unwrap();
     let mut stroke: Stroke = serde_json::from_value(data["strokes"][1]["stroke"].clone()).unwrap();
@@ -678,7 +678,7 @@ fn changed_input_native_grain_offset_and_canvas_match() {
         "first_sha256",
     );
     let expected = decode(
-        include_bytes!("../../../tools/pencil2-control/second.rgba.zlib"),
+        include_bytes!("../src/ink/pencil2/test_assets/drawing/changed-input/second.rgba.zlib"),
         "second_sha256",
     );
     let mut canvas =
