@@ -976,26 +976,55 @@ mod tests {
         }
     }
 
+    fn export(content: &str) -> lopdf::Document {
+        let tree = tree(content);
+        let mut document = Document::new();
+        let mut page =
+            document.start_page_with(PageSettings::new(Size::from_wh(100.0, 100.0).unwrap()));
+        let mut surface = page.surface();
+        surface
+            .draw_svg(
+                &tree,
+                Size::from_wh(100.0, 100.0).unwrap(),
+                SvgSettings::default(),
+            )
+            .unwrap();
+        surface.finish();
+        page.finish();
+        lopdf::Document::load_mem(&document.finish().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn painted_and_clipping_curves_use_their_respective_coordinate_spaces() {
+        let contour = "M3 6 L6 9 Q12 15 18 9 C21 12 24 6 27 9 Z";
+        let pdf = export(&format!(
+            r#"<defs><clipPath id="clip" transform="translate(-6 2)">
+                <path transform="matrix(2 0 1 1 0 0)" d="{contour}"/>
+            </clipPath></defs><path clip-path="url(#clip)" d="{contour}"/>"#
+        ));
+        let content = pdf.get_page_content(pdf.get_pages()[&1]).unwrap();
+        let curves: Vec<Vec<f32>> = lopdf::content::Content::decode(&content)
+            .unwrap()
+            .operations
+            .into_iter()
+            .filter(|op| op.operator == "c")
+            .map(|op| op.operands.iter().map(|n| n.as_float().unwrap()).collect())
+            .collect();
+        // PDF encodes the quadratic as a cubic. The clip gets both transforms,
+        // while painting uses the contour's original control points.
+        assert_eq!(
+            curves,
+            [
+                [27., 15., 35., 15., 39., 11.],
+                [48., 14., 48., 8., 57., 11.],
+                [10., 13., 14., 13., 18., 9.],
+                [21., 12., 24., 6., 27., 9.],
+            ]
+        );
+    }
+
     #[test]
     fn offscreen_gradient_does_not_add_pdf_paint_or_resources() {
-        fn export(content: &str) -> lopdf::Document {
-            let tree = tree(content);
-            let mut document = Document::new();
-            let mut page =
-                document.start_page_with(PageSettings::new(Size::from_wh(100.0, 100.0).unwrap()));
-            let mut surface = page.surface();
-            surface
-                .draw_svg(
-                    &tree,
-                    Size::from_wh(100.0, 100.0).unwrap(),
-                    SvgSettings::default(),
-                )
-                .unwrap();
-            surface.finish();
-            page.finish();
-            lopdf::Document::load_mem(&document.finish().unwrap()).unwrap()
-        }
-
         let visible = r##"<rect x="10" y="10" width="30" height="40" fill="#7a38c1"/>"##;
         let baseline = export(visible);
         let candidate = export(&format!(
