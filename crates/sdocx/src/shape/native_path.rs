@@ -1,4 +1,4 @@
-use super::{NativePathCommand, visit_path};
+use super::{NativePathCommand, scan_path};
 use crate::Result;
 
 const OVAL_DIAGONAL: f32 = f32::from_bits(0x3f35_04f3);
@@ -34,12 +34,8 @@ pub(crate) fn normalize_model_path(
         return Ok(None);
     }
     let mut source = Vec::new();
-    let (consumed, _) = visit_path(data, |command| source.push(command))?;
-    if data.len() < 4 {
-        return Ok(None);
-    }
-    let declared = u32::from_le_bytes(data[..4].try_into().expect("four-byte count")) as usize;
-    if declared == 0 || source.len() != declared || consumed != data.len() {
+    let path = scan_path(data, |command| source.push(command))?;
+    if !path.commands.is_complete_nonempty() || path.bytes_consumed != data.len() {
         return Ok(None);
     }
 
@@ -257,38 +253,26 @@ pub(crate) fn visit_drawing_path(
     data: &[u8],
     mut visitor: impl FnMut(NativePathCommand),
 ) -> Result<(usize, bool)> {
-    if data.len() < 4 {
-        return visit_path(data, visitor);
-    }
-    let declared = u32::from_le_bytes(data[..4].try_into().expect("four-byte count")) as usize;
-    let mut visited = 0usize;
-    let mut supported = true;
-    let mut emit = |command| visitor(command);
-    let (consumed, _) = visit_path(data, |command| {
-        visited += 1;
-        match command {
-            NativePathCommand::Oval(bounds) => {
-                if let Some(commands) = oval_commands(bounds) {
-                    for command in commands {
-                        emit(command);
-                    }
-                } else {
-                    supported = false;
-                }
+    let mut every_expansion_supported = true;
+    let path = scan_path(data, |command| match command {
+        NativePathCommand::Oval(bounds) => {
+            if let Some(commands) = oval_commands(bounds) {
+                commands.into_iter().for_each(&mut visitor);
+            } else {
+                every_expansion_supported = false;
             }
-            NativePathCommand::Arc(values) => {
-                if let Some(commands) = super::native_arc::expand(values) {
-                    for command in commands {
-                        emit(command);
-                    }
-                } else {
-                    supported = false;
-                }
-            }
-            _ => emit(command),
         }
+        NativePathCommand::Arc(values) => {
+            if let Some(commands) = super::native_arc::expand(values) {
+                commands.into_iter().for_each(&mut visitor);
+            } else {
+                every_expansion_supported = false;
+            }
+        }
+        _ => visitor(command),
     })?;
-    Ok((consumed, supported && declared != 0 && visited == declared))
+    let supported = path.commands.is_complete_nonempty() && every_expansion_supported;
+    Ok((path.bytes_consumed, supported))
 }
 
 fn oval_commands(bounds: [f64; 4]) -> Option<[NativePathCommand; 10]> {

@@ -191,9 +191,9 @@ pub(crate) struct Decoded<T> {
     pub(crate) unsupported: Vec<&'static str>,
 }
 
-pub(crate) struct DecodedShapeBase {
-    pub(crate) style: ShapeStyle,
-    pub(crate) source: ShapeBaseSource,
+struct DecodedShapeBase {
+    style: ShapeStyle,
+    source: ShapeBaseSource,
 }
 
 pub(crate) fn decode_shape(data: &[u8], limits: &ParseLimits) -> Result<Decoded<NativeShape>> {
@@ -210,10 +210,9 @@ pub(crate) fn decode_shape(data: &[u8], limits: &ParseLimits) -> Result<Decoded<
     let path_data = sized(&mut fixed, "shape path")?.to_vec();
     let horizontal_flip = frame.properties.contains(0);
     let vertical_flip = frame.properties.contains(1);
-    let supported_path = if path_data.is_empty() {
-        false
-    } else {
-        let normalized = native_path::normalize_model_path(
+    let has_custom_path = !path_data.is_empty();
+    let supported_path = has_custom_path
+        && native_path::normalize_model_path(
             &path_data,
             [
                 geometry_bbox.x_min,
@@ -225,16 +224,12 @@ pub(crate) fn decode_shape(data: &[u8], limits: &ParseLimits) -> Result<Decoded<
             horizontal_flip,
             vertical_flip,
             true,
-        )?;
-        match normalized {
-            Some(_) => true,
-            None => {
-                unsupported.push("unsupported native path commands or trailing data");
-                false
-            }
-        }
-    };
-    let control_points = read_points(&mut fixed)?;
+        )?
+        .is_some();
+    if has_custom_path && !supported_path {
+        unsupported.push("unsupported native path commands or trailing data");
+    }
+    let control_points = read_control_points(&mut fixed)?;
     let drawn_bbox = read_bbox(&mut fixed)?;
     let text_editable = frame.properties.contains(2);
     if fixed.remaining() != 0 {
@@ -249,9 +244,7 @@ pub(crate) fn decode_shape(data: &[u8], limits: &ParseLimits) -> Result<Decoded<
     if !supported_path && !matches!(shape_type, 1..=4 | 8) {
         unsupported.push("shape template");
     }
-    if metadata.rotation_degrees.is_some_and(|angle| angle != 0.0)
-        || !same_bbox(metadata.bbox, drawn_bbox)
-    {
+    if metadata.rotation_degrees.is_some_and(|angle| angle != 0.0) || metadata.bbox != drawn_bbox {
         unsupported.push("additional base placement transform");
     }
     let mut fields = Reader::new(frame.flexible, "shape fields");
@@ -366,7 +359,7 @@ pub(crate) fn decode_line(data: &[u8]) -> Result<Decoded<NativeLine>> {
     let mut fixed = Reader::new(frame.fixed, "line geometry");
     let line_type = fixed.read_u8("line type")?;
     let routing = fixed.read_u8("line routing")?;
-    let control_points = read_points(&mut fixed)?;
+    let control_points = read_control_points(&mut fixed)?;
     let begin = read_point(&mut fixed)?;
     let end = read_point(&mut fixed)?;
     let geometry_bbox = read_bbox(&mut fixed)?;
@@ -402,8 +395,7 @@ pub(crate) fn decode_line(data: &[u8]) -> Result<Decoded<NativeLine>> {
         .transpose()?;
     let mut path_data = Vec::new();
     if frame.fields.contains(3) {
-        let bytes = &frame.flexible[fields.position()..];
-        let (size, supported) = native_path::visit_drawing_path(bytes, |_| {})?;
+        let (size, supported) = native_path::visit_drawing_path(fields.remaining_bytes(), |_| {})?;
         path_data = fields.read_bytes(size, "line path")?.to_vec();
         if !supported {
             unsupported.push("unsupported native path commands");
@@ -441,7 +433,7 @@ pub(crate) fn decode_line(data: &[u8]) -> Result<Decoded<NativeLine>> {
     })
 }
 
-pub(crate) fn read_shape_base(
+fn read_shape_base(
     frame: &Frame<'_>,
     unsupported: &mut Vec<&'static str>,
 ) -> Result<DecodedShapeBase> {
@@ -496,6 +488,17 @@ fn read_shape_base_fields(
     {
         unsupported.push("shape connections or base extensions");
     }
+    let style = read_outline_style(frame, unsupported)?;
+    if let Some(source) = source {
+        source.connection_data = connection_data.to_vec();
+    }
+    Ok(style)
+}
+
+fn read_outline_style(
+    frame: &Frame<'_>,
+    unsupported: &mut Vec<&'static str>,
+) -> Result<ShapeStyle> {
     let mut style = ShapeStyle::default();
     let mut fields = Reader::new(frame.flexible, "shape outline");
     if frame.fields.contains(0) || frame.fields.contains(1) {
@@ -541,9 +544,6 @@ fn read_shape_base_fields(
     if fields.remaining() != 0 || frame.fields.has_other_bits(0x0c) {
         unsupported.push("additional outline fields");
     }
-    if let Some(source) = source {
-        source.connection_data = connection_data.to_vec();
-    }
     Ok(style)
 }
 
@@ -554,6 +554,7 @@ fn read_paint(
 ) -> Result<(ShapePaint, Option<ShapePaintSource>)> {
     let mut reader = Reader::new(data, "shape color effect");
     let properties = Mask::read(&mut reader)?;
+    let has_single_byte_mask = properties.byte_count() == 1;
     let mut source = ColorPaintSource::read_body(
         &mut reader,
         role,
@@ -572,7 +573,7 @@ fn read_paint(
     let paint = match kind {
         0 => ShapePaint::Solid(source.solid_argb),
         2 if matches!(role, ColorPaintRole::Outline) => ShapePaint::None,
-        1 if data.first() == Some(&1)
+        1 if has_single_byte_mask
             && matches!(source.gradient_type, 0 | 1)
             && !source.stops.is_empty() =>
         {
@@ -586,7 +587,7 @@ fn read_paint(
             }
         }
     };
-    let source = if data.first() == Some(&1) {
+    let source = if has_single_byte_mask {
         source.trailing_data = reader
             .read_bytes(reader.remaining(), "color effect trailing data")?
             .to_vec();
@@ -601,7 +602,7 @@ fn read_paint(
     Ok((paint, source))
 }
 
-fn read_points(reader: &mut Reader<'_>) -> Result<Vec<[f64; 2]>> {
+fn read_control_points(reader: &mut Reader<'_>) -> Result<Vec<[f64; 2]>> {
     let count = usize::from(reader.read_u8("control point count")?);
     let mut points = Reader::new(
         reader.read_bytes(count * 16, "control points")?,
@@ -631,10 +632,6 @@ fn sized<'a>(reader: &mut Reader<'a>, field: &'static str) -> Result<&'a [u8]> {
     reader.read_bytes(size, field)
 }
 
-fn same_bbox(a: BoundingBox, b: BoundingBox) -> bool {
-    a.x_min == b.x_min && a.y_min == b.y_min && a.x_max == b.x_max && a.y_max == b.y_max
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum NativePathCommand<T = f64> {
     Move([T; 2]),
@@ -646,12 +643,40 @@ pub(crate) enum NativePathCommand<T = f64> {
     Oval([T; 4]),
 }
 
-/// Visit native WDoc path commands without allocating from the untrusted count.
-/// Unknown verbs have unknown widths; their bounded remainder stays opaque.
+/// Visit native WDoc path commands and report whether they start with a move
+/// and use only basic geometry. The returned extent excludes trailing bytes
+/// after known commands and includes the opaque remainder after an unknown verb.
 pub(crate) fn visit_path(
     data: &[u8],
-    mut visitor: impl FnMut(NativePathCommand),
+    visitor: impl FnMut(NativePathCommand),
 ) -> Result<(usize, bool)> {
+    let path = scan_path(data, visitor)?;
+    Ok((path.bytes_consumed, path.commands == PathCommands::Basic))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathCommands {
+    Empty,
+    Basic,
+    /// Known commands that contain arcs, ovals, or start without a move.
+    KnownNonBasic,
+    UnknownVerb,
+}
+
+impl PathCommands {
+    fn is_complete_nonempty(self) -> bool {
+        matches!(self, Self::Basic | Self::KnownNonBasic)
+    }
+}
+
+struct ScannedPath {
+    bytes_consumed: usize,
+    commands: PathCommands,
+}
+
+/// The scanner bounds the command count by the payload before visiting and
+/// never allocates from the count. Each consumer decides which known commands to use.
+fn scan_path(data: &[u8], mut visitor: impl FnMut(NativePathCommand)) -> Result<ScannedPath> {
     fn coordinates<const N: usize>(reader: &mut Reader<'_>) -> Result<[f64; N]> {
         let mut values = [0.0; N];
         for value in &mut values {
@@ -670,7 +695,11 @@ pub(crate) fn visit_path(
             "path command count exceeds its bounded payload".into(),
         ));
     }
-    let mut supported = count != 0;
+    let mut commands = if count == 0 {
+        PathCommands::Empty
+    } else {
+        PathCommands::Basic
+    };
     for index in 0..count {
         let verb = reader.read_u8("path verb")?;
         let command = match verb {
@@ -687,15 +716,26 @@ pub(crate) fn visit_path(
             5 => NativePathCommand::Arc(coordinates(&mut reader)?),
             6 => NativePathCommand::Close,
             7 => NativePathCommand::Oval(coordinates(&mut reader)?),
-            _ => return Ok((data.len(), false)),
+            _ => {
+                return Ok(ScannedPath {
+                    bytes_consumed: data.len(),
+                    commands: PathCommands::UnknownVerb,
+                });
+            }
         };
-        supported &= !matches!(
+        if matches!(
             command,
             NativePathCommand::Arc(_) | NativePathCommand::Oval(_)
-        ) && (index != 0 || matches!(command, NativePathCommand::Move(_)));
+        ) || (index == 0 && !matches!(command, NativePathCommand::Move(_)))
+        {
+            commands = PathCommands::KnownNonBasic;
+        }
         visitor(command);
     }
-    Ok((reader.position(), supported))
+    Ok(ScannedPath {
+        bytes_consumed: reader.position(),
+        commands,
+    })
 }
 
 fn read_extensions(reader: &mut Reader<'_>, unsupported: &mut Vec<&'static str>) -> Result<()> {
