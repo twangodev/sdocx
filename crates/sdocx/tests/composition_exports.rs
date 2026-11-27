@@ -471,8 +471,17 @@ fn vector_progress_preserves_svg_and_repeated_page_pdf_bytes() {
         )
         .unwrap();
     assert_eq!(normal.svg, reported.svg);
-    assert!(events.contains(&Progress::new(ProgressStage::Rendering, 1, Some(2))));
-    assert!(events.contains(&Progress::new(ProgressStage::Rendering, 2, Some(2))));
+    assert_eq!(
+        events,
+        [
+            Progress::pending(ProgressStage::Preparing),
+            Progress::pending(ProgressStage::Preparing),
+            Progress::new(ProgressStage::Rendering, 0, Some(2)),
+            Progress::new(ProgressStage::Rendering, 1, Some(2)),
+            Progress::new(ProgressStage::Rendering, 2, Some(2)),
+            Progress::pending(ProgressStage::Finalizing)
+        ]
+    );
     #[cfg(feature = "pdf")]
     {
         use sdocx::PdfOptions;

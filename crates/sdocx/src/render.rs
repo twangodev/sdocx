@@ -269,8 +269,14 @@ impl DocumentTextCache {
         options: &RenderOptions,
         fonts: &fonts::FontBook,
     ) -> Option<RenderedPage> {
-        let page = layout.pages.get(page_index)?;
-        Some(self.render_page(document, page, options, false, fonts))
+        self.render_layout_page_svg_with_progress(
+            document,
+            layout,
+            page_index,
+            options,
+            fonts,
+            &mut |_| {},
+        )
     }
 
     /// Render the same vector scene while observing preparation and object composition.
@@ -287,11 +293,14 @@ impl DocumentTextCache {
         let page = layout.pages.get(page_index)?;
         observer(Progress::pending(ProgressStage::Preparing));
         self.bind(document, options, fonts);
-        let (mut rendered, scene) =
-            self.prepare_page(document, page, options, false, fonts, false, None, observer);
-        observer(Progress::pending(ProgressStage::Finalizing));
-        rendered.svg = scene.finish();
-        Some(rendered)
+        Some(self.render_bound_svg(
+            document,
+            PageSceneRequest::full_page(page),
+            options,
+            fonts,
+            PageRenderMode::Svg,
+            observer,
+        ))
     }
 
     /// Render sample-addressable replay using the same retained body measurements.
@@ -304,7 +313,15 @@ impl DocumentTextCache {
         fonts: &fonts::FontBook,
     ) -> Option<RenderedPage> {
         let page = layout.pages.get(page_index)?;
-        Some(self.render_page(document, page, options, true, fonts))
+        self.bind(document, options, fonts);
+        Some(self.render_bound_svg(
+            document,
+            PageSceneRequest::full_page(page),
+            options,
+            fonts,
+            PageRenderMode::Replay,
+            &mut |_| {},
+        ))
     }
 
     fn bind(&mut self, document: &Document, options: &RenderOptions, fonts: &fonts::FontBook) {
@@ -368,7 +385,16 @@ pub fn render_document_svg_with_fonts(
     layout
         .pages
         .iter()
-        .map(|layout_page| cache.render_bound_page(document, layout_page, options, false, fonts))
+        .map(|layout_page| {
+            cache.render_bound_svg(
+                document,
+                PageSceneRequest::full_page(layout_page),
+                options,
+                fonts,
+                PageRenderMode::Svg,
+                &mut |_| {},
+            )
+        })
         .collect()
 }
 
@@ -406,10 +432,8 @@ pub fn render_layout_page_svg_with_fonts(
     options: &RenderOptions,
     fonts: &fonts::FontBook,
 ) -> Option<RenderedPage> {
-    layout
-        .pages
-        .get(page_index)
-        .map(|layout_page| render_layout_page(document, layout_page, options, false, fonts))
+    DocumentTextCache::default()
+        .render_layout_page_svg(document, layout, page_index, options, fonts)
 }
 
 /// Render the same page with stroke and path boundaries for sample-addressable replay.
@@ -438,20 +462,8 @@ pub fn render_layout_page_replay_svg_with_fonts(
     options: &RenderOptions,
     fonts: &fonts::FontBook,
 ) -> Option<RenderedPage> {
-    layout
-        .pages
-        .get(page_index)
-        .map(|page| render_layout_page(document, page, options, true, fonts))
-}
-
-fn render_layout_page(
-    document: &Document,
-    layout_page: &crate::LayoutPage,
-    options: &RenderOptions,
-    replay: bool,
-    fonts: &fonts::FontBook,
-) -> RenderedPage {
-    DocumentTextCache::default().render_page(document, layout_page, options, replay, fonts)
+    DocumentTextCache::default()
+        .render_layout_page_replay_svg(document, layout, page_index, options, fonts)
 }
 
 #[cfg(feature = "pdf")]
@@ -462,45 +474,31 @@ pub(crate) struct RenderedScene {
     pub text_error: Option<String>,
 }
 
-#[cfg(feature = "pdf")]
-pub(crate) use pdf_slice::PageSceneRequest;
-pub(crate) use pdf_slice::PageSlice;
+pub(crate) use pdf_slice::{PageSceneRequest, PageSlice};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PageRenderMode {
+    Svg,
+    Replay,
+    #[cfg(feature = "pdf")]
+    RetainedPdf,
+}
 
 impl DocumentTextCache {
-    fn render_page(
+    fn render_bound_svg(
         &mut self,
         document: &Document,
-        layout_page: &crate::LayoutPage,
+        request: PageSceneRequest<'_>,
         options: &RenderOptions,
-        replay: bool,
         fonts: &fonts::FontBook,
+        mode: PageRenderMode,
+        observer: &mut dyn FnMut(Progress),
     ) -> RenderedPage {
-        self.bind(document, options, fonts);
-        self.render_bound_page(document, layout_page, options, replay, fonts)
-    }
-
-    fn render_bound_page(
-        &mut self,
-        document: &Document,
-        layout_page: &crate::LayoutPage,
-        options: &RenderOptions,
-        replay: bool,
-        fonts: &fonts::FontBook,
-    ) -> RenderedPage {
-        let (page, scene) = self.prepare_page(
-            document,
-            layout_page,
-            options,
-            replay,
-            fonts,
-            false,
-            None,
-            &mut |_| {},
-        );
-        RenderedPage {
-            svg: scene.finish(),
-            ..page
-        }
+        let (mut page, scene) =
+            self.prepare_page(document, request, options, fonts, mode, observer);
+        observer(Progress::pending(ProgressStage::Finalizing));
+        page.svg = scene.finish();
+        page
     }
 
     #[cfg(feature = "pdf")]
@@ -535,16 +533,12 @@ impl DocumentTextCache {
             .enumerate()
             .map(|(index, request)| {
                 observer(Progress::pending(ProgressStage::Preparing));
-                let layout_page = request.layout_page();
-                let slice = request.slice();
                 let (mut page, scene) = self.prepare_page(
                     document,
-                    layout_page,
+                    *request,
                     options,
-                    false,
                     fonts,
-                    true,
-                    slice,
+                    PageRenderMode::RetainedPdf,
                     observer,
                 );
                 observer(Progress::pending(ProgressStage::Finalizing));
@@ -570,35 +564,31 @@ impl DocumentTextCache {
             .collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn prepare_page(
         &mut self,
         document: &Document,
-        layout_page: &crate::LayoutPage,
+        request: PageSceneRequest<'_>,
         options: &RenderOptions,
-        replay: bool,
         fonts: &fonts::FontBook,
-        retain_native_paint: bool,
-        slice: Option<PageSlice>,
+        mode: PageRenderMode,
         observer: &mut dyn FnMut(Progress),
     ) -> (RenderedPage, Scene) {
+        let layout_page = request.layout_page();
         let page = &layout_page.page;
+        let slice = request.slice();
         let theme = RenderTheme::resolve(page, &document.metadata, options.color_mode);
         let text_renderer = page_text_renderer(document, layout_page, options, fonts);
         observer(Progress::pending(ProgressStage::Preparing));
         let body_text =
             PreparedBodyText::new(document, layout_page, theme, &text_renderer, self, slice);
         let mut svg = render_page_contents_svg(
-            page,
+            request,
             &document.metadata,
-            &document.metadata.media_assets,
             theme,
-            replay,
             &text_renderer,
             body_text.as_ref(),
-            retain_native_paint,
+            mode,
             options,
-            slice,
             observer,
         );
         (
@@ -1096,18 +1086,17 @@ const PRESSURE_PRESENT_EPSILON: f64 = 0.01;
 
 #[allow(clippy::too_many_arguments)]
 fn render_page_contents_svg(
-    page: &Page,
+    request: PageSceneRequest<'_>,
     metadata: &crate::DocumentMetadata,
-    media_assets: &[MediaAsset],
     theme: RenderTheme,
-    replay: bool,
     text_renderer: &TextRenderer<'_>,
     body_text: Option<&PreparedBodyText>,
-    retain_native_paint: bool,
+    mode: PageRenderMode,
     options: &RenderOptions,
-    slice: Option<PageSlice>,
     observer: &mut dyn FnMut(Progress),
 ) -> Scene {
+    let page = &request.layout_page().page;
+    let slice = request.slice();
     let bg = color_hex(&theme.background());
     let vb_x = 0.0;
     let vb_y = f64::from(slice.map_or(0, PageSlice::y));
@@ -1123,11 +1112,9 @@ fn render_page_contents_svg(
             .height(svg_h),
     );
     #[cfg(feature = "pdf")]
-    if retain_native_paint {
+    if mode == PageRenderMode::RetainedPdf {
         svg.retain_native_paint();
     }
-    #[cfg(not(feature = "pdf"))]
-    let _ = retain_native_paint;
     let include_canvas = slice.is_none_or(PageSlice::include_canvas);
     if include_canvas {
         svg.push(
@@ -1158,11 +1145,11 @@ fn render_page_contents_svg(
     let brush_policy = BrushPolicy::new(options);
     let composition = CompositionContext {
         page,
-        media_assets,
+        media_assets: &metadata.media_assets,
         flow_page_padding: metadata.flow_page_padding,
         text_renderer: &scene_text_renderer,
         theme,
-        replay,
+        replay: mode == PageRenderMode::Replay,
         body_text,
         brush_policy: &brush_policy,
         budgets: RenderBudgets::new(options),

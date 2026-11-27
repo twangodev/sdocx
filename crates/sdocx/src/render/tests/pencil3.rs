@@ -430,22 +430,21 @@ fn pencil3_profile_slice_preserves_crossing_particles_and_replay_indices() {
     let fonts = render::fonts::FontBook::default();
     let mut cache = render::DocumentTextCache::default();
     cache.bind(&doc, &options, &fonts);
-    let render = |cache: &mut render::DocumentTextCache, slice| {
+    let render = |cache: &mut render::DocumentTextCache, request| {
         let (_, scene) = cache.prepare_page(
             &doc,
-            &layout.pages[0],
+            request,
             &options,
-            true,
             &fonts,
-            false,
-            slice,
+            render::PageRenderMode::Replay,
             &mut |_| {},
         );
         scene.finish()
     };
-    let full = render(&mut cache, None);
-    let slice = render::PageSlice::new_for_page(&layout.pages[0], y, 1, true).unwrap();
-    let sliced = render(&mut cache, Some(slice));
+    let page = &layout.pages[0];
+    let full = render(&mut cache, render::PageSceneRequest::full_page(page));
+    let request = render::PageSceneRequest::sliced(page, y, 1, true).unwrap();
+    let sliced = render(&mut cache, request);
     let xml = roxmltree::Document::parse(&sliced).unwrap();
     let group = xml
         .descendants()

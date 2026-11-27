@@ -1,4 +1,3 @@
-#[cfg(feature = "pdf")]
 use crate::LayoutPage;
 
 /// A note-coordinate viewport emitted as one PDF overlay page.
@@ -81,15 +80,13 @@ impl PageSlice {
     }
 }
 
-/// Per-output-page scene request used only by the PDF export pipeline.
-#[cfg(feature = "pdf")]
+/// The layout page and viewport for one output scene.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PageSceneRequest<'a> {
     layout_page: &'a LayoutPage,
     slice: Option<PageSlice>,
 }
 
-#[cfg(feature = "pdf")]
 impl<'a> PageSceneRequest<'a> {
     pub(crate) const fn full_page(layout_page: &'a LayoutPage) -> Self {
         Self {
