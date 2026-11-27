@@ -2688,19 +2688,14 @@ fn render_stroke(
         });
         return;
     }
-    let mut inkpen_path = ReplayPath::default();
     if viewport.iter().all(|dimension| *dimension > 0)
-        && let Some(page) = prepare_page_inkpen_geometry(
-            stroke,
-            policy.options,
-            InkPenV1Admission::Canonical,
-            &mut inkpen_path.bounded_contours(replay_index.is_some()),
-        )
+        && let Some((path, argb)) =
+            page_inkpen_vector_path(stroke, policy.options, replay_index.is_some())
     {
-        let color = theme.foreground(stroke.color.or(Some(argb_rgb(page.ink.argb))));
-        let opacity = f64::from((page.ink.argb >> 24) as u8) / 255.0;
+        let color = theme.foreground(stroke.color.or(Some(argb_rgb(argb))));
+        let opacity = f64::from((argb >> 24) as u8) / 255.0;
         svg.with_replay_stroke(replay_index, |svg, _| {
-            let path = inkpen_path.finish().fill(Paint::from_hex(&color));
+            let path = path.fill(Paint::from_hex(&color));
             svg.push(Group::new().opacity(opacity).add(path));
         });
         return;
@@ -2982,6 +2977,21 @@ impl PageInkPenGeometry {
         prepared.profile = Some("InkPen");
         prepared.support = crate::InkSupport::Reconstructed;
     }
+}
+
+fn page_inkpen_vector_path(
+    stroke: &Stroke,
+    options: &RenderOptions,
+    replay: bool,
+) -> Option<(Path, u32)> {
+    let mut path = ReplayPath::default();
+    let page = prepare_page_inkpen_geometry(
+        stroke,
+        options,
+        InkPenV1Admission::Canonical,
+        &mut path.bounded_contours(replay),
+    )?;
+    Some((path.finish(), page.ink.argb))
 }
 
 fn prepare_page_inkpen_geometry(
