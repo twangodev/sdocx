@@ -5,27 +5,22 @@
 //! once. Native intermediate RGBA8 rounding can still change the final RGB.
 use super::vector::{
     Blend, Circle, ColorMatrix, ColorValue, Definitions, Filter, Gradient, Group, Mask, Paint,
-    RadialGradient, Rectangle, ReplayPart, Scene, Stop, StrokeIndex, Styled, SvgFilter, Transform,
+    RadialGradient, Rectangle, ReplayPart, Scene, Stop, Styled, SvgFilter, Transform,
 };
 use crate::PreparedInkPen2V9;
 
 mod max_field;
 
 pub(super) fn render(svg: &mut Scene, ink: &PreparedInkPen2V9, replay_index: Option<usize>) {
-    let draw = |svg: &mut Scene| {
+    svg.with_replay_stroke(replay_index, |svg, replay| {
         if ink.per_stamp_rgb {
-            render_per_stamp_rgb(svg, ink, replay_index.is_some());
+            render_per_stamp_rgb(svg, ink, replay);
         } else if ink.enhanced_antialias {
-            render_max(svg, ink, replay_index.is_some());
+            render_max(svg, ink, replay);
         } else {
-            render_direct(svg, ink, replay_index.is_some());
+            render_direct(svg, ink, replay);
         }
-    };
-    if let Some(index) = replay_index {
-        svg.scope(Group::new().replay_stroke(StrokeIndex(index)), draw);
-    } else {
-        draw(svg);
-    }
+    });
 }
 
 /// Renderer for records whose RGB channels differ by stamp.

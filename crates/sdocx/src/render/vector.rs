@@ -299,13 +299,29 @@ impl Scene {
     }
     pub fn scope(&mut self, element: impl Container, draw: impl FnOnce(&mut Self)) {
         let element = element.into();
-        if !element.valid {
-            return;
+        if element.valid {
+            self.draw_in_container(element, draw);
         }
+    }
+    pub fn with_replay_stroke<R>(
+        &mut self,
+        replay_index: Option<usize>,
+        draw: impl FnOnce(&mut Self, bool) -> R,
+    ) -> R {
+        match replay_index {
+            Some(index) => {
+                let group = Group::new().replay_stroke(StrokeIndex(index));
+                self.draw_in_container(group.into(), |scene| draw(scene, true))
+            }
+            None => draw(self, false),
+        }
+    }
+    fn draw_in_container<R>(&mut self, element: Node, draw: impl FnOnce(&mut Self) -> R) -> R {
         self.elements.push(element);
-        draw(self);
+        let result = draw(self);
         let element = self.elements.pop().unwrap();
         self.push(element);
+        result
     }
     pub fn definition<K>(&mut self) -> Definition<K> {
         let id = self.next_id;

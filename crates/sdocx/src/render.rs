@@ -16,8 +16,8 @@ use std::sync::Arc;
 use vector::{
     Anchor, Blend, Circle, Clip, ClipPath, Data, Definitions, FontFamily, Group, Line, LineCap,
     LineJoin, ObjectKind, PageTemplate, Paint, Path, Rectangle, ReplayPart, ReplayPath, Scene,
-    StrokeIndex, Styled, Svg, TSpan, Text, TextAnchor, TextDecoration, Transform, ViewBox,
-    color_hex, coordinate, decimal,
+    Styled, Svg, TSpan, Text, TextAnchor, TextDecoration, Transform, ViewBox, color_hex,
+    coordinate, decimal,
 };
 
 mod airbrush;
@@ -2422,16 +2422,11 @@ fn render_fountain_profile_stroke(
     replay_index: Option<usize>,
     slice: Option<PageSlice>,
 ) {
-    let draw = |svg: &mut Scene| {
-        render_prepared_stroke_with_fallback(svg, paint, replay_index.is_some(), slice, || {
+    svg.with_replay_stroke(replay_index, |svg, replay| {
+        render_prepared_stroke_with_fallback(svg, paint, replay, slice, || {
             Some(prepare_context_stroke_with_theme(stroke, theme))
         });
-    };
-    if let Some(index) = replay_index {
-        svg.scope(Group::new().replay_stroke(StrokeIndex(index)), draw);
-    } else {
-        draw(svg);
-    }
+    });
 }
 
 fn try_render_montblanc_profile(
@@ -2696,21 +2691,14 @@ fn render_stroke(
             }
             return;
         }
-        let draw = |svg: &mut Scene| {
-            svg.push(path.fill(Paint::from_hex(&color)));
-        };
-        let draw = |svg: &mut Scene| {
+        svg.with_replay_stroke(replay_index, |svg, _| {
+            let path = path.fill(Paint::from_hex(&color));
             if opacity == 1.0 {
-                draw(svg);
+                svg.push(path);
             } else {
-                svg.scope(Group::new().opacity(opacity), draw);
+                svg.push(Group::new().opacity(opacity).add(path));
             }
-        };
-        if let Some(index) = replay_index {
-            svg.scope(Group::new().replay_stroke(StrokeIndex(index)), draw);
-        } else {
-            draw(svg);
-        }
+        });
         return;
     }
     if viewport.iter().all(|dimension| *dimension > 0)
@@ -2723,29 +2711,18 @@ fn render_stroke(
     {
         let color = theme.foreground(stroke.color.or(Some(argb_rgb(page.ink.argb))));
         let opacity = f64::from((page.ink.argb >> 24) as u8) / 255.0;
-        let draw = |svg: &mut Scene| {
-            svg.scope(Group::new().opacity(opacity), |svg| {
-                svg.push(page.vector.path.fill(Paint::from_hex(&color)));
-            });
-        };
-        if let Some(index) = replay_index {
-            svg.scope(Group::new().replay_stroke(StrokeIndex(index)), draw);
-        } else {
-            draw(svg);
-        }
+        svg.with_replay_stroke(replay_index, |svg, _| {
+            let path = page.vector.path.fill(Paint::from_hex(&color));
+            svg.push(Group::new().opacity(opacity).add(path));
+        });
         return;
     }
     match crate::ink::calligraphy::prepare_model_stroke(calligraphy_session, stroke) {
         crate::ink::calligraphy::CalligraphyAdmission::Mesh(mesh) => {
-            let mut outcome = None;
-            if let Some(index) = replay_index {
-                svg.scope(Group::new().replay_stroke(StrokeIndex(index)), |svg| {
-                    outcome = Some(calligraphy::render_model(svg, &mesh, true));
-                });
-            } else {
-                outcome = Some(calligraphy::render_model(svg, &mesh, false));
-            }
-            if outcome == Some(Ok(())) {
+            let outcome = svg.with_replay_stroke(replay_index, |svg, replay| {
+                calligraphy::render_model(svg, &mesh, replay)
+            });
+            if outcome.is_ok() {
                 return;
             }
         }
@@ -2842,13 +2819,9 @@ fn render_page_stroke_paint(
     replay_index: Option<usize>,
     slice: Option<PageSlice>,
 ) {
-    if let Some(index) = replay_index {
-        svg.scope(Group::new().replay_stroke(StrokeIndex(index)), |svg| {
-            render_prepared_stroke(svg, paint, true, slice);
-        });
-    } else {
-        render_prepared_stroke(svg, paint, false, slice);
-    }
+    svg.with_replay_stroke(replay_index, |svg, replay| {
+        render_prepared_stroke(svg, paint, replay, slice);
+    });
 }
 
 fn prepare_context_stroke_with_theme<'a>(

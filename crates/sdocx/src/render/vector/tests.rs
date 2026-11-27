@@ -44,6 +44,41 @@ fn retained_scene_reports_the_first_paint_error() {
 }
 
 #[test]
+fn replay_stroke_preserves_group_position_and_returns_draw_errors() {
+    let mut scene = Scene::new(Svg::new());
+    scene.with_replay_stroke(None, |scene, replay| {
+        assert!(!replay);
+        scene.push(Circle::new());
+    });
+    let error = scene.with_replay_stroke(Some(7), |scene, replay| {
+        assert!(replay);
+        scene.push(Path::new());
+        Err::<(), _>("stroke failed")
+    });
+    assert_eq!(error, Err("stroke failed"));
+    scene.push(Rectangle::new());
+
+    let output = scene.finish();
+    let xml = roxmltree::Document::parse(&output).unwrap();
+    let children: Vec<_> = xml
+        .root_element()
+        .children()
+        .filter(|n| n.is_element())
+        .collect();
+    assert_eq!(children.len(), 3);
+    assert!(children[0].has_tag_name("circle"));
+    assert!(children[1].has_tag_name("g"));
+    assert_eq!(children[1].attribute("data-replay-stroke"), Some("7"));
+    assert!(
+        children[1]
+            .first_element_child()
+            .unwrap()
+            .has_tag_name("path")
+    );
+    assert!(children[2].has_tag_name("rect"));
+}
+
+#[test]
 fn replay_offsets_end_at_complete_serialized_subpaths() {
     let mut path = ReplayPath::default();
     for x in [0., 0.1234, 1000.1234] {
