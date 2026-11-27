@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
 use super::graph_import::GraphCloner;
-use super::{deref, obj_dict};
+use super::{ParsedPdf, deref, obj_dict};
 
 /// Output structure tree state. Each output page occurrence gets independent
 /// structure elements and a fresh ParentTree key, including duplicate pages.
@@ -97,12 +97,13 @@ impl TaggedOutput {
     pub(super) fn append_page(
         &mut self,
         output: &mut Document,
-        source: &Document,
+        source_pdf: &ParsedPdf,
         source_page_id: ObjectId,
         output_page_id: ObjectId,
         form_id: Option<ObjectId>,
         output_key: i64,
     ) -> Result<(), String> {
+        let source = &source_pdf.doc;
         let source_page = source
             .get_dictionary(source_page_id)
             .map_err(|e| e.to_string())?;
@@ -128,6 +129,8 @@ impl TaggedOutput {
         reject_unsupported_structure_root(root)?;
         let roots = structure_kids(source, root.get(b"K").map_err(|e| e.to_string())?)?;
         let mut state = TagCloneState {
+            source_pdf,
+            page_remap: HashMap::from([(source_page_id, output_page_id)]),
             source_page_id,
             output_page_id,
             form_id,
@@ -139,16 +142,9 @@ impl TaggedOutput {
             graph_objects: Default::default(),
         };
         for item in roots {
-            if let Some(item) = clone_structure_item(
-                source,
-                output,
-                item,
-                self.root_id,
-                None,
-                None,
-                &mut state,
-                0,
-            )? {
+            if let Some(item) =
+                clone_structure_item(output, item, self.root_id, None, None, &mut state, 0)?
+            {
                 self.root_kids.push(item);
             }
         }
@@ -217,6 +213,8 @@ impl TaggedOutput {
 }
 
 struct TagCloneState<'a> {
+    source_pdf: &'a ParsedPdf,
+    page_remap: HashMap<ObjectId, ObjectId>,
     source_page_id: ObjectId,
     output_page_id: ObjectId,
     form_id: Option<ObjectId>,
@@ -395,11 +393,8 @@ fn page_matches(
     Ok(true)
 }
 
-// These walkers carry the document pair, structural parent/page context, clone state,
-// and recursion depth explicitly so each recursive edge remains auditable.
-#[allow(clippy::too_many_arguments)]
+// These walkers carry the structural parent/page context, clone state, and recursion depth.
 fn clone_structure_item(
-    source: &Document,
     target: &mut Document,
     item: Object,
     parent_target_id: ObjectId,
@@ -411,6 +406,7 @@ fn clone_structure_item(
     if depth > 128 {
         return Err("StructElem nesting exceeds 128".into());
     }
+    let source = &state.source_pdf.doc;
     match item {
         Object::Integer(mcid) => {
             if !page_matches(
@@ -443,7 +439,6 @@ fn clone_structure_item(
             let mut copied = Vec::new();
             for child in items {
                 if let Some(child) = clone_structure_item(
-                    source,
                     target,
                     child,
                     parent_target_id,
@@ -463,7 +458,6 @@ fn clone_structure_item(
             }
             let object = source.get_object(id).map_err(|e| e.to_string())?.clone();
             clone_structure_dictionary(
-                source,
                 target,
                 object,
                 Some(id),
@@ -475,7 +469,6 @@ fn clone_structure_item(
             )
         }
         Object::Dictionary(dict) => clone_structure_dictionary(
-            source,
             target,
             Object::Dictionary(dict),
             None,
@@ -492,7 +485,6 @@ fn clone_structure_item(
 
 #[allow(clippy::too_many_arguments)]
 fn clone_structure_dictionary(
-    source: &Document,
     target: &mut Document,
     object: Object,
     source_id: Option<ObjectId>,
@@ -502,6 +494,7 @@ fn clone_structure_dictionary(
     state: &mut TagCloneState<'_>,
     depth: usize,
 ) -> Result<Option<Object>, String> {
+    let source = &state.source_pdf.doc;
     let dict = match object {
         Object::Dictionary(dict) => dict,
         Object::Stream(stream) => stream.dict,
@@ -564,7 +557,6 @@ fn clone_structure_dictionary(
                 let mut copied = Vec::new();
                 for child in children {
                     if let Some(child) = clone_structure_item(
-                        source,
                         target,
                         child,
                         target_id,
@@ -582,11 +574,10 @@ fn clone_structure_dictionary(
                 }
             }
             _ => {
-                let page_remap = HashMap::from([(state.source_page_id, state.output_page_id)]);
                 let mut cloner = GraphCloner::new(
-                    source,
+                    state.source_pdf,
                     target,
-                    Some(&page_remap),
+                    Some(&state.page_remap),
                     &mut state.graph_objects,
                     (0, 0),
                 );

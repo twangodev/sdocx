@@ -662,9 +662,23 @@ enum OutputPage<'a> {
     },
 }
 
-struct ParsedSource {
+/// Keep ordered page numbers and the page boundaries used when cloning objects.
+struct ParsedPdf {
     doc: Document,
     pages: std::collections::BTreeMap<u32, ObjectId>,
+    page_ids: HashSet<ObjectId>,
+}
+
+impl ParsedPdf {
+    fn new(doc: Document) -> Self {
+        let pages = doc.get_pages();
+        let page_ids = pages.values().copied().collect();
+        Self {
+            doc,
+            pages,
+            page_ids,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -732,7 +746,7 @@ struct PreparedPdfPaperRecord {
 }
 
 struct PreparedPdfPaperRecords {
-    sources: std::collections::BTreeMap<String, ParsedSource>,
+    sources: std::collections::BTreeMap<String, ParsedPdf>,
     records: Vec<PreparedPdfPaperRecord>,
 }
 
@@ -758,7 +772,7 @@ struct SingleXOutputPage {
 }
 
 pub(super) struct SingleXPaperPlan {
-    parsed_sources: std::collections::BTreeMap<String, ParsedSource>,
+    parsed_sources: std::collections::BTreeMap<String, ParsedPdf>,
     note_width: u32,
     note_height: u32,
     output_pages: Vec<SingleXOutputPage>,
@@ -819,7 +833,7 @@ struct AdmittedSingleX<'a> {
     records: Vec<AdmittedPaperRecord>,
     source_page_index: usize,
     source_strokes: Vec<(usize, &'a crate::Stroke)>,
-    parsed_sources: std::collections::BTreeMap<String, ParsedSource>,
+    parsed_sources: std::collections::BTreeMap<String, ParsedPdf>,
     note_width: u32,
     note_height: u32,
     default_height_i32: i32,
@@ -1568,6 +1582,7 @@ pub(super) fn render_singlex_pdf_paper_plan(
     let overlay_bytes = super::render_scenes_pdf_with_progress(&scenes, pdf_options, observer)?;
     let overlay_units = 72.0 / f64::from(pdf_options.dpi);
     let mut output_overlay = Document::load_mem(&overlay_bytes)
+        .map(ParsedPdf::new)
         .map_err(|_| super::PdfError::InvalidPageSize { page_index: 0 })?;
     for (index, output) in plan.output_pages.iter().enumerate() {
         if output.imported_source.is_some() {
@@ -1590,6 +1605,7 @@ pub(super) fn render_singlex_pdf_paper_plan(
     }
     let mut constrained_overlay_bytes = Vec::new();
     output_overlay
+        .doc
         .save_to(&mut constrained_overlay_bytes)
         .map_err(|_| super::PdfError::InvalidPageSize { page_index: 0 })?;
     let mut outputs = Vec::with_capacity(plan.output_pages.len());
@@ -1671,14 +1687,14 @@ fn prepare_pdf_paper_records(
                     message: error.to_string(),
                 }
             })?;
-            let pages = doc.get_pages();
-            if pages.is_empty() {
+            let source = ParsedPdf::new(doc);
+            if source.pages.is_empty() {
                 return Err(PdfPaperAdmissionError::EmptyPdf {
                     record_index,
                     resource: resource_name,
                 });
             }
-            sources.insert(resource_name.clone(), ParsedSource { doc, pages });
+            sources.insert(resource_name.clone(), source);
         }
         if record.page_index < 0 {
             return Err(PdfPaperAdmissionError::NegativePageIndex {
@@ -1721,7 +1737,7 @@ fn assemble_output_pages(
     sources: &[SourcePdf<'_>],
     output_pages: &[OutputPage<'_>],
 ) -> Result<Vec<u8>, String> {
-    let mut parsed = std::collections::BTreeMap::<String, ParsedSource>::new();
+    let mut parsed = std::collections::BTreeMap::<String, ParsedPdf>::new();
     for source in sources {
         if parsed.contains_key(source.key) {
             return Err(format!("duplicate source PDF key {:?}", source.key));
@@ -1735,25 +1751,26 @@ fn assemble_output_pages(
 }
 
 #[cfg(test)]
-fn parse_source_pdf(key: &str, bytes: &[u8]) -> Result<ParsedSource, String> {
+fn parse_source_pdf(key: &str, bytes: &[u8]) -> Result<ParsedPdf, String> {
     if bytes.len() > 1024 * 1024 * 1024 {
         return Err(format!(
             "source PDF {key:?} exceeds the 1 GiB admission limit"
         ));
     }
-    let doc = Document::load_mem(bytes).map_err(|error| error.to_string())?;
-    let pages = doc.get_pages();
-    if pages.is_empty() {
+    let source = Document::load_mem(bytes)
+        .map(ParsedPdf::new)
+        .map_err(|error| error.to_string())?;
+    if source.pages.is_empty() {
         return Err(format!("source PDF {key:?} has no pages"));
     }
-    Ok(ParsedSource { doc, pages })
+    Ok(source)
 }
 
 /// Resolved identities admitted before allocating any output graph objects.
 struct ValidatedAssemblyInputs<'a> {
-    overlays: Vec<Document>,
+    overlays: Vec<ParsedPdf>,
     pages: Vec<ValidatedAssemblyPage<'a>>,
-    selected_sources: HashMap<&'a str, &'a ParsedSource>,
+    selected_sources: HashMap<&'a str, &'a ParsedPdf>,
 }
 
 struct ValidatedAssemblyPage<'a> {
@@ -1764,14 +1781,14 @@ struct ValidatedAssemblyPage<'a> {
 
 struct ValidatedImportedPage<'a> {
     source_key: &'a str,
-    source: &'a ParsedSource,
+    source: &'a ParsedPdf,
     source_page_id: ObjectId,
     display_to_source: [f64; 6],
     clip: [f64; 4],
 }
 
 fn validate_assembly_inputs<'a>(
-    parsed: &'a std::collections::BTreeMap<String, ParsedSource>,
+    parsed: &'a std::collections::BTreeMap<String, ParsedPdf>,
     output_pages: &[OutputPage<'_>],
 ) -> Result<ValidatedAssemblyInputs<'a>, String> {
     if output_pages.is_empty() {
@@ -1780,7 +1797,7 @@ fn validate_assembly_inputs<'a>(
     if output_pages.len() > 10_000 {
         return Err("PDF paper output exceeds 10,000 pages".into());
     }
-    let mut overlays = Vec::<Document>::new();
+    let mut overlays = Vec::new();
     let mut pages = Vec::with_capacity(output_pages.len());
     let mut overlay_by_buffer = HashMap::<(usize, usize), usize>::new();
     let mut selected_sources = HashMap::new();
@@ -1840,22 +1857,25 @@ fn validate_assembly_inputs<'a>(
             return Err("overlay PDF exceeds the 1 GiB admission limit".into());
         }
         let buffer_key = (bytes.as_ptr() as usize, bytes.len());
-        let overlay_index = if let Some(index) = overlay_by_buffer.get(&buffer_key) {
-            *index
+        let (overlay_index, first_use) = if let Some(index) = overlay_by_buffer.get(&buffer_key) {
+            (*index, false)
         } else {
-            let overlay = Document::load_mem(bytes).map_err(|e| e.to_string())?;
+            let overlay = Document::load_mem(bytes)
+                .map(ParsedPdf::new)
+                .map_err(|e| e.to_string())?;
             let index = overlays.len();
             overlays.push(overlay);
             overlay_by_buffer.insert(buffer_key, index);
-            index
+            (index, true)
         };
         let overlay = &overlays[overlay_index];
         let overlay_page_id = overlay
-            .get_pages()
+            .pages
             .get(&number)
             .copied()
             .ok_or_else(|| format!("overlay page number {number} is missing"))?;
         let overlay_page = overlay
+            .doc
             .get_dictionary(overlay_page_id)
             .map_err(|e| e.to_string())?;
         if matches!(page, OutputPage::Imported { .. }) && overlay_page.has(b"Annots") {
@@ -1863,7 +1883,7 @@ fn validate_assembly_inputs<'a>(
                 "overlay page annotations cannot be represented by the imported-page Form".into(),
             );
         }
-        if !overlay_catalog_is_graftable(overlay)? {
+        if first_use && !overlay_catalog_is_graftable(&overlay.doc)? {
             return Err(
                 "overlay PDF has document-level context that cannot be retained by page grafting"
                     .into(),
@@ -1919,7 +1939,7 @@ fn reserve_assembly_identities(
         // Only retained output needs to preserve existing keys alongside new ones.
         for page in &inputs.pages {
             let overlay = &inputs.overlays[page.overlay_index];
-            tagged.reserve_page_keys(overlay, page.overlay_page_id)?;
+            tagged.reserve_page_keys(&overlay.doc, page.overlay_page_id)?;
             if let Some(imported) = &page.imported {
                 tagged.reserve_page_keys(&imported.source.doc, imported.source_page_id)?;
             }
@@ -1959,7 +1979,7 @@ fn reserve_assembly_identities(
 }
 
 fn assemble_prepared_output_pages(
-    parsed: &std::collections::BTreeMap<String, ParsedSource>,
+    parsed: &std::collections::BTreeMap<String, ParsedPdf>,
     output_pages: &[OutputPage<'_>],
 ) -> Result<Vec<u8>, String> {
     let inputs = validate_assembly_inputs(parsed, output_pages)?;
@@ -1995,7 +2015,7 @@ fn assemble_prepared_output_pages(
                     continue;
                 }
                 let mut cloner = GraphCloner::new(
-                    &source.doc,
+                    source,
                     &mut output,
                     page_remaps.get(first_source_key),
                     object_maps.entry(first_source_key.to_owned()).or_default(),
@@ -2021,13 +2041,13 @@ fn assemble_prepared_output_pages(
                     .doc
                     .get_dictionary(imported.source_page_id)
                     .map_err(|e| e.to_string())?;
-                let structure_key = if tagged.page_has_tags(overlay, overlay_page_id)? {
+                let structure_key = if tagged.page_has_tags(&overlay.doc, overlay_page_id)? {
                     Some(tagged.allocate_key())
                 } else {
                     None
                 };
                 let mut cloner = GraphCloner::new(
-                    &source.doc,
+                    source,
                     &mut output,
                     page_remaps.get(imported.source_key),
                     object_maps
@@ -2061,6 +2081,7 @@ fn assemble_prepared_output_pages(
             }
             None => {
                 let overlay_page = overlay
+                    .doc
                     .get_dictionary(overlay_page_id)
                     .map_err(|e| e.to_string())?;
                 let mut cloned_objects = std::collections::HashMap::new();
@@ -2073,7 +2094,7 @@ fn assemble_prepared_output_pages(
                 );
                 let mut page = cloner.clone_page(overlay_page, *output_id)?;
                 drop(cloner);
-                if tagged.page_has_tags(overlay, overlay_page_id)? {
+                if tagged.page_has_tags(&overlay.doc, overlay_page_id)? {
                     let key = tagged.allocate_key();
                     page.set("StructParents", key);
                     tagged.append_page(
@@ -2376,19 +2397,20 @@ fn validate_catalog_open_action(doc: &Document, value: &Object) -> Result<(), St
 fn add_overlay_form(
     target: &mut Document,
     page: &mut Dictionary,
-    overlay: &Document,
+    overlay_pdf: &ParsedPdf,
     overlay_page_id: ObjectId,
     display_to_source: [f64; 6],
     clip: [f64; 4],
     struct_parent_key: Option<i64>,
 ) -> Result<ObjectId, String> {
+    let overlay = &overlay_pdf.doc;
     let overlay_page = overlay
         .get_dictionary(overlay_page_id)
         .map_err(|e| e.to_string())?;
     let (overlay_matrix, overlay_crop) = page_to_display(overlay, overlay_page)?;
     let content = contents_bytes(overlay, overlay_page)?;
     let mut cloned_objects = std::collections::HashMap::new();
-    let mut cloner = GraphCloner::new(overlay, target, None, &mut cloned_objects, (0, 0));
+    let mut cloner = GraphCloner::new(overlay_pdf, target, None, &mut cloned_objects, (0, 0));
     let resources = match inherited_optional(overlay, overlay_page, b"Resources")? {
         Some(value) => cloner.clone_object(value, None)?,
         None => Object::Dictionary(Dictionary::new()),
@@ -2593,7 +2615,9 @@ fn constrain_overlay_page(
     physical_size: [i32; 2],
     overlay_pdf_units_per_note_unit: f64,
 ) -> Result<Vec<u8>, String> {
-    let mut pdf = Document::load_mem(bytes).map_err(|error| error.to_string())?;
+    let mut pdf = Document::load_mem(bytes)
+        .map(ParsedPdf::new)
+        .map_err(|error| error.to_string())?;
     constrain_overlay_page_in_document(
         &mut pdf,
         page_number,
@@ -2604,13 +2628,14 @@ fn constrain_overlay_page(
         overlay_pdf_units_per_note_unit,
     )?;
     let mut output = Vec::new();
-    pdf.save_to(&mut output)
+    pdf.doc
+        .save_to(&mut output)
         .map_err(|error| error.to_string())?;
     Ok(output)
 }
 
 fn constrain_overlay_page_in_document(
-    pdf: &mut Document,
+    overlay: &mut ParsedPdf,
     page_number: u32,
     query_offset: i32,
     note_width: i32,
@@ -2628,10 +2653,12 @@ fn constrain_overlay_page_in_document(
     {
         return Err("note and physical surface dimensions must be positive".into());
     }
-    let page_id = *pdf
-        .get_pages()
+    // Constraining a page changes its geometry and contents, leaving the page tree intact.
+    let page_id = *overlay
+        .pages
         .get(&page_number)
         .ok_or("missing overlay page")?;
+    let pdf = &mut overlay.doc;
     let page = pdf
         .get_dictionary(page_id)
         .map_err(|error| error.to_string())?
@@ -5581,13 +5608,13 @@ mod tests {
             let grafted = Document::load_mem(&grafted).unwrap();
             let grafted_page = grafted.get_dictionary(grafted.get_pages()[&1]).unwrap();
 
-            let overlay = Document::load_mem(&overlay_bytes).unwrap();
+            let overlay = ParsedPdf::new(Document::load_mem(&overlay_bytes).unwrap());
             let mut page = source.get_dictionary(page_id).unwrap().clone();
             add_overlay_form(
                 &mut source,
                 &mut page,
                 &overlay,
-                overlay.get_pages()[&1],
+                overlay.pages[&1],
                 matrix,
                 clip,
                 None,

@@ -4,13 +4,13 @@ use std::collections::{HashMap, HashSet};
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
-use super::{ParsedSource, ValidatedAssemblyPage, deref, inherited_optional};
+use super::{ParsedPdf, ValidatedAssemblyPage, deref, inherited_optional};
 
 pub(super) fn reserve_annotation_plans(
     pages: &[ValidatedAssemblyPage<'_>],
     output_page_ids: &[ObjectId],
     page_remaps: &std::collections::BTreeMap<String, HashMap<ObjectId, ObjectId>>,
-    selected_sources: &HashMap<&str, &ParsedSource>,
+    selected_sources: &HashMap<&str, &ParsedPdf>,
     output: &mut Document,
 ) -> Result<std::collections::BTreeMap<String, AnnotationPlan>, String> {
     // Reserve annotation identities for each selected page occurrence before
@@ -107,10 +107,10 @@ fn collect_annotation_ids(doc: &Document, object: &Object, ids: &mut Vec<ObjectI
 // boundaries: following their parent and resources would make unrelated shared
 // objects occurrence-specific merely because they point at a page.
 fn annotation_sensitive_objects(
-    source: &ParsedSource,
+    source: &ParsedPdf,
     annotations: &HashMap<ObjectId, ObjectId>,
 ) -> HashSet<ObjectId> {
-    let pages: HashSet<_> = source.pages.values().copied().collect();
+    let pages = &source.page_ids;
     let mut reverse: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
     for (id, object) in &source.doc.objects {
         if pages.contains(id) {
@@ -144,26 +144,24 @@ fn annotation_sensitive_objects(
 }
 
 pub(super) struct GraphCloner<'a> {
-    source: &'a Document,
+    source: &'a ParsedPdf,
     target: &'a mut Document,
     page_remap: Option<&'a std::collections::HashMap<ObjectId, ObjectId>>,
     pages_root_id: ObjectId,
     objects: &'a mut std::collections::HashMap<ObjectId, ObjectId>,
     annotation_objects: std::collections::HashMap<(Option<ObjectId>, ObjectId), ObjectId>,
     pub(super) plan: Option<&'a mut AnnotationPlan>,
-    source_pages: HashSet<ObjectId>,
     cloned_count: usize,
 }
 
 impl<'a> GraphCloner<'a> {
     pub(super) fn new(
-        source: &'a Document,
+        source: &'a ParsedPdf,
         target: &'a mut Document,
         page_remap: Option<&'a std::collections::HashMap<ObjectId, ObjectId>>,
         objects: &'a mut std::collections::HashMap<ObjectId, ObjectId>,
         pages_root_id: ObjectId,
     ) -> Self {
-        let source_pages = source.get_pages().into_values().collect();
         Self {
             source,
             target,
@@ -172,7 +170,6 @@ impl<'a> GraphCloner<'a> {
             objects,
             annotation_objects: Default::default(),
             plan: None,
-            source_pages,
             cloned_count: 0,
         }
     }
@@ -198,7 +195,7 @@ impl<'a> GraphCloner<'a> {
             if result.has(key) {
                 continue;
             }
-            if let Some(value) = inherited_optional(self.source, page, key)? {
+            if let Some(value) = inherited_optional(&self.source.doc, page, key)? {
                 result.set(key, self.clone_object(value, Some(target_page))?);
             }
         }
@@ -237,7 +234,7 @@ impl<'a> GraphCloner<'a> {
                 if let Some(mapped) = self.annotation_objects.get(&(Some(current_page), *id)) {
                     return Ok(Object::Reference(*mapped));
                 }
-                let source = self.source;
+                let source = &self.source.doc;
                 let source_object = source
                     .objects
                     .get(id)
@@ -273,15 +270,16 @@ impl<'a> GraphCloner<'a> {
                 if let Some(mapped) = self.page_remap.and_then(|m| m.get(id)) {
                     return Ok(Object::Reference(*mapped));
                 }
-                if self.source_pages.contains(id) {
+                if self.source.page_ids.contains(id) {
                     return Err("reachable source graph references an unselected page".into());
                 }
                 let is_annotation = self
                     .source
+                    .doc
                     .objects
                     .get(id)
                     .and_then(|o| o.as_dict().ok())
-                    .is_some_and(|dict| is_annotation_dictionary(self.source, dict));
+                    .is_some_and(|dict| is_annotation_dictionary(&self.source.doc, dict));
                 if is_annotation && let Some(plan) = &mut self.plan {
                     let mapped = current_page
                         .and_then(|page| plan.occurrences.get(&(page, *id)).copied())
@@ -290,7 +288,7 @@ impl<'a> GraphCloner<'a> {
                         if plan.initialized.insert(target_id) {
                             let annotation_page = plan.pages[&target_id];
                             self.target.objects.insert(target_id, Object::Null);
-                            let source = self.source;
+                            let source = &self.source.doc;
                             let source_object =
                                 source.get_object(*id).map_err(|e| e.to_string())?;
                             let copied = self.clone_object_at(
@@ -312,9 +310,9 @@ impl<'a> GraphCloner<'a> {
                     return Err("annotation references an unselected page".into());
                 }
                 if is_annotation
-                    && let Ok(dict) = self.source.get_dictionary(*id)
+                    && let Ok(dict) = self.source.doc.get_dictionary(*id)
                     && let Ok(Object::Reference(owner)) = dict.get(b"P")
-                    && self.source_pages.contains(owner)
+                    && self.source.page_ids.contains(owner)
                     && self.page_remap.and_then(|map| map.get(owner)).is_none()
                 {
                     return Err("annotation references an unselected page".into());
@@ -361,7 +359,7 @@ impl<'a> GraphCloner<'a> {
                     self.objects.insert(*id, target_id);
                 }
                 self.target.objects.insert(target_id, Object::Null);
-                let source = self.source;
+                let source = &self.source.doc;
                 let source_object = source
                     .objects
                     .get(id)
@@ -372,7 +370,7 @@ impl<'a> GraphCloner<'a> {
             }
             Object::Dictionary(dict) => {
                 let mut copied = Dictionary::new();
-                let is_annotation = is_annotation_dictionary(self.source, dict);
+                let is_annotation = is_annotation_dictionary(&self.source.doc, dict);
                 for (key, value) in dict.iter() {
                     if key == b"P" && is_annotation && current_page.is_some() {
                         continue;
