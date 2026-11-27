@@ -83,11 +83,7 @@ pub(crate) fn decode_stroke_after_base(
         (Vec::new(), Vec::new())
     };
     let style = StrokeStyle::read(&frame, &base, limits)?;
-    // Future frame extensions are bounded too; no frame may borrow its bytes
-    // from the object hash or the next sibling.
-    while frames.remaining() != 0 {
-        Frame::read(&mut frames)?;
-    }
+    Frame::skip_extensions(&mut frames)?;
     Ok(Stroke {
         bbox: base.bbox,
         points,

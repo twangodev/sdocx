@@ -84,6 +84,16 @@ impl<'a> Frame<'a> {
         })
     }
 
+    /// Validate and skip the remaining frames, returning whether any were present.
+    pub(crate) fn skip_extensions(reader: &mut Reader<'a>) -> Result<bool> {
+        let mut has_extensions = false;
+        while reader.remaining() != 0 {
+            Self::read(reader)?;
+            has_extensions = true;
+        }
+        Ok(has_extensions)
+    }
+
     pub(crate) fn expect_kind(&self, expected: i16) -> Result<()> {
         if self.kind != expected {
             return Err(Error::Format(format!(

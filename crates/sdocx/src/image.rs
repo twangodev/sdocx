@@ -205,10 +205,7 @@ pub(crate) fn decode_image(data: &[u8]) -> Result<DecodedImage> {
         },
     };
     read_image_settings(&tail, &mut image, &mut unsupported)?;
-    if reader.remaining() != 0 {
-        while reader.remaining() != 0 {
-            Frame::read(&mut reader)?;
-        }
+    if Frame::skip_extensions(&mut reader)? {
         image.nine_patch = None;
         unsupported.push("additional image frames");
     }

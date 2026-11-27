@@ -710,6 +710,7 @@ fn future_fields_and_frames_are_bounded_and_reported() {
         data[flags_offset..flags_offset + 4].copy_from_slice(&2_u32.to_le_bytes());
         let mut payload = text_payload(&data, [0.0; 4], 0.0, &tail);
         payload.extend(frame(123, &[], &[], &[]));
+        payload.extend(frame(124, &[], &[], &[]));
         let parsed = sdocx::parse_bytes_detailed(&single(&payload)).unwrap();
         assert_eq!(
             text_box(parsed.document.pages[0].elements().next().unwrap()).text,
@@ -722,7 +723,9 @@ fn future_fields_and_frames_are_bounded_and_reported() {
             .find(|d| d.code == DiagnosticCode::UnsupportedTextBoxFeature)
             .unwrap();
         assert!(finding.message.contains("text-common extension data"));
-        assert!(finding.message.contains("additional text box frames"));
+        let extension_finding = "additional text box frames";
+        assert!(finding.message.ends_with(extension_finding));
+        assert_eq!(finding.message.matches(extension_finding).count(), 1);
     }
 }
 

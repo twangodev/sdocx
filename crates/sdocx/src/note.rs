@@ -221,11 +221,8 @@ pub(crate) fn parse_page_text_box(data: &[u8], limits: &ParseLimits) -> Result<D
             .unsupported
             .push("text box border or extension settings");
     }
-    while reader.remaining() != 0 {
-        Frame::read(&mut reader)?;
-        if !decoded.unsupported.contains(&"additional text box frames") {
-            decoded.unsupported.push("additional text box frames");
-        }
+    if Frame::skip_extensions(&mut reader)? {
+        decoded.unsupported.push("additional text box frames");
     }
     Ok(decoded)
 }

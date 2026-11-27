@@ -179,10 +179,15 @@ fn page_stroke_reuse_preserves_decoder_error_context_and_payload_offsets() {
     let base_size = base().len();
     let mut truncated_tail = valid.clone();
     truncated_tail.push(0);
+    let mut truncated_second_extension = valid.clone();
+    truncated_second_extension.extend(frame(123, 0, 0, &[], &[]));
+    let second_extension_offset = truncated_second_extension.len();
+    truncated_second_extension.push(0);
     for (payload, offset, remaining) in [
         (Vec::new(), 0, 0),
         (base(), base_size, 0),
         (truncated_tail, valid.len(), 1),
+        (truncated_second_extension, second_extension_offset, 1),
     ] {
         let raw = page(&[vec![object(1, &payload, &[])]], 0, &[]);
         let stored = sdocx::parse_stored_page_bytes(&raw).unwrap();

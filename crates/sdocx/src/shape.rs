@@ -699,10 +699,7 @@ pub(crate) fn visit_path(
 }
 
 fn read_extensions(reader: &mut Reader<'_>, unsupported: &mut Vec<&'static str>) -> Result<()> {
-    if reader.remaining() != 0 {
-        while reader.remaining() != 0 {
-            Frame::read(reader)?;
-        }
+    if Frame::skip_extensions(reader)? {
         unsupported.push("additional shape/line frames");
     }
     Ok(())
