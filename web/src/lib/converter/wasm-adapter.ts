@@ -47,16 +47,14 @@ async function loadModule(): Promise<WasmModule> {
 	}
 }
 
-function callWasmMethod<Args extends unknown[], Result>(
-	receiver: object,
+function requireWasmMethod<Args extends unknown[], Result>(
 	method: ((...args: Args) => Result) | undefined,
-	feature: string,
-	...args: Args
-): Result {
+	feature: string
+): (...args: Args) => Result {
 	if (typeof method !== 'function') {
 		throw new Error(`Rebuild the WASM package to enable ${feature}.`);
 	}
-	return method.call(receiver, ...args);
+	return method;
 }
 
 function nativeProgressCallback(onProgress: WorkListener): NativeProgressCallback {
@@ -87,13 +85,11 @@ export class BrowserDocumentSession {
 		if (!DocumentSession) {
 			throw new Error('This sdocx WASM build does not include DocumentSession. Rebuild the WASM package.');
 		}
-		const input = new Uint8Array(bytes);
 		const session = onProgress
-			? callWasmMethod(
-				DocumentSession, DocumentSession.create_with_progress, 'live progress',
-				input, nativeProgressCallback(onProgress)
+			? requireWasmMethod(DocumentSession.create_with_progress, 'live progress').call(
+				DocumentSession, new Uint8Array(bytes), nativeProgressCallback(onProgress)
 			)
-			: new DocumentSession(input);
+			: new DocumentSession(new Uint8Array(bytes));
 		return new BrowserDocumentSession(session);
 	}
 
@@ -113,12 +109,11 @@ export class BrowserDocumentSession {
 	renderPage(pageIndex: number, colorMode: ColorMode, onProgress?: WorkListener): SvgRenderResult {
 		this.assertActive();
 		const result = onProgress
-			? callWasmMethod(
-				this.inner, this.inner.render_svg_detailed_with_progress, 'live progress',
-				pageIndex, colorMode, nativeProgressCallback(onProgress)
+			? requireWasmMethod(this.inner.render_svg_detailed_with_progress, 'live progress').call(
+				this.inner, pageIndex, colorMode, nativeProgressCallback(onProgress)
 			)
-			: callWasmMethod(
-				this.inner, this.inner.render_svg_detailed, 'SVG rendering reports', pageIndex, colorMode
+			: requireWasmMethod(this.inner.render_svg_detailed, 'SVG rendering reports').call(
+				this.inner, pageIndex, colorMode
 			);
 		return validateSvgResult(result, pageIndex);
 	}
@@ -130,14 +125,12 @@ export class BrowserDocumentSession {
 
 	async exportPdf(pageIndices: number[], colorMode: ColorMode, onProgress?: WorkListener): Promise<PdfRenderResult> {
 		this.assertActive();
-		const indices = new Uint32Array(pageIndices);
 		const result = onProgress
-			? callWasmMethod(
-				this.inner, this.inner.render_pdf_pages_detailed_with_progress, 'live progress',
-				indices, colorMode, nativeProgressCallback(onProgress)
+			? requireWasmMethod(this.inner.render_pdf_pages_detailed_with_progress, 'live progress').call(
+				this.inner, new Uint32Array(pageIndices), colorMode, nativeProgressCallback(onProgress)
 			)
-			: callWasmMethod(
-				this.inner, this.inner.render_pdf_pages_detailed, 'PDF rendering reports', indices, colorMode
+			: requireWasmMethod(this.inner.render_pdf_pages_detailed, 'PDF rendering reports').call(
+				this.inner, new Uint32Array(pageIndices), colorMode
 			);
 		return validatePdfResult(result, pageIndices);
 	}
