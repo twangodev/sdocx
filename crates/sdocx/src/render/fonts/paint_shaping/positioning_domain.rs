@@ -3,7 +3,7 @@ use read_fonts::tables::gpos::{
 };
 use read_fonts::{ReadError, TableProvider};
 
-use super::{PaintMetricInput, PaintShapeError, PaintShapeRequest, PaintShapeScale};
+use super::{PaintShapeError, PaintShapeRequest, PaintShapeScale};
 use crate::render::harfrust::{FontRef, Tag};
 
 const MAX_RECORDS: usize = 100_000;
@@ -16,11 +16,7 @@ pub(super) struct PositioningDomain {
 }
 
 impl PositioningDomain {
-    pub(super) fn new(
-        font: &FontRef<'_>,
-        _paint: PaintMetricInput,
-        scale: PaintShapeScale,
-    ) -> Result<Self, PaintShapeError> {
+    pub(super) fn new(font: &FontRef<'_>, scale: PaintShapeScale) -> Result<Self, PaintShapeError> {
         if [b"kern", b"kerx", b"trak"]
             .into_iter()
             .any(|tag| font.table_data(Tag::new(tag)).is_some())
@@ -44,6 +40,10 @@ impl PositioningDomain {
             scale,
             upem,
         })
+    }
+
+    pub(super) fn scale(&self) -> PaintShapeScale {
+        self.scale
     }
 
     pub(super) fn advance_limit(&self) -> u32 {
@@ -431,7 +431,8 @@ impl Scan {
 mod tests {
     use super::*;
     use crate::render::fonts::{
-        FontBook, PaintMetricMode, PaintShapeClusterLevel, PaintShapeDirection, PaintSourceInfo,
+        FontBook, PaintMetricInput, PaintMetricMode, PaintShapeClusterLevel, PaintShapeDirection,
+        PaintSourceInfo,
     };
 
     fn with_gpos(value: i16, count: u16) -> Vec<u8> {
@@ -539,7 +540,7 @@ mod tests {
                 mode: PaintMetricMode::Normal,
             };
             assert!(matches!(
-                PositioningDomain::new(&font, paint, PaintShapeScale::new(paint).unwrap()),
+                PositioningDomain::new(&font, PaintShapeScale::new(paint).unwrap()),
                 Err(PaintShapeError::UnsupportedPositioningDomain)
             ));
         }

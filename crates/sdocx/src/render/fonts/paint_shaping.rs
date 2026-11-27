@@ -205,7 +205,6 @@ pub struct PaintShaper<'font> {
     data: ShaperData,
     metrics: PaintMetrics<'font>,
     paint: PaintMetricInput,
-    scale: PaintShapeScale,
     cache: HashMap<u32, PaintGlyphMetrics>,
     domain: PositioningDomain,
 }
@@ -234,7 +233,7 @@ impl<'font> PaintShaper<'font> {
             return Err(PaintShapeError::UnsupportedPositioningTables);
         }
         let scale = PaintShapeScale::new(input)?;
-        let domain = PositioningDomain::new(&font, input, scale)?;
+        let domain = PositioningDomain::new(&font, scale)?;
         let data = ShaperData::new(&font);
         Ok(Self {
             font_identity: PaintFontIdentity {
@@ -246,14 +245,13 @@ impl<'font> PaintShaper<'font> {
             data,
             metrics,
             paint: input,
-            scale,
             cache: HashMap::new(),
             domain,
         })
     }
 
     pub fn scale(&self) -> PaintShapeScale {
-        self.scale
+        self.domain.scale()
     }
 
     pub fn shape(
@@ -262,11 +260,9 @@ impl<'font> PaintShaper<'font> {
     ) -> Result<PaintShapedRun, PaintShapeError> {
         let shaped = shape_with_metrics(
             (&self.font, &self.data),
-            self.paint,
             request,
             &mut self.cache,
             &mut |glyph| self.metrics.glyph(glyph).map_err(Into::into),
-            IntegerScalingRounding::Floor,
             &self.domain,
         )?;
         let source = match &self.last_source {
@@ -281,7 +277,7 @@ impl<'font> PaintShaper<'font> {
             source_range_utf16: shaped.source_range_utf16,
             script: request.script,
             paint: self.paint,
-            scale: self.scale,
+            scale: self.scale(),
             direction: request.direction,
             glyphs: shaped.glyphs,
         })
@@ -290,15 +286,13 @@ impl<'font> PaintShaper<'font> {
 
 fn shape_with_metrics(
     engine: (&FontRef<'_>, &ShaperData),
-    paint: PaintMetricInput,
     request: PaintShapeRequest<'_>,
     cache: &mut HashMap<u32, PaintGlyphMetrics>,
     measure: &mut dyn FnMut(u32) -> Result<PaintGlyphMetrics, PaintShapeError>,
-    rounding: IntegerScalingRounding,
     domain: &PositioningDomain,
 ) -> Result<PaintShapedData, PaintShapeError> {
     let (font, data) = engine;
-    let scale = PaintShapeScale::new(paint)?;
+    let scale = domain.scale();
     let mut buffer = request.buffer()?;
     buffer.set_shaping_limits(domain.glyph_budget(&request)?, MAX_SHAPING_OPERATIONS);
     let features: Vec<_> = request
@@ -322,7 +316,7 @@ fn shape_with_metrics(
         buffer,
         ShapeOptions::new()
             .scale_separate(Some((scale.x, scale.y)))
-            .integer_scaling_rounding(rounding)
+            .integer_scaling_rounding(IntegerScalingRounding::Floor)
             .features(&features)
             .font_funcs(Some(&mut callbacks)),
     );

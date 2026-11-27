@@ -178,7 +178,7 @@ fn face() -> ResolvedFace {
 fn domain() -> PositioningDomain {
     let face = face();
     let font = FontRef::from_index(face.bytes(), face.index).unwrap();
-    PositioningDomain::new(&font, paint(), PaintShapeScale::new(paint()).unwrap()).unwrap()
+    PositioningDomain::new(&font, PaintShapeScale::new(paint()).unwrap()).unwrap()
 }
 
 fn paint() -> PaintMetricInput {
@@ -585,18 +585,15 @@ fn callback_errors_are_returned_after_shaping_without_silent_metric_fallback() {
     let face = face();
     let font = FontRef::from_index(face.bytes(), face.index).unwrap();
     let data = ShaperData::new(&font);
-    let domain =
-        PositioningDomain::new(&font, paint(), PaintShapeScale::new(paint()).unwrap()).unwrap();
+    let domain = PositioningDomain::new(&font, PaintShapeScale::new(paint()).unwrap()).unwrap();
     let source_infos = infos("AV");
     let request = simple_request("AV", &source_infos);
     let mut cache = HashMap::new();
     let error = shape_with_metrics(
         (&font, &data),
-        paint(),
         request,
         &mut cache,
         &mut |_| Err(PaintMetricError::InvalidGlyph { glyph_id: 36 }.into()),
-        IntegerScalingRounding::Floor,
         &domain,
     )
     .unwrap_err();
@@ -606,7 +603,6 @@ fn callback_errors_are_returned_after_shaping_without_silent_metric_fallback() {
     ));
     let error = shape_with_metrics(
         (&font, &data),
-        paint(),
         request,
         &mut cache,
         &mut |_| {
@@ -615,7 +611,6 @@ fn callback_errors_are_returned_after_shaping_without_silent_metric_fallback() {
                 ink: PaintInkBounds::default(),
             })
         },
-        IntegerScalingRounding::Floor,
         &domain,
     )
     .unwrap_err();
@@ -726,8 +721,7 @@ fn repeated_shape_calls_reuse_each_paint_metric_without_changing_positions() {
     let face = face();
     let font = FontRef::from_index(face.bytes(), face.index).unwrap();
     let data = ShaperData::new(&font);
-    let domain =
-        PositioningDomain::new(&font, paint(), PaintShapeScale::new(paint()).unwrap()).unwrap();
+    let domain = PositioningDomain::new(&font, PaintShapeScale::new(paint()).unwrap()).unwrap();
     let metrics = face.paint_metrics(paint()).unwrap();
     let source_infos = infos("AVAV");
     let mut measured = Vec::new();
@@ -739,11 +733,9 @@ fn repeated_shape_calls_reuse_each_paint_metric_without_changing_positions() {
     let mut shape = || {
         shape_with_metrics(
             (&font, &data),
-            paint(),
             simple_request("AVAV", &source_infos),
             &mut cache,
             &mut measure,
-            IntegerScalingRounding::Floor,
             &domain,
         )
         .unwrap()
@@ -823,14 +815,12 @@ fn measured_callback_advances_cannot_escape_the_font_positioning_bound() {
     let face = face();
     let font = FontRef::from_index(face.bytes(), face.index).unwrap();
     let data = ShaperData::new(&font);
-    let domain =
-        PositioningDomain::new(&font, paint(), PaintShapeScale::new(paint()).unwrap()).unwrap();
+    let domain = PositioningDomain::new(&font, PaintShapeScale::new(paint()).unwrap()).unwrap();
     let source_infos = infos("AV");
     let advance = 5_000_000.0;
     let mut cache = HashMap::new();
     let error = shape_with_metrics(
         (&font, &data),
-        paint(),
         simple_request("AV", &source_infos),
         &mut cache,
         &mut |_| {
@@ -839,7 +829,6 @@ fn measured_callback_advances_cannot_escape_the_font_positioning_bound() {
                 ink: PaintInkBounds::default(),
             })
         },
-        IntegerScalingRounding::Floor,
         &domain,
     )
     .unwrap_err();
