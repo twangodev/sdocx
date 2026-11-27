@@ -72,6 +72,38 @@ pub(crate) enum PdfInkPayload<'a> {
 }
 
 impl<'a> PdfInkField<'a> {
+    pub(super) fn from_native(
+        marker_id: u64,
+        payload: &'a crate::render::NativeInkPayload,
+        bounds: BoundingBox,
+    ) -> Self {
+        use crate::render::NativeInkPayload;
+
+        match payload {
+            NativeInkPayload::LegacyMarker { form } => Self::legacy_marker(marker_id, form, bounds),
+            NativeInkPayload::Mesh { mesh, color } => Self::mesh(marker_id, mesh, *color, bounds),
+            NativeInkPayload::Radial {
+                records,
+                saved_alpha,
+                enhanced_antialias,
+            } => Self::radial(
+                marker_id,
+                records,
+                *saved_alpha,
+                if *enhanced_antialias {
+                    PdfRadialCoverage::EnhancedMax
+                } else {
+                    PdfRadialCoverage::DirectSourceOver
+                },
+                bounds,
+            ),
+            NativeInkPayload::RadialCircles {
+                records,
+                saved_alpha,
+            } => Self::radial_circles(marker_id, records, *saved_alpha, bounds),
+        }
+    }
+
     pub(crate) fn legacy_marker(
         marker_id: u64,
         form: &'a crate::render::legacy_marker_vector::pdf::Prepared,
@@ -1524,7 +1556,15 @@ fn radial_field_form(
 }
 
 /// Replace exact registered marker Image XObjects with native field Forms.
-pub(crate) fn replace_markers(bytes: &[u8], fields: &[PdfInkField<'_>]) -> Result<Vec<u8>, String> {
+pub(super) fn replace_markers_in_document(
+    document: &mut Document,
+    fields: &[PdfInkField<'_>],
+) -> Result<(), String> {
+    replace_markers_with_document_policy(document, fields, false, &RadialMaskOverride::Type4)
+}
+
+#[cfg(test)]
+pub(super) fn replace_markers(bytes: &[u8], fields: &[PdfInkField<'_>]) -> Result<Vec<u8>, String> {
     replace_markers_with_policy(bytes, fields, false, &RadialMaskOverride::Type4)
 }
 
@@ -1618,6 +1658,7 @@ enum RadialMaskOverride {
     Type4,
 }
 
+#[cfg(test)]
 fn replace_markers_with_policy(
     bytes: &[u8],
     fields: &[PdfInkField<'_>],
@@ -1628,6 +1669,20 @@ fn replace_markers_with_policy(
         return Ok(bytes.to_vec());
     }
     let mut document = Document::load_mem(bytes).map_err(|error| error.to_string())?;
+    replace_markers_with_document_policy(&mut document, fields, per_draw_rgba8, mask_override)?;
+    let mut output = Vec::new();
+    document
+        .save_to(&mut output)
+        .map_err(|error| error.to_string())?;
+    Ok(output)
+}
+
+fn replace_markers_with_document_policy(
+    document: &mut Document,
+    fields: &[PdfInkField<'_>],
+    per_draw_rgba8: bool,
+    mask_override: &RadialMaskOverride,
+) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();
     for field in fields {
         if !ids.insert(field.marker_id) {
@@ -1676,7 +1731,7 @@ fn replace_markers_with_policy(
     }
     for (field, target) in fields.iter().zip(targets) {
         let form = field_form_with_policy(
-            &mut document,
+            document,
             field,
             ContourLimits::default(),
             per_draw_rgba8,
@@ -1691,11 +1746,7 @@ fn replace_markers_with_policy(
             stream.compress().map_err(|error| error.to_string())?;
         }
     }
-    let mut output = Vec::new();
-    document
-        .save_to(&mut output)
-        .map_err(|error| error.to_string())?;
-    Ok(output)
+    Ok(())
 }
 
 #[cfg(test)]

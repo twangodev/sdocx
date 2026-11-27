@@ -22,9 +22,7 @@ mod svg;
 #[cfg(test)]
 #[path = "pdf/font_identity_tests.rs"]
 mod font_identity_tests;
-use crate::render::{
-    DocumentTextCache, NativeInkPayload, NativeInkRegistry, NativePdfPainter, NativeTextRegistry,
-};
+use crate::render::{DocumentTextCache, NativeInkRegistry, NativePdfPainter, NativeTextRegistry};
 use crate::{
     Document, GeometryDiagnostic, LayoutDocument, ObjectDiagnostic, PaintDiagnostic, RenderOptions,
     RenderedPage, TextDiagnostic,
@@ -658,7 +656,7 @@ fn render_pages_pdf_with_progress<'a>(
     let mut page_count = 0;
     let mut retained_text = false;
     let mut has_airbrush = false;
-    let mut ink_fields: Vec<(u64, &'a NativeInkPayload, crate::BoundingBox)> = Vec::new();
+    let mut ink_fields = Vec::new();
     let pages = pages.into_iter();
     let (lower, upper) = pages.size_hint();
     let total = (upper == Some(lower)).then_some(lower);
@@ -712,7 +710,11 @@ fn render_pages_pdf_with_progress<'a>(
                 let marker_id = id.marker_id(page_index).ok_or_else(|| {
                     PdfError::Conversion("native ink marker ID exceeds supported range".into())
                 })?;
-                ink_fields.push((marker_id, &entry.payload, entry.bounds));
+                ink_fields.push(ink_field::PdfInkField::from_native(
+                    marker_id,
+                    &entry.payload,
+                    entry.bounds,
+                ));
             }
         } else {
             surface
@@ -733,64 +735,75 @@ fn render_pages_pdf_with_progress<'a>(
     let bytes = pdf
         .finish()
         .map_err(|error| PdfError::Conversion(error.to_string()))?;
-    let bytes = if retained_text {
-        flatten_nested_actual_text(&bytes).map_err(|error| {
-            PdfError::Conversion(format!("nested ActualText normalization failed: {error}"))
-        })?
-    } else {
-        bytes
+    finalize_generated_pdf(bytes, retained_text, has_airbrush, &ink_fields)
+}
+
+fn finalize_generated_pdf(
+    bytes: Vec<u8>,
+    retained_text: bool,
+    has_airbrush: bool,
+    fields: &[ink_field::PdfInkField<'_>],
+) -> Result<Vec<u8>, PdfError> {
+    let mut pdf = GeneratedPdf {
+        bytes,
+        document: None,
     };
-    let bytes = if has_airbrush {
-        deduplicate_exponential_functions(&bytes).map_err(|error| {
-            PdfError::Conversion(format!("PDF function deduplication failed: {error}"))
-        })?
-    } else {
-        bytes
-    };
-    if ink_fields.is_empty() {
-        // Native-text exports have already received the targeted marked-content
-        // normalization above; marker replacement is only needed for ink fields.
-        return Ok(bytes);
+    if retained_text {
+        pdf.rewrite(
+            "nested ActualText normalization",
+            flatten_nested_actual_text,
+        )?;
     }
-    let fields = ink_fields
-        .iter()
-        .map(|(marker_id, payload, bounds)| match payload {
-            NativeInkPayload::LegacyMarker { form } => {
-                ink_field::PdfInkField::legacy_marker(*marker_id, form, *bounds)
-            }
-            NativeInkPayload::Mesh { mesh, color } => {
-                ink_field::PdfInkField::mesh(*marker_id, mesh, *color, *bounds)
-            }
-            NativeInkPayload::Radial {
-                records,
-                saved_alpha,
-                enhanced_antialias,
-            } => ink_field::PdfInkField::radial(
-                *marker_id,
-                records,
-                *saved_alpha,
-                if *enhanced_antialias {
-                    ink_field::PdfRadialCoverage::EnhancedMax
-                } else {
-                    ink_field::PdfRadialCoverage::DirectSourceOver
-                },
-                *bounds,
-            ),
-            NativeInkPayload::RadialCircles {
-                records,
-                saved_alpha,
-            } => ink_field::PdfInkField::radial_circles(*marker_id, records, *saved_alpha, *bounds),
-        })
-        .collect::<Vec<_>>();
-    ink_field::replace_markers(&bytes, &fields).map_err(|error| {
-        PdfError::Conversion(format!("native ink PDF replacement failed: {error}"))
-    })
+    if has_airbrush {
+        pdf.rewrite("PDF function deduplication", |document| {
+            Ok(deduplicate_exponential_functions(document))
+        })?;
+    }
+    if !fields.is_empty() {
+        pdf.rewrite("native ink PDF replacement", |document| {
+            ink_field::replace_markers_in_document(document, fields)?;
+            Ok(true)
+        })?;
+    }
+    Ok(pdf.bytes)
+}
+
+struct GeneratedPdf {
+    bytes: Vec<u8>,
+    document: Option<lopdf::Document>,
+}
+
+impl GeneratedPdf {
+    fn rewrite(
+        &mut self,
+        stage: &str,
+        rewrite: impl FnOnce(&mut lopdf::Document) -> Result<bool, String>,
+    ) -> Result<(), PdfError> {
+        let failure = |error| PdfError::Conversion(format!("{stage} failed: {error}"));
+        let mut document = match self.document.take() {
+            Some(document) => document,
+            None => lopdf::Document::load_mem(&self.bytes)
+                .map_err(|error| failure(error.to_string()))?,
+        };
+        if rewrite(&mut document).map_err(failure)? {
+            // Keep the serialized graph authoritative after edits. A reload can
+            // change object allocation, even with classic xrefs when deduplication
+            // removes the highest object. An unchanged pass can share its graph.
+            self.bytes.clear();
+            document
+                .save_to(&mut self.bytes)
+                .map_err(|error| failure(error.to_string()))?;
+        } else {
+            self.document = Some(document);
+        }
+        Ok(())
+    }
 }
 
 // Krilla emits a separate, immutable exponential function for every gradient
 // stop. AirBrush's many hard-edge masks repeat only a handful of these.
-fn deduplicate_exponential_functions(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    use lopdf::{Document, Object, ObjectId};
+fn deduplicate_exponential_functions(doc: &mut lopdf::Document) -> bool {
+    use lopdf::{Object, ObjectId};
     use std::collections::HashMap;
 
     fn number(value: &Object) -> bool {
@@ -835,7 +848,6 @@ fn deduplicate_exponential_functions(bytes: &[u8]) -> Result<Vec<u8>, String> {
             _ => {}
         }
     }
-    let mut doc = Document::load_mem(bytes).map_err(|error| error.to_string())?;
     let mut canonical: HashMap<String, (ObjectId, Object)> = HashMap::new();
     let mut redirects = HashMap::new();
     for (&id, value) in &doc.objects {
@@ -852,7 +864,7 @@ fn deduplicate_exponential_functions(bytes: &[u8]) -> Result<Vec<u8>, String> {
         }
     }
     if redirects.is_empty() {
-        return Ok(bytes.to_vec());
+        return false;
     }
     for value in doc.objects.values_mut() {
         replace(value, &redirects);
@@ -863,45 +875,32 @@ fn deduplicate_exponential_functions(bytes: &[u8]) -> Result<Vec<u8>, String> {
     for id in redirects.keys() {
         doc.objects.remove(id);
     }
-    let mut output = Vec::new();
-    doc.save_to(&mut output)
-        .map_err(|error| error.to_string())?;
-    Ok(output)
+    true
 }
 
 /// Keep the source text from an outer tagged text block authoritative. Krilla
 /// may emit nested ActualText spans for glyph mapping conflicts; several PDF
 /// extractors concatenate those replacements with the enclosing replacement.
 /// This only visits generated page content from SDK exports that retained text.
-fn flatten_nested_actual_text(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    use lopdf::{Document, content::Content};
+fn flatten_nested_actual_text(document: &mut lopdf::Document) -> Result<bool, String> {
+    use lopdf::content::Content;
 
-    let mut document = Document::load_mem(bytes).map_err(|error| error.to_string())?;
     let pages = document.get_pages().values().copied().collect::<Vec<_>>();
-    let mut replacements_removed = 0;
+    let mut changed = false;
     for page_id in pages {
         let raw_content = document
             .get_page_content(page_id)
             .map_err(|error| error.to_string())?;
         let mut content = Content::decode(&raw_content).map_err(|error| error.to_string())?;
-        let page_replacements_removed =
-            flatten_nested_actual_text_content(&document, page_id, &mut content)?;
-        replacements_removed += page_replacements_removed;
-        if page_replacements_removed > 0 {
+        if flatten_nested_actual_text_content(document, page_id, &mut content)? > 0 {
             let encoded = content.encode().map_err(|error| error.to_string())?;
             document
                 .change_page_content(page_id, encoded)
                 .map_err(|error| error.to_string())?;
+            changed = true;
         }
     }
-    if replacements_removed == 0 {
-        return Ok(bytes.to_vec());
-    }
-    let mut output = Vec::new();
-    document
-        .save_to(&mut output)
-        .map_err(|error| error.to_string())?;
-    Ok(output)
+    Ok(changed)
 }
 
 fn flatten_nested_actual_text_content(
@@ -1210,7 +1209,7 @@ mod tests {
         doc.trailer.set("TestFunction", Object::Reference(b));
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).unwrap();
-        let out = super::deduplicate_exponential_functions(&bytes).unwrap();
+        let out = super::finalize_generated_pdf(bytes, false, true, &[]).unwrap();
         let result = Document::load_mem(&out).unwrap();
         let values = result
             .get_object(holder)
@@ -1267,6 +1266,99 @@ mod tests {
             operations.push(lopdf::content::Operation::new("EMC", Vec::new()));
         }
         lopdf::content::Content { operations }
+    }
+
+    #[test]
+    fn generated_pdf_mixed_rewrites_preserve_serialized_graph_boundaries() {
+        use lopdf::{Document, Object, content::Content, dictionary, xref::XrefType};
+
+        fn save(document: &mut Document) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            document.save_to(&mut bytes).unwrap();
+            bytes
+        }
+
+        let bounds = crate::BoundingBox {
+            x_min: 1.0,
+            y_min: 1.0,
+            x_max: 5.0,
+            y_max: 5.0,
+        };
+        let marker_id = 17;
+        let records = [[3.0, 3.0, 1.0, 1.0, 0.0, 1.0, 0.2, 0.4, 0.7]];
+        let fields = [ink_field::PdfInkField::radial_circles(
+            marker_id, &records, 0.5, bounds,
+        )];
+        let mut source = PdfDocument::new();
+        let mut page =
+            source.start_page_with(PageSettings::new(Size::from_wh(20.0, 20.0).unwrap()));
+        let mut surface = page.surface();
+        ink_field::emit_marker(&mut surface, marker_id, bounds).unwrap();
+        surface.finish();
+        page.finish();
+        let source = source.finish().unwrap();
+
+        for xref_type in [
+            XrefType::CrossReferenceTable,
+            XrefType::CrossReferenceStream,
+        ] {
+            let mut document = Document::load_mem(&source).unwrap();
+            document.reference_table.cross_reference_type = xref_type;
+            let page_id = document.get_pages()[&1];
+            let mut content = document.get_page_content(page_id).unwrap();
+            content.push(b'\n');
+            content.extend(
+                marked_content(&[Some("outer"), Some("inner")])
+                    .encode()
+                    .unwrap(),
+            );
+            document.change_page_content(page_id, content).unwrap();
+            let function = dictionary! {
+                "FunctionType" => 2, "Domain" => vec![0.into(), 1.into()],
+                "Range" => vec![0.into(), 1.into()], "C0" => vec![0.into()],
+                "C1" => vec![1.into()], "N" => 1,
+            };
+            let canonical = document.add_object(function.clone());
+            let duplicate = document.add_object(function);
+            document.trailer.set("TestFunction", duplicate);
+            let bytes = save(&mut document);
+
+            // Model the previous per-pass serialization on the same generated input.
+            let mut text = Document::load_mem(&bytes).unwrap();
+            assert!(flatten_nested_actual_text(&mut text).unwrap());
+            let mut airbrush = Document::load_mem(&save(&mut text)).unwrap();
+            assert!(deduplicate_exponential_functions(&mut airbrush));
+            let expected = ink_field::replace_markers(&save(&mut airbrush), &fields).unwrap();
+            let actual = finalize_generated_pdf(bytes, true, true, &fields).unwrap();
+            assert!(actual == expected, "different PDF bytes for {xref_type:?}");
+
+            let result = Document::load_mem(&actual).unwrap();
+            assert_eq!(
+                result.trailer.get(b"TestFunction").unwrap(),
+                &Object::Reference(canonical)
+            );
+            if matches!(xref_type, XrefType::CrossReferenceTable) {
+                // The removed last ID becomes available again when the classic xref is read.
+                assert!(result.get_dictionary(duplicate).unwrap().has(b"ca"));
+            }
+            let content = Content::decode(&result.get_page_content(page_id).unwrap()).unwrap();
+            let actual_texts = content
+                .operations
+                .iter()
+                .filter_map(|operation| {
+                    operation
+                        .operands
+                        .get(1)?
+                        .as_dict()
+                        .ok()?
+                        .get(b"ActualText")
+                        .ok()?
+                        .as_str()
+                        .ok()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(actual_texts, [b"outer"]);
+        }
     }
 
     #[test]
@@ -1416,7 +1508,11 @@ mod tests {
         page.surface().finish();
         page.finish();
         let bytes = source.finish().unwrap();
-        assert_eq!(flatten_nested_actual_text(&bytes).unwrap(), bytes);
+        let allocated = bytes.clone();
+        let address = allocated.as_ptr();
+        let unchanged = finalize_generated_pdf(allocated, true, true, &[]).unwrap();
+        assert_eq!(unchanged, bytes);
+        assert_eq!(unchanged.as_ptr(), address);
 
         let mut document = Document::load_mem(&bytes).unwrap();
         let page_id = document.get_pages()[&1];
@@ -1457,7 +1553,7 @@ mod tests {
         let mut split_streams = Vec::new();
         document.save_to(&mut split_streams).unwrap();
 
-        let flattened = flatten_nested_actual_text(&split_streams).unwrap();
+        let flattened = finalize_generated_pdf(split_streams, true, false, &[]).unwrap();
         let flattened = Document::load_mem(&flattened).unwrap();
         let page_id = flattened.get_pages()[&1];
         let content = Content::decode(&flattened.get_page_content(page_id).unwrap()).unwrap();
@@ -1701,7 +1797,8 @@ mod tests {
         // Both pages deliberately register local ID 0 with the same geometry,
         // but their distinct colors must survive marker replacement separately.
         let source_ink = native_ink_registry();
-        let NativeInkPayload::Mesh { mesh, .. } = &source_ink.iter().next().unwrap().1.payload
+        let crate::render::NativeInkPayload::Mesh { mesh, .. } =
+            &source_ink.iter().next().unwrap().1.payload
         else {
             panic!("expected source mesh");
         };
