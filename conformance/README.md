@@ -42,6 +42,7 @@ corpus. Initialize the `hf` submodule and its LFS files when needed, then run:
 
 ```sh
 cargo build -p sdocx-cli
+mkdir -p tmp/visual
 cargo run -p sdocx-conformance --bin visual -- \
   --pdf-python .venv/bin/python --output tmp/visual/current
 cargo test -p sdocx-conformance
@@ -50,8 +51,9 @@ cargo test -p sdocx-conformance
 `visual` accepts `--corpus-dir` (or `SDOCX_CORPUS_DIR`), `--manifest`,
 repeatable `--fixture ID`, `--cli`, `--format png|pdf`, repeatable `--font`,
 `--channel-threshold`, `--ink-threshold`, `--tolerance` (0–5), and required
-`--output`. Output directories must be new. The corpus is not downloaded or
-modified by the runner.
+`--output`. Give each run a new directory under the ignored `tmp/visual/`
+for comparison reports and generated renders. The runner reads the corpus in
+place.
 
 `ink` compares selected stroke regions in existing images:
 
@@ -64,17 +66,28 @@ cargo run -p sdocx-conformance --bin ink -- \
 Metrics, reports, ink selection and their tests are Rust. PDF rasterization
 uses a small external PyMuPDF adapter; install `pymupdf==1.28.2` in the Python
 environment passed with `--pdf-python` (or `SDOCX_PDF_PYTHON`). Its Python and
-PyMuPDF versions are recorded in each report. The corpus is never downloaded
-by the runner. Native capture and analysis tools are kept under `tools/`;
-some depend on historical helpers retained in the ignored archive at
-`tmp/conformance-cleanup/native-capture-a241793` and can be restored from
-revision `a24179384fbe043a8b5f003ee0c7bebeb394d106` with:
+PyMuPDF versions are recorded in each report.
+
+## Native captures
+
+Capture and analysis scripts live under `tools/`. Many read native libraries
+from `scratch/apk-analysis-native/arm64-v8a/` and use emulation or disassembly
+tools in `scratch/apk-analysis-runtime/`. Some scripts and the ignored InkPen
+joined-paint test also read pinned files under the ignored archive at
+`tmp/conformance-cleanup/native-capture-a241793/conformance/`. If that
+`conformance/` subtree is missing, restore it from revision
+`a24179384fbe043a8b5f003ee0c7bebeb394d106` with:
 
 ```sh
 mkdir -p tmp/conformance-cleanup/native-capture-a241793
 git archive a24179384fbe043a8b5f003ee0c7bebeb394d106 conformance | \
   tar -x -C tmp/conformance-cleanup/native-capture-a241793
 ```
+
+The archive also holds local experiment files outside that subtree,
+including capture inputs and helper programs. Keep native inputs, capture
+scripts and compact receipts when clearing reproducible renders or build caches
+from `tmp/` and `scratch/`.
 
 The standalone `conformance/native_table.rs` harness remains available for
 manual native investigations. Its build and APK-library requirements are
