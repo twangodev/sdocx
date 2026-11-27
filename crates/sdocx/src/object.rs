@@ -56,6 +56,7 @@ impl ObjectMetadata {
         }
     }
 
+    #[cfg(feature = "render")]
     pub(crate) fn has_flip_rotation_or_trailing_data(&self) -> bool {
         self.flip_enabled
             || self.rotation_degrees.is_some_and(|angle| angle != 0.0)
@@ -63,6 +64,7 @@ impl ObjectMetadata {
             || !self.flexible_trailing_data.is_empty()
     }
 
+    #[cfg(feature = "render")]
     pub(crate) fn has_raw_transform_or_extension_bits(&self) -> bool {
         // Bits 0..=6, 8..=9 and 12 are the decoded base properties other than
         // flip. A raw flip or rotation flag matters even if its decoded value

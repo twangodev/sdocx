@@ -39,6 +39,7 @@ pub struct StrokeProperties {
 }
 
 impl StrokeProperties {
+    #[cfg(feature = "render")]
     pub(crate) fn matches_stylus_curve_source(self) -> bool {
         matches!(
             self,
@@ -233,6 +234,7 @@ impl StoredObject {
 }
 
 impl StrokeStyle {
+    #[cfg(feature = "render")]
     pub(crate) fn has_default_source_modes(&self) -> bool {
         self.size_level.unwrap_or(0) == 0
             && self.stroke_type_raw.unwrap_or(0) == 0
@@ -240,6 +242,7 @@ impl StrokeStyle {
             && self.line_type_raw.unwrap_or(0) == 0
     }
 
+    #[cfg(feature = "render")]
     pub(crate) fn has_only_basic_source_fields(&self) -> bool {
         let basic_fields = Self {
             legacy_pen_name_id: self.legacy_pen_name_id,
