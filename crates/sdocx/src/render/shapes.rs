@@ -478,13 +478,14 @@ pub(super) fn render_shape(
         PreparedShapeGeometry::Rectangle { body, .. } => (body.into(), false),
         PreparedShapeGeometry::Polygon { body, .. } => (body.into(), false),
     };
-    let mut style = shape_outline(
+    let mut style = prepare_outline(
         svg,
         &shape.style,
         outline,
         source_offset,
         &shape.metadata.uuid,
     )
+    .group
     .fill(if separated_fill { Paint::None } else { fill })
     .fill_opacity(decimal(opacity, 4));
     if let Some(rotation) = rotation {
@@ -527,14 +528,14 @@ pub(super) fn render_line(
         });
         (Paint::None, 0.0)
     });
-    let style = shape_outline(
+    let outline = prepare_outline(
         svg,
         &line.style,
         outline,
         source_offset,
         &line.metadata.uuid,
-    )
-    .fill(Paint::None);
+    );
+    let style = outline.group.fill(Paint::None);
     let body = if let Some(path) = path {
         style.add(Path::new().data(path))
     } else {
@@ -546,9 +547,9 @@ pub(super) fn render_line(
                 .y2(line.end[1]),
         )
     };
-    if !matches!(outline.0, Paint::None) && line.style.dash_pattern().is_ok() {
+    if let Some((paint, opacity)) = outline.active_stroke {
         match arrows::Plan::for_line(line) {
-            Ok(Some(arrows)) => arrows.render(svg, outline.0, outline.1, body),
+            Ok(Some(arrows)) => arrows.render(svg, paint, opacity, body),
             Ok(None) => svg.push(body),
             Err(()) => {
                 svg.report_paint_issue(PaintDiagnostic {
@@ -661,26 +662,33 @@ fn project_shape_paint(
     }
 }
 
-fn shape_outline(
+struct PreparedOutline {
+    group: Group,
+    active_stroke: Option<(Paint, f64)>,
+}
+
+fn prepare_outline(
     svg: &mut Scene,
     style: &crate::ShapeStyle,
-    (mut paint, opacity): (Paint, f64),
+    (paint, opacity): (Paint, f64),
     source_offset: Option<usize>,
     object_uuid: &str,
-) -> Group {
-    let dash = if matches!(paint, Paint::None) {
-        None
+) -> PreparedOutline {
+    let (dash, active_stroke) = if matches!(paint, Paint::None) {
+        (None, None)
     } else {
-        style.dash_pattern().unwrap_or_else(|()| {
-            svg.report_paint_issue(PaintDiagnostic {
-                source_offset,
-                object_uuid: object_uuid.into(),
-                role: PaintRole::Outline,
-                kind: PaintDiagnosticKind::UnsupportedDashPattern,
-            });
-            paint = Paint::None;
-            None
-        })
+        match style.dash_pattern() {
+            Ok(dash) => (dash, Some((paint, opacity))),
+            Err(()) => {
+                svg.report_paint_issue(PaintDiagnostic {
+                    source_offset,
+                    object_uuid: object_uuid.into(),
+                    role: PaintRole::Outline,
+                    kind: PaintDiagnosticKind::UnsupportedDashPattern,
+                });
+                (None, None)
+            }
+        }
     };
     let cap = match style.cap {
         1 => LineCap::Round,
@@ -698,13 +706,17 @@ fn shape_outline(
         0.0
     };
     let group = Group::new()
-        .stroke(paint)
+        .stroke(active_stroke.map_or(Paint::None, |(paint, _)| paint))
         .stroke_opacity(decimal(opacity, 4))
         .stroke_width(width)
         .line_cap(cap)
         .line_join(join);
-    match dash {
+    let group = match dash {
         Some(dash) => group.stroke_dash(dash.intervals(), dash.phase),
         None => group,
+    };
+    PreparedOutline {
+        group,
+        active_stroke,
     }
 }

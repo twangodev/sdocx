@@ -1410,6 +1410,44 @@ mod arrow_transport_tests {
         }
     }
 
+    #[test]
+    fn arrow_validation_uses_the_resolved_outline() {
+        use sdocx::PaintDiagnosticKind::{UnsupportedArrowGeometry, UnsupportedDashPattern};
+
+        for (paint, dash, expected) in [
+            (
+                ShapePaint::Solid(0x800000ff),
+                8,
+                Some(UnsupportedDashPattern),
+            ),
+            (ShapePaint::None, 8, None),
+            (
+                ShapePaint::Solid(0x000000ff),
+                3,
+                Some(UnsupportedArrowGeometry),
+            ),
+        ] {
+            let mut document = document(3.5, 1, 0);
+            let PageElement::Line(line) = document.pages[0].elements_mut().next().unwrap() else {
+                unreachable!()
+            };
+            line.style.begin_arrow = [6, 0];
+            line.style.paint = paint;
+            line.style.dash = dash;
+
+            let output = sdocx::render_document_svg(&document, &Default::default());
+            assert_eq!(
+                output[0]
+                    .paint_diagnostics
+                    .iter()
+                    .map(|issue| issue.kind)
+                    .collect::<Vec<_>>(),
+                expected.into_iter().collect::<Vec<_>>()
+            );
+            assert!(!output[0].svg.contains("<clipPath"));
+        }
+    }
+
     #[cfg(feature = "pdf")]
     #[test]
     fn arrow_cleanup_and_all_named_tips_remain_pdf_vectors_in_both_themes() {
