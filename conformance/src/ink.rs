@@ -13,7 +13,6 @@ use crate::Result;
 use crate::image::{MetricsOptions, RgbImage, measure_metrics};
 
 const PADDING: i64 = 3;
-const INK_THRESHOLD: u8 = 32;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InkOptions {
@@ -111,11 +110,11 @@ pub fn stroke_regions(
             .into());
         }
 
+        let left = x0.max(0) as usize;
+        let right = x1.min(width) as usize;
         for y in y0.max(0)..y1.min(height) {
             let row_start = y as usize * size.0 as usize;
-            for x in x0.max(0)..x1.min(width) {
-                mask[row_start + x as usize] = true;
-            }
+            mask[row_start + left..row_start + right].fill(true);
         }
         count += 1;
     }
@@ -182,15 +181,16 @@ pub fn compare(
     let (mask, stroke_count) = stroke_regions(rows, (reference.width, reference.height), options)?;
     let reference_ink = masked_ink(reference, &mask, options.chroma_threshold)?;
     let candidate_ink = masked_ink(candidate, &mask, options.chroma_threshold)?;
-    let metrics = measure_metrics(&reference_ink, &candidate_ink, MetricsOptions::default())?;
+    let metrics_options = MetricsOptions::default();
+    let metrics = measure_metrics(&reference_ink, &candidate_ink, metrics_options)?;
 
     let mut common = 0usize;
     let mut union = 0usize;
     let mut common_channel_error = 0u64;
     for (reference_pixel, candidate_pixel) in reference_ink.pixels.iter().zip(&candidate_ink.pixels)
     {
-        let reference_is_ink = reference_pixel.iter().min().unwrap() < &(255 - INK_THRESHOLD);
-        let candidate_is_ink = candidate_pixel.iter().min().unwrap() < &(255 - INK_THRESHOLD);
+        let reference_is_ink = metrics_options.is_ink(*reference_pixel);
+        let candidate_is_ink = metrics_options.is_ink(*candidate_pixel);
         common += usize::from(reference_is_ink && candidate_is_ink);
         union += usize::from(reference_is_ink || candidate_is_ink);
         if reference_is_ink && candidate_is_ink {
@@ -208,8 +208,8 @@ pub fn compare(
         "extra_ink_fraction": metrics.extra_ink_fraction,
         "stroke_regions": stroke_count,
         "padding": PADDING,
-        "tolerance": 1,
-        "ink_threshold": INK_THRESHOLD,
+        "tolerance": metrics_options.tolerance,
+        "ink_threshold": metrics_options.ink_threshold,
         "profile": options.profile.as_deref(),
         "settings": options.settings.as_deref(),
         "region": options.region,

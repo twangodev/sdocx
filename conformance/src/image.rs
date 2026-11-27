@@ -89,6 +89,14 @@ pub struct MetricsOptions {
     pub tolerance: u8,
 }
 
+impl MetricsOptions {
+    pub(crate) fn is_ink(&self, pixel: [u8; 3]) -> bool {
+        pixel
+            .into_iter()
+            .any(|channel| channel < 255 - self.ink_threshold)
+    }
+}
+
 impl Default for MetricsOptions {
     fn default() -> Self {
         Self {
@@ -157,8 +165,8 @@ fn measure_pixels(
             }
         }
         changed += usize::from(pixel_changed);
-        ref_ink[i] = reference.pixels[i].into_iter().min().unwrap() < 255 - options.ink_threshold;
-        sdk_ink[i] = candidate.pixels[i].into_iter().min().unwrap() < 255 - options.ink_threshold;
+        ref_ink[i] = options.is_ink(reference.pixels[i]);
+        sdk_ink[i] = options.is_ink(candidate.pixels[i]);
     }
     let ref_count = ref_ink.iter().filter(|&&v| v).count();
     let sdk_count = sdk_ink.iter().filter(|&&v| v).count();

@@ -309,14 +309,17 @@ fn normalize_raster(raster: RgbImage, size: (u32, u32), points: [f64; 2]) -> Res
     }
     Ok(canvas)
 }
-fn candidate_paths(dir: &Path, count: usize) -> Result<Vec<PathBuf>> {
-    let paths: Vec<_> = if count == 1 {
+fn sdk_page_png_paths(dir: &Path, count: usize) -> Vec<PathBuf> {
+    if count == 1 {
         vec![dir.join("sdk.png")]
     } else {
         (0..count)
             .map(|i| dir.join(format!("sdk_page{i}.png")))
             .collect()
-    };
+    }
+}
+
+fn validate_sdk_png_paths(dir: &Path, expected_paths: &[PathBuf]) -> Result<()> {
     let actual: BTreeSet<_> = fs::read_dir(dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
@@ -325,14 +328,14 @@ fn candidate_paths(dir: &Path, count: usize) -> Result<Vec<PathBuf>> {
                 .is_some_and(|s| s.starts_with("sdk") && s.ends_with(".png"))
         })
         .collect();
-    if actual != paths.iter().cloned().collect() {
+    if actual != expected_paths.iter().cloned().collect() {
         return Err(format!(
             "{}: SDK page count/names differ from manifest",
             dir.display()
         )
         .into());
     }
-    Ok(paths)
+    Ok(())
 }
 fn git(root: &Path, args: &[&str]) -> Result<String> {
     let output = command(Command::new("git").args(args).current_dir(root))?;
@@ -397,6 +400,7 @@ pub fn run_visual(
         )
         .into());
     }
+    let is_pdf = config.format == "pdf";
     let explicit_fonts: Vec<_> = config
         .fonts
         .iter()
@@ -431,25 +435,16 @@ pub fn run_visual(
         }
         let conv = command(&mut cmd)?;
         fs::write(dir.join("sdk.log"), [conv.stdout, conv.stderr].concat())?;
-        let candidates = if config.format == "png" {
-            candidate_paths(&dir, fixture.visible_pages)?
-        } else {
-            if pdf_page_count(&sdk_output)? != fixture.visible_pages {
-                return Err("SDK PDF page count differs from manifest".into());
-            }
-            (0..fixture.visible_pages)
-                .map(|i| {
-                    dir.join(if fixture.visible_pages == 1 {
-                        "sdk.png".to_owned()
-                    } else {
-                        format!("sdk_page{i}.png")
-                    })
-                })
-                .collect()
-        };
+        if is_pdf && pdf_page_count(&sdk_output)? != fixture.visible_pages {
+            return Err("SDK PDF page count differs from manifest".into());
+        }
+        let page_pngs = sdk_page_png_paths(&dir, fixture.visible_pages);
+        if !is_pdf {
+            validate_sdk_png_paths(&dir, &page_pngs)?;
+        }
         let mut pages = Vec::new();
-        for (i, candidate_path) in candidates.iter().enumerate() {
-            let (candidate, sdk_pdf_info) = if config.format == "png" {
+        for (i, candidate_path) in page_pngs.iter().enumerate() {
+            let (candidate, sdk_pdf_info) = if !is_pdf {
                 (RgbImage::from_png(candidate_path)?, None)
             } else {
                 let info = pdf_page_info(&config.python, &sdk_output, i)?;
@@ -464,8 +459,7 @@ pub fn run_visual(
                 if !version.is_empty() {
                     pymupdf_version = version;
                 }
-                let dest = candidate_path;
-                image.to_png(dest)?;
+                image.to_png(candidate_path)?;
                 let _ = fs::remove_file(raster_path);
                 (image, Some(info))
             };
@@ -498,10 +492,7 @@ pub fn run_visual(
                 Some(SdkPdfPageReport {
                     sdk_pdf_size_points: info.points,
                     sdk_text_characters: text.chars().count(),
-                    sdk_text: text_path
-                        .strip_prefix(&config.output)?
-                        .to_string_lossy()
-                        .replace('\\', "/"),
+                    sdk_text: relative(&text_path, &config.output)?,
                 })
             } else {
                 None
@@ -512,10 +503,10 @@ pub fn run_visual(
                 pdf_size_points: pdf_points,
                 metrics,
                 reference: relative(&ref_path, &config.output)?,
-                sdk: relative(&candidates[i], &config.output)?,
+                sdk: relative(candidate_path, &config.output)?,
                 difference: relative(&diff_path, &config.output)?,
                 reference_png_sha256: sha256(&ref_path)?,
-                sdk_png_sha256: sha256(&candidates[i])?,
+                sdk_png_sha256: sha256(candidate_path)?,
                 sdk_pdf_details,
             });
         }
@@ -525,12 +516,12 @@ pub fn run_visual(
             sdocx_sha256: fixture.sdocx_sha256.clone(),
             reference_pdf_sha256: fixture.reference_pdf_sha256.clone(),
             pages,
-            sdk_pdf: if config.format == "pdf" {
+            sdk_pdf: if is_pdf {
                 Some(relative(&sdk_output, &config.output)?)
             } else {
                 None
             },
-            sdk_pdf_sha256: if config.format == "pdf" {
+            sdk_pdf_sha256: if is_pdf {
                 Some(sha256(&sdk_output)?)
             } else {
                 None
@@ -940,9 +931,10 @@ mod tests {
         for i in (0..12).rev() {
             fs::write(dir.join(format!("sdk_page{i}.png")), []).unwrap();
         }
-        let paths = candidate_paths(&dir, 12).unwrap();
+        let paths = sdk_page_png_paths(&dir, 12);
         assert_eq!(paths[2].file_name().unwrap(), "sdk_page2.png");
-        assert!(candidate_paths(&dir, 11).is_err());
+        validate_sdk_png_paths(&dir, &paths).unwrap();
+        assert!(validate_sdk_png_paths(&dir, &paths[..11]).is_err());
         let _ = fs::remove_dir_all(dir);
     }
     #[test]
