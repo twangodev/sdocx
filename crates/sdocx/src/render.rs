@@ -14,10 +14,10 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use vector::{
-    Anchor, Blend, Circle, Clip, ClipPath, Data, Definitions, FontFamily, Group, Line, LineCap,
-    LineJoin, ObjectKind, PageTemplate, Paint, Path, Rectangle, ReplayPart, ReplayPath, Scene,
-    Styled, Svg, TSpan, Text, TextAnchor, TextDecoration, Transform, ViewBox, color_hex,
-    coordinate, decimal,
+    Anchor, Blend, BoundedContours, Circle, Clip, ClipPath, Data, Definitions, FontFamily, Group,
+    Line, LineCap, LineJoin, ObjectKind, PageTemplate, Paint, Path, Rectangle, ReplayPart,
+    ReplayPath, Scene, Styled, Svg, TSpan, Text, TextAnchor, TextDecoration, Transform, ViewBox,
+    color_hex, coordinate, decimal,
 };
 
 mod airbrush;
@@ -2293,7 +2293,16 @@ fn magicpen_v1_vector_path(
     replay: bool,
     scale: u32,
 ) -> Option<Path> {
-    const MAX_PATH_BYTES: usize = 8 * 1024 * 1024;
+    let mut path = ReplayPath::default();
+    magicpen_v1_contours(ink, scale, &mut path.bounded_contours(replay))?;
+    Some(path.finish())
+}
+
+fn magicpen_v1_contours(
+    ink: &crate::ink::PreparedMagicPenV1,
+    scale: u32,
+    contours: &mut BoundedContours<'_>,
+) -> Option<()> {
     if ink.records.is_empty()
         || ink.records.len() > 65_536
         || ink.sample_ends.is_empty()
@@ -2310,16 +2319,18 @@ fn magicpen_v1_vector_path(
     {
         return None;
     }
-    let mut path = ReplayPath::default();
     // ReplaySvg resolves saved samples through PreparedStroke::sample_ends,
     // then indexes these prefixes by emitted stamp count, not source event.
+    let mut data = String::new();
     for record in &ink.records {
-        let data = crate::ink::magicpen_source_contour_path(std::slice::from_ref(record), scale)?;
-        if !path.push_serialized(&data, replay, MAX_PATH_BYTES) {
-            return None;
-        }
+        crate::ink::write_magicpen_source_contour_path(
+            std::slice::from_ref(record),
+            scale,
+            &mut data,
+        )?;
+        contours.append(&data)?;
     }
-    Some(path.finish())
+    Some(())
 }
 
 fn magicpen_source_color(stroke: &Stroke, argb: u32) -> Option<Color> {
@@ -2677,18 +2688,19 @@ fn render_stroke(
         });
         return;
     }
+    let mut inkpen_path = ReplayPath::default();
     if viewport.iter().all(|dimension| *dimension > 0)
         && let Some(page) = prepare_page_inkpen_geometry(
             stroke,
             policy.options,
             InkPenV1Admission::Canonical,
-            replay_index.is_some(),
+            &mut inkpen_path.bounded_contours(replay_index.is_some()),
         )
     {
         let color = theme.foreground(stroke.color.or(Some(argb_rgb(page.ink.argb))));
         let opacity = f64::from((page.ink.argb >> 24) as u8) / 255.0;
         svg.with_replay_stroke(replay_index, |svg, _| {
-            let path = page.vector.path.fill(Paint::from_hex(&color));
+            let path = inkpen_path.finish().fill(Paint::from_hex(&color));
             svg.push(Group::new().opacity(opacity).add(path));
         });
         return;
@@ -2934,26 +2946,33 @@ fn select_page_inkpen(
 
 struct PageInkPenGeometry {
     ink: crate::ink::PreparedInkPenV1,
-    vector: InkPenV1VectorPath,
+    sample_ends: Vec<usize>,
 }
 
 impl PageInkPenGeometry {
-    fn new(ink: crate::ink::PreparedInkPenV1, replay: bool, output_scale: u32) -> Option<Self> {
-        let vector = inkpen_v1_vector_path(
+    fn new(
+        ink: crate::ink::PreparedInkPenV1,
+        contours: &mut BoundedContours<'_>,
+        output_scale: u32,
+    ) -> Option<Self> {
+        let cutoffs = inkpen_v1_contours(
             &ink.points,
             &ink.radii,
             &ink.sample_ends,
             ink.terminal.clone(),
-            replay,
+            contours,
             output_scale,
         )?;
-        Some(Self { ink, vector })
+        Some(Self {
+            ink,
+            sample_ends: cutoffs.sample_ends,
+        })
     }
 
     fn apply_to_prepared(self, prepared: &mut crate::PreparedStroke<'_>, color: String) {
         prepared.replace_geometry(crate::ink::PreparedGeometry::SampledDisks {
             points: self.ink.points,
-            sample_ends: self.vector.sample_ends,
+            sample_ends: self.sample_ends,
             radii: self.ink.radii.into_iter().map(f64::from).collect(),
         });
         prepared.bounds = Some(self.ink.bounds);
@@ -2969,7 +2988,7 @@ fn prepare_page_inkpen_geometry(
     stroke: &Stroke,
     options: &RenderOptions,
     admission: InkPenV1Admission,
-    replay: bool,
+    contours: &mut BoundedContours<'_>,
 ) -> Option<PageInkPenGeometry> {
     let (ink, is_v4) = select_page_inkpen(
         stroke,
@@ -2984,7 +3003,7 @@ fn prepare_page_inkpen_geometry(
     }
     .filter(|scale| matches!(scale, 1..=8))
     .unwrap_or(1);
-    PageInkPenGeometry::new(ink, replay, output_scale)
+    PageInkPenGeometry::new(ink, contours, output_scale)
 }
 
 /// Prepare replay geometry in the same one-source-unit-per-SVG-pixel context
@@ -3000,7 +3019,7 @@ pub fn prepare_stroke_for_page(stroke: &Stroke, dark_mode: bool) -> crate::Prepa
         crate::ink::InkRenderContext::CanonicalPage,
     );
     if let Some(ink) = crate::ink::prepare_magicpen_v1_source(stroke)
-        && magicpen_v1_vector_path(&ink, false, 1).is_some()
+        && magicpen_v1_contours(&ink, 1, &mut BoundedContours::measure()).is_some()
     {
         let color =
             RenderTheme::for_canvas(dark_mode).foreground(magicpen_source_color(stroke, ink.argb));
@@ -3021,7 +3040,7 @@ pub fn prepare_stroke_for_page(stroke: &Stroke, dark_mode: bool) -> crate::Prepa
         prepared.support = crate::InkSupport::Reconstructed;
     }
     if let Some(ink) = crate::ink::prepare_inkpen_v1_for_page(stroke)
-        && let Some(page) = PageInkPenGeometry::new(ink, true, 1)
+        && let Some(page) = PageInkPenGeometry::new(ink, &mut BoundedContours::measure(), 1)
     {
         let color = RenderTheme::for_canvas(dark_mode).foreground(stroke_source_color(stroke));
         page.apply_to_prepared(&mut prepared, color);
@@ -3055,25 +3074,24 @@ fn empty_saved_stroke_paint(stroke: &Stroke, theme: RenderTheme) -> crate::Prepa
     }
 }
 
-struct InkPenV1VectorPath {
-    path: Path,
+struct InkPenV1Cutoffs {
     sample_ends: Vec<usize>,
     #[cfg(test)]
     source_event_path_ends: Vec<usize>,
 }
 
-fn inkpen_v1_vector_path(
+fn inkpen_v1_contours(
     points: &[crate::Point],
     radii: &[f32],
     sample_ends: &[usize],
     terminal: Range<usize>,
-    replay: bool,
+    contours: &mut BoundedContours<'_>,
     output_scale: u32,
-) -> Option<InkPenV1VectorPath> {
+) -> Option<InkPenV1Cutoffs> {
+    use std::fmt::Write as _;
+
     const VERTICES: usize = 96;
     const MAX_STAMPS: usize = 65_536;
-    const MAX_PATH_BYTES: usize = 8 * 1024 * 1024;
-
     if points.is_empty()
         || points.len() != radii.len()
         || points.len() > MAX_STAMPS
@@ -3103,7 +3121,7 @@ fn inkpen_v1_vector_path(
         *last = terminal.end;
     }
 
-    let mut path = ReplayPath::default();
+    let mut data = String::with_capacity(VERTICES * 48 + 8);
     let contour_vertices = (0..VERTICES)
         .map(|vertex| {
             let angle = 2.0 * std::f64::consts::PI * vertex as f64 / VERTICES as f64;
@@ -3124,7 +3142,7 @@ fn inkpen_v1_vector_path(
             .zip(&radii[previous_end..event_end])
         {
             let radius = f64::from(*radius);
-            let mut data = String::with_capacity(VERTICES * 48 + 8);
+            data.clear();
             for (vertex, &(cos, sin, coverage_offset)) in contour_vertices.iter().enumerate() {
                 // Approximate the native shader's half-coverage contour with
                 // a continuous-derivative boundary at one source unit per SVG
@@ -3136,26 +3154,23 @@ fn inkpen_v1_vector_path(
                     return None;
                 }
                 if vertex == 0 {
-                    data.push_str(&format!("M{x:.7},{y:.7}"));
+                    write!(data, "M{x:.7},{y:.7}").ok()?;
                 } else {
-                    data.push_str(&format!(" L{x:.7},{y:.7}"));
+                    write!(data, " L{x:.7},{y:.7}").ok()?;
                 }
             }
             data.push_str(" Z");
-            if !path.push_serialized(&data, replay, MAX_PATH_BYTES) {
-                return None;
-            }
+            contours.append(&data)?;
         }
         #[cfg(test)]
-        source_event_path_ends.push(path.serialized_len());
+        source_event_path_ends.push(contours.serialized_len());
         previous_end = event_end;
     }
     if previous_end != points.len() {
         return None;
     }
 
-    Some(InkPenV1VectorPath {
-        path: path.finish(),
+    Some(InkPenV1Cutoffs {
         sample_ends: effective_ends,
         #[cfg(test)]
         source_event_path_ends,
@@ -3183,7 +3198,15 @@ pub(crate) fn inkpen_v1_vector_candidate_svg(
     {
         return None;
     }
-    let vector = inkpen_v1_vector_path(points, radii, sample_ends, terminal, replay, 1)?;
+    let mut path = ReplayPath::default();
+    let cutoffs = inkpen_v1_contours(
+        points,
+        radii,
+        sample_ends,
+        terminal,
+        &mut path.bounded_contours(replay),
+        1,
+    )?;
     let root = Svg::new()
         .width(viewport[0])
         .height(viewport[1])
@@ -3196,12 +3219,12 @@ pub(crate) fn inkpen_v1_vector_candidate_svg(
         ));
     let mut scene = Scene::new(root);
     scene.scope(Group::new().opacity(opacity), |scene| {
-        scene.push(vector.path.fill(Paint::from_hex(color)));
+        scene.push(path.finish().fill(Paint::from_hex(color)));
     });
     Some(InkPenV1VectorCandidate {
         svg: scene.finish(),
-        sample_ends: vector.sample_ends,
-        source_event_path_ends: vector.source_event_path_ends,
+        sample_ends: cutoffs.sample_ends,
+        source_event_path_ends: cutoffs.source_event_path_ends,
     })
 }
 
@@ -3266,7 +3289,7 @@ pub fn prepare_stroke_for_page_with_theme<'a>(
         stroke,
         options,
         InkPenV1Admission::ConfiguredScaleOnly,
-        true,
+        &mut BoundedContours::measure(),
     ) {
         let mut prepared = crate::ink::prepare_stroke_for_context(
             stroke,
@@ -3277,14 +3300,16 @@ pub fn prepare_stroke_for_page_with_theme<'a>(
         page.apply_to_prepared(&mut prepared, color);
         return prepared;
     }
-    let Some(ink) = prepare_inkpen2_v9(stroke, options.inkpen2_profile, theme) else {
+    let Some(mut ink) = prepare_inkpen2_v9(stroke, options.inkpen2_profile, theme) else {
         return prepare_stroke_for_page(stroke, theme.is_dark());
     };
     let mut prepared = prepare_stroke_for_page(stroke, theme.is_dark());
-    prepared.replace_geometry(crate::ink::PreparedGeometry::InkPen2V9(ink.clone()));
     prepared.bounds = Some(ink.bounds);
     prepared.color = vector::color_hex(&ink.color);
     prepared.opacity = ink.opacity;
+    // The stamp producer grows this buffer geometrically. Replay retains it.
+    ink.records.shrink_to_fit();
+    prepared.replace_geometry(crate::ink::PreparedGeometry::InkPen2V9(ink));
     prepared.profile = Some("InkPen2V9");
     prepared.support = crate::InkSupport::Reconstructed;
     prepared

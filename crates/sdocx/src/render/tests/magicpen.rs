@@ -938,3 +938,15 @@ fn magicpen_v1_unknown_saved_effects_stay_on_generic_fallback() {
         assert!(!svg.contains(r##"fill="#336699""##));
     }
 }
+
+#[test]
+fn magicpen_rejects_a_nonfinite_stamp_in_metadata_and_vector_output() {
+    let mut ink = crate::ink::prepare_magicpen_v1_source(&magicpen_v1_stroke()).unwrap();
+    ink.records.last_mut().unwrap()[2] = f32::NAN.to_bits();
+    assert!(
+        render::magicpen_v1_contours(&ink, 1, &mut render::BoundedContours::measure()).is_none()
+    );
+    for replay in [false, true] {
+        assert!(render::magicpen_v1_vector_path(&ink, replay, 1).is_none());
+    }
+}

@@ -9,7 +9,11 @@ const CONTOUR_VERTICES: usize = 192;
 const MAX_RECORDS: usize = 65_536;
 const MAX_PATH_BYTES: usize = 8 * 1024 * 1024;
 
-pub(super) fn source_contour_path(records: &[[u32; 3]], scale: u32) -> Option<String> {
+pub(crate) fn write_source_contour_path(
+    records: &[[u32; 3]],
+    scale: u32,
+    path: &mut String,
+) -> Option<()> {
     if !matches!(scale, 1 | 2 | 4) {
         return None;
     }
@@ -17,7 +21,7 @@ pub(super) fn source_contour_path(records: &[[u32; 3]], scale: u32) -> Option<St
         return None;
     }
 
-    let mut path = String::new();
+    path.clear();
     for &[x_bits, y_bits, radius_bits] in records {
         let x = f32::from_bits(x_bits) as f64;
         let y = f32::from_bits(y_bits) as f64;
@@ -46,10 +50,10 @@ pub(super) fn source_contour_path(records: &[[u32; 3]], scale: u32) -> Option<St
             }
             if vertex == 0 {
                 use std::fmt::Write as _;
-                write!(&mut path, "M{px:.8},{py:.8}").ok()?;
+                write!(path, "M{px:.8},{py:.8}").ok()?;
             } else {
                 use std::fmt::Write as _;
-                write!(&mut path, " L{px:.8},{py:.8}").ok()?;
+                write!(path, " L{px:.8},{py:.8}").ok()?;
             }
             if path.len() > MAX_PATH_BYTES {
                 return None;
@@ -60,7 +64,7 @@ pub(super) fn source_contour_path(records: &[[u32; 3]], scale: u32) -> Option<St
             return None;
         }
     }
-    Some(path)
+    Some(())
 }
 
 #[cfg(test)]
@@ -70,6 +74,12 @@ mod tests {
     use serde_json::Value;
     use sha2::{Digest, Sha256};
     use std::io::Read;
+
+    fn source_contour_path(records: &[[u32; 3]], scale: u32) -> Option<String> {
+        let mut path = String::new();
+        write_source_contour_path(records, scale, &mut path)?;
+        Some(path)
+    }
 
     fn decode_native_frame(case: &Value, data_key: &str, hash_key: &str, size: usize) -> Vec<u8> {
         decode_frame_data(&case[data_key], &case[hash_key], size)

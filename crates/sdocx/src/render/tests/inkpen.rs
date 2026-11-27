@@ -106,12 +106,12 @@ fn inkpen_v4_opt_in_matches_replay_and_preserves_fallback() {
     let theme = RenderTheme::for_canvas(false);
     let replay_paint =
         render::prepare_stroke_for_viewport_with_theme(&stroke, theme, &options, [100, 100]);
-    let vector = render::inkpen_v1_vector_path(
+    let vector = render::inkpen_v1_contours(
         &ink.points,
         &ink.radii,
         &ink.sample_ends,
         ink.terminal,
-        true,
+        &mut render::BoundedContours::measure(),
         1,
     )
     .unwrap();
@@ -387,12 +387,12 @@ fn v1_path_budget_falls_back_consistently_in_metadata_normal_and_replay() {
 
     let ink = crate::ink::prepare_inkpen_v1_for_page(&stroke).unwrap();
     assert!(
-        render::inkpen_v1_vector_path(
+        render::inkpen_v1_contours(
             &ink.points,
             &ink.radii,
             &ink.sample_ends,
             ink.terminal,
-            true,
+            &mut render::BoundedContours::measure(),
             1,
         )
         .is_none()
