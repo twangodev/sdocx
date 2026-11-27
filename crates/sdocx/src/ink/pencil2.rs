@@ -1165,6 +1165,9 @@ mod expanded_viewport_tests;
 mod prefix_tests;
 
 #[cfg(all(test, feature = "serde", feature = "render"))]
+mod drawing_controls;
+
+#[cfg(all(test, feature = "serde", feature = "render"))]
 mod drawing_public_comparison;
 
 #[cfg(all(test, feature = "serde", feature = "render"))]
