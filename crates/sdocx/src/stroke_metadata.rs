@@ -220,7 +220,8 @@ impl StoredObject {
         let frame = Frame::read(&mut reader)?;
         frame.expect_kind(1)?;
         let channels = StrokeChannels::read(&frame, limits)?;
-        let style = StrokeStyle::read::<true>(&frame, base.flexible_source(), limits)?;
+        let style =
+            StrokeStyle::read_with_retention::<true>(&frame, base.flexible_source(), limits)?;
         Ok(StrokeMetadata {
             base,
             properties: StrokeProperties::read(frame.properties),
@@ -282,7 +283,7 @@ impl StrokeStyle {
         Ok((style, reader))
     }
 
-    pub(crate) fn read<const RETAIN: bool>(
+    pub(crate) fn read_with_retention<const RETAIN: bool>(
         frame: &Frame<'_>,
         base: ObjectFlexibleSource<'_>,
         limits: &ParseLimits,

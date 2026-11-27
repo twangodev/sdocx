@@ -144,7 +144,7 @@ fn read_stroke_parts<const RETAIN: bool>(
     } else {
         (Vec::new(), Vec::new())
     };
-    let style = StrokeStyle::read::<RETAIN>(&frame, base, limits)?;
+    let style = StrokeStyle::read_with_retention::<RETAIN>(&frame, base, limits)?;
     Frame::skip_extensions(&mut frames)?;
     Ok(StrokeParts {
         points,
@@ -354,7 +354,7 @@ mod tests {
             }
             let mut reader = Reader::new(&encoded, "native float channel control");
             assert_eq!(
-                float_channel(
+                float_channel::<true>(
                     &mut reader,
                     deltas.len() + 1,
                     StrokeEncoding::DeltaCompressed
@@ -392,7 +392,8 @@ mod tests {
         );
         assert_eq!(expected.len(), count * 4);
         let mut reader = Reader::new(&pressure_wire, "native re-encoded Q12 pressure");
-        let decoded = float_channel(&mut reader, count, StrokeEncoding::DeltaCompressed).unwrap();
+        let decoded =
+            float_channel::<true>(&mut reader, count, StrokeEncoding::DeltaCompressed).unwrap();
         let decoded_bytes: Vec<u8> = decoded
             .iter()
             .flat_map(|value| (*value as f32).to_le_bytes())
