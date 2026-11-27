@@ -103,7 +103,7 @@ fn live_cell_measurement_widths_reuse_native_entries_and_block_selection() {
                 .native_slots
                 .as_ref()
                 .unwrap_or_else(|| panic!("{} paragraph {ordinal} lacks native slots", case.name));
-            for (local, slot) in slots.entries().iter().enumerate() {
+            for (local, slot) in slots.entries.iter().enumerate() {
                 let captured = &case.measured_entries[origin + local];
                 assert_eq!(
                     slot.advance.to_bits(),

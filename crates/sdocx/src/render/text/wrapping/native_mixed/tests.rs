@@ -87,11 +87,11 @@ fn long_mixed_paragraph_retains_only_each_selected_line_and_later_source_offsets
         assert_eq!(retained_entries, paragraph.encode_utf16().count());
         assert!(retained_capacity <= 2 * retained_entries);
         MIXED_CONSTRUCTIONS.with(|count| assert_eq!(count.get(), 1));
-        // Source validation plus all retained line views must remain linear in
-        // paragraph size, regardless of the number of narrow output lines.
+        // Validate each slot in the paragraph and again in its retained line.
+        // Text clusters need no separate validated stream.
         VALIDATED_ENTRY_VISITS.with(|count| {
             assert!(
-                count.get() <= 4 * retained_entries,
+                count.get() <= 2 * retained_entries,
                 "{} validations for {} entries",
                 count.get(),
                 retained_entries

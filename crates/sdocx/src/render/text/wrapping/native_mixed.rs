@@ -2,6 +2,7 @@ use super::super::native_wrap::{
     NativeBlock, NativeEntryCursor, NativeHorizontalAlignment, NativeWrapEntries, NativeWrapEntry,
     NativeWrapError, NativeWrapKind, NativeWrapMetrics, NativeWrapWidths,
 };
+use super::native_slots::{append_cluster_entries, assign_break_ends};
 use super::*;
 
 pub(super) struct NativeMixedSlots {
@@ -148,10 +149,11 @@ impl NativeMixedSlots {
         {
             return Ok(None);
         }
-        let origin_utf16 = styled
+        let source = styled
             .index
-            .char_to_utf16(source.start)
+            .source(source)
             .ok_or(MeasurementError::InvalidRange)?;
+        let origin_utf16 = source.utf16().start;
         let mut entries = Vec::new();
         let mut objects = Vec::new();
         let mut block_objects = Vec::new();
@@ -160,16 +162,7 @@ impl NativeMixedSlots {
             let start = entries.len();
             match item {
                 MeasuredItem::TextCluster(cluster) => {
-                    let local_allowed = &allowed
-                        [cluster.source.start - source.start..=cluster.source.end - source.start];
-                    let slots = NativeParagraphSlots::new(
-                        styled,
-                        cluster.source.clone(),
-                        std::slice::from_ref(item),
-                        local_allowed,
-                    )?
-                    .ok_or(MeasurementError::InvalidCluster)?;
-                    entries.extend_from_slice(slots.entries());
+                    append_cluster_entries(&styled.index, cluster, origin_utf16, &mut entries)?;
                     objects.resize(entries.len(), false);
                     block_objects.resize(entries.len(), None);
                 }
@@ -201,27 +194,7 @@ impl NativeMixedSlots {
             }
             item_slots.push(start..entries.len());
         }
-        let mut ends = allowed
-            .iter()
-            .enumerate()
-            .filter(|(_, allowed)| **allowed)
-            .map(|(end, _)| {
-                styled
-                    .index
-                    .char_to_utf16(source.start + end)
-                    .and_then(|end| end.checked_sub(origin_utf16))
-                    .map(|end| end as usize)
-                    .ok_or(MeasurementError::InvalidRange)
-            })
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .peekable();
-        for (index, entry) in entries.iter_mut().enumerate() {
-            while ends.peek().is_some_and(|&end| end <= index) {
-                ends.next();
-            }
-            entry.break_end_utf16 = ends.peek().copied();
-        }
+        assign_break_ends(&styled.index, &source, allowed, &mut entries)?;
         #[cfg(test)]
         MIXED_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
         Ok(Some(Self {
