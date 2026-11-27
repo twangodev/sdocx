@@ -18,6 +18,9 @@ mod pagination;
 mod paint;
 
 #[cfg(test)]
+mod capture_provenance;
+
+#[cfg(test)]
 mod native_geometry_tests;
 
 #[cfg(test)]

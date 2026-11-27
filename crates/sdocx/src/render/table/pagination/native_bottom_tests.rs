@@ -1,3 +1,4 @@
+use super::super::capture_provenance::{CaptureProvenance, TEXT_LIBRARY_SHA256};
 use super::super::{TableGrid, initialize_rows, tests::grid};
 use super::*;
 use crate::ObjectSpanLayoutConstraint;
@@ -6,13 +7,8 @@ use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
 struct Capture {
-    apk_version: String,
-    apk_sha256: String,
-    allocation_fills: Vec<u8>,
-    model_library_sha256: String,
-    drawing_library_sha256: String,
-    base_library_sha256: String,
-    widget_library_sha256: String,
+    #[serde(flatten)]
+    provenance: CaptureProvenance,
     text_library_sha256: String,
     intersect_split_address: String,
     row_offset_address: String,
@@ -78,36 +74,8 @@ fn native_row_bottom_compression_uses_owner_bands_and_last_lines() {
         "c2ea6ef80738b101c32d54e910275c3a7308916da286684f89ad4af1af9e3d50"
     );
     let capture: Capture = serde_json::from_slice(bytes).unwrap();
-    assert_eq!(capture.apk_version, "4.4.45.37");
-    assert_eq!(capture.allocation_fills, [0, 165, 255]);
-    for (actual, expected) in [
-        (
-            capture.apk_sha256,
-            "daed1eff8c8ee9dfb8afe2771e39e893a8808f3230d6d522a8aa647db09b8667",
-        ),
-        (
-            capture.model_library_sha256,
-            "4fbcf6d4213e929f1535d32abb487743643fd5d0dfc366e50dfeb2e7d8015b7a",
-        ),
-        (
-            capture.drawing_library_sha256,
-            "788bf413ddeb0b9d352062c5f1b7b8ed11babca911df72691da58ff1a0a5a4bd",
-        ),
-        (
-            capture.base_library_sha256,
-            "e10da0116946691cf68302437ef261282e1dfe0eec15bf2dfa66093286985deb",
-        ),
-        (
-            capture.widget_library_sha256,
-            "cfaaccbfd62763f0e514271cc372c0de7b6df41f0d2f991887b8b9584abd1ec9",
-        ),
-        (
-            capture.text_library_sha256,
-            "5483711673a499743625eb3275e34b37a006919af346212b46b8d8857834308b",
-        ),
-    ] {
-        assert_eq!(actual, expected);
-    }
+    capture.provenance.assert_matches();
+    assert_eq!(capture.text_library_sha256, TEXT_LIBRARY_SHA256);
     assert_eq!(capture.intersect_split_address, "0xb304c");
     assert_eq!(capture.row_offset_address, "0xb294c");
     assert_eq!(capture.update_bottom_address, "0xb28ec");

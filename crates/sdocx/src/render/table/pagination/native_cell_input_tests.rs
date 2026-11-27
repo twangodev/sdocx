@@ -1,3 +1,4 @@
+use super::super::capture_provenance::{CaptureProvenance, TEXT_LIBRARY_SHA256};
 use super::super::cell_text_bounds;
 use super::*;
 use serde::Deserialize;
@@ -5,13 +6,8 @@ use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
 struct Capture {
-    apk_version: String,
-    apk_sha256: String,
-    allocation_fills: Vec<u8>,
-    model_library_sha256: String,
-    drawing_library_sha256: String,
-    base_library_sha256: String,
-    widget_library_sha256: String,
+    #[serde(flatten)]
+    provenance: CaptureProvenance,
     text_library_sha256: String,
     layout_cell_address: String,
     object_layout_address: String,
@@ -66,32 +62,8 @@ fn native_cell_frames_bands_and_integer_text_dimensions_match() {
         "0e936c9d767d9db6556d62e4298a2aa63435be41e64d8d31d093f93182249020"
     );
     let capture: Capture = serde_json::from_slice(bytes).unwrap();
-    assert_eq!(capture.apk_version, "4.4.45.37");
-    assert_eq!(
-        capture.apk_sha256,
-        "daed1eff8c8ee9dfb8afe2771e39e893a8808f3230d6d522a8aa647db09b8667"
-    );
-    assert_eq!(capture.allocation_fills, [0, 165, 255]);
-    assert_eq!(
-        capture.model_library_sha256,
-        "4fbcf6d4213e929f1535d32abb487743643fd5d0dfc366e50dfeb2e7d8015b7a"
-    );
-    assert_eq!(
-        capture.drawing_library_sha256,
-        "788bf413ddeb0b9d352062c5f1b7b8ed11babca911df72691da58ff1a0a5a4bd"
-    );
-    assert_eq!(
-        capture.base_library_sha256,
-        "e10da0116946691cf68302437ef261282e1dfe0eec15bf2dfa66093286985deb"
-    );
-    assert_eq!(
-        capture.widget_library_sha256,
-        "cfaaccbfd62763f0e514271cc372c0de7b6df41f0d2f991887b8b9584abd1ec9"
-    );
-    assert_eq!(
-        capture.text_library_sha256,
-        "5483711673a499743625eb3275e34b37a006919af346212b46b8d8857834308b"
-    );
+    capture.provenance.assert_matches();
+    assert_eq!(capture.text_library_sha256, TEXT_LIBRARY_SHA256);
     assert_eq!(capture.layout_cell_address, "0xb06d4");
     assert_eq!(capture.object_layout_address, "0xd3b88");
     assert_eq!(capture.split_address, "0xae794");
