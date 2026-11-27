@@ -578,13 +578,15 @@ impl<'a> PdfPageParser<'a> {
                         }
                         return None;
                     };
-                    if let usvg::ImageKind::PNG(bytes) = &image
-                        && let Err(error) = validate_png(bytes)
-                    {
-                        image_error.lock().unwrap().get_or_insert(error);
-                        return None;
-                    }
-                    if strict_images {
+                    if let usvg::ImageKind::PNG(bytes) = &image {
+                        // Krilla uses the same PNG decoder and EXPAND transform.
+                        // This bounded decode already validates dimensions and
+                        // expands indexed colors. Build the PDF image at draw time.
+                        if let Err(error) = validate_png(bytes) {
+                            image_error.lock().unwrap().get_or_insert(error);
+                            return None;
+                        }
+                    } else if strict_images {
                         let admission = svg::raster_image(&image).and_then(|image| {
                             if let Some(image) = image {
                                 let (width, height) = image.size();

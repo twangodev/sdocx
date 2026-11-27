@@ -270,10 +270,31 @@ fn invalid_input_returns_errors_instead_of_a_partial_pdf() {
 
 #[test]
 fn corrupt_png_returns_an_error_before_the_converter_can_panic() {
-    let image = r#"<image width="40" height="20" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV1cAAAAASUVORK5CYII="/>"#;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV1cAAAAASUVORK5CYII=";
+    let image = format!(r#"<image width="40" height="20" href="data:image/png;base64,{data}"/>"#);
+    let Err(PdfError::InvalidImage {
+        page_index: 0,
+        message,
+    }) = render_svg_pages_pdf(&[page(200, 100, &image)], &no_fonts())
+    else {
+        panic!("embedded SVG PNG must report a decode error");
+    };
+
+    let document = image_document("image/png", STANDARD.decode(data).unwrap());
+    let layout = sdocx::layout_document(&document);
     assert!(matches!(
-        render_svg_pages_pdf(&[page(200, 100, image)], &no_fonts()),
-        Err(PdfError::InvalidImage { page_index: 0, .. })
+        render_layout_pages_pdf_with_fonts(
+            &document,
+            &layout,
+            &[0, 0, 1],
+            &Default::default(),
+            &no_fonts(),
+            &sdocx::fonts::FontBook::default(),
+        ),
+        Err(PdfError::InvalidImage { page_index: 2, message: retained_message })
+            if retained_message == message
     ));
 }
 
