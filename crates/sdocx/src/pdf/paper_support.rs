@@ -1761,7 +1761,7 @@ fn parse_source_pdf(key: &str, bytes: &[u8]) -> Result<ParsedSource, String> {
 struct ValidatedAssemblyInputs<'a> {
     overlays: Vec<Document>,
     pages: Vec<ValidatedAssemblyPage<'a>>,
-    selected_sources: HashSet<String>,
+    selected_sources: HashMap<&'a str, &'a ParsedSource>,
 }
 
 struct ValidatedAssemblyPage<'a> {
@@ -1772,14 +1772,15 @@ struct ValidatedAssemblyPage<'a> {
 
 struct ValidatedImportedPage<'a> {
     source_key: &'a str,
+    source: &'a ParsedSource,
     source_page_id: ObjectId,
     display_to_source: [f64; 6],
     clip: [f64; 4],
 }
 
 fn validate_assembly_inputs<'a>(
-    parsed: &std::collections::BTreeMap<String, ParsedSource>,
-    output_pages: &[OutputPage<'a>],
+    parsed: &'a std::collections::BTreeMap<String, ParsedSource>,
+    output_pages: &[OutputPage<'_>],
 ) -> Result<ValidatedAssemblyInputs<'a>, String> {
     if output_pages.is_empty() {
         return Err("PDF paper output must contain at least one page".into());
@@ -1790,7 +1791,7 @@ fn validate_assembly_inputs<'a>(
     let mut overlays = Vec::<Document>::new();
     let mut pages = Vec::with_capacity(output_pages.len());
     let mut overlay_by_buffer = HashMap::<(usize, usize), usize>::new();
-    let mut selected_sources = HashSet::<String>::new();
+    let mut selected_sources = HashMap::new();
     for page in output_pages {
         let (bytes, number, imported) = match page {
             OutputPage::Imported {
@@ -1812,26 +1813,27 @@ fn validate_assembly_inputs<'a>(
                 {
                     return Err("overlay clip must have positive finite width and height".into());
                 }
-                let source = parsed
-                    .get(*source_key)
+                let (source_key, source) = parsed
+                    .get_key_value(*source_key)
                     .ok_or_else(|| format!("missing source PDF binding {:?}", source_key))?;
                 let number = u32::try_from(*source_page_index)
                     .ok()
                     .and_then(|v| v.checked_add(1))
                     .ok_or("source page index must be a nonnegative 32-bit index")?;
-                if !source.pages.contains_key(&number) {
+                let Some(&source_page_id) = source.pages.get(&number) else {
                     return Err(format!(
                         "source page index {} is out of range for {:?}",
                         source_page_index, source_key
                     ));
-                }
-                selected_sources.insert((*source_key).to_owned());
+                };
+                selected_sources.insert(source_key.as_str(), source);
                 (
                     overlay_bytes,
                     *overlay_page_number,
                     Some(ValidatedImportedPage {
                         source_key,
-                        source_page_id: source.pages[&number],
+                        source,
+                        source_page_id,
                         display_to_source: *display_to_source,
                         clip: *clip,
                     }),
@@ -1885,8 +1887,7 @@ fn validate_assembly_inputs<'a>(
     // catalogs would silently lose document-level rendering context (OCGs,
     // structure trees, output intents, AcroForm, etc.), so reject that case.
     if selected_sources.len() > 1 {
-        for key in &selected_sources {
-            let source = parsed.get(key).expect("selected source was parsed");
+        for (key, source) in &selected_sources {
             if !catalog_is_page_tree_only(&source.doc)? {
                 return Err(format!(
                     "cannot combine source PDF {:?}: document catalog has global context that cannot be merged safely",
@@ -1914,23 +1915,22 @@ struct AssemblyIdentities {
 }
 
 fn reserve_assembly_identities(
-    parsed: &std::collections::BTreeMap<String, ParsedSource>,
-    pages: &[ValidatedAssemblyPage<'_>],
-    overlays: &[Document],
-    selected_sources: &HashSet<String>,
+    inputs: &ValidatedAssemblyInputs<'_>,
     output: &mut Document,
 ) -> Result<AssemblyIdentities, String> {
     let pages_root_id = output.new_object_id();
-    let output_page_ids = (0..pages.len())
+    let output_page_ids = (0..inputs.pages.len())
         .map(|_| output.new_object_id())
         .collect::<Vec<_>>();
     let mut tagged = TaggedOutput::new(output);
-    for page in pages {
-        let overlay = &overlays[page.overlay_index];
-        tagged.reserve_page_keys(overlay, page.overlay_page_id)?;
-        if let Some(imported) = &page.imported {
-            let source = &parsed[imported.source_key];
-            tagged.reserve_page_keys(&source.doc, imported.source_page_id)?;
+    if !inputs.selected_sources.is_empty() {
+        // Only retained output needs to preserve existing keys alongside new ones.
+        for page in &inputs.pages {
+            let overlay = &inputs.overlays[page.overlay_index];
+            tagged.reserve_page_keys(overlay, page.overlay_page_id)?;
+            if let Some(imported) = &page.imported {
+                tagged.reserve_page_keys(&imported.source.doc, imported.source_page_id)?;
+            }
         }
     }
 
@@ -1939,7 +1939,7 @@ fn reserve_assembly_identities(
     // distinct page object and annotation /P target.
     let mut page_remaps =
         std::collections::BTreeMap::<String, std::collections::HashMap<ObjectId, ObjectId>>::new();
-    for (page, output_id) in pages.iter().zip(&output_page_ids) {
+    for (page, output_id) in inputs.pages.iter().zip(&output_page_ids) {
         if let Some(imported) = &page.imported {
             page_remaps
                 .entry(imported.source_key.to_owned())
@@ -1950,11 +1950,10 @@ fn reserve_assembly_identities(
     }
 
     let annotation_plans = graph_import::reserve_annotation_plans(
-        parsed,
-        pages,
+        &inputs.pages,
         &output_page_ids,
         &page_remaps,
-        selected_sources,
+        &inputs.selected_sources,
         output,
     )?;
 
@@ -1972,15 +1971,6 @@ fn assemble_prepared_output_pages(
     output_pages: &[OutputPage<'_>],
 ) -> Result<Vec<u8>, String> {
     let inputs = validate_assembly_inputs(parsed, output_pages)?;
-    let ValidatedAssemblyInputs {
-        overlays,
-        pages,
-        selected_sources,
-    } = inputs;
-    if selected_sources.is_empty() {
-        return assemble_overlay_only(&pages, &overlays);
-    }
-
     let mut output = Document::with_version("1.7");
     let AssemblyIdentities {
         pages_root_id,
@@ -1988,50 +1978,53 @@ fn assemble_prepared_output_pages(
         mut tagged,
         page_remaps,
         mut annotation_plans,
-    } = reserve_assembly_identities(parsed, &pages, &overlays, &selected_sources, &mut output)?;
+    } = reserve_assembly_identities(&inputs, &mut output)?;
     let mut object_maps = std::collections::BTreeMap::<String, HashMap<ObjectId, ObjectId>>::new();
 
     // Clone the retained source catalog before page graphs so cycles and
     // references to selected pages can be remapped consistently.
-    let first_source_key = selected_sources.iter().next().expect("nonempty");
-    let source = parsed.get(first_source_key).expect("selected source");
-    ensure_catalog_context_supported(&source.doc)?;
-    let root_id = source
-        .doc
-        .trailer
-        .get(b"Root")
-        .map_err(|e| e.to_string())?
-        .as_reference()
-        .map_err(|e| e.to_string())?;
-    let source_catalog = source
-        .doc
-        .get_dictionary(root_id)
-        .map_err(|e| e.to_string())?;
-    let mut catalog = Dictionary::new();
-    for (key, value) in source_catalog.iter() {
-        if key == b"Type" || key == b"Pages" {
-            continue;
-        }
-        let mut cloner = GraphCloner::new(
-            &source.doc,
-            &mut output,
-            page_remaps.get(first_source_key),
-            object_maps.entry(first_source_key.clone()).or_default(),
-            pages_root_id,
-        );
-        cloner.plan = annotation_plans.get_mut(first_source_key);
-        catalog.set(key.clone(), cloner.clone_object(value, None)?);
-    }
-    catalog.set("Type", "Catalog");
-    catalog.set("Pages", pages_root_id);
-    let catalog_id = output.add_object(catalog);
+    let retained_catalog_id =
+        if let Some((&first_source_key, &source)) = inputs.selected_sources.iter().next() {
+            ensure_catalog_context_supported(&source.doc)?;
+            let root_id = source
+                .doc
+                .trailer
+                .get(b"Root")
+                .map_err(|e| e.to_string())?
+                .as_reference()
+                .map_err(|e| e.to_string())?;
+            let source_catalog = source
+                .doc
+                .get_dictionary(root_id)
+                .map_err(|e| e.to_string())?;
+            let mut catalog = Dictionary::new();
+            for (key, value) in source_catalog.iter() {
+                if key == b"Type" || key == b"Pages" {
+                    continue;
+                }
+                let mut cloner = GraphCloner::new(
+                    &source.doc,
+                    &mut output,
+                    page_remaps.get(first_source_key),
+                    object_maps.entry(first_source_key.to_owned()).or_default(),
+                    pages_root_id,
+                );
+                cloner.plan = annotation_plans.get_mut(first_source_key);
+                catalog.set(key.clone(), cloner.clone_object(value, None)?);
+            }
+            catalog.set("Type", "Catalog");
+            catalog.set("Pages", pages_root_id);
+            Some(output.add_object(catalog))
+        } else {
+            None
+        };
 
-    for (page, output_id) in pages.iter().zip(&output_page_ids) {
-        let overlay = &overlays[page.overlay_index];
+    for (page, output_id) in inputs.pages.iter().zip(&output_page_ids) {
+        let overlay = &inputs.overlays[page.overlay_index];
         let overlay_page_id = page.overlay_page_id;
-        match &page.imported {
+        let page = match &page.imported {
             Some(imported) => {
-                let source = &parsed[imported.source_key];
+                let source = imported.source;
                 let page_dict = source
                     .doc
                     .get_dictionary(imported.source_page_id)
@@ -2072,7 +2065,7 @@ fn assemble_prepared_output_pages(
                         key,
                     )?;
                 }
-                output.objects.insert(*output_id, Object::Dictionary(page));
+                page
             }
             None => {
                 let overlay_page = overlay
@@ -2100,15 +2093,19 @@ fn assemble_prepared_output_pages(
                         key,
                     )?;
                 }
-                output.objects.insert(*output_id, Object::Dictionary(page));
+                page
             }
-        }
+        };
+        output.objects.insert(*output_id, Object::Dictionary(page));
     }
 
     output.objects.insert(pages_root_id, Object::Dictionary(lopdf::dictionary! {
         "Type" => "Pages", "Kids" => output_page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
         "Count" => output_page_ids.len() as i64,
     }));
+    let catalog_id = retained_catalog_id.unwrap_or_else(|| {
+        output.add_object(lopdf::dictionary! {"Type" => "Catalog", "Pages" => pages_root_id})
+    });
     finish_assembled_pdf(output, catalog_id, tagged)
 }
 
@@ -2382,49 +2379,6 @@ fn validate_catalog_open_action(doc: &Document, value: &Object) -> Result<(), St
         }
     }
     Ok(())
-}
-
-fn assemble_overlay_only(
-    pages: &[ValidatedAssemblyPage<'_>],
-    overlays: &[Document],
-) -> Result<Vec<u8>, String> {
-    let mut output = Document::with_version("1.7");
-    let pages_root_id = output.new_object_id();
-    let page_ids = (0..pages.len())
-        .map(|_| output.new_object_id())
-        .collect::<Vec<_>>();
-    let mut tagged = TaggedOutput::new(&mut output);
-    for (page, page_id) in pages.iter().zip(&page_ids) {
-        debug_assert!(page.imported.is_none());
-        let overlay = &overlays[page.overlay_index];
-        let source_page_id = page.overlay_page_id;
-        let source_page = overlay
-            .get_dictionary(source_page_id)
-            .map_err(|e| e.to_string())?;
-        let mut cloned_objects = std::collections::HashMap::new();
-        let mut cloner = GraphCloner::new(
-            overlay,
-            &mut output,
-            None,
-            &mut cloned_objects,
-            pages_root_id,
-        );
-        let mut page = cloner.clone_page(source_page, *page_id)?;
-        drop(cloner);
-        if tagged.page_has_tags(overlay, source_page_id)? {
-            let key = tagged.allocate_key();
-            page.set("StructParents", key);
-            tagged.append_page(&mut output, overlay, source_page_id, *page_id, None, key)?;
-        }
-        output.objects.insert(*page_id, Object::Dictionary(page));
-    }
-    output.objects.insert(pages_root_id, Object::Dictionary(lopdf::dictionary! {
-        "Type" => "Pages", "Kids" => page_ids.iter().copied().map(Object::Reference).collect::<Vec<_>>(),
-        "Count" => page_ids.len() as i64,
-    }));
-    let catalog_id =
-        output.add_object(lopdf::dictionary! {"Type" => "Catalog", "Pages" => pages_root_id});
-    finish_assembled_pdf(output, catalog_id, tagged)
 }
 
 fn add_overlay_form(

@@ -7,23 +7,22 @@ use lopdf::{Dictionary, Document, Object, ObjectId};
 use super::{ParsedSource, ValidatedAssemblyPage, deref, inherited_optional};
 
 pub(super) fn reserve_annotation_plans(
-    parsed: &std::collections::BTreeMap<String, ParsedSource>,
     pages: &[ValidatedAssemblyPage<'_>],
     output_page_ids: &[ObjectId],
     page_remaps: &std::collections::BTreeMap<String, HashMap<ObjectId, ObjectId>>,
-    selected_sources: &HashSet<String>,
+    selected_sources: &HashMap<&str, &ParsedSource>,
     output: &mut Document,
 ) -> Result<std::collections::BTreeMap<String, AnnotationPlan>, String> {
     // Reserve annotation identities for each selected page occurrence before
     // following any cross-page links. A shared source annotation has a distinct
     // identity on each occurrence, while external links use its first occurrence.
     let mut annotation_plans = std::collections::BTreeMap::<String, AnnotationPlan>::new();
-    for key in selected_sources {
-        annotation_plans.entry(key.clone()).or_default();
+    for &key in selected_sources.keys() {
+        annotation_plans.entry(key.to_owned()).or_default();
     }
     for (page, output_id) in pages.iter().zip(output_page_ids) {
         if let Some(imported) = &page.imported {
-            let source = &parsed[imported.source_key];
+            let source = imported.source;
             let page = source
                 .doc
                 .get_dictionary(imported.source_page_id)
@@ -48,8 +47,8 @@ pub(super) fn reserve_annotation_plans(
     }
 
     for (key, plan) in &mut annotation_plans {
-        plan.sensitive = annotation_sensitive_objects(&parsed[key].doc, &plan.canonical);
-        let source = &parsed[key];
+        let source = selected_sources[key.as_str()];
+        plan.sensitive = annotation_sensitive_objects(source, &plan.canonical);
         for page_id in source.pages.values() {
             if page_remaps[key].contains_key(page_id) {
                 continue;
@@ -108,12 +107,12 @@ fn collect_annotation_ids(doc: &Document, object: &Object, ids: &mut Vec<ObjectI
 // boundaries: following their parent and resources would make unrelated shared
 // objects occurrence-specific merely because they point at a page.
 fn annotation_sensitive_objects(
-    doc: &Document,
+    source: &ParsedSource,
     annotations: &HashMap<ObjectId, ObjectId>,
 ) -> HashSet<ObjectId> {
-    let pages: HashSet<_> = doc.get_pages().into_values().collect();
+    let pages: HashSet<_> = source.pages.values().copied().collect();
     let mut reverse: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
-    for (id, object) in &doc.objects {
+    for (id, object) in &source.doc.objects {
         if pages.contains(id) {
             continue;
         }
