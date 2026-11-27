@@ -364,28 +364,19 @@ pub(crate) struct PreparedStroke {
     pub(crate) color: crate::Color,
 }
 
-/// Admit only the synthetic saved-stroke profile exercised by the geometry
-/// capture. The caller must establish that coordinates are already native;
-/// this function does not apply or infer a page/model transform. The captured
-/// vectors establish geometry, not shader, color, or compositing parity.
-#[cfg(test)]
-pub(crate) fn prepare_stroke(
-    stroke: &crate::Stroke,
-    native_coordinates: bool,
-    max_samples: usize,
-) -> Result<PreparedStroke, &'static str> {
-    prepare_stroke_for_scale(stroke, native_coordinates, max_samples, false)
+#[derive(Clone, Copy)]
+pub(crate) enum Profile {
+    HostV25,
+    TwoPixelsPerPageUnit,
 }
 
-pub(crate) fn prepare_stroke_for_scale(
+/// Reconstruct saved-stroke geometry from points in native coordinates.
+pub(crate) fn prepare_native_stroke(
     stroke: &crate::Stroke,
-    native_coordinates: bool,
+    profile: Profile,
     max_samples: usize,
-    two_pixels_per_page_unit: bool,
 ) -> Result<PreparedStroke, &'static str> {
-    if !native_coordinates {
-        return Err("unsupported SimpleBrush coordinate context");
-    }
+    let two_pixels_per_page_unit = matches!(profile, Profile::TwoPixelsPerPageUnit);
     let rendering = stroke.rendering.as_ref().ok_or("missing stroke metadata")?;
     let p = rendering.properties;
     if rendering.pen_name.as_deref() != Some("com.samsung.android.sdk.pen.pen.preload.Brush")
@@ -567,7 +558,7 @@ mod long_geometry_tests {
 
 #[cfg(all(test, feature = "serde"))]
 mod tests {
-    use super::{NativeInput, generate, reconstruct};
+    use super::{NativeInput, Profile::HostV25, generate, prepare_native_stroke, reconstruct};
     use serde_json::Value;
     use sha2::{Digest, Sha256};
 
@@ -1425,7 +1416,7 @@ mod tests {
         let mut stroke = fixture_stroke(&fixture["cases"][0]["input"]);
         stroke.rendering.as_mut().unwrap().advanced_settings = None;
         stroke.rendering.as_mut().unwrap().style.color_argb = Some(0x80402010);
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
         stroke.points.truncate(1);
         stroke.pressures.truncate(1);
         for control in controls["controls"].as_array().unwrap() {
@@ -1441,7 +1432,7 @@ mod tests {
             stroke.pressures[0] = input["pressure"][0].as_f64().unwrap();
             stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
             stroke.pen_width = size;
-            assert!(super::prepare_stroke(&stroke, true, 1000).is_err());
+            assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_err());
         }
     }
 
@@ -1450,9 +1441,9 @@ mod tests {
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
         let mut stroke = fixture_stroke(&fixture["cases"][0]["input"]);
         stroke.rendering.as_mut().unwrap().advanced_settings = None;
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_err());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_err());
         stroke.rendering.as_mut().unwrap().style.color_argb = Some(0x80402010);
-        let prepared = super::prepare_stroke(&stroke, true, 1000).unwrap();
+        let prepared = prepare_native_stroke(&stroke, HostV25, 1000).unwrap();
         assert_eq!(
             prepared.color,
             crate::Color {
@@ -1462,27 +1453,26 @@ mod tests {
             }
         );
         assert_eq!(prepared.samples.len(), 14);
-        assert!(super::prepare_stroke(&stroke, false, 1000).is_err());
-        assert!(super::prepare_stroke(&stroke, true, 1).is_err());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1).is_err());
         stroke.color = Some(crate::Color { r: 1, g: 2, b: 3 });
         stroke.rendering.as_mut().unwrap().style.color_argb = None;
         assert_eq!(
-            super::prepare_stroke(&stroke, true, 1000).unwrap().color,
+            prepare_native_stroke(&stroke, HostV25, 1000).unwrap().color,
             stroke.color.unwrap()
         );
         stroke.rendering.as_mut().unwrap().advanced_settings = Some(String::new());
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
         stroke.rendering.as_mut().unwrap().advanced_settings = Some("1;".into());
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
         stroke.rendering.as_mut().unwrap().advanced_settings = Some("2;".into());
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_err());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_err());
         stroke.rendering.as_mut().unwrap().advanced_settings = None;
         stroke.rendering.as_mut().unwrap().style.pen_size = Some(4.0);
         stroke.pen_width = 4.0;
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
         stroke.points.push(crate::Point { x: 29.0, y: 11.0 });
         stroke.pressures.push(f64::from(0.4_f32));
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
     }
 
     #[test]
@@ -1501,46 +1491,46 @@ mod tests {
             .collect();
         stroke.pressures = vec![0.5; 16];
         stroke.timestamps.clear();
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
         stroke.points.push(crate::Point { x: 128., y: 0. });
         stroke.pressures.push(0.5);
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
         stroke.points.truncate(3);
         stroke.pressures.truncate(3);
         stroke.points[1].x = 0.5;
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
         stroke.points[2].x = 1.0;
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_err());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_err());
         stroke.points.push(crate::Point { x: 1.25, y: 0. });
         stroke.pressures.push(0.5);
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_err());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_err());
         stroke.points[1].x = f64::from(f32::from_bits(1.5_f32.to_bits() - 1));
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_err());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_err());
         stroke.points[1].x = 1.5;
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
         stroke.points.truncate(3);
         stroke.pressures.truncate(3);
         stroke.points[2].x = 16.0;
         stroke.rendering.as_mut().unwrap().style.pen_size = Some(20.0);
         stroke.pen_width = 20.0;
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
         stroke.rendering.as_mut().unwrap().style.pen_size = Some(32.0);
         stroke.pen_width = 32.0;
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
         stroke.rendering.as_mut().unwrap().style.pen_size = Some(33.0);
         stroke.pen_width = 33.0;
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_err());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_err());
         stroke.points.truncate(2);
         stroke.pressures.truncate(2);
         stroke.rendering.as_mut().unwrap().style.pen_size = Some(32.0);
         stroke.pen_width = 32.0;
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
         stroke.rendering.as_mut().unwrap().style.pen_size = Some(13.0);
         stroke.pen_width = 13.0;
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
         stroke.rendering.as_mut().unwrap().style.pen_size = Some(33.0);
         stroke.pen_width = 33.0;
-        assert!(super::prepare_stroke(&stroke, true, 1000).is_err());
+        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_err());
     }
 
     #[test]
@@ -1565,7 +1555,7 @@ mod tests {
             stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
             stroke.pen_width = size;
             assert_eq!(
-                super::prepare_stroke(&stroke, true, 1000).is_ok(),
+                prepare_native_stroke(&stroke, HostV25, 1000).is_ok(),
                 accepted,
                 "size {size}"
             );
@@ -2558,9 +2548,9 @@ mod tests {
             pen_width: size,
         };
         assert!(
-            super::prepare_stroke(&stroke, true, 100000).is_ok(),
+            prepare_native_stroke(&stroke, HostV25, 100000).is_ok(),
             "tool {tool} probe {probe}: {:?}",
-            super::prepare_stroke(&stroke, true, 100000).err()
+            prepare_native_stroke(&stroke, HostV25, 100000).err()
         );
         // The native fragment shader ignores input alpha in this capture. The
         // generic Brush route also uses whole-stroke opacity 1, despite the

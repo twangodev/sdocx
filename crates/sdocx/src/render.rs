@@ -1202,53 +1202,10 @@ struct CompositionContext<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SimpleBrushMode {
-    Disabled,
-    HostV25,
-    TwoPixelsPerPageUnit,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum MontblancMode {
     Disabled,
     HostUnitScale,
     TwoPixelsPerPageUnit,
-}
-
-impl SimpleBrushMode {
-    fn supports_stroke(self, stroke: &Stroke, slice: Option<PageSlice>) -> bool {
-        match self {
-            Self::Disabled => false,
-            Self::HostV25 => true,
-            Self::TwoPixelsPerPageUnit => {
-                (2..=256).contains(&stroke.points.len())
-                    && stroke.rendering.as_ref().is_some_and(|rendering| {
-                        matches!(
-                            rendering.advanced_settings.as_deref(),
-                            None | Some("") | Some("1;")
-                        ) && rendering.style.pen_size.is_some_and(|size| {
-                            match rendering.tool_type_raw {
-                                0 | 2 | 3 if stroke.points.len() == 3 => {
-                                    (3.0..=32.0).contains(&size)
-                                }
-                                1 => {
-                                    (3..=32).contains(&stroke.points.len())
-                                        && (8.0..=12.0).contains(&size)
-                                }
-                                2 => (8.0..=20.0).contains(&size),
-                                0 if (4..=128).contains(&stroke.points.len()) && size == 3.0 => {
-                                    true
-                                }
-                                0 => (8.0..=20.0).contains(&size),
-                                3 => (8.0..=20.0).contains(&size),
-                                _ => false,
-                            }
-                        })
-                    })
-                    && slice.is_none()
-            }
-        }
-    }
 }
 
 impl MontblancMode {
@@ -1269,7 +1226,7 @@ impl MontblancMode {
 
 struct BrushPolicy<'a> {
     options: &'a RenderOptions,
-    simplebrush_mode: SimpleBrushMode,
+    simplebrush_profile: Option<simplebrush::Profile>,
     montblanc_mode: MontblancMode,
 }
 
@@ -1277,14 +1234,7 @@ impl<'a> BrushPolicy<'a> {
     fn new(options: &'a RenderOptions) -> Self {
         Self {
             options,
-            simplebrush_mode: match (
-                options.simplebrush_profile,
-                options.simplebrush_two_pixels_per_page_unit,
-            ) {
-                (Some(SimpleBrushRenderProfile::HostV25), false) => SimpleBrushMode::HostV25,
-                (None, true) => SimpleBrushMode::TwoPixelsPerPageUnit,
-                _ => SimpleBrushMode::Disabled,
-            },
+            simplebrush_profile: simplebrush::resolve_profile(options),
             montblanc_mode: match (
                 options.montblanc_profile,
                 options.montblanc_two_pixels_per_page_unit,
@@ -2471,52 +2421,6 @@ fn try_render_montblanc_profile(
     StrokeDispatch::Fallback
 }
 
-fn try_render_simplebrush_profile(
-    svg: &mut Scene,
-    stroke: &Stroke,
-    theme: RenderTheme,
-    viewport: [u32; 2],
-    slice: Option<PageSlice>,
-    simplebrush_mode: SimpleBrushMode,
-    budgets: &RenderBudgets,
-) -> StrokeDispatch {
-    let simplebrush_remaining_stamps =
-        if simplebrush_mode == SimpleBrushMode::TwoPixelsPerPageUnit && stroke.points.len() > 128 {
-            &budgets.simplebrush_long_remaining_stamps
-        } else {
-            &budgets.simplebrush_remaining_stamps
-        };
-    // The experimental renderer is deliberately disabled for replay until it
-    // carries correct per-source-sample and terminal part boundaries.
-    if simplebrush_mode.supports_stroke(stroke, slice)
-        && viewport.iter().all(|dimension| *dimension > 0)
-        && let Ok(paint) = crate::ink::simplebrush::prepare_stroke_for_scale(
-            stroke,
-            true,
-            simplebrush_remaining_stamps.get(),
-            simplebrush_mode == SimpleBrushMode::TwoPixelsPerPageUnit,
-        )
-        && simplebrush::render_at_scale(
-            svg,
-            &paint.samples,
-            &theme.foreground(Some(paint.color)),
-            if simplebrush_mode == SimpleBrushMode::TwoPixelsPerPageUnit {
-                2.0
-            } else {
-                1.0
-            },
-            slice.map(|slice| {
-                let top = f64::from(slice.y());
-                (top, top + f64::from(slice.height()))
-            }),
-        )
-    {
-        simplebrush_remaining_stamps.set(simplebrush_remaining_stamps.get() - paint.samples.len());
-        return StrokeDispatch::Handled;
-    }
-    StrokeDispatch::Fallback
-}
-
 fn try_render_marker_output_profile(
     svg: &mut Scene,
     stroke: &Stroke,
@@ -2695,16 +2599,15 @@ fn render_stroke(
     {
         return;
     }
-    // Replay is excluded until the renderer carries per-source-sample and terminal boundaries.
     if native_allowed
-        && replay_index.is_none()
-        && try_render_simplebrush_profile(
+        && simplebrush::try_render(
             svg,
             stroke,
             theme,
             viewport,
+            replay_index,
             slice,
-            policy.simplebrush_mode,
+            policy.simplebrush_profile,
             budgets,
         ) == StrokeDispatch::Handled
     {

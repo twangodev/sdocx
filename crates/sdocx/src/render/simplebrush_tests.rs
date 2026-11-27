@@ -1,6 +1,10 @@
 use super::{
     RenderOptions, SimpleBrushRenderProfile, render_document_svg, render_layout_page_replay_svg,
 };
+use crate::ink::simplebrush::{
+    Profile::{HostV25, TwoPixelsPerPageUnit},
+    prepare_native_stroke,
+};
 use crate::{
     BoundingBox, Color, Document, Page, Point, Stroke, StrokeProperties, StrokeRendering,
     StrokeStyle, layout_document,
@@ -127,7 +131,7 @@ fn compressed_frame_reaches_opted_in_dispatch() {
     rendering.style.pen_size = Some(8.0);
     rendering.style.color_argb = Some(0x8044_aaee);
     decoded.pen_width = 8.0;
-    assert!(crate::ink::simplebrush::prepare_stroke(&decoded, true, 32_768).is_ok());
+    assert!(prepare_native_stroke(&decoded, HostV25, 32_768).is_ok());
     let doc = document(decoded);
     assert_ne!(
         render_document_svg(&doc, &options())[0].svg,
@@ -163,13 +167,13 @@ fn size_sixteen_admits_five_points() {
     let mut source = stroke();
     source.pen_width = 16.0;
     source.rendering.as_mut().unwrap().style.pen_size = Some(16.0);
-    assert!(crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).is_ok());
+    assert!(prepare_native_stroke(&source, HostV25, 32_768).is_ok());
     source.points.push(Point { x: 39.0, y: 31.0 });
     source.pressures.push(f64::from(0.4_f32));
-    assert!(crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).is_ok());
+    assert!(prepare_native_stroke(&source, HostV25, 32_768).is_ok());
     source.points.push(Point { x: 45.0, y: 35.0 });
     source.pressures.push(f64::from(0.4_f32));
-    assert!(crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).is_ok());
+    assert!(prepare_native_stroke(&source, HostV25, 32_768).is_ok());
     let doc = document(source);
     assert_ne!(
         render_document_svg(&doc, &options()).remove(0).svg,
@@ -193,7 +197,7 @@ fn profile_accepts_six_points_across_captured_sizes() {
     for size in [4.0, 8.0, 12.0, 16.0] {
         source.pen_width = size;
         source.rendering.as_mut().unwrap().style.pen_size = Some(size);
-        assert!(crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).is_ok());
+        assert!(prepare_native_stroke(&source, HostV25, 32_768).is_ok());
     }
     for i in 6..320 {
         source.points.push(Point {
@@ -202,10 +206,10 @@ fn profile_accepts_six_points_across_captured_sizes() {
         });
         source.pressures.push(f64::from(0.4_f32));
     }
-    assert!(crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).is_ok());
+    assert!(prepare_native_stroke(&source, HostV25, 32_768).is_ok());
     source.points.push(Point { x: 200.0, y: 42.0 });
     source.pressures.push(f64::from(0.4_f32));
-    assert!(crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).is_err());
+    assert!(prepare_native_stroke(&source, HostV25, 32_768).is_err());
 }
 
 #[cfg(feature = "serde")]
@@ -229,7 +233,7 @@ fn options_default_for_legacy_data_and_roundtrip_profile() {
 #[test]
 fn opted_in_paint_uses_explicit_color_and_unsupported_setting_falls_back() {
     let mut source = stroke();
-    assert!(crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).is_ok());
+    assert!(prepare_native_stroke(&source, HostV25, 32_768).is_ok());
     let doc = document(source.clone());
     let profiled = render_document_svg(&doc, &options()).remove(0).svg;
     let baseline = render_document_svg(&doc, &RenderOptions::default())
@@ -286,6 +290,27 @@ fn replay_remains_on_generic_route() {
 }
 
 #[test]
+fn descendant_stroke_remains_on_generic_route() {
+    let mut doc = document(stroke());
+    assert!(
+        render_document_svg(&doc, &options())[0]
+            .svg
+            .contains("radialGradient")
+    );
+    let content = &mut doc.pages[0].objects[0].content;
+    *content = crate::PageObjectContent::Descendant(Box::new(content.clone()));
+
+    let baseline = render_document_svg(&doc, &RenderOptions::default())
+        .remove(0)
+        .svg;
+    assert!(baseline.contains("#123456"));
+    assert_eq!(
+        render_document_svg(&doc, &options()).remove(0).svg,
+        baseline
+    );
+}
+
+#[test]
 fn unsupported_effects_types_and_channels_use_whole_stroke_fallback() {
     let mutations: &[fn(&mut Stroke)] = &[
         |s| s.rendering.as_mut().unwrap().properties.rainbow_effect = true,
@@ -303,7 +328,7 @@ fn unsupported_effects_types_and_channels_use_whole_stroke_fallback() {
     for mutate in mutations {
         let mut source = stroke();
         mutate(&mut source);
-        assert!(crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).is_err());
+        assert!(prepare_native_stroke(&source, HostV25, 32_768).is_err());
         let doc = document(source);
         assert_eq!(
             render_document_svg(&doc, &options()).remove(0).svg,
@@ -420,13 +445,13 @@ fn stamp_budget_is_cumulative_and_rejection_is_atomic() {
         });
         source.pressures.push(f64::from(0.4_f32));
     }
-    let count = crate::ink::simplebrush::prepare_stroke(&source, true, 32_768)
+    let count = prepare_native_stroke(&source, HostV25, 32_768)
         .unwrap()
         .samples
         .len();
     small.points[1] = Point { x: 12.0, y: 20.0 };
     small.points[2] = Point { x: 14.0, y: 20.0 };
-    let small_count = crate::ink::simplebrush::prepare_stroke(&small, true, 32_768)
+    let small_count = prepare_native_stroke(&small, HostV25, 32_768)
         .unwrap()
         .samples
         .len();
@@ -470,7 +495,7 @@ fn stamp_budget_is_cumulative_and_rejection_is_atomic() {
         long.pressures = vec![0.5; point_count];
         long.pen_width = 12.0;
         long.rendering.as_mut().unwrap().style.pen_size = Some(12.0);
-        let n = crate::ink::simplebrush::prepare_stroke_for_scale(&long, true, 32_768, true)
+        let n = prepare_native_stroke(&long, TwoPixelsPerPageUnit, 32_768)
             .unwrap()
             .samples
             .len();
@@ -487,7 +512,7 @@ fn stamp_budget_is_cumulative_and_rejection_is_atomic() {
     source.pressures.truncate(32);
     source.pen_width = 12.0;
     source.rendering.as_mut().unwrap().style.pen_size = Some(12.0);
-    let long_count = crate::ink::simplebrush::prepare_stroke(&source, true, 32_768)
+    let long_count = prepare_native_stroke(&source, HostV25, 32_768)
         .unwrap()
         .samples
         .len();
@@ -518,7 +543,7 @@ fn simplebrush_pdf_slice_scene_matches_full_page_across_stamp() {
     for point in &mut source.points {
         point.y += 30.0;
     }
-    let paint = crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).unwrap();
+    let paint = prepare_native_stroke(&source, HostV25, 32_768).unwrap();
     assert!(
         paint
             .samples
@@ -1210,23 +1235,14 @@ fn tool0_long_two_pixel_profile_boundaries() {
         })
         .collect();
     source.pressures = (0..64).map(|i| [0.25, 0.5, 0.75, 1.0][i % 4]).collect();
-    assert!(crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).is_ok());
-    let long =
-        crate::ink::simplebrush::prepare_stroke_for_scale(&source, true, 32_768, true).unwrap();
-    assert!(
-        crate::ink::simplebrush::prepare_stroke_for_scale(
-            &source,
-            true,
-            long.samples.len() - 1,
-            true
-        )
-        .is_err()
-    );
+    assert!(prepare_native_stroke(&source, HostV25, 32_768).is_ok());
+    let long = prepare_native_stroke(&source, TwoPixelsPerPageUnit, 32_768).unwrap();
+    assert!(prepare_native_stroke(&source, TwoPixelsPerPageUnit, long.samples.len() - 1).is_err());
     let mut paired = source.clone();
     paired.rendering.as_mut().unwrap().tool_type_raw = 2;
     assert_eq!(
         long.samples,
-        crate::ink::simplebrush::prepare_stroke_for_scale(&paired, true, 32_768, true)
+        prepare_native_stroke(&paired, TwoPixelsPerPageUnit, 32_768)
             .unwrap()
             .samples
     );
@@ -1260,21 +1276,12 @@ fn tool0_long_two_pixel_profile_boundaries() {
         x: previous.x + 0.5,
         y: previous.y + 0.5,
     };
-    assert!(
-        crate::ink::simplebrush::prepare_stroke_for_scale(&short_terminal, true, 32_768, true)
-            .is_ok()
-    );
-    assert!(
-        crate::ink::simplebrush::prepare_stroke_for_scale(&short_terminal, true, 32_768, false)
-            .is_err()
-    );
+    assert!(prepare_native_stroke(&short_terminal, TwoPixelsPerPageUnit, 32_768).is_ok());
+    assert!(prepare_native_stroke(&short_terminal, HostV25, 32_768).is_err());
     let mut size3_terminal = short_terminal.clone();
     size3_terminal.pen_width = 3.0;
     size3_terminal.rendering.as_mut().unwrap().style.pen_size = Some(3.0);
-    assert!(
-        crate::ink::simplebrush::prepare_stroke_for_scale(&size3_terminal, true, 32_768, true)
-            .is_err()
-    );
+    assert!(prepare_native_stroke(&size3_terminal, TwoPixelsPerPageUnit, 32_768).is_err());
     let short_doc = document(short_terminal);
     assert_ne!(
         render_document_svg(&short_doc, &two)[0].svg,
@@ -1486,8 +1493,7 @@ fn tool_zero_size_three_128_point_sample_budget_is_enforced() {
     let rendering = source.rendering.as_mut().unwrap();
     rendering.tool_type_raw = 0;
     rendering.style.pen_size = Some(3.0);
-    let prepare =
-        |budget| crate::ink::simplebrush::prepare_stroke_for_scale(&source, true, budget, true);
+    let prepare = |budget| prepare_native_stroke(&source, TwoPixelsPerPageUnit, budget);
     let count = prepare(32_768).unwrap().samples.len();
     assert!(count > 0 && count <= 32_768);
     assert!(prepare(count - 1).is_err());
@@ -2007,7 +2013,7 @@ fn exploratory_long_budget_preserves_short_export() {
         })
         .collect();
     long.pressures = vec![0.5; 256];
-    let count = crate::ink::simplebrush::prepare_stroke_for_scale(&long, true, 32768, true)
+    let count = prepare_native_stroke(&long, TwoPixelsPerPageUnit, 32768)
         .unwrap()
         .samples
         .len();
@@ -2070,7 +2076,7 @@ fn exploratory_long_and_short_budgets_are_independent_and_fallback_is_ordered() 
         })
         .collect();
     long.pressures = vec![0.5; 256];
-    let count = crate::ink::simplebrush::prepare_stroke_for_scale(&long, true, 32768, true)
+    let count = prepare_native_stroke(&long, TwoPixelsPerPageUnit, 32768)
         .unwrap()
         .samples
         .len();
@@ -2084,7 +2090,7 @@ fn exploratory_long_and_short_budgets_are_independent_and_fallback_is_ordered() 
     let mut short = stroke();
     short.color = Some(Color { r: 0, g: 255, b: 0 });
     short.rendering.as_mut().unwrap().style.color_argb = Some(0xff00_ff00);
-    let short_count = crate::ink::simplebrush::prepare_stroke_for_scale(&short, true, 32768, true)
+    let short_count = prepare_native_stroke(&short, TwoPixelsPerPageUnit, 32768)
         .unwrap()
         .samples
         .len();
@@ -2143,13 +2149,9 @@ fn long_two_pixel_route_preserves_guards_and_one_pixel_limits() {
             source.pen_width = 12.0;
             source.rendering.as_mut().unwrap().style.pen_size = Some(12.0);
             source.rendering.as_mut().unwrap().tool_type_raw = tool;
-            assert!(
-                crate::ink::simplebrush::prepare_stroke_for_scale(&source, true, 32_768, true)
-                    .is_ok()
-            );
+            assert!(prepare_native_stroke(&source, TwoPixelsPerPageUnit, 32_768).is_ok());
             assert_eq!(
-                crate::ink::simplebrush::prepare_stroke_for_scale(&source, true, 32_768, false)
-                    .is_ok(),
+                prepare_native_stroke(&source, HostV25, 32_768).is_ok(),
                 tool != 0
             );
             let doc = document(source.clone());
@@ -2323,7 +2325,7 @@ fn tool1_two_pixel_profile_matches_native_geometry_and_short_movement() {
         Point { x: 32.5, y: 224.0 },
     ];
     short.pressures = vec![0.5; 3];
-    assert!(crate::ink::simplebrush::prepare_stroke_for_scale(&short, true, 32_768, true).is_ok());
+    assert!(prepare_native_stroke(&short, TwoPixelsPerPageUnit, 32_768).is_ok());
 }
 
 #[cfg(feature = "pdf")]

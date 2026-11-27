@@ -6,15 +6,102 @@
 use super::vector::{
     Circle, ColorValue, Definitions, Gradient, Group, Paint, RadialGradient, Scene, Stop, Styled,
 };
+use super::{
+    PageSlice, RenderBudgets, RenderOptions, RenderTheme, SimpleBrushRenderProfile, StrokeDispatch,
+};
+use crate::Stroke;
+pub(super) use crate::ink::simplebrush::Profile;
+use crate::ink::simplebrush::prepare_native_stroke;
 
 const MAX_STAMPS: usize = 32_768;
 const MAX_ESTIMATED_MARKUP_BYTES: usize = 32 * 1024 * 1024;
 const STAMP_MARKUP_BUDGET: usize = 1_024;
 const MAX_COORDINATE: f64 = 10_000_000.0;
 
+pub(super) fn resolve_profile(options: &RenderOptions) -> Option<Profile> {
+    match (
+        options.simplebrush_profile,
+        options.simplebrush_two_pixels_per_page_unit,
+    ) {
+        (Some(SimpleBrushRenderProfile::HostV25), false) => Some(Profile::HostV25),
+        (None, true) => Some(Profile::TwoPixelsPerPageUnit),
+        _ => None,
+    }
+}
+
+fn supports_two_pixels_per_page_unit(stroke: &Stroke) -> bool {
+    let point_count = stroke.points.len();
+    (2..=256).contains(&point_count)
+        && stroke.rendering.as_ref().is_some_and(|rendering| {
+            rendering
+                .style
+                .pen_size
+                .is_some_and(|size| match rendering.tool_type_raw {
+                    0 | 2 | 3 if point_count == 3 => (3.0..=32.0).contains(&size),
+                    1 => (3..=32).contains(&point_count) && (8.0..=12.0).contains(&size),
+                    0 if (4..=128).contains(&point_count) && size == 3.0 => true,
+                    0 | 2 | 3 => (8.0..=20.0).contains(&size),
+                    _ => false,
+                })
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_render(
+    scene: &mut Scene,
+    stroke: &Stroke,
+    theme: RenderTheme,
+    viewport: [u32; 2],
+    replay_index: Option<usize>,
+    slice: Option<PageSlice>,
+    profile: Option<Profile>,
+    budgets: &RenderBudgets,
+) -> StrokeDispatch {
+    let Some(profile) = profile else {
+        return StrokeDispatch::Fallback;
+    };
+    // The stamps lack source-sample and terminal boundaries for replay.
+    if replay_index.is_some() || viewport.contains(&0) {
+        return StrokeDispatch::Fallback;
+    }
+
+    let (scale, remaining_stamps) = match profile {
+        Profile::HostV25 => (1.0, &budgets.simplebrush_remaining_stamps),
+        Profile::TwoPixelsPerPageUnit => {
+            if slice.is_some() || !supports_two_pixels_per_page_unit(stroke) {
+                return StrokeDispatch::Fallback;
+            }
+            let remaining_stamps = if stroke.points.len() > 128 {
+                &budgets.simplebrush_long_remaining_stamps
+            } else {
+                &budgets.simplebrush_remaining_stamps
+            };
+            (2.0, remaining_stamps)
+        }
+    };
+    let Ok(paint) = prepare_native_stroke(stroke, profile, remaining_stamps.get()) else {
+        return StrokeDispatch::Fallback;
+    };
+    let page_y_range = slice.map(|slice| {
+        let top = f64::from(slice.y());
+        (top, top + f64::from(slice.height()))
+    });
+    if !render_at_scale(
+        scene,
+        &paint.samples,
+        &theme.foreground(Some(paint.color)),
+        scale,
+        page_y_range,
+    ) {
+        return StrokeDispatch::Fallback;
+    }
+
+    remaining_stamps.set(remaining_stamps.get() - paint.samples.len());
+    StrokeDispatch::Handled
+}
+
 /// Draw `[x, y, radius]` samples and return false without changing the scene
 /// when their geometry, color, or estimated output exceeds the supported bounds.
-/// Replay is intentionally left to the caller's fallback route.
 #[cfg(test)]
 pub(super) fn render(
     scene: &mut Scene,
@@ -25,7 +112,7 @@ pub(super) fn render(
     render_at_scale(scene, samples, color, 1.0, page_slice)
 }
 
-pub(super) fn render_at_scale(
+fn render_at_scale(
     scene: &mut Scene,
     samples: &[[f32; 3]],
     color: &str,
