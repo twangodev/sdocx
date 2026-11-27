@@ -27,3 +27,14 @@ initializes the drawable. Frame equality does not establish real-page layout,
 saved-page traversal, automatic queue lifecycle, object destruction or device
 fidelity. See the v273 and v259 READMEs for local dependencies, matrices and
 capture boundaries.
+
+## Offline source check
+
+```sh
+python3 tools/pencil2_worker_manager.py --check
+```
+
+The shared runner verifies the retained v273 and v254 source hashes, checks the
+R8 and RGBA framebuffer fixtures, and compares the generated v274, v275, and
+v276 programs to their historical hashes after normalizing the checkout path.
+The check requires only Python and the repository files.
