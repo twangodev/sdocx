@@ -1,11 +1,14 @@
 #![cfg(feature = "render")]
 
+#[path = "support/render_page.rs"]
+mod render_page;
 #[path = "support/svg.rs"]
 mod svg_support;
 
+use render_page::render;
 use sdocx::{
-    BoundingBox, Document, DocumentMetadata, LayoutDocument, Page, PageElement, PageObjectContent,
-    RichTextBox, RichTextSection,
+    BoundingBox, Document, DocumentMetadata, Page, PageElement, PageObjectContent, RichTextBox,
+    RichTextSection,
 };
 use svg_support::svg_position;
 
@@ -60,28 +63,6 @@ fn document(sections: &[(i32, i32)]) -> Document {
             flow_page_padding: Some((0, 0)),
             ..Default::default()
         },
-    }
-}
-
-fn render(
-    doc: &Document,
-    layout: &LayoutDocument,
-    page: usize,
-    replay: bool,
-    fonts: &sdocx::fonts::FontBook,
-) -> sdocx::RenderedPage {
-    if replay {
-        sdocx::render_layout_page_replay_svg_with_fonts(
-            doc,
-            layout,
-            page,
-            &Default::default(),
-            fonts,
-        )
-        .unwrap()
-    } else {
-        sdocx::render_layout_page_svg_with_fonts(doc, layout, page, &Default::default(), fonts)
-            .unwrap()
     }
 }
 

@@ -1,14 +1,16 @@
 #![cfg(feature = "render")]
 
+#[path = "support/render_page.rs"]
+mod render_page;
 #[path = "support/svg.rs"]
 mod svg_support;
 
 use base64::Engine;
+use render_page::render;
 use sdocx::{
-    BoundingBox, Document, DocumentMetadata, LayoutDocument, ObjectSpanLayoutConstraint,
-    ObjectSpanLayoutOption, ObjectType, Page, PageElement, PageObjectContent, RichTextBox,
-    RichTextCodeBlock, RichTextObjectContent, RichTextObjectSpan, RichTextSection, RichTextSpan,
-    RichTextSpanType,
+    BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
+    ObjectType, Page, PageElement, PageObjectContent, RichTextBox, RichTextCodeBlock,
+    RichTextObjectContent, RichTextObjectSpan, RichTextSection, RichTextSpan, RichTextSpanType,
 };
 use svg_support::svg_position;
 
@@ -91,28 +93,6 @@ fn document(styled: bool) -> Document {
             flow_page_padding: Some((10, 0)),
             ..Default::default()
         },
-    }
-}
-
-fn render(
-    doc: &Document,
-    layout: &LayoutDocument,
-    page: usize,
-    replay: bool,
-    fonts: &sdocx::fonts::FontBook,
-) -> sdocx::RenderedPage {
-    if replay {
-        sdocx::render_layout_page_replay_svg_with_fonts(
-            doc,
-            layout,
-            page,
-            &Default::default(),
-            fonts,
-        )
-        .unwrap()
-    } else {
-        sdocx::render_layout_page_svg_with_fonts(doc, layout, page, &Default::default(), fonts)
-            .unwrap()
     }
 }
 

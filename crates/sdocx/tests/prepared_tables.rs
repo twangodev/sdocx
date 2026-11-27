@@ -3,7 +3,10 @@
 #[cfg(feature = "pdf")]
 #[path = "support/pdf_geometry.rs"]
 mod pdf_geometry;
+#[path = "support/render_page.rs"]
+mod render_page;
 
+use render_page::render as render_capture_page;
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, RichTextBox, RichTextObjectContent, RichTextObjectSpan,
@@ -739,28 +742,6 @@ fn paginated_grid_document(
     second.uuid = "prepared-table-second".into();
     doc.pages.push(second);
     doc
-}
-
-fn render_capture_page(
-    doc: &Document,
-    layout: &sdocx::LayoutDocument,
-    page: usize,
-    replay: bool,
-    fonts: &sdocx::fonts::FontBook,
-) -> sdocx::RenderedPage {
-    if replay {
-        sdocx::render_layout_page_replay_svg_with_fonts(
-            doc,
-            layout,
-            page,
-            &Default::default(),
-            fonts,
-        )
-        .unwrap()
-    } else {
-        sdocx::render_layout_page_svg_with_fonts(doc, layout, page, &Default::default(), fonts)
-            .unwrap()
-    }
 }
 
 #[test]
