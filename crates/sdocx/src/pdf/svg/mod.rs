@@ -1010,13 +1010,14 @@ mod tests {
             .filter(|op| op.operator == "c")
             .map(|op| op.operands.iter().map(|n| n.as_float().unwrap()).collect())
             .collect();
-        // PDF encodes the quadratic as a cubic. The clip gets both transforms,
-        // while painting uses the contour's original control points.
+        // PDF encodes the quadratic as a cubic. Krilla applies both SVG clip
+        // transforms and the page's Y flip to the clipping coordinates.
+        // Painted coordinates remain local under the PDF transform operator.
         assert_eq!(
             curves,
             [
-                [27., 15., 35., 15., 39., 11.],
-                [48., 14., 48., 8., 57., 11.],
+                [27., 85., 35., 85., 39., 89.],
+                [48., 86., 48., 92., 57., 89.],
                 [10., 13., 14., 13., 18., 9.],
                 [21., 12., 24., 6., 27., 9.],
             ]
