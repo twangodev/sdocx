@@ -5,6 +5,12 @@ type TestInner = {
 	page_count: number;
 	inspection: () => unknown;
 	render_svg_detailed?: (pageIndex: number, colorMode: string) => unknown;
+	render_svg_detailed_with_progress?: (
+		pageIndex: number,
+		colorMode: string,
+		onProgress: (value: unknown) => void
+	) => unknown;
+	render_pdf_pages_detailed?: (pageIndices: Uint32Array, colorMode: string) => unknown;
 	dispose: () => void;
 	free: () => void;
 };
@@ -16,7 +22,7 @@ function sessionFrom(inner: TestInner): BrowserDocumentSession {
 	return new Session(inner);
 }
 
-describe('BrowserDocumentSession disposal', () => {
+describe('BrowserDocumentSession WASM compatibility', () => {
 	it('reports a stale WASM package without inventing empty rendering reports', async () => {
 		const session = sessionFrom({
 			page_count: 1,
@@ -24,11 +30,52 @@ describe('BrowserDocumentSession disposal', () => {
 			dispose: vi.fn(),
 			free: vi.fn()
 		});
-		expect(() => session.renderPage(0, 'auto')).toThrow(/Rebuild the WASM package/);
-		await expect(session.exportPdf([0], 'auto')).rejects.toThrow(/Rebuild the WASM package/);
+		expect(() => session.renderPage(0, 'auto')).toThrow(/enable SVG rendering reports/);
+		await expect(session.exportPdf([0], 'auto')).rejects.toThrow(/enable PDF rendering reports/);
 		session.dispose();
 	});
 
+	it('requires the progress entry points when a listener is supplied', async () => {
+		const render = vi.fn();
+		const session = sessionFrom({
+			page_count: 1,
+			inspection: () => ({}),
+			render_svg_detailed: render,
+			render_pdf_pages_detailed: render,
+			dispose: vi.fn(),
+			free: vi.fn()
+		});
+		const onProgress = vi.fn();
+
+		expect(() => session.renderPage(0, 'auto', onProgress)).toThrow(/enable live progress/);
+		await expect(session.exportPdf([0], 'auto', onProgress)).rejects.toThrow(/enable live progress/);
+		expect(render).not.toHaveBeenCalled();
+		expect(onProgress).not.toHaveBeenCalled();
+	});
+
+	it('forwards progress with the WASM receiver and still validates the report', () => {
+		const progress = { stage: 'rendering', completed: 1, total: 2 };
+		const render = vi.fn((_page: number, _mode: string, callback: (value: unknown) => void) => {
+			callback({ ...progress, extra: true });
+			return { svg: '<svg/>' };
+		});
+		const inner: TestInner = {
+			page_count: 1,
+			inspection: () => ({}),
+			render_svg_detailed_with_progress: render,
+			dispose: vi.fn(),
+			free: vi.fn()
+		};
+		const session = sessionFrom(inner);
+		const onProgress = vi.fn();
+
+		expect(() => session.renderPage(0, 'auto', onProgress)).toThrow(/invalid SVG page report/);
+		expect(render.mock.contexts[0]).toBe(inner);
+		expect(onProgress).toHaveBeenCalledExactlyOnceWith(progress);
+	});
+});
+
+describe('BrowserDocumentSession disposal', () => {
 	it('disposes and frees the WASM wrapper only once', () => {
 		const inner: TestInner = {
 			page_count: 1,

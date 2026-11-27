@@ -3,16 +3,18 @@ import type { ColorMode, DocumentSummary, PdfRenderResult, SvgRenderResult } fro
 import { validatePdfResult, validateSvgResult } from './render-reports';
 import { readNativeProgress, type WorkListener } from './progress';
 
+type NativeProgressCallback = (value: unknown) => void;
+
 interface WasmDocumentSession {
 	page_count: number | (() => number);
 	inspection: unknown | (() => unknown);
 	debug?: (request: string) => string;
 	resolve_pages(selection: string): Uint32Array;
-	render_pdf_pages_detailed(pageIndices: Uint32Array, colorMode: ColorMode): unknown;
-	render_svg_detailed(pageIndex: number, colorMode: ColorMode): unknown;
+	render_pdf_pages_detailed?(pageIndices: Uint32Array, colorMode: ColorMode): unknown;
+	render_svg_detailed?(pageIndex: number, colorMode: ColorMode): unknown;
 	dispose?: () => void;
-	render_svg_detailed_with_progress?: (pageIndex: number, colorMode: ColorMode, onProgress: (value: unknown) => void) => unknown;
-	render_pdf_pages_detailed_with_progress?: (pageIndices: Uint32Array, colorMode: ColorMode, onProgress: (value: unknown) => void) => unknown;
+	render_svg_detailed_with_progress?: (pageIndex: number, colorMode: ColorMode, onProgress: NativeProgressCallback) => unknown;
+	render_pdf_pages_detailed_with_progress?: (pageIndices: Uint32Array, colorMode: ColorMode, onProgress: NativeProgressCallback) => unknown;
 	free?: () => void;
 }
 
@@ -22,7 +24,7 @@ interface WasmModule {
 	) => Promise<unknown>;
 	DocumentSession?: {
 		new (bytes: Uint8Array): WasmDocumentSession;
-		create_with_progress?: (bytes: Uint8Array, onProgress: (value: unknown) => void) => WasmDocumentSession;
+		create_with_progress?: (bytes: Uint8Array, onProgress: NativeProgressCallback) => WasmDocumentSession;
 	};
 }
 
@@ -45,6 +47,22 @@ async function loadModule(): Promise<WasmModule> {
 	}
 }
 
+function callWasmMethod<Args extends unknown[], Result>(
+	receiver: object,
+	method: ((...args: Args) => Result) | undefined,
+	feature: string,
+	...args: Args
+): Result {
+	if (typeof method !== 'function') {
+		throw new Error(`Rebuild the WASM package to enable ${feature}.`);
+	}
+	return method.call(receiver, ...args);
+}
+
+function nativeProgressCallback(onProgress: WorkListener): NativeProgressCallback {
+	return value => onProgress(readNativeProgress(value));
+}
+
 function callOrRead<T>(value: T | (() => T), receiver: object): T {
 	return typeof value === 'function' ? (value as () => T).call(receiver) : value;
 }
@@ -65,15 +83,18 @@ export class BrowserDocumentSession {
 	private constructor(private readonly inner: WasmDocumentSession) {}
 
 	static async create(bytes: ArrayBuffer, onProgress?: WorkListener): Promise<BrowserDocumentSession> {
-		const module = await loadModule();
-		if (!module.DocumentSession) {
+		const { DocumentSession } = await loadModule();
+		if (!DocumentSession) {
 			throw new Error('This sdocx WASM build does not include DocumentSession. Rebuild the WASM package.');
 		}
-		if (onProgress) {
-			if (!module.DocumentSession.create_with_progress) throw new Error('Rebuild the WASM package to enable live progress.');
-			return new BrowserDocumentSession(module.DocumentSession.create_with_progress(new Uint8Array(bytes), value => onProgress(readNativeProgress(value))));
-		}
-		return new BrowserDocumentSession(new module.DocumentSession(new Uint8Array(bytes)));
+		const input = new Uint8Array(bytes);
+		const session = onProgress
+			? callWasmMethod(
+				DocumentSession, DocumentSession.create_with_progress, 'live progress',
+				input, nativeProgressCallback(onProgress)
+			)
+			: new DocumentSession(input);
+		return new BrowserDocumentSession(session);
 	}
 
 	summary(): DocumentSummary {
@@ -91,14 +112,15 @@ export class BrowserDocumentSession {
 
 	renderPage(pageIndex: number, colorMode: ColorMode, onProgress?: WorkListener): SvgRenderResult {
 		this.assertActive();
-		if (onProgress) {
-			if (!this.inner.render_svg_detailed_with_progress) throw new Error('Rebuild the WASM package to enable live progress.');
-			return validateSvgResult(this.inner.render_svg_detailed_with_progress(pageIndex, colorMode, value => onProgress(readNativeProgress(value))), pageIndex);
-		}
-		if (typeof this.inner.render_svg_detailed !== 'function') {
-			throw new Error('Rebuild the WASM package to enable SVG rendering reports.');
-		}
-		return validateSvgResult(this.inner.render_svg_detailed(pageIndex, colorMode), pageIndex);
+		const result = onProgress
+			? callWasmMethod(
+				this.inner, this.inner.render_svg_detailed_with_progress, 'live progress',
+				pageIndex, colorMode, nativeProgressCallback(onProgress)
+			)
+			: callWasmMethod(
+				this.inner, this.inner.render_svg_detailed, 'SVG rendering reports', pageIndex, colorMode
+			);
+		return validateSvgResult(result, pageIndex);
 	}
 
 	resolvePages(selection: string): number[] {
@@ -108,14 +130,16 @@ export class BrowserDocumentSession {
 
 	async exportPdf(pageIndices: number[], colorMode: ColorMode, onProgress?: WorkListener): Promise<PdfRenderResult> {
 		this.assertActive();
-		if (onProgress) {
-			if (!this.inner.render_pdf_pages_detailed_with_progress) throw new Error('Rebuild the WASM package to enable live progress.');
-			return validatePdfResult(this.inner.render_pdf_pages_detailed_with_progress(new Uint32Array(pageIndices), colorMode, value => onProgress(readNativeProgress(value))), pageIndices);
-		}
-		if (typeof this.inner.render_pdf_pages_detailed !== 'function') {
-			throw new Error('Rebuild the WASM package to enable PDF rendering reports.');
-		}
-		return validatePdfResult(this.inner.render_pdf_pages_detailed(new Uint32Array(pageIndices), colorMode), pageIndices);
+		const indices = new Uint32Array(pageIndices);
+		const result = onProgress
+			? callWasmMethod(
+				this.inner, this.inner.render_pdf_pages_detailed_with_progress, 'live progress',
+				indices, colorMode, nativeProgressCallback(onProgress)
+			)
+			: callWasmMethod(
+				this.inner, this.inner.render_pdf_pages_detailed, 'PDF rendering reports', indices, colorMode
+			);
+		return validatePdfResult(result, pageIndices);
 	}
 
 	debug(request: DebugRequest): unknown {
