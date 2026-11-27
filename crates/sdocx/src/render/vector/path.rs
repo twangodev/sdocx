@@ -140,7 +140,6 @@ impl ReplayPath {
     }
 }
 
-/// Validates the exact serialized size of a whole stroke before it is admitted.
 pub(in crate::render) struct BoundedContours<'a> {
     bytes: usize,
     output: Option<(&'a mut ReplayPath, bool)>,

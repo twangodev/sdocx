@@ -393,7 +393,6 @@ fn page_matches(
     Ok(true)
 }
 
-// These walkers carry the structural parent/page context, clone state, and recursion depth.
 fn clone_structure_item(
     target: &mut Document,
     item: Object,
