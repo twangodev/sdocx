@@ -726,6 +726,8 @@ pub(super) enum PdfPaperAdmissionError {
 struct PreparedPdfPaperRecord {
     source_key: String,
     source_page_index: i32,
+    source_page_id: ObjectId,
+    saved_rectangle: PdfPaperRectangle,
     inferred: bool,
 }
 
@@ -814,16 +816,20 @@ pub(super) fn plan_singlex_pdf_paper(
 /// Keeping the bound PDF documents here makes planning and rendering share the
 /// same source graph, without repeating archive resolution.
 struct AdmittedSingleX<'a> {
-    records: &'a [PdfPaperRecord],
+    records: Vec<AdmittedPaperRecord>,
     source_page_index: usize,
     source_strokes: Vec<(usize, &'a crate::Stroke)>,
-    prepared: PreparedPdfPaperRecords,
-    imported_sources: Vec<ImportedSourcePage>,
+    parsed_sources: std::collections::BTreeMap<String, ParsedSource>,
     note_width: u32,
     note_height: u32,
     default_height_i32: i32,
     fixed_axis_profile: Option<super::paper_scale::FixedAxisProfile>,
     body_query_snapshot: Option<&'a ContinuousBodyQuerySnapshot>,
+}
+
+struct AdmittedPaperRecord {
+    saved_rectangle: PdfPaperRectangle,
+    source: ImportedSourcePage,
 }
 
 fn admit_singlex_pdf_paper<'a>(
@@ -982,23 +988,20 @@ fn admit_singlex_pdf_paper<'a>(
         expected_y = bottom;
     }
 
-    let prepared = prepare_pdf_paper_records(&document.metadata, records)?;
-    for (record_index, prepared_record) in prepared.records.iter().enumerate() {
-        if prepared_record.inferred {
+    let PreparedPdfPaperRecords {
+        sources: parsed_sources,
+        records: prepared_records,
+    } = prepare_pdf_paper_records(&document.metadata, records)?;
+    for (record_index, record) in prepared_records.iter().enumerate() {
+        if record.inferred {
             return Err(reject(
                 record_index,
                 "PDF-paper media binding must be authoritative",
             ));
         }
-        if prepared_record.source_page_index != records[record_index].page_index {
-            return Err(reject(
-                record_index,
-                "resolved PDF-paper source page differs from its saved record",
-            ));
-        }
     }
-    if prepared.sources.len() > 1 {
-        for source in prepared.sources.values() {
+    if parsed_sources.len() > 1 {
+        for source in parsed_sources.values() {
             if !catalog_is_page_tree_only(&source.doc).unwrap_or(false) {
                 return Err(reject(
                     0,
@@ -1007,23 +1010,14 @@ fn admit_singlex_pdf_paper<'a>(
             }
         }
     }
-    let mut imported_sources = Vec::with_capacity(prepared.records.len());
-    for (record_index, prepared_record) in prepared.records.iter().enumerate() {
-        let source = prepared
-            .sources
-            .get(&prepared_record.source_key)
+    let mut admitted_records = Vec::with_capacity(prepared_records.len());
+    for (record_index, record) in prepared_records.into_iter().enumerate() {
+        let source = parsed_sources
+            .get(&record.source_key)
             .ok_or_else(|| reject(record_index, "resolved PDF-paper source is missing"))?;
-        let source_number = u32::try_from(prepared_record.source_page_index)
-            .ok()
-            .and_then(|index| index.checked_add(1))
-            .ok_or_else(|| reject(record_index, "source page index is invalid"))?;
-        let source_id = *source
-            .pages
-            .get(&source_number)
-            .ok_or_else(|| reject(record_index, "source page index is out of range"))?;
         let source_page = source
             .doc
-            .get_dictionary(source_id)
+            .get_dictionary(record.source_page_id)
             .map_err(|_| reject(record_index, "source page dictionary is invalid"))?;
         let (source_to_display, crop) = page_to_display(&source.doc, source_page)
             .map_err(|_| reject(record_index, "source page geometry is unsupported"))?;
@@ -1055,12 +1049,15 @@ fn admit_singlex_pdf_paper<'a>(
                 "source physical dimensions are invalid",
             ));
         }
-        imported_sources.push(ImportedSourcePage {
-            source_key: prepared_record.source_key.clone(),
-            source_page_index: prepared_record.source_page_index,
-            source_to_display,
-            source_crop: crop,
-            physical_surface: source_surface,
+        admitted_records.push(AdmittedPaperRecord {
+            saved_rectangle: record.saved_rectangle,
+            source: ImportedSourcePage {
+                source_key: record.source_key,
+                source_page_index: record.source_page_index,
+                source_to_display,
+                source_crop: crop,
+                physical_surface: source_surface,
+            },
         });
     }
 
@@ -1099,11 +1096,10 @@ fn admit_singlex_pdf_paper<'a>(
     }
 
     Ok(Some(AdmittedSingleX {
-        records,
+        records: admitted_records,
         source_page_index: selected.source_page_index,
         source_strokes,
-        prepared,
-        imported_sources,
+        parsed_sources,
         note_width,
         note_height,
         default_height_i32,
@@ -1119,8 +1115,7 @@ fn plan_admitted_singlex_pdf_paper(
         records,
         source_page_index,
         source_strokes,
-        prepared,
-        imported_sources,
+        parsed_sources,
         note_width,
         note_height,
         default_height_i32,
@@ -1169,10 +1164,10 @@ fn plan_admitted_singlex_pdf_paper(
         .enumerate()
         .map(|(record_index, record)| {
             Ok(paper_segments::ResolvedRecord {
-                source_key: &prepared.records[record_index].source_key,
-                page_index: record.page_index,
+                source_key: &record.source.source_key,
+                page_index: record.source.source_page_index,
                 rectangle: {
-                    let rectangle = paper_segments::RuntimeRect::from_saved(record.rectangle)
+                    let rectangle = paper_segments::RuntimeRect::from_saved(record.saved_rectangle)
                         .map_err(|_| {
                             reject(record_index, "PDF-paper record geometry is invalid")
                         })?;
@@ -1187,9 +1182,13 @@ fn plan_admitted_singlex_pdf_paper(
             })
         })
         .collect::<Result<Vec<_>, PdfPaperAdmissionError>>()?;
+    let note_width_i32 =
+        i32::try_from(note_width).map_err(|_| reject(0, "note width exceeds native range"))?;
+    let note_height_i32 =
+        i32::try_from(note_height).map_err(|_| reject(0, "note height exceeds native range"))?;
     let segments = paper_segments::plan_segments(
-        i32::try_from(note_width).map_err(|_| reject(0, "note width exceeds native range"))?,
-        i32::try_from(note_height).map_err(|_| reject(0, "note height exceeds native range"))?,
+        note_width_i32,
+        note_height_i32,
         default_height_i32,
         &resolved,
         &BodyQueries {
@@ -1198,10 +1197,7 @@ fn plan_admitted_singlex_pdf_paper(
     )
     .map_err(|_| reject(0, "native page segmentation is unsupported"))?;
 
-    let note_width_i32 =
-        i32::try_from(note_width).map_err(|_| reject(0, "note width exceeds native range"))?;
-    let note_height_i32 =
-        i32::try_from(note_height).map_err(|_| reject(0, "note height exceeds native range"))?;
+    let use_scaled_slices = fixed_axis_profile.is_some_and(|profile| profile.scale != 1.0);
     let mut output_pages = Vec::new();
     let mut imported_record_count = 0_usize;
     let mut ordinary_pages_started = false;
@@ -1218,29 +1214,29 @@ fn plan_admitted_singlex_pdf_paper(
         }
         for (record_index, slice) in segment.into_slices() {
             let imported_source = if let Some(record_index) = record_index {
-                if record_index != imported_record_count {
+                let Some(record) = records
+                    .get(record_index)
+                    .filter(|_| record_index == imported_record_count)
+                else {
                     return Err(reject(
                         output_pages.len(),
                         "PDF-paper segment records are not in source order",
                     ));
-                }
-                let rect = paper_segments::RuntimeRect::from_saved(records[record_index].rectangle)
-                    .and_then(|rect| match fixed_axis_profile {
-                        Some(profile) => rect.scaled(profile.scale),
-                        None => Ok(rect),
-                    })
-                    .map_err(|_| reject(record_index, "PDF-paper record geometry is invalid"))?;
-                let matches_slice =
-                    if fixed_axis_profile.is_some_and(|profile| profile.scale != 1.0) {
-                        rect.matches_native_slice(slice.y, slice.height, default_height_i32)
-                    } else {
-                        match records[record_index].rectangle {
-                            PdfPaperRectangle::Integer([0, top, _, bottom]) => {
-                                slice.y == top && slice.height == bottom - top
-                            }
-                            _ => false,
+                };
+                let matches_slice = if use_scaled_slices {
+                    resolved[record_index].rectangle.matches_native_slice(
+                        slice.y,
+                        slice.height,
+                        default_height_i32,
+                    )
+                } else {
+                    match record.saved_rectangle {
+                        PdfPaperRectangle::Integer([0, top, _, bottom]) => {
+                            slice.y == top && slice.height == bottom - top
                         }
-                    };
+                        _ => false,
+                    }
+                };
                 if !matches_slice {
                     return Err(reject(
                         output_pages.len(),
@@ -1248,7 +1244,7 @@ fn plan_admitted_singlex_pdf_paper(
                     ));
                 }
                 imported_record_count += 1;
-                Some(imported_sources[record_index].clone())
+                Some(record.source.clone())
             } else {
                 None
             };
@@ -1331,7 +1327,7 @@ fn plan_admitted_singlex_pdf_paper(
     }
 
     Ok(SingleXPaperPlan {
-        parsed_sources: prepared.sources,
+        parsed_sources,
         note_width,
         note_height,
         output_pages,
@@ -1704,17 +1700,19 @@ fn prepare_pdf_paper_records(
         let page_number = u32::try_from(record.page_index)
             .ok()
             .and_then(|index| index.checked_add(1));
-        if !page_number.is_some_and(|number| source.pages.contains_key(&number)) {
+        let Some(&source_page_id) = page_number.and_then(|number| source.pages.get(&number)) else {
             return Err(PdfPaperAdmissionError::PageIndexOutOfRange {
                 record_index,
                 resource: resource_name,
                 page_index: record.page_index,
                 page_count: source.pages.len(),
             });
-        }
+        };
         prepared.push(PreparedPdfPaperRecord {
             source_key: resource_name,
             source_page_index: record.page_index,
+            source_page_id,
+            saved_rectangle: record.rectangle,
             inferred: resolved.inferred,
         });
     }
