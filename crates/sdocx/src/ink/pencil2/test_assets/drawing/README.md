@@ -1,6 +1,10 @@
 # Pencil2 Drawing regression captures
 
-These are the retained native Drawing regression fixtures. `public-replay` contains the translated and (6, 9) target frames and receipts; `origin-offset` contains the four origin controls and their receipt. `mixed-drawing` contains the second frame and receipt for the same renderer replayed twice. `independent-drawing` contains two frames, the second geometry buffer, and its receipt for independently drawn objects. [`changed-input`](changed-input/) contains the second frame and native receipt for the transformed Fountain input.
+These are the retained native Drawing regression fixtures.
+
+`public-replay` contains the translated target frame and both public replay receipts. The (6, 9) replay uses the shared [`origin-offset/bottom-1.zlib`](origin-offset/bottom-1.zlib) frame. `origin-offset` contains all four origin control frames and their receipt.
+
+`mixed-drawing` contains the second frame and receipt for the same renderer replayed twice. `independent-drawing` contains two frames, the second geometry buffer, and its receipt for independently drawn objects. [`changed-input`](changed-input/) contains the second frame and native receipt for the transformed Fountain input.
 
 The mixed and changed-input tests share the [independent first frame](independent-drawing/first.zlib). The independent test also uses the mixed receipt for the shared first-object setup.
 
