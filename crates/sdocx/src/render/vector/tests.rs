@@ -35,6 +35,7 @@ fn retained_scene_reports_the_first_paint_error() {
     let mut scene = Scene::new(Svg::new());
     scene.retain_native_paint();
     scene.reject_native_paint("first failure".into());
+    scene.retain_native_paint();
     scene.reject_native_paint("second failure".into());
     assert_eq!(
         scene.finish_retained().text_error.as_deref(),

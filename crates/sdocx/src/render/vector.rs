@@ -193,7 +193,11 @@ impl Scene {
     }
     #[cfg(feature = "pdf")]
     pub fn retain_native_paint(&mut self) {
-        self.native_paint = Some(NativePaint::default());
+        let error = self.native_paint.take().and_then(|paint| paint.error);
+        self.native_paint = Some(NativePaint {
+            error,
+            ..NativePaint::default()
+        });
     }
     pub fn retains_native_paint(&self) -> bool {
         #[cfg(feature = "pdf")]
