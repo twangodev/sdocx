@@ -102,7 +102,7 @@
 		const visibleIndex = inspector.index?.pages[inspector.page]?.visibleIndex;
 		onPreviewChange(playback.replay && visibleIndex != null ? {
 			pageIndex: visibleIndex, sourcePage: inspector.page, replay: playback.replay,
-			tracks: playback.tracks, position: playback.position,
+			frame: playback.frame,
 			selectedOffset: playback.selectedOffset, sampleIndex: playback.sampleIndex,
 			onSelect: (offset) => void inspector.pick(offset)
 		} : null);

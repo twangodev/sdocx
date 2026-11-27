@@ -1,13 +1,11 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import type { DocumentSession } from '$converter/document-session.svelte';
-	import type { Replay, Track } from './model';
-	import { sampleAt } from './model';
+	import type { Replay, ReplayFrame } from './model';
 	import { ReplaySvg } from './replay-svg';
 	let {
 		replay,
-		tracks,
-		position,
+		frame,
 		selectedOffset,
 		sampleIndex,
 		onselect,
@@ -15,8 +13,7 @@
 		session
 	}: {
 		replay: Replay;
-		tracks: Track[];
-		position: number;
+		frame: ReplayFrame;
 		selectedOffset: number | null;
 		sampleIndex: number;
 		onselect: (offset: number) => void;
@@ -28,7 +25,7 @@
 	let root = $state.raw<SVGSVGElement>();
 	let requested = $state(false);
 	let error = $state('');
-	const partial = $derived(position < (tracks.at(-1)?.end ?? 0));
+	const partial = $derived(frame.partial);
 	const vectorKey = $derived(requested ? `${sourcePage}:${session.colorMode}` : '');
 	$effect(() => {
 		if (partial) requested = true;
@@ -63,12 +60,8 @@
 	});
 	$effect(() => {
 		if (!vector || !root) return;
-		let complete = -1;
-		while (complete + 1 < tracks.length && tracks[complete + 1].end <= position) complete++;
-		const active = complete + 1;
-		const sample = active < tracks.length && tracks[active].start <= position
-			? sampleAt(tracks[active].times, position - tracks[active].start) : -1;
-		vector.seek(complete, sample);
+		const { completedTrackIndex, activeSampleIndex, position } = frame;
+		vector.seek(completedTrackIndex, activeSampleIndex);
 		root.dataset.renderVersion = String(position);
 	});
 	const selectedStroke = $derived(
