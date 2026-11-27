@@ -6,7 +6,7 @@ mod render_output;
 mod source_summary;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::cell::RefCell;
+use std::cell::{RefCell, RefMut};
 use wasm_bindgen::prelude::*;
 
 const MAX_BROWSER_INPUT_SIZE: usize = 250 * 1024 * 1024;
@@ -17,8 +17,7 @@ const MAX_BROWSER_TOTAL_UNCOMPRESSED_SIZE: u64 = 1024 * 1024 * 1024;
 /// Only the documented 120×120 pattern structure and sizes 64, 128 and 256 are accepted.
 #[wasm_bindgen]
 pub fn rasterize_tapepen_pattern(source: &str, size: usize) -> Result<Vec<u8>, JsError> {
-    sdocx::tapepen_pattern::rasterize(source, size)
-        .map_err(|error| JsError::new(&error.to_string()))
+    sdocx::tapepen_pattern::rasterize(source, size).map_err(js_error)
 }
 
 /// Parse a `.sdocx` file from bytes.
@@ -29,18 +28,22 @@ pub fn rasterize_tapepen_pattern(source: &str, size: usize) -> Result<Vec<u8>, J
 /// safe integer range cannot be represented by this serializer.
 #[wasm_bindgen]
 pub fn parse(bytes: &[u8]) -> Result<JsValue, JsError> {
-    let doc = sdocx::parse_bytes(bytes).map_err(|e| JsError::new(&e.to_string()))?;
-    serde_wasm_bindgen::to_value(&doc).map_err(|e| JsError::new(&e.to_string()))
+    let doc = sdocx::parse_bytes(bytes).map_err(js_error)?;
+    serialize_for_js(&doc)
 }
 
 /// A parse-once document session for browser inspection and rendering.
 #[wasm_bindgen]
 pub struct DocumentSession {
-    parsed: Option<sdocx::ParsedDocument>,
-    layout: Option<sdocx::LayoutDocument>,
+    active: Option<ActiveDocument>,
+}
+
+struct ActiveDocument {
+    parsed: sdocx::ParsedDocument,
+    layout: sdocx::LayoutDocument,
     fonts: sdocx::fonts::FontBook,
     text_cache: RefCell<sdocx::DocumentTextCache>,
-    debugger: Option<debugger::Source>,
+    debugger: debugger::Source,
 }
 
 #[wasm_bindgen]
@@ -56,24 +59,27 @@ impl DocumentSession {
         bytes: &[u8],
         callback: &js_sys::Function,
     ) -> Result<DocumentSession, JsError> {
-        Self::create(bytes, &mut progress::observer(callback))
+        Self::create(bytes, &mut progress::observer(Some(callback)))
     }
 
     /// Number of visible pages available for preview or export.
     #[wasm_bindgen(getter)]
     pub fn page_count(&self) -> usize {
-        self.layout.as_ref().map_or(0, |layout| layout.pages.len())
+        self.active.as_ref().map_or(0, ActiveDocument::page_count)
     }
 
     /// Return the parsed document, visible layout, media summaries, and diagnostics.
     pub fn inspection(&self) -> Result<JsValue, JsError> {
-        let parsed = self.parsed()?;
-        inspection_value(parsed, self.layout()?).map_err(|error| JsError::new(&error.to_string()))
+        let active = self.active()?;
+        serialize_for_js(&js_numbers::JsSafe(inspection_data(
+            &active.parsed,
+            &active.layout,
+        )))
     }
 
     /// Render one visible page as a standalone SVG document.
     pub fn render_svg(&self, page_index: usize, color_mode: &str) -> Result<String, JsError> {
-        self.render_svg_output(page_index, color_mode)
+        self.render_svg_output(page_index, color_mode, None, None)
             .map(|output| output.svg)
     }
 
@@ -85,12 +91,8 @@ impl DocumentSession {
         page_index: usize,
         color_mode: &str,
     ) -> Result<String, JsError> {
-        self.render_svg_with_options(
-            page_index,
-            &self.render_options(color_mode, Some(2))?,
-            &mut |_| {},
-        )
-        .map(|output| output.svg)
+        self.render_svg_output(page_index, color_mode, Some(2), None)
+            .map(|output| output.svg)
     }
 
     /// Render one visible page with the diagnostics from that rendering.
@@ -99,16 +101,16 @@ impl DocumentSession {
         page_index: usize,
         color_mode: &str,
     ) -> Result<JsValue, JsError> {
-        let page = self.render_svg_output(page_index, color_mode)?;
-        let output = render_output::SvgOutput::new(page_index, page);
-        serde_wasm_bindgen::to_value(&output).map_err(|error| JsError::new(&error.to_string()))
+        self.render_svg_details(page_index, color_mode, None)
     }
 
     /// Add a TTF/OTF font for preview, replay, and PDF export.
     pub fn add_pdf_font(&mut self, bytes: &[u8]) -> Result<(), JsError> {
-        self.parsed()?;
-        self.add_font(bytes)
-            .map_err(|message| JsError::new(&message))
+        self.active
+            .as_mut()
+            .ok_or_else(disposed_document_error)?
+            .add_font(bytes)
+            .map_err(js_error)
     }
 
     /// Export all visible pages, or one zero-based page, using the CLI's PDF engine.
@@ -119,9 +121,7 @@ impl DocumentSession {
         color_mode: &str,
     ) -> Result<Vec<u8>, JsError> {
         let indices = match page_index {
-            Some(index) => vec![
-                u32::try_from(index).map_err(|_| JsError::new("page index is out of bounds"))?,
-            ],
+            Some(index) => vec![u32::try_from(index).map_err(|_| page_out_of_bounds_error())?],
             None => (0..self.page_count() as u32).collect(),
         };
         self.render_pdf_pages(&indices, color_mode)
@@ -129,10 +129,10 @@ impl DocumentSession {
 
     /// Resolve a one-based range expression into sorted, unique zero-based indices.
     pub fn resolve_pages(&self, selection: &str) -> Result<Vec<u32>, JsError> {
-        self.parsed()?;
-        sdocx::parse_page_selection(selection, self.page_count())
+        let active = self.active()?;
+        sdocx::parse_page_selection(selection, active.page_count())
             .map(|indices| indices.into_iter().map(|index| index as u32).collect())
-            .map_err(|error| JsError::new(&error.to_string()))
+            .map_err(js_error)
     }
 
     /// Export explicit zero-based visible pages in the supplied order.
@@ -141,7 +141,7 @@ impl DocumentSession {
         page_indices: &[u32],
         color_mode: &str,
     ) -> Result<Vec<u8>, JsError> {
-        self.render_pdf_output(page_indices, color_mode)
+        self.render_pdf_output(page_indices, color_mode, None, None)
             .map(|output| output.bytes)
     }
 
@@ -153,12 +153,8 @@ impl DocumentSession {
         page_indices: &[u32],
         color_mode: &str,
     ) -> Result<Vec<u8>, JsError> {
-        self.render_pdf_with_options(
-            page_indices,
-            &self.render_options(color_mode, Some(2))?,
-            &mut |_| {},
-        )
-        .map(|output| output.bytes)
+        self.render_pdf_output(page_indices, color_mode, Some(2), None)
+            .map(|output| output.bytes)
     }
 
     /// Export explicit visible pages with diagnostics in the supplied order.
@@ -167,9 +163,7 @@ impl DocumentSession {
         page_indices: &[u32],
         color_mode: &str,
     ) -> Result<JsValue, JsError> {
-        let output = self.render_pdf_output(page_indices, color_mode)?;
-        serde_wasm_bindgen::to_value(&render_output::PdfOutput::from(output))
-            .map_err(|error| JsError::new(&error.to_string()))
+        self.render_pdf_details(page_indices, color_mode, None)
     }
 
     /// Render vector SVG with live preparation and object counters.
@@ -179,13 +173,7 @@ impl DocumentSession {
         color_mode: &str,
         callback: &js_sys::Function,
     ) -> Result<JsValue, JsError> {
-        let page = self.render_svg_with_options(
-            page_index,
-            &self.render_options(color_mode, None)?,
-            &mut progress::observer(callback),
-        )?;
-        serde_wasm_bindgen::to_value(&render_output::SvgOutput::new(page_index, page))
-            .map_err(|error| JsError::new(&error.to_string()))
+        self.render_svg_details(page_index, color_mode, Some(callback))
     }
 
     /// Export vector PDF with live scene and page-writing counters.
@@ -195,46 +183,30 @@ impl DocumentSession {
         color_mode: &str,
         callback: &js_sys::Function,
     ) -> Result<JsValue, JsError> {
-        let output = self.render_pdf_with_options(
-            page_indices,
-            &self.render_options(color_mode, None)?,
-            &mut progress::observer(callback),
-        )?;
-        serde_wasm_bindgen::to_value(&render_output::PdfOutput::from(output))
-            .map_err(|error| JsError::new(&error.to_string()))
+        self.render_pdf_details(page_indices, color_mode, Some(callback))
     }
 
     /// Lazy debugger request. Large integers are returned as decimal strings.
     pub fn debug(&mut self, request: &str) -> Result<String, JsError> {
-        let parsed = self
-            .parsed
-            .as_ref()
-            .ok_or_else(|| JsError::new("session disposed"))?;
-        let layout = self
-            .layout
-            .as_ref()
-            .ok_or_else(|| JsError::new("session disposed"))?;
-        self.debugger
+        let active = self
+            .active
             .as_mut()
-            .ok_or_else(|| JsError::new("session disposed"))?
+            .ok_or_else(|| JsError::new("session disposed"))?;
+        active
+            .debugger
             .request_with_text_cache(
-                parsed,
-                layout,
+                &active.parsed,
+                &active.layout,
                 request,
-                &self.fonts,
-                self.text_cache.get_mut(),
+                &active.fonts,
+                active.text_cache.get_mut(),
             )
-            .map_err(|e| JsError::new(&e))
+            .map_err(js_error)
     }
 
     /// Release the parsed document before the JavaScript wrapper is collected.
     pub fn dispose(&mut self) {
-        self.fonts =
-            sdocx::fonts::FontBook::new(std::sync::Arc::new(sdocx::fonts::fontdb::Database::new()));
-        self.debugger = None;
-        self.text_cache.get_mut().clear();
-        self.parsed = None;
-        self.layout = None;
+        self.active = None;
     }
 }
 
@@ -249,109 +221,110 @@ impl DocumentSession {
 
         let options = browser_parse_options();
         let parsed = sdocx::parse_bytes_detailed_with_progress(bytes, &options, observer)
-            .map_err(|error| JsError::new(&error.to_string()))?;
+            .map_err(js_error)?;
         let layout = sdocx::layout_document_with_progress(&parsed.document, observer);
         observer(sdocx::Progress::pending(sdocx::ProgressStage::Preparing));
         Ok(Self {
-            debugger: Some(debugger::Source::new(bytes)?),
-            parsed: Some(parsed),
-            layout: Some(layout),
-            fonts: sdocx::fonts::FontBook::default(),
-            text_cache: RefCell::new(sdocx::DocumentTextCache::default()),
+            active: Some(ActiveDocument {
+                debugger: debugger::Source::new(bytes)?,
+                parsed,
+                layout,
+                fonts: sdocx::fonts::FontBook::default(),
+                text_cache: RefCell::new(sdocx::DocumentTextCache::default()),
+            }),
         })
     }
 
-    fn render_options(
+    fn active(&self) -> Result<&ActiveDocument, JsError> {
+        self.active.as_ref().ok_or_else(disposed_document_error)
+    }
+
+    fn render_svg_details(
         &self,
+        page_index: usize,
         color_mode: &str,
-        marker2_output_scale: Option<u32>,
-    ) -> Result<sdocx::RenderOptions, JsError> {
-        self.parsed()?;
-        let mut options = sdocx::RenderOptions::default();
-        options.color_mode = parse_render_color_mode(color_mode)?;
-        options.marker2_output_scale = marker2_output_scale;
-        Ok(options)
+        callback: Option<&js_sys::Function>,
+    ) -> Result<JsValue, JsError> {
+        let page = self.render_svg_output(page_index, color_mode, None, callback)?;
+        serialize_for_js(&render_output::SvgOutput::new(page_index, page))
     }
 
     fn render_svg_output(
         &self,
         page_index: usize,
         color_mode: &str,
+        marker2_output_scale: Option<u32>,
+        callback: Option<&js_sys::Function>,
     ) -> Result<sdocx::RenderedPage, JsError> {
-        self.render_svg_with_options(
-            page_index,
-            &self.render_options(color_mode, None)?,
-            &mut |_| {},
-        )
+        let active = self.active()?;
+        let options = render_options(color_mode, marker2_output_scale)?;
+        active
+            .borrow_render_cache()?
+            .render_layout_page_svg_with_progress(
+                &active.parsed.document,
+                &active.layout,
+                page_index,
+                &options,
+                &active.fonts,
+                &mut progress::observer(callback),
+            )
+            .ok_or_else(page_out_of_bounds_error)
     }
 
-    fn render_svg_with_options(
+    fn render_pdf_details(
         &self,
-        page_index: usize,
-        options: &sdocx::RenderOptions,
-        observer: &mut dyn FnMut(sdocx::Progress),
-    ) -> Result<sdocx::RenderedPage, JsError> {
-        let parsed = self.parsed()?;
-        self.text_cache
-            .try_borrow_mut()
-            .map_err(|_| JsError::new("document rendering is already in progress"))?
-            .render_layout_page_svg_with_progress(
-                &parsed.document,
-                self.layout()?,
-                page_index,
-                options,
-                &self.fonts,
-                observer,
-            )
-            .ok_or_else(|| JsError::new("page index is out of bounds"))
+        page_indices: &[u32],
+        color_mode: &str,
+        callback: Option<&js_sys::Function>,
+    ) -> Result<JsValue, JsError> {
+        let output = self.render_pdf_output(page_indices, color_mode, None, callback)?;
+        serialize_for_js(&render_output::PdfOutput::from(output))
     }
 
     fn render_pdf_output(
         &self,
         page_indices: &[u32],
         color_mode: &str,
+        marker2_output_scale: Option<u32>,
+        callback: Option<&js_sys::Function>,
     ) -> Result<sdocx::PdfOutput, JsError> {
-        self.render_pdf_with_options(
-            page_indices,
-            &self.render_options(color_mode, None)?,
-            &mut |_| {},
-        )
-    }
-
-    fn render_pdf_with_options(
-        &self,
-        page_indices: &[u32],
-        options: &sdocx::RenderOptions,
-        observer: &mut dyn FnMut(sdocx::Progress),
-    ) -> Result<sdocx::PdfOutput, JsError> {
-        let parsed = self.parsed()?;
-        let layout = self.layout()?;
+        let active = self.active()?;
+        let options = render_options(color_mode, marker2_output_scale)?;
         let page_indices = page_indices
             .iter()
             .map(|&index| index as usize)
             .collect::<Vec<_>>();
         if page_indices
             .iter()
-            .any(|&index| index >= layout.pages.len())
+            .any(|&index| index >= active.page_count())
         {
-            return Err(JsError::new("page index is out of bounds"));
+            return Err(page_out_of_bounds_error());
         }
-        let pdf_options = sdocx::PdfOptions::new(self.fonts.database());
-        let mut cache = self
-            .text_cache
-            .try_borrow_mut()
-            .map_err(|_| JsError::new("document rendering is already in progress"))?;
+        let pdf_options = sdocx::PdfOptions::new(active.fonts.database());
+        let mut cache = active.borrow_render_cache()?;
         sdocx::render_layout_pages_pdf_detailed_with_cache_and_progress(
-            &parsed.document,
-            layout,
+            &active.parsed.document,
+            &active.layout,
             &page_indices,
-            options,
+            &options,
             &pdf_options,
-            &self.fonts,
+            &active.fonts,
             &mut cache,
-            observer,
+            &mut progress::observer(callback),
         )
-        .map_err(|error| JsError::new(&error.to_string()))
+        .map_err(js_error)
+    }
+}
+
+impl ActiveDocument {
+    fn page_count(&self) -> usize {
+        self.layout.pages.len()
+    }
+
+    fn borrow_render_cache(&self) -> Result<RefMut<'_, sdocx::DocumentTextCache>, JsError> {
+        self.text_cache
+            .try_borrow_mut()
+            .map_err(|_| JsError::new("document rendering is already in progress"))
     }
 
     fn add_font(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -365,18 +338,32 @@ impl DocumentSession {
         self.text_cache.get_mut().clear();
         Ok(())
     }
+}
 
-    fn parsed(&self) -> Result<&sdocx::ParsedDocument, JsError> {
-        self.parsed
-            .as_ref()
-            .ok_or_else(|| JsError::new("document session has been disposed"))
-    }
+fn render_options(
+    color_mode: &str,
+    marker2_output_scale: Option<u32>,
+) -> Result<sdocx::RenderOptions, JsError> {
+    let mut options = sdocx::RenderOptions::default();
+    options.color_mode = parse_render_color_mode(color_mode)?;
+    options.marker2_output_scale = marker2_output_scale;
+    Ok(options)
+}
 
-    fn layout(&self) -> Result<&sdocx::LayoutDocument, JsError> {
-        self.layout
-            .as_ref()
-            .ok_or_else(|| JsError::new("document session has been disposed"))
-    }
+fn js_error(error: impl std::fmt::Display) -> JsError {
+    JsError::new(&error.to_string())
+}
+
+fn serialize_for_js(value: &impl Serialize) -> Result<JsValue, JsError> {
+    serde_wasm_bindgen::to_value(value).map_err(js_error)
+}
+
+fn disposed_document_error() -> JsError {
+    JsError::new("document session has been disposed")
+}
+
+fn page_out_of_bounds_error() -> JsError {
+    JsError::new("page index is out of bounds")
 }
 
 fn browser_parse_options() -> sdocx::ParseOptions {
@@ -443,13 +430,6 @@ struct MediaAssetSummary<'a> {
     mime_type: &'a str,
     byte_length: usize,
     sha256: String,
-}
-
-fn inspection_value(
-    parsed: &sdocx::ParsedDocument,
-    layout: &sdocx::LayoutDocument,
-) -> Result<JsValue, serde_wasm_bindgen::Error> {
-    serde_wasm_bindgen::to_value(&js_numbers::JsSafe(inspection_data(parsed, layout)))
 }
 
 fn inspection_data<'a>(
@@ -562,12 +542,13 @@ mod tests {
         let page = crate::debugger::support::page(&[Vec::new()], 0, &[]);
         let archive = crate::debugger::support::archive(&page);
         let mut session = DocumentSession::new(&archive).unwrap();
+        let active = session.active.as_mut().unwrap();
         let mut database = fontdb::Database::new();
         database
             .load_font_data(include_bytes!("../../sdocx/assets/fonts/Roboto-Regular.ttf").to_vec());
         database.set_sans_serif_family("Roboto");
-        session.fonts = FontBook::new(Arc::new(database));
-        let original_database = session.fonts.database();
+        active.fonts = FontBook::new(Arc::new(database));
+        let original_database = active.fonts.database();
 
         let text = "iiiiiiii iiiiiiii";
         let mut payload = vec![0; 8];
@@ -596,18 +577,23 @@ mod tests {
             margins: None,
             gravity: None,
         };
-        let parsed = session.parsed.as_mut().unwrap();
+        let parsed = &mut active.parsed;
         parsed.document.pages[0].width = 160;
         parsed.document.metadata.flow_page_padding = Some((10, 0));
         parsed.document.pages[0]
             .objects
             .push(sdocx::PageElement::TextBox(text_box).into());
-        session.layout = Some(sdocx::layout_document(&parsed.document));
+        active.layout = sdocx::layout_document(&parsed.document);
 
         let before = session.render_svg(0, "light").unwrap();
         assert_embedded_face(
             &before,
-            &session.fonts.resolve("Roboto", false, false).unwrap(),
+            &session
+                .active()
+                .unwrap()
+                .fonts
+                .resolve("Roboto", false, false)
+                .unwrap(),
         );
         assert!(!before.contains("Roboto Mono"));
         session
@@ -616,21 +602,18 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(original_database.faces().count(), 1);
-        assert_eq!(session.fonts.database().faces().count(), 2);
-        assert!(!Arc::ptr_eq(&original_database, &session.fonts.database()));
+        let fonts = &session.active().unwrap().fonts;
+        assert_eq!(fonts.database().faces().count(), 2);
+        assert!(!Arc::ptr_eq(&original_database, &fonts.database()));
         assert_eq!(
-            session
-                .fonts
-                .resolve("Roboto Mono", false, false)
-                .unwrap()
-                .family,
+            fonts.resolve("Roboto Mono", false, false).unwrap().family,
             "Roboto Mono"
         );
 
         let preview = session.render_svg(0, "light").unwrap();
         assert_embedded_face(
             &preview,
-            &session.fonts.resolve("Roboto Mono", false, false).unwrap(),
+            &fonts.resolve("Roboto Mono", false, false).unwrap(),
         );
         assert_ne!(preview, before);
         for kind in ["replay-svg", "background"] {
@@ -651,23 +634,24 @@ mod tests {
         let repeated_pdf = session.render_pdf_pages(&[0], "light").unwrap();
         assert_eq!(repeated_pdf, pdf);
         session.dispose();
-        assert_eq!(session.fonts.database().faces().count(), 0);
+        assert_eq!(session.page_count(), 0);
     }
 
     fn body_session(text: &str, family: &str) -> DocumentSession {
         let page = crate::debugger::support::page(&[Vec::new()], 0, &[]);
         let archive = crate::debugger::support::archive(&page);
         let mut session = DocumentSession::new(&archive).unwrap();
+        let active = session.active.as_mut().unwrap();
         let mut database = fontdb::Database::new();
         database
             .load_font_data(include_bytes!("../../sdocx/assets/fonts/Roboto-Regular.ttf").to_vec());
         database.set_sans_serif_family("Roboto");
-        session.fonts = FontBook::new(Arc::new(database));
+        active.fonts = FontBook::new(Arc::new(database));
         let mut payload = vec![0; 8];
         payload.extend(((family.len() + 1) as u16).to_le_bytes());
         payload.extend(family.as_bytes());
         payload.push(0);
-        let parsed = session.parsed.as_mut().unwrap();
+        let parsed = &mut active.parsed;
         parsed.document.pages[0].width = 260;
         parsed.document.pages[0].height = 120;
         parsed.document.pages = vec![parsed.document.pages[0].clone(); 3];
@@ -695,14 +679,15 @@ mod tests {
             margins: None,
             gravity: None,
         });
-        session.layout = Some(sdocx::layout_document(&parsed.document));
+        active.layout = sdocx::layout_document(&parsed.document);
         session
     }
 
     #[test]
     fn marker2_2x_svg_api_passes_explicit_scale_to_core() {
         let mut session = body_session("", "Roboto");
-        let parsed = session.parsed.as_mut().unwrap();
+        let active = session.active.as_mut().unwrap();
+        let parsed = &mut active.parsed;
         let mut style = serde_json::to_value(sdocx::StrokeStyle::default()).unwrap();
         style["color_argb"] = serde_json::json!(0x80994422u32);
         style["pen_size"] = serde_json::json!(2.0);
@@ -735,17 +720,17 @@ mod tests {
             pen_width: 2.,
         };
         parsed.document.pages[0].objects.push(stroke.into());
-        session.layout = Some(sdocx::layout_document(&parsed.document));
-        let parsed = session.parsed.as_ref().unwrap();
+        active.layout = sdocx::layout_document(&parsed.document);
+        let active = session.active().unwrap();
         let mut options = sdocx::RenderOptions::default();
         options.color_mode = sdocx::RenderColorMode::Light;
         options.marker2_output_scale = Some(2);
         let expected = sdocx::render_layout_page_svg_with_fonts(
-            &parsed.document,
-            session.layout.as_ref().unwrap(),
+            &active.parsed.document,
+            &active.layout,
             0,
             &options,
-            &session.fonts,
+            &active.fonts,
         )
         .unwrap();
         assert_eq!(
@@ -754,12 +739,12 @@ mod tests {
         );
         assert_ne!(session.render_svg(0, "light").unwrap(), expected.svg);
         let expected_pdf = sdocx::render_layout_pages_pdf_detailed_with_cache(
-            &parsed.document,
-            session.layout.as_ref().unwrap(),
+            &active.parsed.document,
+            &active.layout,
             &[0],
             &options,
-            &sdocx::PdfOptions::new(session.fonts.database()),
-            &session.fonts,
+            &sdocx::PdfOptions::new(active.fonts.database()),
+            &active.fonts,
             &mut sdocx::DocumentTextCache::default(),
         )
         .unwrap();
@@ -778,12 +763,13 @@ mod tests {
             let mut options = sdocx::RenderOptions::default();
             options.color_mode = parse_render_color_mode(color_mode).unwrap();
             for page_index in [2, 0, 1, 2] {
+                let active = session.active().unwrap();
                 let expected = sdocx::render_layout_page_svg_with_fonts(
-                    &session.parsed.as_ref().unwrap().document,
-                    session.layout.as_ref().unwrap(),
+                    &active.parsed.document,
+                    &active.layout,
                     page_index,
                     &options,
-                    &session.fonts,
+                    &active.fonts,
                 )
                 .unwrap();
                 assert_eq!(
@@ -817,14 +803,15 @@ mod tests {
     #[test]
     fn svg_reports_preserve_core_diagnostics_and_visible_page_identity() {
         let session = diagnostic_session();
+        let active = session.active().unwrap();
         let mut options = sdocx::RenderOptions::default();
         options.color_mode = sdocx::RenderColorMode::Light;
         let expected = sdocx::render_layout_page_svg_with_fonts(
-            &session.parsed.as_ref().unwrap().document,
-            session.layout.as_ref().unwrap(),
+            &active.parsed.document,
+            &active.layout,
             0,
             &options,
-            &session.fonts,
+            &active.fonts,
         )
         .unwrap();
         assert!(!expected.text_diagnostics.is_empty());
@@ -838,7 +825,7 @@ mod tests {
             }]
         );
         assert_eq!(expected.source_page_index, 2);
-        let page = session.render_svg_output(0, "light").unwrap();
+        let page = session.render_svg_output(0, "light", None, None).unwrap();
         assert_eq!(page, expected);
         assert_eq!(session.render_svg(0, "light").unwrap(), expected.svg);
         let output = crate::render_output::SvgOutput::new(0, page);
@@ -863,19 +850,22 @@ mod tests {
     #[test]
     fn pdf_reports_preserve_core_output_and_repeated_selection_order() {
         let session = diagnostic_session();
+        let active = session.active().unwrap();
         let mut options = sdocx::RenderOptions::default();
         options.color_mode = sdocx::RenderColorMode::Light;
         let expected = sdocx::render_layout_pages_pdf_detailed_with_cache(
-            &session.parsed.as_ref().unwrap().document,
-            session.layout.as_ref().unwrap(),
+            &active.parsed.document,
+            &active.layout,
             &[2, 0, 2],
             &options,
-            &sdocx::PdfOptions::new(session.fonts.database()),
-            &session.fonts,
+            &sdocx::PdfOptions::new(active.fonts.database()),
+            &active.fonts,
             &mut sdocx::DocumentTextCache::default(),
         )
         .unwrap();
-        let output = session.render_pdf_output(&[2, 0, 2], "light").unwrap();
+        let output = session
+            .render_pdf_output(&[2, 0, 2], "light", None, None)
+            .unwrap();
         assert_eq!(output, expected);
         assert_eq!(
             session.render_pdf_pages(&[2, 0, 2], "light").unwrap(),
@@ -927,7 +917,8 @@ mod tests {
 
     fn diagnostic_session() -> DocumentSession {
         let mut session = body_session("alpha beta gamma", "Unavailable report font");
-        let parsed = session.parsed.as_mut().unwrap();
+        let active = session.active.as_mut().unwrap();
+        let parsed = &mut active.parsed;
         let mut text = parsed.document.metadata.note_text.take().unwrap();
         text.object_spans.push(sdocx::RichTextObjectSpan {
             object_type: sdocx::ObjectType::Video,
@@ -977,7 +968,7 @@ mod tests {
         }
         let mut layout = sdocx::layout_document(&parsed.document);
         layout.pages.swap(0, 2);
-        session.layout = Some(layout);
+        active.layout = layout;
         session
     }
 
@@ -988,10 +979,20 @@ mod tests {
         let second = body_session(&text, "Roboto Mono");
         let before = first.render_svg(1, "light").unwrap();
         assert_eq!(second.render_svg(1, "light").unwrap(), before);
-        let original_database = first.fonts.database();
+        let original_database = first.active().unwrap().fonts.database();
         let warm_references = Arc::strong_count(&original_database);
-        assert!(first.add_font(b"invalid font bytes").is_err());
-        assert!(Arc::ptr_eq(&original_database, &first.fonts.database()));
+        assert!(
+            first
+                .active
+                .as_mut()
+                .unwrap()
+                .add_font(b"invalid font bytes")
+                .is_err()
+        );
+        assert!(Arc::ptr_eq(
+            &original_database,
+            &first.active().unwrap().fonts.database()
+        ));
         assert_eq!(Arc::strong_count(&original_database), warm_references);
         assert_eq!(first.render_svg(1, "light").unwrap(), before);
         first
@@ -1004,16 +1005,18 @@ mod tests {
         assert_ne!(after, before);
         assert_embedded_face(
             &after,
-            &first.fonts.resolve("Roboto Mono", false, false).unwrap(),
+            &first
+                .active()
+                .unwrap()
+                .fonts
+                .resolve("Roboto Mono", false, false)
+                .unwrap(),
         );
         assert_eq!(second.render_svg(1, "light").unwrap(), before);
-        let imported_database = first.fonts.database();
+        let imported_database = first.active().unwrap().fonts.database();
         first.dispose();
         assert_eq!(first.page_count(), 0);
-        assert!(first.parsed.is_none());
-        assert!(first.layout.is_none());
-        assert!(first.debugger.is_none());
-        assert_eq!(first.fonts.database().faces().count(), 0);
+        assert!(first.active.is_none());
         assert_eq!(Arc::strong_count(&imported_database), 1);
         assert_eq!(second.render_svg(1, "light").unwrap(), before);
     }
