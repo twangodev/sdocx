@@ -2928,3 +2928,49 @@ mod capture_artifacts;
 #[cfg(all(test, feature = "serde", feature = "pdf"))]
 #[path = "fountain_v16_as18_capture_artifacts.rs"]
 mod as18_v16_capture_artifacts;
+
+#[cfg(all(test, feature = "serde", feature = "pdf"))]
+enum PdfShading {
+    Function = 1,
+    Radial = 3,
+}
+
+#[cfg(all(test, feature = "serde", feature = "pdf"))]
+fn inspect_retained_pdf(
+    retained: &crate::render::RenderedScene,
+    shading: PdfShading,
+) -> (Vec<u8>, usize, usize) {
+    let bytes =
+        crate::pdf::render_native_scene_pdf_for_test(retained, &crate::PdfOptions::default())
+            .expect("retained Fountain scene exports to PDF");
+    let pdf = lopdf::Document::load_mem(&bytes).expect("exported Fountain PDF parses");
+    assert_eq!(pdf.get_pages().len(), 1);
+    let mut images = 0;
+    let mut shadings = 0;
+    let shading_type = shading as i64;
+
+    for object in pdf.objects.values() {
+        match object {
+            lopdf::Object::Stream(stream) => {
+                images += usize::from(
+                    stream
+                        .dict
+                        .get(b"Subtype")
+                        .and_then(lopdf::Object::as_name)
+                        .ok()
+                        == Some(b"Image".as_slice()),
+                );
+            }
+            lopdf::Object::Dictionary(dict) => {
+                shadings += usize::from(
+                    dict.get(b"ShadingType")
+                        .and_then(lopdf::Object::as_i64)
+                        .ok()
+                        == Some(shading_type),
+                );
+            }
+            _ => {}
+        }
+    }
+    (bytes, images, shadings)
+}

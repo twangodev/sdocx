@@ -4,7 +4,7 @@
 //! native Mesa frame remain explicit external evidence.
 
 use super::super::vector::{FinishedRetainedScene, Group, Scene, Styled, Svg, Transform, ViewBox};
-use super::{V16Plan, render};
+use super::{PdfShading, V16Plan, inspect_retained_pdf, render};
 use crate::{Color, Point, Stroke};
 use flate2::read::ZlibDecoder;
 use sha2::{Digest, Sha256};
@@ -926,33 +926,7 @@ fn type4_function_programs(pdf_bytes: &[u8]) -> Vec<Vec<u8>> {
 }
 
 fn type4_vector_pdf_summary(retained: &crate::render::RenderedScene) -> (Vec<u8>, usize, usize) {
-    let bytes =
-        crate::pdf::render_native_scene_pdf_for_test(retained, &crate::PdfOptions::default())
-            .expect("experimental DirectSourceOver scene exports to PDF");
-    let pdf = lopdf::Document::load_mem(&bytes).expect("Type 4 experiment PDF parses");
-    assert_eq!(pdf.get_pages().len(), 1);
-    let mut images = 0;
-    let mut type1_shadings = 0;
-    for object in pdf.objects.values() {
-        if let Ok(stream) = object.as_stream() {
-            images += usize::from(
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .and_then(lopdf::Object::as_name)
-                    .ok()
-                    == Some(b"Image".as_slice()),
-            );
-        }
-        if let Ok(dict) = object.as_dict() {
-            type1_shadings += usize::from(
-                dict.get(b"ShadingType")
-                    .and_then(lopdf::Object::as_i64)
-                    .ok()
-                    == Some(1),
-            );
-        }
-    }
+    let (bytes, images, type1_shadings) = inspect_retained_pdf(retained, PdfShading::Function);
     assert_eq!(images, 0, "Type 4 candidate remains vector");
     assert!(
         type1_shadings > 0,
@@ -1070,66 +1044,14 @@ fn alpha_support_metrics(native: &[u8], rendered: &[u8]) -> serde_json::Value {
 }
 
 fn vector_pdf(retained: &crate::render::RenderedScene) -> (Vec<u8>, usize, usize) {
-    let bytes =
-        crate::pdf::render_native_scene_pdf_for_test(retained, &crate::PdfOptions::default())
-            .expect("retained V16 scene exports to PDF");
-    let pdf = lopdf::Document::load_mem(&bytes).expect("PDF parses");
-    assert_eq!(pdf.get_pages().len(), 1);
-    let mut images = 0;
-    let mut shadings = 0;
-    for object in pdf.objects.values() {
-        if let Ok(stream) = object.as_stream() {
-            images += usize::from(
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .and_then(lopdf::Object::as_name)
-                    .ok()
-                    == Some(b"Image".as_slice()),
-            );
-        }
-        if let Ok(dict) = object.as_dict() {
-            shadings += usize::from(
-                dict.get(b"ShadingType")
-                    .and_then(lopdf::Object::as_i64)
-                    .ok()
-                    == Some(3),
-            );
-        }
-    }
+    let (bytes, images, shadings) = inspect_retained_pdf(retained, PdfShading::Radial);
     assert_eq!(images, 0, "candidate PDF remains vector");
     assert!(shadings > 0, "V16 radial coverage stays as PDF shading");
     (bytes, images, shadings)
 }
 
 fn vector_pdf_summary(retained: &crate::render::RenderedScene) -> (Vec<u8>, usize, usize) {
-    let bytes =
-        crate::pdf::render_native_scene_pdf_for_test(retained, &crate::PdfOptions::default())
-            .expect("retained partial-alpha V16 scene exports to PDF");
-    let pdf = lopdf::Document::load_mem(&bytes).expect("partial-alpha PDF parses");
-    assert_eq!(pdf.get_pages().len(), 1);
-    let mut images = 0;
-    let mut radial_shadings = 0;
-    for object in pdf.objects.values() {
-        if let Ok(stream) = object.as_stream() {
-            images += usize::from(
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .and_then(lopdf::Object::as_name)
-                    .ok()
-                    == Some(b"Image".as_slice()),
-            );
-        }
-        if let Ok(dict) = object.as_dict() {
-            radial_shadings += usize::from(
-                dict.get(b"ShadingType")
-                    .and_then(lopdf::Object::as_i64)
-                    .ok()
-                    == Some(3),
-            );
-        }
-    }
+    let (bytes, images, radial_shadings) = inspect_retained_pdf(retained, PdfShading::Radial);
     assert_eq!(images, 0, "partial-alpha comparison PDF stays vector");
     (bytes, images, radial_shadings)
 }
