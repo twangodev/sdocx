@@ -340,6 +340,54 @@ fn unsupported_effects_types_and_channels_use_whole_stroke_fallback() {
 }
 
 #[test]
+fn stamp_extent_rejection_keeps_fallback_and_following_gradient_ids() {
+    fn children(svg: &str) -> Vec<&str> {
+        roxmltree::Document::parse(svg)
+            .unwrap()
+            .root_element()
+            .children()
+            .filter(|node| node.is_element())
+            .map(|node| &svg[node.range()])
+            .collect()
+    }
+
+    let following = stroke();
+    let mut edge = following.clone();
+    for point in &mut edge.points {
+        point.x += 9_999_970.0;
+    }
+    // Keep the stroke in the viewport while its stamp extents cross the paint limit.
+    let prepared = prepare_native_stroke(&edge, HostV25, 32_768).unwrap();
+    let mut right_edges = prepared
+        .samples
+        .into_iter()
+        .map(|[x, _, radius]| f64::from(x) + f64::from(radius));
+    assert!(right_edges.next().unwrap() < 10_000_000.0);
+    assert!(right_edges.any(|extent| extent > 10_000_000.0));
+
+    let at_wide_viewport = |source| {
+        let mut doc = document(source);
+        doc.pages[0].width = 10_000_064;
+        doc
+    };
+    let render =
+        |doc: &Document, opts: &RenderOptions| render_document_svg(doc, opts).remove(0).svg;
+    let mut mixed = at_wide_viewport(edge);
+    let fallback = render(&mixed, &RenderOptions::default());
+    let native = render(&at_wide_viewport(following.clone()), &options());
+    mixed.pages[0].objects.push(following.into());
+    let combined = render(&mixed, &options());
+
+    assert!(fallback.contains("stroke=\"#123456\""));
+    assert!(native.contains("<radialGradient"));
+    let mut expected = children(&fallback);
+    let native_children = children(&native);
+    assert_eq!(expected.first(), native_children.first());
+    expected.extend(native_children.into_iter().skip(1));
+    assert_eq!(children(&combined), expected);
+}
+
+#[test]
 fn rejected_vector_samples_do_not_mutate_scene_or_consume_definition_ids() {
     use super::vector::{Scene, Svg};
 
