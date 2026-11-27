@@ -237,6 +237,11 @@ impl Cubic {
         if t == 0.0 {
             return self.points[0];
         }
+        self.evaluate_at_parameter(t)
+    }
+
+    /// Evaluate the original control points, including at zero.
+    pub(super) fn evaluate_at_parameter(&self, t: f32) -> P {
         let eval = |a: f32, b: f32, c: f32, d: f32| {
             let x = (b - a).mul_add(t, a);
             let y = (c - b).mul_add(t, b);

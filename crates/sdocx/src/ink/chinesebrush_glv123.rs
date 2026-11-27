@@ -39,16 +39,7 @@ fn cubic_at(points: [P; 4], distance: f32) -> P {
     // (Base 0xbd408–0xbd41c). The endPen loop can advance beyond the length.
     let t = path.parameter(distance.clamp(0.0, path.length));
     // ChineseBrush evaluates even t == 0, which can change a signed zero.
-    let line = |a: f32, b: f32, t| (b - a).mul_add(t, a);
-    let x0 = line(points[0].x, points[1].x, t);
-    let x1 = line(points[1].x, points[2].x, t);
-    let x2 = line(points[2].x, points[3].x, t);
-    let y0 = line(points[0].y, points[1].y, t);
-    let y1 = line(points[1].y, points[2].y, t);
-    let y2 = line(points[2].y, points[3].y, t);
-    let x = line(line(x0, x1, t), line(x1, x2, t), t);
-    let y = line(line(y0, y1, t), line(y1, y2, t), t);
-    P { x, y }
+    path.evaluate_at_parameter(t)
 }
 
 #[derive(Clone, Copy)]
