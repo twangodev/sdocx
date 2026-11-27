@@ -1311,6 +1311,24 @@ impl RenderBudgets {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PageStrokeOutput {
+    FullPage,
+    Replay(usize),
+    Slice(PageSlice),
+}
+
+#[derive(Clone, Copy)]
+enum PageStrokeTarget {
+    Canonical {
+        page_size: [u32; 2],
+        output: PageStrokeOutput,
+    },
+    Compatibility {
+        replay_index: Option<usize>,
+    },
+}
+
 fn render_pass(
     svg: &mut Scene,
     context: &CompositionContext<'_>,
@@ -1361,22 +1379,39 @@ fn render_object(
         native_allowed && !matches!(object.content, PageObjectContent::Descendant(_));
     match object.content.leaf() {
         PageObjectContent::Stroke(stroke) => {
-            let handled = native_allowed
-                && !context.replay
-                && context.slice.is_none()
-                && try_render_full_page_stroke(svg, stroke, context) == StrokeDispatch::Handled;
+            let replay_index = context.replay.then_some(*stroke_index);
+            let target = if native_allowed {
+                let output = if let Some(index) = replay_index {
+                    PageStrokeOutput::Replay(index)
+                } else if let Some(slice) = context.slice {
+                    PageStrokeOutput::Slice(slice)
+                } else {
+                    PageStrokeOutput::FullPage
+                };
+                PageStrokeTarget::Canonical {
+                    page_size: [context.page.width, context.page.height],
+                    output,
+                }
+            } else {
+                PageStrokeTarget::Compatibility { replay_index }
+            };
+            let handled = matches!(
+                target,
+                PageStrokeTarget::Canonical {
+                    output: PageStrokeOutput::FullPage,
+                    ..
+                }
+            ) && try_render_full_page_stroke(svg, stroke, context)
+                == StrokeDispatch::Handled;
             if !handled {
                 render_stroke(
                     svg,
                     stroke,
                     context.theme,
-                    context.replay.then_some(*stroke_index),
+                    target,
                     calligraphy_session,
-                    native_allowed,
-                    [context.page.width, context.page.height],
                     context.brush_policy,
                     &context.budgets,
-                    context.slice,
                 );
             }
             *stroke_index += 1;
@@ -2475,19 +2510,38 @@ fn try_render_marker_output_profile(
     StrokeDispatch::Fallback
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_stroke(
     svg: &mut Scene,
     stroke: &Stroke,
     theme: RenderTheme,
-    replay_index: Option<usize>,
+    target: PageStrokeTarget,
     calligraphy_session: &mut crate::ink::calligraphy::CalligraphySession,
-    native_allowed: bool,
-    viewport: [u32; 2],
     policy: &BrushPolicy<'_>,
     budgets: &RenderBudgets,
-    slice: Option<PageSlice>,
 ) {
+    // Saved ObjectDrawing admission requires at least two source points before
+    // pen-name dispatch. Keep the context-free prepare_stroke compatibility
+    // path unchanged; this renderer only paints persisted page objects.
+    if stroke.points.len() <= 1 {
+        return;
+    }
+
+    let (viewport, output) = match target {
+        PageStrokeTarget::Canonical { page_size, output } => (page_size, output),
+        PageStrokeTarget::Compatibility { replay_index } => {
+            let mut paint = crate::prepare_stroke(stroke, false);
+            apply_context_stroke_theme(stroke, theme, &mut paint);
+            render_page_stroke_paint(svg, &paint, replay_index, None);
+            return;
+        }
+    };
+    let full_page = matches!(output, PageStrokeOutput::FullPage);
+    let (replay_index, slice) = match output {
+        PageStrokeOutput::FullPage => (None, None),
+        PageStrokeOutput::Replay(index) => (Some(index), None),
+        PageStrokeOutput::Slice(slice) => (None, Some(slice)),
+    };
+
     let inkpen2_profile = policy.options.inkpen2_profile;
     let inkpen2_v1_output_scale = policy.options.inkpen2_v1_output_scale;
     let chinesebrush_profile = policy.options.chinesebrush_profile;
@@ -2506,20 +2560,12 @@ fn render_stroke(
     let old_pencil_remaining_stamps = &budgets.old_pencil_remaining_stamps;
     let old_pencil_remaining_points = &budgets.old_pencil_remaining_points;
 
-    // Saved ObjectDrawing admission requires at least two source points before
-    // pen-name dispatch. Keep the context-free prepare_stroke compatibility
-    // path unchanged; this renderer only paints persisted page objects.
-    if stroke.points.len() <= 1 {
-        return;
-    }
-    if native_allowed
-        && try_render_fountain_profile(svg, stroke, theme, replay_index, slice, policy.options)
-            == StrokeDispatch::Handled
+    if try_render_fountain_profile(svg, stroke, theme, replay_index, slice, policy.options)
+        == StrokeDispatch::Handled
     {
         return;
     }
-    if native_allowed
-        && let Some(profile) = chinesebrush_profile
+    if let Some(profile) = chinesebrush_profile
         && (chinesebrush_fwidth_output_profile.is_none_or(|output| {
             output.pixels_per_page_unit.is_finite() && output.pixels_per_page_unit > 0.0
         }))
@@ -2529,10 +2575,8 @@ fn render_stroke(
         chinesebrush::render(svg, &ink, replay_index);
         return;
     }
-    if native_allowed
-        && old_pencil_svg_profile
-        && replay_index.is_none()
-        && slice.is_none()
+    if old_pencil_svg_profile
+        && full_page
         && viewport == [1920, 1080]
         && old_pencil::render(
             svg,
@@ -2544,8 +2588,7 @@ fn render_stroke(
     {
         return;
     }
-    if native_allowed
-        && let Some(profile) = pencil3_profile
+    if let Some(profile) = pencil3_profile
         && let Some(ink) = prepare_pencil3_v3(stroke, profile, theme, viewport)
     {
         let context = pencil3_paint_context(profile);
@@ -2557,7 +2600,7 @@ fn render_stroke(
             return;
         }
     }
-    if native_allowed && airbrush_profile == Some(AirBrushRenderProfile::SavedV1) {
+    if airbrush_profile == Some(AirBrushRenderProfile::SavedV1) {
         match airbrush::prepare_source(
             stroke,
             theme,
@@ -2573,16 +2616,13 @@ fn render_stroke(
             _ => {}
         }
     }
-    if native_allowed
-        && airbrush_profile == Some(AirBrushRenderProfile::SavedV2)
+    if airbrush_profile == Some(AirBrushRenderProfile::SavedV2)
         && let Some(paint) = airbrush::prepare(stroke, theme, viewport)
         && airbrush::render(svg, &paint, replay_index)
     {
         return;
     }
-    if native_allowed
-        && replay_index.is_none()
-        && slice.is_none()
+    if full_page
         && try_render_montblanc_profile(
             svg,
             stroke,
@@ -2594,41 +2634,37 @@ fn render_stroke(
     {
         return;
     }
-    if native_allowed
-        && simplebrush::try_render(
-            svg,
-            stroke,
-            theme,
-            viewport,
-            replay_index,
-            slice,
-            policy.simplebrush_profile,
-            budgets,
-        ) == StrokeDispatch::Handled
+    if simplebrush::try_render(
+        svg,
+        stroke,
+        theme,
+        viewport,
+        output,
+        policy.simplebrush_profile,
+        budgets,
+    ) == StrokeDispatch::Handled
     {
         return;
     }
-    if native_allowed
-        && replay_index.is_none()
+    if replay_index.is_none()
         && let Some(scale) = inkpen2_v1_output_scale
         && let Some(ink) = prepare_inkpen2_v1(stroke, inkpen2_profile, theme, scale)
     {
         render_inkpen2_v9(svg, &ink, None);
         return;
     }
-    if native_allowed && let Some(ink) = prepare_inkpen2_v9(stroke, inkpen2_profile, theme) {
+    if let Some(ink) = prepare_inkpen2_v9(stroke, inkpen2_profile, theme) {
         render_inkpen2_v9(svg, &ink, replay_index);
         return;
     }
-    if native_allowed
-        && viewport.iter().all(|dimension| *dimension > 0)
+    if viewport.iter().all(|dimension| *dimension > 0)
         && let Some(ink) = crate::ink::prepare_magicpen_v1_source(stroke)
         && let Some(path) = magicpen_v1_vector_path(
             &ink,
             replay_index.is_some(),
             magicpen_output_scale
                 .filter(|scale| matches!(scale, 1 | 2 | 4))
-                .filter(|_| replay_index.is_none() && slice.is_none())
+                .filter(|_| full_page)
                 .unwrap_or(1),
         )
     {
@@ -2636,8 +2672,7 @@ fn render_stroke(
         let opacity = f64::from((ink.argb >> 24) as u8) / 255.0;
         if magicpen_host_minimum_dot_grid
             && magicpen_output_scale == Some(1)
-            && replay_index.is_none()
-            && slice.is_none()
+            && full_page
             && let Some(cell) = magicpen_minimum_dot_cell(&ink.records, viewport)
         {
             if let MagicPenMinimumDot::Cell { x, y, alpha } = cell {
@@ -2670,8 +2705,7 @@ fn render_stroke(
         }
         return;
     }
-    if native_allowed
-        && viewport.iter().all(|dimension| *dimension > 0)
+    if viewport.iter().all(|dimension| *dimension > 0)
         && let Some(page) = prepare_page_inkpen_geometry(
             stroke,
             policy.options,
@@ -2693,40 +2727,32 @@ fn render_stroke(
         }
         return;
     }
-    if native_allowed {
-        match crate::ink::calligraphy::prepare_model_stroke(calligraphy_session, stroke) {
-            crate::ink::calligraphy::CalligraphyAdmission::Mesh(mesh) => {
-                let mut outcome = None;
-                if let Some(index) = replay_index {
-                    svg.scope(Group::new().replay_stroke(StrokeIndex(index)), |svg| {
-                        outcome = Some(calligraphy::render_model(svg, &mesh, true));
-                    });
-                } else {
-                    outcome = Some(calligraphy::render_model(svg, &mesh, false));
-                }
-                if outcome == Some(Ok(())) {
-                    return;
-                }
+    match crate::ink::calligraphy::prepare_model_stroke(calligraphy_session, stroke) {
+        crate::ink::calligraphy::CalligraphyAdmission::Mesh(mesh) => {
+            let mut outcome = None;
+            if let Some(index) = replay_index {
+                svg.scope(Group::new().replay_stroke(StrokeIndex(index)), |svg| {
+                    outcome = Some(calligraphy::render_model(svg, &mesh, true));
+                });
+            } else {
+                outcome = Some(calligraphy::render_model(svg, &mesh, false));
             }
-            crate::ink::calligraphy::CalligraphyAdmission::NotCalligraphy
-            | crate::ink::calligraphy::CalligraphyAdmission::Unsupported(_) => {}
+            if outcome == Some(Ok(())) {
+                return;
+            }
         }
+        crate::ink::calligraphy::CalligraphyAdmission::NotCalligraphy
+        | crate::ink::calligraphy::CalligraphyAdmission::Unsupported(_) => {}
     }
     let v16_output_scale = fountain_v16_output_scale_profile
         .map(|profile| profile.pixels_per_page_unit)
         .filter(|scale| valid_fountain_v16_output_scale(*scale));
-    let mut paint = if native_allowed {
-        if let Some(scale) = v16_output_scale {
-            prepare_context_stroke_with_fountain_v16_scale(stroke, theme, scale)
-        } else {
-            prepare_context_stroke_with_theme(stroke, theme)
-        }
+    let mut paint = if let Some(scale) = v16_output_scale {
+        prepare_context_stroke_with_fountain_v16_scale(stroke, theme, scale)
     } else {
-        crate::prepare_stroke(stroke, false)
+        prepare_context_stroke_with_theme(stroke, theme)
     };
-    if native_allowed
-        && replay_index.is_none()
-        && slice.is_none()
+    if full_page
         && let Some(profile) = defaultpen_output_scale
         && paint.ordered_disk_replay.is_some()
         && let Some(radii) = paint.dot_radii.as_mut()
@@ -2742,8 +2768,7 @@ fn render_stroke(
             *radius = (*radius - 0.2 / scale).max(0.0);
         }
     }
-    if native_allowed
-        && paint.profile == Some("Marker3")
+    if paint.profile == Some("Marker3")
         && paint
             .dot_radii
             .as_ref()
@@ -2751,17 +2776,13 @@ fn render_stroke(
     {
         return;
     }
-    if native_allowed
-        && replay_index.is_none()
-        && slice.is_none()
+    if full_page
         && try_render_marker_output_profile(svg, stroke, &paint, policy, budgets)
             == StrokeDispatch::Handled
     {
         return;
     }
-    if native_allowed
-        && replay_index.is_none()
-        && slice.is_none()
+    if full_page
         && matches!(marker4_v7_finger_output_scale, Some(1 | 2 | 4))
         && let Some(ink) =
             crate::ink::marker4::prepare_v7_finger_bounded(stroke, marker4_v7_remaining_stamps)
@@ -2773,8 +2794,7 @@ fn render_stroke(
         });
         paint.opacity = ink.opacity;
     }
-    if native_allowed
-        && replay_index.is_none()
+    if replay_index.is_none()
         && let Some(profile) = legacy_marker_centerline_profile
         && let Some(points) = crate::ink::legacy_marker_mesh::prepare(
             stroke,
@@ -2794,8 +2814,7 @@ fn render_stroke(
             paint.color = theme.foreground(stroke.color.or(Some(argb_rgb(argb))));
         }
     }
-    if native_allowed
-        && paint.profile == Some("FountainPen")
+    if paint.profile == Some("FountainPen")
         && paint.dot_directions.is_some()
         && let Some(profile) = fountain_v14_output_scale_profile
         && valid_fountain_v14_output_scale(profile.pixels_per_page_unit)
@@ -2806,16 +2825,21 @@ fn render_stroke(
             profile.pixels_per_page_unit,
         );
     }
-    if !native_allowed {
-        apply_context_stroke_theme(stroke, theme, &mut paint);
-    }
-    let slice = if native_allowed { slice } else { None };
+    render_page_stroke_paint(svg, &paint, replay_index, slice);
+}
+
+fn render_page_stroke_paint(
+    svg: &mut Scene,
+    paint: &crate::PreparedStroke<'_>,
+    replay_index: Option<usize>,
+    slice: Option<PageSlice>,
+) {
     if let Some(index) = replay_index {
         svg.scope(Group::new().replay_stroke(StrokeIndex(index)), |svg| {
-            render_prepared_stroke(svg, &paint, true, slice);
+            render_prepared_stroke(svg, paint, true, slice);
         });
     } else {
-        render_prepared_stroke(svg, &paint, false, slice);
+        render_prepared_stroke(svg, paint, false, slice);
     }
 }
 

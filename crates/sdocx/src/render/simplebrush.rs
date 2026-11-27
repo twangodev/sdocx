@@ -7,7 +7,8 @@ use super::vector::{
     Circle, ColorValue, Definitions, Gradient, Group, Paint, RadialGradient, Scene, Stop, Styled,
 };
 use super::{
-    PageSlice, RenderBudgets, RenderOptions, RenderTheme, SimpleBrushRenderProfile, StrokeDispatch,
+    PageStrokeOutput, RenderBudgets, RenderOptions, RenderTheme, SimpleBrushRenderProfile,
+    StrokeDispatch,
 };
 use crate::Stroke;
 pub(super) use crate::ink::simplebrush::Profile;
@@ -46,24 +47,27 @@ fn supports_two_pixels_per_page_unit(stroke: &Stroke) -> bool {
         })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn try_render(
     scene: &mut Scene,
     stroke: &Stroke,
     theme: RenderTheme,
     viewport: [u32; 2],
-    replay_index: Option<usize>,
-    slice: Option<PageSlice>,
+    output: PageStrokeOutput,
     profile: Option<Profile>,
     budgets: &RenderBudgets,
 ) -> StrokeDispatch {
     let Some(profile) = profile else {
         return StrokeDispatch::Fallback;
     };
-    // The stamps lack source-sample and terminal boundaries for replay.
-    if replay_index.is_some() || viewport.contains(&0) {
+    if viewport.contains(&0) {
         return StrokeDispatch::Fallback;
     }
+    let slice = match output {
+        PageStrokeOutput::FullPage => None,
+        PageStrokeOutput::Slice(slice) => Some(slice),
+        // The stamps lack source-sample and terminal boundaries for replay.
+        PageStrokeOutput::Replay(_) => return StrokeDispatch::Fallback,
+    };
 
     let (scale, remaining_stamps) = match profile {
         Profile::HostV25 => (1.0, &budgets.simplebrush_remaining_stamps),

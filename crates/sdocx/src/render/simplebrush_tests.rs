@@ -420,13 +420,13 @@ fn stamp_budget_is_cumulative_and_rejection_is_atomic() {
             &mut scene,
             source,
             theme,
-            None,
+            super::PageStrokeTarget::Canonical {
+                page_size: [100, 100],
+                output: super::PageStrokeOutput::FullPage,
+            },
             &mut session,
-            true,
-            [100, 100],
             &super::BrushPolicy::new(&options),
             &budgets,
-            None,
         );
         remaining.set(if scaled && !profile && source.points.len() > 128 {
             budgets.simplebrush_long_remaining_stamps.get()

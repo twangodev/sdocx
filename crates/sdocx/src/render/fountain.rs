@@ -2862,13 +2862,13 @@ mod tests {
                 &mut svg,
                 stroke,
                 crate::RenderTheme::for_canvas(false),
-                None,
+                crate::render::PageStrokeTarget::Canonical {
+                    page_size: [64, 64],
+                    output: crate::render::PageStrokeOutput::FullPage,
+                },
                 &mut calligraphy_session,
-                true,
-                [64, 64],
                 &crate::render::BrushPolicy::new(&options),
                 &budgets,
-                None,
             );
             let svg = svg.finish();
             assert!(!svg.contains("<image"));
