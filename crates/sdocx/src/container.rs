@@ -65,7 +65,10 @@ fn parse_archive_from_reader<R: Read + Seek>(
         Err(_) if protected_marker => return Err(Error::ProtectedDocument),
         Err(error) => return Err(error.into()),
     };
-    validate_archive(&mut archive, &options.limits)?;
+    let ArchiveEntries {
+        mut page_names,
+        media_entries,
+    } = index_archive_entries(&mut archive, &options.limits)?;
 
     let selected_tag = match appended_tag {
         Some(tag) => Some(tag),
@@ -134,19 +137,6 @@ fn parse_archive_from_reader<R: Read + Seek>(
             None
         };
 
-    // Find and parse all .page files
-    let mut page_names = Vec::new();
-    for index in 0..archive.len() {
-        let name = {
-            let entry = archive.by_index(index)?;
-            let name = entry.name().to_string();
-            name.ends_with(".page").then_some(name)
-        };
-        if let Some(name) = name {
-            page_names.push(name);
-        }
-    }
-
     if page_names.is_empty() {
         return Err(Error::Format("no .page files found in archive".into()));
     }
@@ -154,7 +144,7 @@ fn parse_archive_from_reader<R: Read + Seek>(
     page_names.sort();
 
     (metadata.media_assets, metadata.archive_resources) =
-        parse_media_resources(&mut archive, &options.limits, observer)?;
+        parse_media_resources(&mut archive, media_entries, &options.limits, observer)?;
     metadata.media_manifest = metadata
         .archive_resources
         .iter()
@@ -352,34 +342,61 @@ fn collect_unknown_object_types(objects: &[StoredObject], unknown_types: &mut BT
     }
 }
 
-fn validate_archive<R: Read + Seek>(
+struct ArchiveEntries {
+    page_names: Vec<String>,
+    media_entries: Vec<MediaArchiveEntry>,
+}
+
+struct MediaArchiveEntry {
+    name: String,
+    zip_index: usize,
+    archive_id: Option<u32>,
+}
+
+fn index_archive_entries<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
     limits: &ParseLimits,
-) -> Result<()> {
+) -> Result<ArchiveEntries> {
     check_limit(
         "archive entry count",
         limits.max_archive_entries,
         archive.len(),
     )?;
 
+    let mut page_names = Vec::new();
+    let mut media_entries = Vec::new();
     let mut total_size = 0_u64;
-    for index in 0..archive.len() {
-        let entry = archive.by_index(index)?;
-        check_u64_limit("archive entry size", limits.max_entry_size, entry.size())?;
-        total_size = total_size
-            .checked_add(entry.size())
-            .ok_or(Error::LimitExceeded {
-                resource: "total uncompressed size",
-                limit: limits.max_total_uncompressed_size,
-                actual: u64::MAX,
-            })?;
+    for zip_index in 0..archive.len() {
+        let entry = archive.by_index(zip_index)?;
+        let size = entry.size();
+        check_u64_limit("archive entry size", limits.max_entry_size, size)?;
+        total_size = total_size.checked_add(size).ok_or(Error::LimitExceeded {
+            resource: "total uncompressed size",
+            limit: limits.max_total_uncompressed_size,
+            actual: u64::MAX,
+        })?;
         check_u64_limit(
             "total uncompressed size",
             limits.max_total_uncompressed_size,
             total_size,
         )?;
+
+        let name = entry.name();
+        if name.ends_with(".page") {
+            page_names.push(name.to_owned());
+        }
+        if name.starts_with("media/") && !entry.is_dir() {
+            media_entries.push(MediaArchiveEntry {
+                name: name.to_owned(),
+                zip_index,
+                archive_id: media_archive_id(name),
+            });
+        }
     }
-    Ok(())
+    Ok(ArchiveEntries {
+        page_names,
+        media_entries,
+    })
 }
 
 fn read_optional_entry<R: Read + Seek>(
@@ -523,41 +540,30 @@ fn apply_note_metadata(header: &StoredNoteHeader, metadata: &mut DocumentMetadat
 
 fn parse_media_resources<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
+    mut entries: Vec<MediaArchiveEntry>,
     limits: &ParseLimits,
     observer: &mut dyn FnMut(Progress),
 ) -> Result<(Vec<MediaAsset>, Vec<ArchiveResource>)> {
-    let mut names = Vec::new();
-    for index in 0..archive.len() {
-        let name = {
-            let entry = archive.by_index(index)?;
-            let name = entry.name().to_string();
-            if name.starts_with("media/") && !entry.is_dir() {
-                Some((name, index))
-            } else {
-                None
-            }
-        };
-        if let Some(name) = name {
-            names.push(name);
-        }
-    }
-    names.sort_by(|(left, _), (right, _)| {
-        media_archive_id(left)
-            .map(u64::from)
-            .unwrap_or(u64::MAX)
-            .cmp(&media_archive_id(right).map(u64::from).unwrap_or(u64::MAX))
-            .then_with(|| left.cmp(right))
+    entries.sort_by(|left, right| {
+        left.archive_id
+            .map_or(u64::MAX, u64::from)
+            .cmp(&right.archive_id.map_or(u64::MAX, u64::from))
+            .then_with(|| left.name.cmp(&right.name))
     });
 
     let mut assets = Vec::new();
-    let mut resources = Vec::with_capacity(names.len());
+    let mut resources = Vec::with_capacity(entries.len());
     let mut progress =
-        crate::progress::WorkProgress::new(observer, ProgressStage::Resources, names.len());
-    for (name, index) in names {
-        let data = read_zip_entry(archive.by_index(index)?, limits)?;
+        crate::progress::WorkProgress::new(observer, ProgressStage::Resources, entries.len());
+    for MediaArchiveEntry {
+        name,
+        zip_index,
+        archive_id,
+    } in entries
+    {
+        let data = read_zip_entry(archive.by_index(zip_index)?, limits)?;
         let lower = name.to_ascii_lowercase();
         let mime_type = image_mime_type(&lower);
-        let archive_id = media_archive_id(&name);
         let content = if let Some(mime_type) = mime_type {
             let media_index = assets.len();
             assets.push(MediaAsset {

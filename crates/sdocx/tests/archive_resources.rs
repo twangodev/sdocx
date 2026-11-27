@@ -149,7 +149,8 @@ fn filename_inference_accounts_for_opaque_sources_without_admitting_images() {
         ("media/4@paper.pdf", b"PDF"),
         ("media/7@image.png", b"PNG"),
         ("media/7@future.bin", b"opaque"),
-        ("media/no-prefix.gif", b"GIF"),
+        ("media/0-no-prefix.gif", b"GIF"),
+        ("media/4294967295@largest-id.bin", b"largest ID"),
     ]))
     .unwrap();
     let metadata = &parsed.document.metadata;
@@ -158,15 +159,27 @@ fn filename_inference_accounts_for_opaque_sources_without_admitting_images() {
     let source = metadata.resolve_archive_resource(4).unwrap();
     assert_eq!(source.data, b"PDF");
     assert!(source.inferred);
+    assert_eq!(
+        metadata.resolve_archive_resource(u32::MAX).unwrap().data,
+        b"largest ID"
+    );
     assert!(matches!(
         metadata.resolve_archive_resource(7),
         Err(ArchiveResourceError::AmbiguousBinding { id: 7 })
     ));
-    assert!(
+    assert_eq!(
         metadata
             .archive_resources
             .iter()
-            .all(|source| source.name != "media/")
+            .map(|source| source.name.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "media/4@paper.pdf",
+            "media/7@future.bin",
+            "media/7@image.png",
+            "media/4294967295@largest-id.bin",
+            "media/0-no-prefix.gif",
+        ]
     );
 }
 
