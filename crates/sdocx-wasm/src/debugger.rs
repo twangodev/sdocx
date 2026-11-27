@@ -4,11 +4,26 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
+use std::sync::Arc;
 use wasm_bindgen::JsError;
 
+#[derive(Clone)]
+struct ZipPrefix {
+    source: Arc<[u8]>,
+    length: usize,
+}
+
+impl AsRef<[u8]> for ZipPrefix {
+    fn as_ref(&self) -> &[u8] {
+        &self.source[..self.length]
+    }
+}
+
+type SourceArchive = zip::ZipArchive<Cursor<ZipPrefix>>;
+
 pub struct Source {
-    bytes: Vec<u8>,
-    zip_length: usize,
+    zip: ZipPrefix,
+    archive: Option<SourceArchive>,
     stroke_resources: Option<sdocx::StrokeResources>,
     cache: Option<(usize, Vec<u8>)>,
 }
@@ -84,17 +99,27 @@ impl Source {
         let zip_length =
             sdocx::archive_zip_length(bytes).map_err(|e| JsError::new(&e.to_string()))? as usize;
         Ok(Self {
-            bytes: bytes.to_vec(),
-            zip_length,
+            zip: ZipPrefix {
+                source: Arc::from(bytes),
+                length: zip_length,
+            },
+            archive: None,
             stroke_resources: None,
             cache: None,
         })
     }
-    fn archive(&self) -> Result<zip::ZipArchive<Cursor<&[u8]>>, String> {
-        zip::ZipArchive::new(Cursor::new(&self.bytes[..self.zip_length])).map_err(|e| e.to_string())
+    fn archive(&mut self) -> Result<&mut SourceArchive, String> {
+        match self.archive {
+            Some(ref mut archive) => Ok(archive),
+            None => {
+                let archive =
+                    SourceArchive::new(Cursor::new(self.zip.clone())).map_err(|e| e.to_string())?;
+                Ok(self.archive.insert(archive))
+            }
+        }
     }
-    fn entry_index(&self, name: &str) -> Result<usize, String> {
-        let mut archive = self.archive()?;
+    fn entry_index(&mut self, name: &str) -> Result<usize, String> {
+        let archive = self.archive()?;
         for i in 0..archive.len() {
             if archive.by_index(i).map_err(|e| e.to_string())?.name() == name {
                 return Ok(i);
@@ -106,7 +131,7 @@ impl Source {
         if self.cache.as_ref().map(|c| c.0) != Some(index) {
             // Release the previous expansion before allocating another entry.
             self.cache = None;
-            let mut archive = self.archive()?;
+            let archive = self.archive()?;
             let entry = archive.by_index(index).map_err(|e| e.to_string())?;
             let limit = super::MAX_BROWSER_ENTRY_SIZE;
             if entry.size() > limit {
@@ -177,13 +202,13 @@ impl Source {
         }
         let mut result = match r["kind"].as_str().unwrap_or("") {
             "index" => {
-                let mut archive = self.archive()?;
+                let archive = self.archive()?;
                 let mut entries = Vec::new();
                 for i in 0..archive.len() {
                     let e = archive.by_index(i).map_err(|e| e.to_string())?;
                     entries.push(json!({"index":i,"name":e.name(),"size":e.size(),"compressedSize":e.compressed_size(),"crc32":e.crc32()}));
                 }
-                json!({"entries":entries,"sourceSize":self.bytes.len(),"zipLength":self.zip_length,
+                json!({"entries":entries,"sourceSize":self.zip.source.len(),"zipLength":self.zip.length,
                     "pages":parsed.stored_pages.iter().enumerate().map(|(i,p)| json!({"index":i,"visibleIndex":layout.pages.iter().position(|p| p.source_page_index == i),"name":p.archive_entry,"id":p.page.header.uuid})).collect::<Vec<_>>()})
             }
             "document" => {
@@ -203,7 +228,7 @@ impl Source {
                 let offset = number(&r, "offset")?;
                 let length = number(&r, "length")?.min(4096);
                 let bytes = if r["entry"].is_null() {
-                    self.bytes.as_slice()
+                    &self.zip.source[..]
                 } else {
                     self.entry(number(&r, "entry")?)?
                 };
@@ -503,6 +528,63 @@ mod source_tests {
         let after_cache_replacement: Value =
             serde_json::from_str(&source.request(&parsed, &layout, &request).unwrap()).unwrap();
         assert_eq!(after_cache_replacement, first);
+    }
+
+    #[test]
+    fn raw_bytes_include_the_end_tag_before_the_directory_is_opened() {
+        let mut bytes = fixture();
+        let zip_length = bytes.len();
+        let parsed = sdocx::parse_bytes_detailed(&bytes).unwrap();
+        let layout = sdocx::layout_document(&parsed.document);
+        bytes.extend_from_slice(b"\x16\x00Document for S-Pen SDK");
+        let mut source = Source::new(&bytes).unwrap();
+        let request = json!({"kind":"bytes", "offset":zip_length-1, "length":4096});
+        let result: Value = serde_json::from_str(
+            &source
+                .request(&parsed, &layout, &request.to_string())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result["bytes"], json!(&bytes[zip_length - 1..]));
+        let index: Value = serde_json::from_str(
+            &source
+                .request(&parsed, &layout, r#"{"kind":"index"}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(index["zipLength"], zip_length);
+        assert_eq!(index["sourceSize"], bytes.len());
+
+        let directory = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        bytes[directory] = 0;
+        let mut source = Source::new(&bytes).unwrap();
+        assert!(
+            source
+                .request(&parsed, &layout, &request.to_string())
+                .is_ok()
+        );
+        assert!(
+            source
+                .request(&parsed, &layout, r#"{"kind":"index"}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn name_lookup_validates_earlier_entries_even_after_reading_the_requested_entry() {
+        let valid = fixture();
+        let directory = valid.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        let corrupt_local_signature = (0, 0);
+        let unsupported_compression_method = (directory + 10, 98);
+        for (offset, replacement) in [corrupt_local_signature, unsupported_compression_method] {
+            let mut bytes = valid.clone();
+            bytes[offset] = replacement;
+            let mut source = Source::new(&bytes).unwrap();
+            assert_eq!(source.entry(1).unwrap().len(), 8193);
+            let error = source.entry(0).unwrap_err();
+            assert_eq!(source.entry_index("unknown.bin").unwrap_err(), error);
+            assert_eq!(source.entry(1).unwrap().len(), 8193);
+        }
     }
 
     #[test]
