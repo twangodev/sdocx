@@ -452,8 +452,8 @@ fn saved_v1_public_short_stroke_matches_native_frame() {
         .copied()
         .collect();
     assert_eq!(
-        format!("{:x}", Sha256::digest(pixmap.data())),
-        format!("{:x}", Sha256::digest(&flipped)),
+        sha256_hex(pixmap.data()),
+        sha256_hex(&flipped),
         "public V1 SVG versus native host frame"
     );
 }
