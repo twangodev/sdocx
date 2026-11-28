@@ -26,7 +26,7 @@ const PROTECTED_DOCUMENT_MARKER: &[u8] = b"Document for S-Pen SDK";
 
 /// Parse a `.sdocx` ZIP archive from a reader.
 pub fn parse_from_reader<R: Read + Seek>(reader: R, options: &ParseOptions) -> Result<Document> {
-    parse_archive_from_reader(reader, options, false, &mut |_| {})
+    parse_archive_from_reader(reader, options, ArchiveOutput::Document, &mut |_| {})
         .map(ParsedDocument::into_document)
 }
 
@@ -43,18 +43,24 @@ pub(crate) fn parse_detailed_from_reader_with_progress<R: Read + Seek>(
     options: &ParseOptions,
     observer: &mut dyn FnMut(Progress),
 ) -> Result<ParsedDocument> {
-    parse_archive_from_reader(reader, options, true, observer)
+    parse_archive_from_reader(reader, options, ArchiveOutput::DetailedDocument, observer)
+}
+
+enum ArchiveOutput {
+    Document,
+    DetailedDocument,
 }
 
 fn parse_archive_from_reader<R: Read + Seek>(
     mut reader: R,
     options: &ParseOptions,
-    retain_inspection_data: bool,
+    output: ArchiveOutput,
     observer: &mut dyn FnMut(Progress),
 ) -> Result<ParsedDocument> {
     observer(Progress::pending(ProgressStage::Archive));
     let protected_marker = is_protected_document(&mut reader)?;
     let tail = ArchiveTail::read(&mut reader)?;
+    let retain_inspection_data = matches!(output, ArchiveOutput::DetailedDocument);
     let mut report = ParseWarnings::new(retain_inspection_data);
     let mut integrity = options
         .verify_integrity
