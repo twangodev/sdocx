@@ -340,8 +340,8 @@ pub fn render_layout_pages_pdf_detailed_with_cache_and_progress(
         .as_ref()
         .map(|normalized| {
             (
-                &normalized.document,
-                &normalized.layout,
+                normalized.document.as_ref(),
+                normalized.layout.as_ref(),
                 Some(normalized.profile),
             )
         })
