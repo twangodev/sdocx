@@ -2,10 +2,11 @@ use crate::binary::Reader;
 use crate::frame::Frame;
 use crate::media::MediaResolver;
 use crate::object::{ObjectBaseSource, read_bbox};
+use crate::report::ParseWarnings;
 use crate::shape::{NativePathCommand, read_shape_style, visit_path};
 use crate::{
     BoundingBox, DiagnosticCode, Error, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
-    ObjectType, ParseReport, PlacedImage, Result, RichTextBox, RichTextObjectContent, ShapePaint,
+    ObjectType, PlacedImage, Result, RichTextBox, RichTextObjectContent, ShapePaint,
 };
 
 pub(crate) struct DecodedImage {
@@ -19,8 +20,8 @@ impl DecodedImage {
         mut self,
         media: &MediaResolver,
         archive_entry: &str,
-        location: &str,
-        report: &mut ParseReport,
+        location: std::fmt::Arguments<'_>,
+        report: &mut ParseWarnings,
     ) -> Option<PlacedImage> {
         if !self.visible {
             return None;
@@ -28,24 +29,26 @@ impl DecodedImage {
         if !self.unsupported.is_empty() {
             report.warning(
                 DiagnosticCode::UnsupportedImageFeature,
-                Some(archive_entry.to_owned()),
-                format!(
-                    "{location}: incomplete support for {}",
-                    self.unsupported.join(", ")
-                ),
+                Some(archive_entry),
+                || {
+                    format!(
+                        "{location}: incomplete support for {}",
+                        self.unsupported.join(", ")
+                    )
+                },
             );
         }
         match media.resolve(self.image.media_id) {
             Ok((index, inferred)) => {
                 self.image.media_index = Some(index);
                 if inferred {
-                    report.warning(DiagnosticCode::InferredImageMediaReference, Some(archive_entry.to_owned()), format!("{location}: media/mediaInfo.dat is absent; resolved media ID {} using a unique numeric filename prefix", self.image.media_id.unwrap()));
+                    report.warning(DiagnosticCode::InferredImageMediaReference, Some(archive_entry), || format!("{location}: media/mediaInfo.dat is absent; resolved media ID {} using a unique numeric filename prefix", self.image.media_id.unwrap()));
                 }
             }
             Err(error) => report.warning(
                 DiagnosticCode::UnresolvedImageMedia,
-                Some(archive_entry.to_owned()),
-                format!("{location}: {error}"),
+                Some(archive_entry),
+                || format!("{location}: {error}"),
             ),
         }
         Some(self.image)
@@ -56,7 +59,7 @@ pub(crate) fn decode_text_images(
     text: &mut RichTextBox,
     media: &MediaResolver,
     archive_entry: &str,
-    report: &mut ParseReport,
+    report: &mut ParseWarnings,
 ) -> Result<()> {
     decode_text_images_in_context(text, media, archive_entry, report, false)
 }
@@ -65,12 +68,12 @@ fn decode_text_images_in_context(
     text: &mut RichTextBox,
     media: &MediaResolver,
     archive_entry: &str,
-    report: &mut ParseReport,
+    report: &mut ParseWarnings,
     nested: bool,
 ) -> Result<()> {
     for span in &mut text.object_spans {
         if span.object_type == ObjectType::Image {
-            let location = format!("embedded image at UTF-16 index {}", span.text_index_utf16);
+            let location = format_args!("embedded image at UTF-16 index {}", span.text_index_utf16);
             let mut decoded = decode_image(&span.object_data)?;
             if nested {
                 decoded
@@ -85,7 +88,7 @@ fn decode_text_images_in_context(
                     .push("inline, alternate-margin or cross-page image layout");
             }
             span.content = decoded
-                .resolve(media, archive_entry, &location, report)
+                .resolve(media, archive_entry, location, report)
                 .map(Box::new)
                 .map(RichTextObjectContent::Image);
         }

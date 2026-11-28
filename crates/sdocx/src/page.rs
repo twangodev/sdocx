@@ -9,7 +9,7 @@ use crate::media::MediaResolver;
 use crate::note::parse_page_text_box;
 use crate::object::read_bbox;
 use crate::progress::WorkProgress;
-use crate::report::{DiagnosticCode, ParseReport};
+use crate::report::{DiagnosticCode, ParseWarnings};
 use crate::shape::{decode_line, decode_shape};
 use crate::storage::{StoredObject, StoredPage};
 use crate::types::{
@@ -24,7 +24,7 @@ pub(crate) fn parse_page(
     stored: &StoredPage,
     limits: &ParseLimits,
     archive_entry: &str,
-    report: &mut ParseReport,
+    report: &mut ParseWarnings,
     media: &MediaResolver,
     formula_resources: &FormulaResources<'_>,
     stroke_resources: &crate::StrokeResources,
@@ -115,7 +115,7 @@ struct PageDecoder<'a, 'doc, 'p> {
     media: &'a MediaResolver,
     limits: &'a ParseLimits,
     archive_entry: &'a str,
-    report: &'a mut ParseReport,
+    report: &'a mut ParseWarnings,
     formula_resources: &'a FormulaResources<'doc>,
     stroke_resources: &'a crate::StrokeResources,
     progress: WorkProgress<'p>,
@@ -204,8 +204,8 @@ impl PageDecoder<'_, '_, '_> {
                 } else {
                     self.report.warning(
                         DiagnosticCode::UnsupportedObjectType,
-                        Some(self.archive_entry.to_owned()),
-                        format!("page {}: Formula at 0x{:x}: native bitmap selected but its page origin cannot be derived from resolved visible child bounds and result rectangle", self.page_uuid, object.payload_offset),
+                        Some(self.archive_entry),
+                        || format!("page {}: Formula at 0x{:x}: native bitmap selected but its page origin cannot be derived from resolved visible child bounds and result rectangle", self.page_uuid, object.payload_offset),
                     );
                 }
             }
@@ -214,8 +214,8 @@ impl PageDecoder<'_, '_, '_> {
             | crate::formula::FormulaRenderSelection::Unsupported(_) => {
                 self.report.warning(
                     DiagnosticCode::UnsupportedObjectType,
-                    Some(self.archive_entry.to_owned()),
-                    format!(
+                    Some(self.archive_entry),
+                    || format!(
                         "page {}: Formula at 0x{:x}: image route or media decode is not available to the page renderer; source retained in stored page data when requested",
                         self.page_uuid, object.payload_offset
                     ),
@@ -278,13 +278,15 @@ impl PageDecoder<'_, '_, '_> {
                 if !decoded.unsupported.is_empty() {
                     self.report.warning(
                         DiagnosticCode::UnsupportedTextBoxFeature,
-                        Some(self.archive_entry.to_owned()),
-                        format!(
-                            "page {}: text box at 0x{:x}: incomplete semantic support for {}",
-                            self.page_uuid,
-                            object.payload_offset,
-                            decoded.unsupported.join(", ")
-                        ),
+                        Some(self.archive_entry),
+                        || {
+                            format!(
+                                "page {}: text box at 0x{:x}: incomplete semantic support for {}",
+                                self.page_uuid,
+                                object.payload_offset,
+                                decoded.unsupported.join(", ")
+                            )
+                        },
                     );
                 }
                 check_limit(
@@ -303,12 +305,12 @@ impl PageDecoder<'_, '_, '_> {
                     )),
                     error => error,
                 })?;
-                let location = format!(
+                let location = format_args!(
                     "page {}: image at 0x{:x}",
                     self.page_uuid, object.payload_offset
                 );
                 if let Some(image) =
-                    decoded.resolve(self.media, self.archive_entry, &location, self.report)
+                    decoded.resolve(self.media, self.archive_entry, location, self.report)
                 {
                     content = Some(PageObjectContent::Element(PageElement::PlacedImage(image)));
                 }
@@ -330,14 +332,16 @@ impl PageDecoder<'_, '_, '_> {
                 if !unsupported.is_empty() {
                     self.report.warning(
                         DiagnosticCode::UnsupportedShapeFeature,
-                        Some(self.archive_entry.to_owned()),
-                        format!(
-                            "page {}: {:?} at 0x{:x}: incomplete support for {}",
-                            self.page_uuid,
-                            object.object_type,
-                            object.payload_offset,
-                            unsupported.join(", ")
-                        ),
+                        Some(self.archive_entry),
+                        || {
+                            format!(
+                                "page {}: {:?} at 0x{:x}: incomplete support for {}",
+                                self.page_uuid,
+                                object.object_type,
+                                object.payload_offset,
+                                unsupported.join(", ")
+                            )
+                        },
                     );
                 }
                 if let PageElement::Shape(shape) = &mut element
@@ -350,8 +354,8 @@ impl PageDecoder<'_, '_, '_> {
                 if base.is_none() {
                     self.report.warning(
                     DiagnosticCode::UnsupportedContainerFeature,
-                    Some(self.archive_entry.to_owned()),
-                    format!("page {}: container at 0x{:x}: unreadable common metadata; retaining child order without verified parent visibility or render-layer selection", self.page_uuid, object.payload_offset),
+                    Some(self.archive_entry),
+                    || format!("page {}: container at 0x{:x}: unreadable common metadata; retaining child order without verified parent visibility or render-layer selection", self.page_uuid, object.payload_offset),
                 );
                 }
                 content = Some(PageObjectContent::Container(Vec::new()));
@@ -360,8 +364,8 @@ impl PageDecoder<'_, '_, '_> {
             } else if !matches!(object.object_type, ObjectType::Other(_)) {
                 self.report.warning(
                 DiagnosticCode::UnsupportedObjectType,
-                Some(self.archive_entry.to_owned()),
-                format!(
+                Some(self.archive_entry),
+                || format!(
                     "page {}: {:?} (type {}) at 0x{:x}: payload retained without semantic decoding; child records are traversed separately",
                     self.page_uuid,
                     object.object_type,
@@ -396,8 +400,8 @@ impl PageDecoder<'_, '_, '_> {
                     metadata.render_layer().unwrap_or_else(|| {
                     self.report.warning(
                         DiagnosticCode::UnresolvedObjectRenderLayer,
-                        Some(self.archive_entry.to_owned()),
-                        format!("page {}: object at 0x{:x}: declared render-layer field could not be decoded after unsupported common field {:?}", self.page_uuid, object.payload_offset, metadata.first_unparsed_field),
+                        Some(self.archive_entry),
+                        || format!("page {}: object at 0x{:x}: declared render-layer field could not be decoded after unsupported common field {:?}", self.page_uuid, object.payload_offset, metadata.first_unparsed_field),
                     );
                     ObjectRenderLayer::Unresolved
                 })
@@ -586,7 +590,7 @@ mod provenance_tests {
         let document_metadata = crate::DocumentMetadata::default();
         let formula_resources = FormulaResources::new(&document_metadata);
         let stroke_resources = crate::StrokeResources::default();
-        let mut report = ParseReport::default();
+        let mut report = ParseWarnings::new(true);
         let mut observer = |_| {};
         let mut decoder = PageDecoder {
             page_uuid: "provenance-test",

@@ -13,7 +13,7 @@ use crate::media::{
 };
 use crate::note::{StoredNoteHeader, parse_note_bytes_with_limits};
 use crate::page::parse_page;
-use crate::report::{DiagnosticCode, ParseReport};
+use crate::report::{DiagnosticCode, ParseWarnings};
 use crate::storage::{
     ParsedDocument, StoredArchivePage, parse_page_manifest_bytes_with_limits,
     parse_stored_page_bytes_with_limits,
@@ -55,8 +55,10 @@ fn parse_archive_from_reader<R: Read + Seek>(
     observer(Progress::pending(ProgressStage::Archive));
     let protected_marker = is_protected_document(&mut reader)?;
     let tail = ArchiveTail::read(&mut reader)?;
-    let mut report = ParseReport::default();
-    let mut integrity = options.verify_integrity.then(IntegrityVerifier::default);
+    let mut report = ParseWarnings::new(retain_inspection_data);
+    let mut integrity = options
+        .verify_integrity
+        .then(|| IntegrityVerifier::new(retain_inspection_data));
     let appended_tag = parse_optional_end_tag(
         tail.end_tag.as_deref(),
         EndTagSource::Appended,
@@ -135,7 +137,7 @@ fn parse_archive_from_reader<R: Read + Seek>(
             report.warning(
                 DiagnosticCode::MissingPageManifest,
                 None,
-                "pageIdInfo.dat is absent; using sorted archive entry names",
+                || "pageIdInfo.dat is absent; using sorted archive entry names",
             );
             None
         };
@@ -208,14 +210,12 @@ fn parse_archive_from_reader<R: Read + Seek>(
             .and_then(|stem| stem.to_str())
             .unwrap_or(name);
         if file_id != stored_page.header.uuid {
-            report.warning(
-                DiagnosticCode::PageIdentifierMismatch,
-                Some(name.clone()),
+            report.warning(DiagnosticCode::PageIdentifierMismatch, Some(name), || {
                 format!(
                     "archive filename identifies page {file_id}, but its header identifies {}",
                     stored_page.header.uuid
-                ),
-            );
+                )
+            });
         }
         if page.uuid != stored_page.header.uuid {
             return Err(Error::Format(format!(
@@ -223,11 +223,9 @@ fn parse_archive_from_reader<R: Read + Seek>(
             )));
         }
         for raw in unknown_object_types {
-            report.warning(
-                DiagnosticCode::UnknownObjectType,
-                Some(name.clone()),
-                format!("retained unknown S Pen object type {raw}"),
-            );
+            report.warning(DiagnosticCode::UnknownObjectType, Some(name), || {
+                format!("retained unknown S Pen object type {raw}")
+            });
         }
 
         page_records.push(ParsedPageRecord {
@@ -260,13 +258,14 @@ fn parse_archive_from_reader<R: Read + Seek>(
         if let Err(reason) = crate::page_background::template_pattern(&record.semantic, &metadata) {
             report.warning(
                 DiagnosticCode::UnsupportedPageTemplate,
-                Some(record.archive_entry.to_owned()),
-                format!("page {}: {reason}", record.semantic.uuid),
+                Some(record.archive_entry),
+                || format!("page {}: {reason}", record.semantic.uuid),
             );
         }
         pages.push(record.semantic);
         stored_pages.extend(record.stored);
     }
+    let mut report = report.into_report();
     let integrity = integrity.map(|verifier| verifier.finish(page_manifest.as_ref(), &mut report));
 
     Ok(ParsedDocument {
@@ -290,7 +289,7 @@ struct ParsedPageRecord<'a> {
 fn order_page_records<'a>(
     records: Vec<ParsedPageRecord<'a>>,
     page_ids: &[String],
-    report: &mut ParseReport,
+    report: &mut ParseWarnings,
 ) -> Vec<ParsedPageRecord<'a>> {
     let mut indexes_by_id: HashMap<String, VecDeque<usize>> = HashMap::new();
     for (index, record) in records.iter().enumerate() {
@@ -310,19 +309,21 @@ fn order_page_records<'a>(
         } else {
             report.warning(
                 DiagnosticCode::MissingPageEntry,
-                Some("pageIdInfo.dat".into()),
-                format!("page manifest references missing page {page_id}"),
+                Some("pageIdInfo.dat"),
+                || format!("page manifest references missing page {page_id}"),
             );
         }
     }
     for record in remaining.into_iter().flatten() {
         report.warning(
             DiagnosticCode::UnlistedPageEntry,
-            Some(record.archive_entry.to_owned()),
-            format!(
-                "page {} is not listed in pageIdInfo.dat",
-                record.semantic.uuid
-            ),
+            Some(record.archive_entry),
+            || {
+                format!(
+                    "page {} is not listed in pageIdInfo.dat",
+                    record.semantic.uuid
+                )
+            },
         );
         ordered.push(record);
     }
@@ -454,7 +455,7 @@ fn parse_optional_end_tag(
     data: Option<&[u8]>,
     source: EndTagSource,
     limits: &ParseLimits,
-    report: &mut ParseReport,
+    report: &mut ParseWarnings,
 ) -> Result<Option<(StoredEndTag, EndTagSource)>> {
     let Some(data) = data else {
         return Ok(None);
@@ -471,8 +472,8 @@ fn parse_optional_end_tag(
         Err(error) => {
             report.warning(
                 DiagnosticCode::InvalidEndTag,
-                (source == EndTagSource::ArchiveEntry).then(|| "end_tag.bin".into()),
-                format!("{source:?}: {error}"),
+                (source == EndTagSource::ArchiveEntry).then_some("end_tag.bin"),
+                || format!("{source:?}: {error}"),
             );
             Ok(None)
         }
@@ -637,8 +638,9 @@ mod tests {
             }),
         })
         .collect();
-        let mut report = crate::ParseReport::default();
+        let mut report = super::ParseWarnings::new(true);
         let ordered = order_page_records(records, &ids, &mut report);
+        let report = report.into_report();
 
         assert_eq!(
             ordered
