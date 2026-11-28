@@ -685,38 +685,35 @@ fn initialize_rows(
     table: &RichTextTable,
     half_border: f64,
 ) -> Result<Vec<PreparedTableRow>, ObjectDiagnosticKind> {
-    let mut top = half_border;
+    let mut columns = Vec::with_capacity(table.column_widths.len());
+    for interval in axis_intervals(half_border, table.column_widths.iter().copied()) {
+        let [left, right] = interval?;
+        if right <= left {
+            return Err(ObjectDiagnosticKind::InvalidBounds);
+        }
+        columns.push([left, right]);
+    }
     let mut rows = Vec::with_capacity(table.rows.len());
-    for (row_index, row) in table.rows.iter().enumerate() {
-        let bottom = native_add(top, f64::from(row.height))?;
-        let mut left = half_border;
-        let mut cells = Vec::with_capacity(row.cells.len());
-        for (column_index, _) in row.cells.iter().enumerate() {
-            let right = native_add(left, f64::from(table.column_widths[column_index]))?;
-            let frame = BoundingBox {
-                x_min: left,
-                y_min: top,
-                x_max: right,
-                y_max: bottom,
-            };
-            if [left, right, top, frame.y_max]
-                .into_iter()
-                .any(|value| finite_native_geometry(value).is_none())
-                || right <= left
-            {
-                return Err(ObjectDiagnosticKind::InvalidBounds);
-            }
-            cells.push(PreparedTableCell {
+    let heights = table.rows.iter().map(|row| row.height);
+    for (row_index, interval) in axis_intervals(half_border, heights).enumerate() {
+        let [top, bottom] = interval?;
+        let cells = columns
+            .iter()
+            .enumerate()
+            .map(|(column_index, &[left, right])| PreparedTableCell {
                 column_index,
-                frame,
+                frame: BoundingBox {
+                    x_min: left,
+                    x_max: right,
+                    y_min: top,
+                    y_max: bottom,
+                },
                 layout: TextLayout::default(),
                 bands: None,
                 metrics: CellMetrics::default(),
                 native_text_placement: Ok(native_placement::NativeCellTextPlacement::Unknown),
-            });
-            left = right;
-        }
-        top = bottom;
+            })
+            .collect();
         rows.push(PreparedTableRow {
             row_index,
             pending_gap: 0.0,
@@ -724,6 +721,22 @@ fn initialize_rows(
         });
     }
     Ok(rows)
+}
+
+fn axis_intervals(
+    origin: f64,
+    lengths: impl Iterator<Item = f32>,
+) -> impl Iterator<Item = Result<[f64; 2], ObjectDiagnosticKind>> {
+    let mut start = origin;
+    lengths.map(move |length| {
+        if length < 0.0 {
+            return Err(ObjectDiagnosticKind::InvalidBounds);
+        }
+        let end = native_add(start, f64::from(length))?;
+        let interval = [start, end];
+        start = end;
+        Ok(interval)
+    })
 }
 
 fn native_add(left: f64, right: f64) -> Result<f64, ObjectDiagnosticKind> {

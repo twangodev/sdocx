@@ -311,18 +311,8 @@ fn prefix_ends(
     origin: f32,
     lengths: impl Iterator<Item = f32>,
 ) -> Result<Vec<f32>, ObjectDiagnosticKind> {
-    let mut cursor = origin;
-    lengths
-        .map(|length| {
-            if !length.is_finite() || length < 0.0 {
-                return Err(ObjectDiagnosticKind::InvalidBounds);
-            }
-            cursor += length;
-            if !cursor.is_finite() {
-                return Err(ObjectDiagnosticKind::InvalidBounds);
-            }
-            Ok(cursor)
-        })
+    super::axis_intervals(f64::from(origin), lengths)
+        .map(|interval| interval.map(|[_, end]| end as f32))
         .collect()
 }
 
