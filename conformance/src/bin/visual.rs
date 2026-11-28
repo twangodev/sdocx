@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use sdocx_conformance::image::MetricsOptions;
@@ -38,43 +38,28 @@ fn main() {
     }
 }
 fn execute(args: Args) -> sdocx_conformance::Result<()> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .ok_or("no workspace root")?
-        .to_path_buf();
-    let manifest = if args.manifest.is_absolute() {
-        args.manifest
-    } else {
-        root.join(args.manifest)
+        .ok_or("no workspace root")?;
+    let workspace_path = |path: PathBuf| {
+        if path.is_absolute() {
+            path
+        } else {
+            root.join(path)
+        }
     };
-    let corpus = if args.corpus_dir.is_absolute() {
-        args.corpus_dir
-    } else {
-        root.join(args.corpus_dir)
-    };
-    let cli = if args.cli.is_absolute() {
-        args.cli
-    } else {
-        root.join(args.cli)
-    };
-    let output = if args.output.is_absolute() {
-        args.output
-    } else {
-        root.join(args.output)
-    };
-    let fonts = args
-        .fonts
-        .into_iter()
-        .map(|p| if p.is_absolute() { p } else { root.join(p) })
-        .collect();
-    let fixtures = read_fixtures(&manifest, &corpus, &args.fixtures)?;
+    let fixtures = read_fixtures(
+        &workspace_path(args.manifest),
+        &workspace_path(args.corpus_dir),
+        &args.fixtures,
+    )?;
     run_visual(
         &fixtures,
         &VisualConfig {
-            cli,
-            output,
+            cli: workspace_path(args.cli),
+            output: workspace_path(args.output),
             format: args.format,
-            fonts,
+            fonts: args.fonts.into_iter().map(workspace_path).collect(),
             options: MetricsOptions {
                 channel_threshold: args.channel_threshold,
                 ink_threshold: args.ink_threshold,
@@ -82,7 +67,7 @@ fn execute(args: Args) -> sdocx_conformance::Result<()> {
             },
             python: args.pdf_python,
         },
-        &root,
+        root,
     )?;
     Ok(())
 }
