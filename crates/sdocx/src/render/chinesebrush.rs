@@ -112,14 +112,7 @@ fn png_tile(tile: usize, rgb: [u8; 3]) -> Option<Vec<u8>> {
             rgba.push(alpha);
         }
     }
-    let mut png_bytes = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut png_bytes, TILE_SIZE as u32, TILE_SIZE as u32);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.write_header().ok()?.write_image_data(&rgba).ok()?;
-    }
-    Some(png_bytes)
+    crate::ink_raster::encode_rgba8_png(TILE_SIZE as u32, TILE_SIZE as u32, &rgba).ok()
 }
 
 fn tile_opacity(phase: f32, scalar: f32) -> Option<(usize, f32)> {

@@ -8,7 +8,6 @@ use super::vector::{
     ReplayPart, Scene, Stop, StrokeIndex, Styled, SvgMask, Transform, Use,
 };
 use crate::{Color, Stroke, ink::airbrush};
-use std::io::Cursor;
 
 use super::{AirBrushRenderProfile, RenderTheme, argb_rgb};
 
@@ -165,7 +164,7 @@ pub(super) fn prepare_paint(
             rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], pixel_alpha]);
         }
     }
-    let png = encode_png_rgba(edge, edge, &rgba)?;
+    let png = crate::ink_raster::encode_rgba8_png(edge, edge, &rgba).ok()?;
     if png.len() > MAX_PNG_BYTES {
         return None;
     }
@@ -526,23 +525,6 @@ fn native_texel_alpha(r8: u8, native_alpha: u8) -> u8 {
     let sampled = f32::from_bits(normalized.to_bits() & !0x1fff);
     let input_alpha = f32::from(native_alpha) / 255.0;
     ((sampled * input_alpha) * 255.0).round_ties_even() as u8
-}
-
-fn encode_png_rgba(width: u32, height: u32, pixels: &[u8]) -> Option<Vec<u8>> {
-    let expected = usize::try_from(width.checked_mul(height)?.checked_mul(4)?).ok()?;
-    if pixels.len() != expected {
-        return None;
-    }
-    let mut encoded = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(Cursor::new(&mut encoded), width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().ok()?;
-        writer.write_image_data(pixels).ok()?;
-        writer.finish().ok()?;
-    }
-    Some(encoded)
 }
 
 #[cfg(test)]

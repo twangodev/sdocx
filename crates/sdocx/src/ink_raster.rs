@@ -14,6 +14,21 @@ const MAX_PIXELS: usize = 8 * 1024 * 1024;
 const MAX_WORK: usize = 64 * 1024 * 1024;
 const MAX_SUBMISSIONS: usize = 256;
 
+pub(crate) fn encode_rgba8_png(
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+) -> Result<Vec<u8>, png::EncodingError> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(pixels)?;
+    writer.finish()?;
+    Ok(bytes)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum InkRasterOrigin {
@@ -679,19 +694,8 @@ impl InkRasterCanvas {
                 [straight(r), straight(g), straight(b), a]
             })
             .collect();
-        let mut bytes = Vec::new();
-        {
-            let mut encoder =
-                png::Encoder::new(&mut bytes, self.context.width, self.context.height);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder
-                .write_header()
-                .map_err(|_| InkRasterError::Encoding)?
-                .write_image_data(&rgba)
-                .map_err(|_| InkRasterError::Encoding)?;
-        }
-        Ok(bytes)
+        encode_rgba8_png(self.context.width, self.context.height, &rgba)
+            .map_err(|_| InkRasterError::Encoding)
     }
 
     /// Export the resolved pixel frame through the retained-scene PDF path.
