@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use lopdf::{Dictionary, Document, Object, ObjectId};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
 use super::{ParsedPdf, ValidatedAssemblyPage, deref, inherited_optional};
 
@@ -417,7 +417,6 @@ impl<'a> GraphCloner<'a> {
                 Ok(Object::Dictionary(copied))
             }
             Object::Stream(stream) => {
-                let mut copied = stream.clone();
                 let mut dict = Dictionary::new();
                 for (key, value) in stream.dict.iter() {
                     dict.set(
@@ -425,8 +424,12 @@ impl<'a> GraphCloner<'a> {
                         self.clone_object_at(value, current_page, depth + 1)?,
                     );
                 }
-                copied.dict = dict;
-                Ok(Object::Stream(copied))
+                Ok(Object::Stream(Stream {
+                    dict,
+                    content: stream.content.clone(),
+                    allows_compression: stream.allows_compression,
+                    start_position: stream.start_position,
+                }))
             }
             Object::Array(items) => Ok(Object::Array(
                 items
