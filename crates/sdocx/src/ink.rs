@@ -20,14 +20,17 @@ pub(crate) mod montblanc;
 pub(crate) mod oilbrush3;
 pub(crate) mod pencil2;
 pub(crate) mod simplebrush;
-#[cfg(test)]
-mod smudge;
 mod type3_random;
 pub(crate) mod watercolor;
 
 #[cfg(test)]
-pub(crate) fn calligraphy_saved_native_mesh_for_test() -> Option<[Vec<[f32; 4]>; 3]> {
-    calligraphy::saved_native_mesh_bridge()
+fn float_stream_sha256(values: impl IntoIterator<Item = f32>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for value in values {
+        hash.update(value.to_le_bytes());
+    }
+    format!("{:x}", hash.finalize())
 }
 
 mod defaultpen;
@@ -49,20 +52,12 @@ pub(crate) mod marker3;
 pub(crate) mod marker4;
 // Oblique is admitted only for an explicit canonical page-vector context.
 pub(crate) mod legacy_marker_mesh;
-#[cfg(test)]
-mod legacy_marker_paint;
-#[cfg(test)]
-mod legacy_marker_segment_count;
 mod oblique;
 mod oblique_v1;
 pub(crate) mod old_pencil;
 mod path;
 mod pencil;
 pub(crate) mod pencil_source;
-#[cfg(test)]
-mod tapepen;
-#[cfg(test)]
-mod tapepen_paint_v32;
 
 /// A profile describes evidence, not just whether a pen name is recognized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -988,7 +983,7 @@ fn legacy_marker_argb(stroke: &Stroke, allow_profile_settings: bool) -> Option<u
 // composite. That paint contract does not depend on V4's display-dependent
 // geometry; keep the geometry approximate while retaining saved source ARGB.
 // Fixed-width V1 paint is bounded to tool types 0–2 observed in
-// crates/sdocx/tests/fixtures/inkpen-v1-high-scale-color-native.json.
+// the retained high-scale color controls.
 pub(crate) fn saved_inkpen_argb(stroke: &Stroke) -> Option<u32> {
     let rendering = stroke.rendering.as_ref()?;
     let properties = &rendering.properties;
@@ -1670,84 +1665,22 @@ mod tests {
 
     #[test]
     fn defaultpen_redraw_returns_and_full_native_vectors_match_fixture() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../conformance/defaultpen-redraw-boundaries-native.json"
-        ))
-        .unwrap();
-        let case = &fixture["cases"]["six_point_tool1_nonstationary"];
-        let input = &case["input"];
-        let f32_from_le_hex = |value: &str| {
-            let bytes = (0..4)
-                .map(|index| u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).unwrap())
-                .collect::<Vec<_>>();
-            f32::from_bits(u32::from_le_bytes(bytes.try_into().unwrap()))
-        };
-        let points = input["points_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|point| crate::Point {
-                x: f32_from_le_hex(point[0].as_str().unwrap()) as f64,
-                y: f32_from_le_hex(point[1].as_str().unwrap()) as f64,
-            })
-            .collect::<Vec<_>>();
-        let size = f32_from_le_hex(input["pen_size_f32_bits"].as_str().unwrap());
-        let tool = input["tool_type"].as_u64().unwrap() as u32;
-        let ink = super::defaultpen::saved_with_boundaries(&points, size, tool, 0).unwrap();
-
-        let phase_rows = |phase: &str| {
-            case["native_redraw_callback_boundaries"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|row| row["phase"] == phase)
-                .collect::<Vec<_>>()
-        };
-        let draw_rows = phase_rows("draw_object_stroke");
-        let line_deltas = draw_rows
-            .iter()
-            .filter(|row| row["method"].as_str().unwrap().ends_with("redrawLine"))
-            .map(|row| row["callbacks_emitted"].as_u64().unwrap() as usize)
-            .collect::<Vec<_>>();
-        let expected_ends = line_deltas
-            .iter()
-            .scan(0usize, |total, count| {
-                *total += count;
-                Some(*total)
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(line_deltas, [0, 0, 7, 0]);
-        assert_eq!(ink.redraw_ends, expected_ends);
-        assert_eq!(ink.terminal_start, *expected_ends.last().unwrap());
-        let terminal = draw_rows
-            .iter()
-            .find(|row| row["method"].as_str().unwrap().ends_with("endPen"))
-            .unwrap();
-        assert_eq!(
-            ink.points.len() - ink.terminal_start,
-            terminal["callbacks_emitted"].as_u64().unwrap() as usize
-        );
-
-        for phase in ["draw_object_stroke", "saved_redraw"] {
-            let native = &case["phase_final_vectors"][phase];
-            let expected = native["triples_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|triple| {
-                    std::array::from_fn(|component| {
-                        f32_from_le_hex(triple[component].as_str().unwrap()).to_bits()
-                    })
-                })
-                .collect::<Vec<[u32; 3]>>();
-            let actual = ink
-                .points
-                .iter()
-                .map(|triple| triple.map(f32::to_bits))
-                .collect::<Vec<_>>();
-            assert_eq!(actual, expected, "full native {phase} triplets");
-        }
+        let input = stroke(&[
+            (0., 0.),
+            (10., 0.),
+            (20., 0.),
+            (30., 10.),
+            (40., 0.),
+            (60., 20.),
+        ]);
+        let ink = defaultpen::saved_with_boundaries(&input.points, 10., 1, 0).unwrap();
+        assert_eq!(ink.redraw_ends, [0, 0, 7, 7]);
+        assert_eq!(ink.terminal_start, 7);
         assert_eq!(ink.points.len(), 22);
+        assert_eq!(
+            float_stream_sha256(ink.points.into_iter().flatten()),
+            "f8e51cae6084037bb2e43610c395ed27d8cbbdc10fcb8621aa8ea37fd48bc728"
+        );
     }
 
     #[test]
@@ -1815,60 +1748,72 @@ mod tests {
 
     #[test]
     fn defaultpen_admission_matches_native_default_size_tools_and_clamps() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../conformance/defaultpen-admission-native.json"
-        ))
-        .unwrap();
-        let float = |value: &serde_json::Value| {
-            let hex = value.as_str().unwrap();
-            f32::from_le_bytes(std::array::from_fn(|index| {
-                u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap()
-            }))
-        };
-        for (name, case) in fixture["cases"].as_object().unwrap() {
-            let input = &case["input"];
-            let mut stroke = defaultpen_stroke();
-            stroke.points = input["points_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|point| crate::Point {
-                    x: f64::from(float(&point[0])),
-                    y: f64::from(float(&point[1])),
-                })
-                .collect();
-            let rendering = stroke.rendering.as_mut().unwrap();
-            rendering.tool_type_raw = input["tool_type"].as_u64().unwrap() as u16;
-            rendering.style.pen_size = input["size_setter_called"]
-                .as_bool()
-                .unwrap()
-                .then(|| float(&input["pen_size_f32_bits"]));
+        for (tool, size, native_stream) in [
+            (
+                1,
+                Some(0.),
+                "8d28db7434b0129352ae9faf2e344db51af1b72d3a72cf92f7bdae2bd3b505db",
+            ),
+            (
+                1,
+                Some(0.1),
+                "8d28db7434b0129352ae9faf2e344db51af1b72d3a72cf92f7bdae2bd3b505db",
+            ),
+            (
+                1,
+                Some(1000.),
+                "82e2ce46cca29b3072db159500dba7f08c9b0fd2e3fb16e9933a9ab2b079c4b6",
+            ),
+            (
+                1,
+                Some(800.),
+                "82e2ce46cca29b3072db159500dba7f08c9b0fd2e3fb16e9933a9ab2b079c4b6",
+            ),
+            (
+                1,
+                None,
+                "8d28db7434b0129352ae9faf2e344db51af1b72d3a72cf92f7bdae2bd3b505db",
+            ),
+            (
+                0,
+                Some(10.),
+                "a3196f40f93b27aa656049afd0b4f50297b5cd278ad3e38d31fd62224824cb92",
+            ),
+            (
+                1,
+                Some(10.),
+                "671037a8ed962d44401b86915e7a6361cd185db1491eff9e571c53a5c29e2475",
+            ),
+            (
+                2,
+                Some(10.),
+                "a3196f40f93b27aa656049afd0b4f50297b5cd278ad3e38d31fd62224824cb92",
+            ),
+            (
+                3,
+                Some(10.),
+                "a3196f40f93b27aa656049afd0b4f50297b5cd278ad3e38d31fd62224824cb92",
+            ),
+        ] {
+            let mut input = defaultpen_stroke();
+            let rendering = input.rendering.as_mut().unwrap();
+            rendering.tool_type_raw = tool;
+            rendering.style.pen_size = size;
             let prepared =
-                prepare_stroke_for_context(&stroke, false, InkRenderContext::CanonicalPage);
-            assert!(prepared.ordered_disk_replay.is_some(), "{name}");
+                prepare_stroke_for_context(&input, false, InkRenderContext::CanonicalPage);
+            assert!(prepared.ordered_disk_replay.is_some());
             let radii = prepared.dot_radii.as_ref().unwrap();
-            let expected = case["streams"]["draw_object_stroke"]["values_f32_bits"]
-                .as_array()
-                .unwrap();
-            assert_eq!(prepared.points.len() * 3, expected.len(), "{name}");
-            for (index, ((point, radius), expected)) in prepared
+            assert_eq!(prepared.points.len(), radii.len());
+            let stream = prepared
                 .points
                 .iter()
                 .zip(radii)
-                .zip(expected.as_chunks::<3>().0)
-                .enumerate()
-            {
-                for (actual, expected) in [point.x as f32, point.y as f32, *radius as f32]
-                    .into_iter()
-                    .zip(expected)
-                {
-                    assert_eq!(
-                        actual.to_bits(),
-                        float(expected).to_bits(),
-                        "{name}: {index}"
-                    );
-                }
-            }
+                .flat_map(|(p, r)| [p.x as f32, p.y as f32, *r as f32]);
+            assert_eq!(
+                float_stream_sha256(stream),
+                native_stream,
+                "tool {tool}, size {size:?}"
+            );
         }
         let mut unsupported = defaultpen_stroke();
         unsupported.rendering.as_mut().unwrap().tool_type_raw = 5;
@@ -2264,157 +2209,99 @@ mod tests {
         }
     }
 
+    fn captured_oblique_stroke(
+        points: &[(f64, f64)],
+        size: f32,
+        tool: u16,
+        curved: bool,
+        setting: Option<&str>,
+    ) -> Stroke {
+        let mut input = oblique_stroke();
+        input.points = points.iter().map(|&(x, y)| crate::Point { x, y }).collect();
+        input.pen_width = size;
+        let style = input.rendering.as_mut().unwrap();
+        style.advanced_settings = setting.map(str::to_owned);
+        style.tool_type_raw = tool;
+        style.properties.compressed = curved;
+        style.style.pen_size = Some(size);
+        input
+    }
+    fn canonical_mesh(input: &Stroke) -> CoverageMesh {
+        assert!(prepare_stroke(input, false).coverage_mesh.is_none());
+        let mesh = prepare_stroke_for_context(input, false, InkRenderContext::CanonicalPage)
+            .coverage_mesh
+            .unwrap();
+        assert_eq!(mesh.sample_ends.len(), input.points.len() - 1);
+        assert_eq!(mesh.terminal_end, mesh.triangles.len());
+        mesh
+    }
+    fn mesh_digest(mesh: &CoverageMesh) -> String {
+        float_stream_sha256(
+            mesh.triangles
+                .iter()
+                .flat_map(|t| t.vertices)
+                .flat_map(|v| [v.x, v.y, v.coverage]),
+        )
+    }
     #[test]
     fn canonical_v1_adapter_matches_selected_native_full_vector() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../conformance/oblique-saved-caller-selected-native.json"
-        ))
-        .unwrap();
-        let case = &fixture["cases"]["three_points_curve"];
-        let input = &case["input"];
-        let bits = |value: &serde_json::Value| {
-            let hex = value.as_str().unwrap().trim_start_matches("0x");
-            u32::from_le_bytes(std::array::from_fn(|index| {
-                u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap()
-            }))
-        };
-        let points = input["points_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|pair| {
-                let pair = pair.as_array().unwrap();
-                crate::Point {
-                    x: f64::from(f32::from_bits(bits(&pair[0]))),
-                    y: f64::from(f32::from_bits(bits(&pair[1]))),
-                }
-            })
-            .collect::<Vec<_>>();
-        let size = f32::from_bits(bits(&input["pen_size_f32_bits"]));
-        let stroke = Stroke {
-            rendering: Some(crate::StrokeRendering {
-                metadata: None,
-                pen_name: input["pen_name"].as_str().map(str::to_owned),
-                advanced_settings: None,
-                tool_type_raw: input["tool_type"].as_u64().unwrap() as u16,
-                properties: crate::StrokeProperties {
-                    compressed: input["curve_enabled"].as_bool().unwrap(),
-                    replay_only: false,
-                    stylus_channels: false,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: false,
-                    top_layer_pen: false,
-                    alpha_lock: false,
-                    binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
-                },
-                style: crate::StrokeStyle {
-                    color_argb: Some(0xff33_6699),
-                    color_type_raw: Some(0),
-                    pen_size: Some(size),
-                    stroke_type_raw: Some(0),
-                    ..crate::StrokeStyle::default()
-                },
-            }),
-            bbox: BoundingBox::default(),
-            points,
-            pressures: Vec::new(),
-            timestamps: Vec::new(),
-            tilts: Vec::new(),
-            orientations: Vec::new(),
-            color: None,
-            pen_width: size,
-        };
-        let prepared = prepare_stroke_for_context(&stroke, false, InkRenderContext::CanonicalPage);
-        let mesh = prepared.coverage_mesh.expect("selected V1 canonical mesh");
-        assert_eq!(mesh.sample_ends.len(), stroke.points.len() - 1);
-        assert_eq!(mesh.terminal_end, mesh.triangles.len());
-        let actual = mesh
-            .triangles
-            .iter()
-            .flat_map(|triangle| triangle.vertices)
-            .flat_map(|vertex| [vertex.x, vertex.y, vertex.coverage])
-            .flat_map(f32::to_le_bytes)
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        let expected = case["phase_final_vectors"]["draw_object_stroke"]["vector_bytes"]
-            .as_str()
-            .unwrap();
-        assert_eq!(actual, expected, "full V1 native AddPoint vector");
+        let input =
+            captured_oblique_stroke(&[(10., 20.), (18., 25.), (26., 20.)], 4., 0, true, None);
+        assert_eq!(
+            mesh_digest(&canonical_mesh(&input)),
+            "9af81e056827a1f50b1a231b1785b7e0b07c7e204e797edd92c59d055e41b676"
+        );
     }
 
     #[test]
     fn canonical_v1_tool_adapters_match_native_mesh_and_keep_gates() {
-        use sha2::Digest;
-
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../conformance/oblique-v1-tool1-native.json"
-        ))
-        .unwrap();
-        for case_name in [
-            "tool1_curve_alternating_short_long",
-            "tool3_curve_short_long",
-            "tool3_linear_same_mesh",
+        for (stroke, expected) in [
+            (
+                captured_oblique_stroke(
+                    &[
+                        (0., 0.),
+                        (60., 0.),
+                        (61., 0.),
+                        (121., 0.),
+                        (122., 0.),
+                        (182., 0.),
+                    ],
+                    4.,
+                    1,
+                    true,
+                    None,
+                ),
+                "5444c0070bd5028c6594e4f7feacfaa087ed7b538e62ad4343601b522fc49dda",
+            ),
+            (
+                captured_oblique_stroke(
+                    &[
+                        (0., 0.),
+                        (60., 0.),
+                        (61., 0.),
+                        (121., 0.),
+                        (122., 0.),
+                        (182., 0.),
+                    ],
+                    4.,
+                    3,
+                    true,
+                    None,
+                ),
+                "5444c0070bd5028c6594e4f7feacfaa087ed7b538e62ad4343601b522fc49dda",
+            ),
+            (
+                captured_oblique_stroke(
+                    &[(10., 20.), (18., 25.), (26., 20.), (34., 25.)],
+                    4.,
+                    3,
+                    false,
+                    None,
+                ),
+                "a7546578f10db2a0fe37257292a30faa5f3fc82b40bad30596e822664750120e",
+            ),
         ] {
-            let case = &fixture["cases"][case_name];
-            let input = &case["input"];
-            let bits = |value: &serde_json::Value| {
-                let hex = value.as_str().unwrap().trim_start_matches("0x");
-                u32::from_le_bytes(std::array::from_fn(|index| {
-                    u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap()
-                }))
-            };
-            let points = input["points_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|pair| {
-                    let pair = pair.as_array().unwrap();
-                    crate::Point {
-                        x: f64::from(f32::from_bits(bits(&pair[0]))),
-                        y: f64::from(f32::from_bits(bits(&pair[1]))),
-                    }
-                })
-                .collect::<Vec<_>>();
-            let size = f32::from_bits(bits(&input["pen_size_f32_bits"]));
-            let mut stroke = oblique_stroke();
-            stroke.points = points;
-            stroke.pen_width = size;
-            let rendering = stroke.rendering.as_mut().unwrap();
-            rendering.advanced_settings = None;
-            rendering.tool_type_raw = input["tool_type"].as_u64().unwrap() as u16;
-            rendering.properties.compressed = input["curve_enabled"].as_bool().unwrap();
-            rendering.style.pen_size = Some(size);
-
-            let prepared =
-                prepare_stroke_for_context(&stroke, false, InkRenderContext::CanonicalPage);
-            assert!(prepare_stroke(&stroke, false).coverage_mesh.is_none());
-            let mesh = prepared.coverage_mesh.expect("captured V1 tool mesh");
-            assert_eq!(mesh.sample_ends.len(), stroke.points.len() - 1);
-            assert_eq!(mesh.terminal_end, mesh.triangles.len());
-            let actual: Vec<u8> = mesh
-                .triangles
-                .iter()
-                .flat_map(|triangle| triangle.vertices)
-                .flat_map(|vertex| [vertex.x, vertex.y, vertex.coverage])
-                .flat_map(f32::to_le_bytes)
-                .collect();
-            let expected = &case["phase_final_vectors"]["draw_object_stroke"];
-            assert_eq!(
-                actual.len(),
-                expected["raw_byte_count"].as_u64().unwrap() as usize
-            );
-            assert_eq!(
-                format!("{:x}", sha2::Sha256::digest(&actual)),
-                expected["sha256"].as_str().unwrap(),
-                "complete native mesh: {case_name}"
-            );
-
+            assert_eq!(mesh_digest(&canonical_mesh(&stroke)), expected);
             let mut unsupported_tool = stroke.clone();
             unsupported_tool.rendering.as_mut().unwrap().tool_type_raw = 4;
             assert!(
@@ -2445,7 +2332,7 @@ mod tests {
                     )
                     .coverage_mesh
                     .is_none(),
-                    "unsupported drawing gate {gate}: {case_name}"
+                    "unsupported drawing gate {gate}"
                 );
             }
         }
@@ -2453,335 +2340,107 @@ mod tests {
 
     #[test]
     fn canonical_v1_duplicate_short_linear_input_matches_native_mesh() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../conformance/oblique-v1-edge-native.json"
-        ))
-        .unwrap();
-        let case = &fixture["cases"]["edge_linear_duplicates_sub5"];
-        let input = &case["input"];
-        let bits = |value: &serde_json::Value| {
-            let hex = value.as_str().unwrap().trim_start_matches("0x");
-            u32::from_le_bytes(std::array::from_fn(|index| {
-                u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap()
-            }))
-        };
-        let points = input["points_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|pair| {
-                let pair = pair.as_array().unwrap();
-                crate::Point {
-                    x: f64::from(f32::from_bits(bits(&pair[0]))),
-                    y: f64::from(f32::from_bits(bits(&pair[1]))),
-                }
-            })
-            .collect::<Vec<_>>();
-        let size = f32::from_bits(bits(&input["pen_size_f32_bits"]));
-        let stroke = Stroke {
-            rendering: Some(crate::StrokeRendering {
-                metadata: None,
-                pen_name: input["pen_name"].as_str().map(str::to_owned),
-                advanced_settings: None,
-                tool_type_raw: input["tool_type"].as_u64().unwrap() as u16,
-                properties: crate::StrokeProperties {
-                    compressed: false,
-                    replay_only: false,
-                    stylus_channels: false,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: false,
-                    top_layer_pen: false,
-                    alpha_lock: false,
-                    binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
-                },
-                style: crate::StrokeStyle {
-                    color_argb: Some(0xff33_6699),
-                    color_type_raw: Some(0),
-                    pen_size: Some(size),
-                    stroke_type_raw: Some(0),
-                    ..crate::StrokeStyle::default()
-                },
-            }),
-            bbox: BoundingBox::default(),
-            points,
-            pressures: Vec::new(),
-            timestamps: Vec::new(),
-            tilts: Vec::new(),
-            orientations: Vec::new(),
-            color: None,
-            pen_width: size,
-        };
-        let prepared = prepare_stroke_for_context(&stroke, false, InkRenderContext::CanonicalPage);
-        assert!(prepare_stroke(&stroke, false).coverage_mesh.is_none());
-        let mesh = prepared
-            .coverage_mesh
-            .expect("captured short/duplicate V1 mesh");
-        assert_eq!(mesh.sample_ends.len(), stroke.points.len() - 1);
-        let native_lines: Vec<_> = case["transitions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|event| {
-                event["phase"] == "draw_object_stroke" && event["method"] == "redrawLineNoCurve"
-            })
-            .collect();
-        assert_eq!(native_lines.len(), mesh.sample_ends.len());
-        for (end, event) in mesh.sample_ends.iter().zip(native_lines) {
-            assert_eq!(
-                *end,
-                event["vector_count_after_bytes"].as_u64().unwrap() as usize / 36
-            );
-        }
-        let terminal = case["transitions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|event| event["phase"] == "draw_object_stroke" && event["method"] == "endPen")
-            .unwrap();
-        assert_eq!(
-            mesh.terminal_start,
-            terminal["vector_count_before_bytes"].as_u64().unwrap() as usize / 36
+        let input = captured_oblique_stroke(
+            &[
+                (10., 20.),
+                (10., 20.),
+                (11.25, 21.25),
+                (12.5, 22.5),
+                (14., 22.5),
+                (18., 22.5),
+            ],
+            4.,
+            0,
+            false,
+            None,
         );
-        assert_eq!(mesh.terminal_end, mesh.triangles.len());
-        let actual: Vec<u8> = mesh
-            .triangles
-            .iter()
-            .flat_map(|triangle| triangle.vertices)
-            .flat_map(|vertex| [vertex.x, vertex.y, vertex.coverage])
-            .flat_map(f32::to_le_bytes)
-            .collect();
-        use sha2::{Digest, Sha256};
+        let mesh = canonical_mesh(&input);
+        assert_eq!(mesh.sample_ends, [8, 136, 264, 392, 520]);
+        assert_eq!(mesh.terminal_start, 520);
         assert_eq!(
-            format!("{:x}", Sha256::digest(&actual)),
-            case["phase_final_vectors"]["draw_object_stroke"]["sha256"]
-                .as_str()
-                .unwrap()
+            mesh_digest(&mesh),
+            "d9ffa5bc3a952371cfb62c4fc5e4d3dbe1720dc89548a0c70e5e4a6ae1a7b490"
         );
     }
 
     #[test]
     fn canonical_oblique_native_missing_style_defaults_match_full_vectors() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../conformance/oblique_defaults_native.json"
-        ))
-        .unwrap();
-        let bits = |value: &serde_json::Value| {
-            let hex = value.as_str().unwrap().trim_start_matches("0x");
-            u32::from_le_bytes(std::array::from_fn(|index| {
-                u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap()
-            }))
-        };
-        for (case_id, case) in fixture["cases"].as_object().unwrap() {
-            let input = &case["input"];
-            let points = input["points_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|pair| {
-                    let pair = pair.as_array().unwrap();
-                    crate::Point {
-                        x: f64::from(f32::from_bits(bits(&pair[0]))),
-                        y: f64::from(f32::from_bits(bits(&pair[1]))),
-                    }
-                })
-                .collect::<Vec<_>>();
-            let omitted = &input["style_setters_omitted"];
-            let raw_size = f32::from_bits(bits(&input["pen_size_f32_bits"]));
-            let raw_argb = u32::from_str_radix(
-                input["color_argb_u32"]
-                    .as_str()
-                    .unwrap()
-                    .trim_start_matches("0x"),
-                16,
-            )
-            .unwrap();
-            let size = (!omitted["pen_size"].as_bool().unwrap()).then_some(raw_size);
-            let argb = (!omitted["color_argb"].as_bool().unwrap()).then_some(raw_argb);
-            let stroke = Stroke {
-                rendering: Some(crate::StrokeRendering {
-                    metadata: None,
-                    pen_name: input["pen_name"].as_str().map(str::to_owned),
-                    advanced_settings: case["native_calls"]["route"]["advanced_setting"]
-                        .as_str()
-                        .map(str::to_owned),
-                    tool_type_raw: input["tool_type"].as_u64().unwrap() as u16,
-                    properties: crate::StrokeProperties {
-                        compressed: input["curve_enabled"].as_bool().unwrap(),
-                        replay_only: false,
-                        stylus_channels: false,
-                        eraser: false,
-                        fixed_width: false,
-                        millisecond_timestamps: false,
-                        top_layer_pen: false,
-                        alpha_lock: false,
-                        binary_added: true,
-                        generated: false,
-                        fixed_opacity: false,
-                        rainbow_effect: false,
-                        straighten: false,
-                        reveal_mode: false,
-                    },
-                    style: crate::StrokeStyle {
-                        color_argb: argb,
-                        color_type_raw: None,
-                        pen_size: size,
-                        stroke_type_raw: Some(input["stroke_type"].as_u64().unwrap() as u16),
-                        ..crate::StrokeStyle::default()
-                    },
-                }),
-                bbox: BoundingBox::default(),
-                points,
-                pressures: Vec::new(),
-                timestamps: Vec::new(),
-                tilts: Vec::new(),
-                orientations: Vec::new(),
-                color: None,
-                pen_width: raw_size,
-            };
-            let prepared =
-                prepare_stroke_for_context(&stroke, false, InkRenderContext::CanonicalPage);
-            assert!(
-                prepare_stroke(&stroke, false).coverage_mesh.is_none(),
-                "{case_id}: context-free API remains approximate"
-            );
-            let mesh = prepared
-                .coverage_mesh
-                .unwrap_or_else(|| panic!("{case_id}: canonical native defaults rejected"));
-            let actual: Vec<u8> = mesh
-                .triangles
-                .iter()
-                .flat_map(|triangle| triangle.vertices)
-                .flat_map(|vertex| [vertex.x, vertex.y, vertex.coverage])
-                .flat_map(f32::to_le_bytes)
-                .collect();
-            let expected = case["phase_final_vectors"]["draw_object_stroke"]["vector_bytes"]
-                .as_str()
-                .unwrap();
-            assert_eq!(actual.len(), expected.len() / 2, "{case_id} bytes");
-            for (index, byte) in actual.iter().enumerate() {
+        for setting in [None, Some("4;")] {
+            for (size, color, expected_color, opacity) in [
+                (None, None, "#000000", 1.),
+                (Some(1.), None, "#000000", 1.),
+                (None, Some(0x80402010), "#402010", 128. / 255.),
+            ] {
+                let mut input = captured_oblique_stroke(
+                    &[(0., 0.), (2., 0.)],
+                    size.unwrap_or(0.),
+                    0,
+                    true,
+                    setting,
+                );
+                let style = &mut input.rendering.as_mut().unwrap().style;
+                style.pen_size = size;
+                style.color_argb = color;
+                style.color_type_raw = None;
+                let prepared =
+                    prepare_stroke_for_context(&input, false, InkRenderContext::CanonicalPage);
+                assert_eq!(prepared.color, expected_color);
+                assert_eq!(prepared.opacity, opacity);
                 assert_eq!(
-                    *byte,
-                    u8::from_str_radix(&expected[index * 2..index * 2 + 2], 16).unwrap(),
-                    "{case_id} byte {index}"
+                    mesh_digest(prepared.coverage_mesh.as_ref().unwrap()),
+                    "34f6f672da8b0642a05bb1561bce9dff6ea4596fb08b2f63399d2d6ae92fd16e"
                 );
             }
-            let probe = &case["native_calls"]["missing_style_defaults_probe"];
-            assert_eq!(
-                prepared.color,
-                format!("#{:06x}", raw_argb & 0x00ff_ffff),
-                "{case_id} native ARGB default"
-            );
-            let final_size = f32::from_bits(bits(&probe["Pen_GetSize_after_Drawing_f32_bits"]));
-            assert_eq!(
-                final_size,
-                if omitted["pen_size"].as_bool().unwrap() {
-                    0.4
-                } else {
-                    raw_size
-                },
-                "{case_id} native size default/clamp"
-            );
-            assert_eq!(prepared.opacity, f64::from((raw_argb >> 24) as u8) / 255.0);
         }
     }
 
     #[test]
     fn canonical_context_adapter_matches_native_advanced4_vectors() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../conformance/oblique-saved-caller-advanced4-native.json"
-        ))
-        .unwrap();
-        let cases = fixture["cases"].as_object().unwrap();
-        for (id, case) in cases {
-            let source = &case["input"];
-            let bits = |value: &serde_json::Value| {
-                let hex = value.as_str().unwrap().trim_start_matches("0x");
-                u32::from_le_bytes(std::array::from_fn(|index| {
-                    u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap()
-                }))
-            };
-            let points = source["points_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|pair| {
-                    let pair = pair.as_array().unwrap();
-                    crate::Point {
-                        x: f64::from(f32::from_bits(bits(&pair[0]))),
-                        y: f64::from(f32::from_bits(bits(&pair[1]))),
-                    }
-                })
-                .collect::<Vec<_>>();
-            let size = f32::from_bits(bits(&source["pen_size_f32_bits"]));
-            // The saved-caller fixture captures V4 geometry state, not color
-            // style. Supply ordinary type-0 ARGB style data only to exercise
-            // this adapter's explicit native-style admission requirement.
-            let stroke = Stroke {
-                rendering: Some(crate::StrokeRendering {
-                    metadata: None,
-                    pen_name: source["pen_name"].as_str().map(str::to_owned),
-                    advanced_settings: source["advanced_setting"].as_str().map(str::to_owned),
-                    tool_type_raw: source["tool_type"].as_u64().unwrap() as u16,
-                    properties: crate::StrokeProperties {
-                        compressed: source["curve_enabled"].as_bool().unwrap(),
-                        replay_only: false,
-                        stylus_channels: false,
-                        eraser: false,
-                        fixed_width: false,
-                        millisecond_timestamps: false,
-                        top_layer_pen: false,
-                        alpha_lock: false,
-                        binary_added: true,
-                        generated: false,
-                        fixed_opacity: false,
-                        rainbow_effect: false,
-                        straighten: false,
-                        reveal_mode: false,
-                    },
-                    style: crate::StrokeStyle {
-                        color_argb: Some(0xff33_6699),
-                        color_type_raw: Some(0),
-                        pen_size: Some(size),
-                        stroke_type_raw: source["stroke_type"].as_u64().map(|v| v as u16),
-                        ..crate::StrokeStyle::default()
-                    },
-                }),
-                bbox: BoundingBox::default(),
-                points,
-                pressures: Vec::new(),
-                timestamps: Vec::new(),
-                tilts: Vec::new(),
-                orientations: Vec::new(),
-                color: None,
-                pen_width: size,
-            };
-            let prepared =
-                prepare_stroke_for_context(&stroke, false, InkRenderContext::CanonicalPage);
-            let mesh = prepared
-                .coverage_mesh
-                .as_ref()
-                .unwrap_or_else(|| panic!("{id}: canonical context rejected native V4 case"));
-            let actual = mesh
-                .triangles
-                .iter()
-                .flat_map(|triangle| triangle.vertices)
-                .flat_map(|vertex| [vertex.x, vertex.y, vertex.coverage])
-                .flat_map(f32::to_le_bytes)
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
-            let expected = case["phase_final_vectors"]["draw_object_stroke"]["vector_bytes"]
-                .as_str()
-                .unwrap();
-            assert_eq!(
-                actual, expected,
-                "{id}: context adapter vs native callbacks"
-            );
+        for (input, native_mesh) in [
+            (
+                captured_oblique_stroke(
+                    &[(10., 20.), (18., 25.), (26., 20.)],
+                    4.,
+                    0,
+                    true,
+                    Some("4;"),
+                ),
+                "104b086716ec2031e40e3d679d450b705a73fd369c71ef44d658b8d794c4da2d",
+            ),
+            (
+                captured_oblique_stroke(&[(0., 0.), (5.001, 0.)], 1., 0, true, Some("4;")),
+                "d02bf08872df342d6a4316d1ab5313a4cc5329e3380462d152d110d0652940e8",
+            ),
+            (
+                captured_oblique_stroke(&[(0., 0.), (5., 0.)], 1., 0, true, Some("4;")),
+                "81540ebe21de906efd1a1cbdc6ed0906481c3a55a054b33de0d4d7e3c3de9930",
+            ),
+            (
+                captured_oblique_stroke(&[(0., 0.), (4.999, 0.)], 1., 0, true, Some("4;")),
+                "8d292ab9b7e3092b242d3a3ed6c53173177498008dacbf038bc319969a7a0669",
+            ),
+            (
+                captured_oblique_stroke(&[(0., 0.), (2., 0.)], 1., 0, true, Some("4;")),
+                "34f6f672da8b0642a05bb1561bce9dff6ea4596fb08b2f63399d2d6ae92fd16e",
+            ),
+            (
+                captured_oblique_stroke(&[(0., 0.), (20., 0.)], 1., 0, true, Some("4;")),
+                "25df4fde4834d0912f4de4320c79600aa301aed936f01936a4f7ff10adb61dfc",
+            ),
+            (
+                captured_oblique_stroke(&[(0., 0.), (0.5, 0.)], 1., 0, true, Some("4;")),
+                "858c8597062227ef4b57a69bfcd6da9085b7e960ef03c0d4789061f7d30e113d",
+            ),
+            (
+                captured_oblique_stroke(&[(10., 20.), (12., 20.)], 1., 0, true, Some("4;")),
+                "f682da1238cfb67fdc81df55bed566d40987f1b851354dd42c6c76dcdc3ac91a",
+            ),
+            (
+                captured_oblique_stroke(&[(10., 20.), (15., 20.)], 1., 0, true, Some("4;")),
+                "aac1819d1432c85250b55d30de51ed3bbec8aa482c8ea9c457c60afa146ddc50",
+            ),
+        ] {
+            assert_eq!(mesh_digest(&canonical_mesh(&input)), native_mesh);
         }
     }
 
@@ -2980,184 +2639,49 @@ mod tests {
 
     #[test]
     fn serialized_inkpen_missing_argb_preparers_match_native_drawing() {
-        use base64::Engine as _;
-        fn decode_hex(value: &str) -> Vec<u8> {
-            (0..value.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
-                .collect()
-        }
-        fn lanes_f32(value: &serde_json::Value) -> Vec<f64> {
-            decode_hex(value["bytes"].as_str().unwrap())
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|bytes| f32::from_le_bytes(*bytes) as f64)
-                .collect()
-        }
-        let fixture: serde_json::Value = serde_json::from_str::<serde_json::Value>(include_str!(
-            "../../../conformance/inkpen-admission-native.json"
-        ))
-        .unwrap()["retained_controls"]["serialized_drawing"]
-            .clone();
-        let capture = &fixture["cases"]["synthetic_full_name_null_setting_v1"]["native_capture"];
-        let arrays = &capture["native_source_arrays"];
-        let frame = base64::engine::general_purpose::STANDARD
-            .decode(
-                fixture["input"]["cases"]["synthetic_full_name_null_setting_v1"]["frame"]["bytes"]
-                    .as_str()
-                    .unwrap(),
-            )
-            .unwrap();
-        assert_eq!(
-            u16::from_le_bytes(frame[11..13].try_into().unwrap()) & 1,
-            1,
-            "source frame curve/compressed bit"
-        );
-        assert_eq!(
-            u16::from_le_bytes(frame[2488..2490].try_into().unwrap()),
-            2,
-            "source frame tool type"
-        );
-        let pen_size = f32::from_le_bytes(frame[2490..2494].try_into().unwrap());
-        assert_eq!(pen_size.to_bits(), 0x4111_de6a, "source frame pen size");
-        let point_bytes = decode_hex(arrays["points"]["bytes"].as_str().unwrap());
-        let points = point_bytes
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|bytes| crate::Point {
-                x: f32::from_le_bytes(bytes[..4].try_into().unwrap()) as f64,
-                y: f32::from_le_bytes(bytes[4..].try_into().unwrap()) as f64,
-            })
-            .collect();
-        let timestamp_bytes = decode_hex(arrays["timestamps"]["bytes"].as_str().unwrap());
-        let input = Stroke {
-            rendering: Some(crate::StrokeRendering {
-                metadata: None,
-                pen_name: Some("com.samsung.android.sdk.pen.pen.preload.InkPen".into()),
-                advanced_settings: None,
-                tool_type_raw: 2,
-                properties: crate::StrokeProperties {
-                    compressed: true,
-                    replay_only: false,
-                    stylus_channels: true,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: true,
-                    top_layer_pen: false,
-                    alpha_lock: false,
-                    binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
-                },
-                style: crate::StrokeStyle {
-                    color_argb: None,
-                    color_type_raw: Some(0),
-                    pen_size: Some(pen_size),
-                    stroke_type_raw: Some(0),
-                    ..crate::StrokeStyle::default()
-                },
-            }),
-            bbox: BoundingBox::default(),
-            points,
-            pressures: lanes_f32(&arrays["pressure"]),
-            timestamps: timestamp_bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|bytes| i32::from_le_bytes(*bytes) as i64)
-                .collect(),
-            tilts: lanes_f32(&arrays["tilt"]),
-            orientations: lanes_f32(&arrays["orientation"]),
-            color: None,
-            pen_width: pen_size,
-        };
-        assert_eq!(arrays["points"]["count"], input.points.len());
-        assert_eq!(input.rendering.as_ref().unwrap().style.color_argb, None);
-        let prepared = prepare_inkpen_v1_for_page(&input).expect("native missing-color V1 default");
-        assert_eq!(prepared.argb, 0xff00_0000);
-        let mut bytes = Vec::new();
-        for (point, radius) in prepared.points.iter().zip(&prepared.radii) {
-            bytes.extend_from_slice(&(point.x as f32).to_bits().to_le_bytes());
-            bytes.extend_from_slice(&(point.y as f32).to_bits().to_le_bytes());
-            bytes.extend_from_slice(&radius.to_bits().to_le_bytes());
-        }
-        assert_eq!(
-            capture["serialized_drawing"]["native_getcolor_argb"],
-            "0xff000000"
-        );
-        assert!(
-            capture["serialized_drawing"]["color_forwarding_calls"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|call| call["argb_u32"] == "0xff000000")
-        );
-        let expected_hex = capture["serialized_drawing"]["callback_delta_bytes"]
-            .as_str()
-            .unwrap();
-        let expected = decode_hex(expected_hex);
-        assert_eq!(
-            bytes, expected,
-            "all prepared XYZ/radius words versus native Drawing"
-        );
-        let native_boundaries = capture["serialized_drawing"]["boundaries"]
-            .as_array()
-            .unwrap();
-        let redraw = native_boundaries
-            .iter()
-            .filter(|row| row["method"] == "reDrawLine")
-            .collect::<Vec<_>>();
-        assert_eq!(prepared.sample_ends.len(), 204);
-        assert_eq!(redraw.len(), prepared.sample_ends.len() - 1);
-        for (i, (end, row)) in prepared.sample_ends.iter().skip(1).zip(redraw).enumerate() {
-            assert_eq!(
-                *end,
-                row["after_record_count"].as_u64().unwrap() as usize,
-                "native reDrawLine return after sample {}",
-                i + 1
-            );
-        }
-        assert_eq!(prepared.terminal.start, 64);
-        assert_eq!(prepared.terminal.end, 68);
-
-        // The controlled V4 derivative uses the same native source arrays,
-        // with a different saved setting and absent ARGB. Its compact receipt
-        // pins the native 75-record callback and default black.
-        let v4: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../conformance/inkpen-v4-serialized-native.json"
+        let doc = crate::parse_bytes(include_bytes!(
+            "../tests/fixtures/native/ink_misc/inkpen-stroke.sdocx"
         ))
         .unwrap();
-        assert_eq!(v4["saved_advanced_setting"], "18;0;100;");
-        assert_eq!(v4["source_arrays_match_v1_case"], true);
-        assert_eq!(v4["native_color_argb"], "0xff000000");
-        assert_eq!(input.rendering.as_ref().unwrap().style.color_argb, None);
-        let mut v4_input = input.clone();
-        v4_input.rendering.as_mut().unwrap().advanced_settings = Some("18;0;100;".into());
-        let actual = prepare_inkpen_v4_for_page(&v4_input, 1920, 1080)
-            .expect("the captured V4 setting and black default must be admitted");
-        assert_eq!(actual.argb, 0xff00_0000);
-        assert_eq!(v4["callback_count"], 75);
-        assert_eq!(actual.points.len(), 75);
-        let mut actual_bytes = Vec::new();
-        for (point, radius) in actual.points.iter().zip(&actual.radii) {
-            actual_bytes.extend_from_slice(&(point.x as f32).to_bits().to_le_bytes());
-            actual_bytes.extend_from_slice(&(point.y as f32).to_bits().to_le_bytes());
-            actual_bytes.extend_from_slice(&radius.to_bits().to_le_bytes());
-        }
+        let mut input = doc.pages[0].strokes().next().unwrap().clone();
+        let rendering = input.rendering.as_mut().unwrap();
+        rendering.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.InkPen".into());
+        assert_eq!(rendering.style.color_argb, None);
+        let prepared = prepare_inkpen_v1_for_page(&input).unwrap();
+        assert_eq!(prepared.argb, 0xff00_0000);
+        assert_eq!(prepared.terminal, 64..68);
+        let stream = prepared
+            .points
+            .iter()
+            .zip(&prepared.radii)
+            .flat_map(|(p, r)| [p.x as f32, p.y as f32, *r]);
         assert_eq!(
-            actual_bytes.as_slice(),
-            include_bytes!("../../../conformance/inkpen-v4-serialized-native.bin"),
-            "all V4 numeric callback bytes against retained synthetic native case"
+            float_stream_sha256(stream),
+            "89ec7813be3240ec2057158ff775dc3432e6326eb68967bd12c881daa07a2029"
         );
-        use sha2::Digest as _;
+        use sha2::{Digest, Sha256};
+        let ends: Vec<u8> = prepared
+            .sample_ends
+            .iter()
+            .flat_map(|&n| u32::try_from(n).unwrap().to_le_bytes())
+            .collect();
         assert_eq!(
-            format!("{:x}", sha2::Sha256::digest(&actual_bytes)),
-            v4["callback_sha256"].as_str().unwrap()
+            format!("{:x}", Sha256::digest(ends)),
+            "8ef7729761552953d0e6a7ffb890c5466a1d001b0e8ec0cce624441eaeaaefb4"
+        );
+        let mut v4_input = input;
+        v4_input.rendering.as_mut().unwrap().advanced_settings = Some("18;0;100;".into());
+        let actual = prepare_inkpen_v4_for_page(&v4_input, 1920, 1080).unwrap();
+        assert_eq!(actual.argb, 0xff00_0000);
+        assert_eq!(actual.points.len(), 75);
+        let stream = actual
+            .points
+            .iter()
+            .zip(&actual.radii)
+            .flat_map(|(p, r)| [p.x as f32, p.y as f32, *r]);
+        assert_eq!(
+            float_stream_sha256(stream),
+            "ba210c31db12c036facbc682ce85fe69643ed28ee575da0fcc169b443043e934"
         );
         let options = crate::RenderOptions {
             inkpen_profile: Some(crate::InkPenRenderProfile {

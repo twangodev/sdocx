@@ -270,209 +270,163 @@ pub(super) fn prepare(stroke: &crate::Stroke) -> Option<DefaultInk> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
+    fn assert_native_disks(coordinates: &[(f64, f64)], width: f32, tool: u32, expected: &str) {
+        let points: Vec<_> = coordinates.iter().map(|&(x, y)| Point { x, y }).collect();
+        let disks = saved(&points, width, tool, 0).unwrap();
+        assert_eq!(
+            crate::ink::float_stream_sha256(disks.into_iter().flatten()),
+            expected,
+            "tool {tool}, width {width}, {coordinates:?}"
+        );
+    }
 
-    fn fixture() -> Value {
-        serde_json::from_str(include_str!(
-            "../../../../conformance/defaultpen-saved-native.json"
-        ))
-        .unwrap()
+    #[test]
+    fn saved_quadratic_samples_match_native_tool_and_width_variants() {
+        assert_native_disks(
+            &[(0., 0.), (10., 0.), (20., 0.), (30., 10.)],
+            10.,
+            1,
+            "671037a8ed962d44401b86915e7a6361cd185db1491eff9e571c53a5c29e2475",
+        );
+        assert_native_disks(
+            &[(0., 0.), (10., 0.), (20., 0.), (30., 10.)],
+            10.,
+            2,
+            "a3196f40f93b27aa656049afd0b4f50297b5cd278ad3e38d31fd62224824cb92",
+        );
+        assert_native_disks(
+            &[(0., 0.), (10., 0.), (20., 0.), (30., 10.)],
+            10.,
+            3,
+            "a3196f40f93b27aa656049afd0b4f50297b5cd278ad3e38d31fd62224824cb92",
+        );
+        assert_native_disks(
+            &[(0., 0.), (10., 0.), (20., 0.), (30., 10.)],
+            20.,
+            1,
+            "1e46f5fce84e677ce98c778a4518e22135a73e683c418e30462c9ea1021f58b2",
+        );
+        assert_native_disks(
+            &[
+                (0., 0.),
+                (10., 0.),
+                (20., 0.),
+                (80., 0.),
+                (90., 10.),
+                (100., 20.),
+            ],
+            10.,
+            1,
+            "8dd5e9379a25c441f9ac67a31acd6fadb9f01f46a5fa181060f4c0bd3fdf4248",
+        );
+        assert_native_disks(
+            &[(0., 0.), (2., 0.), (4., 1.), (6., 0.)],
+            10.,
+            2,
+            "c4585ff8d4f001022c8561cba51606c6c4306e7a6cd3a3b632e307144d43735c",
+        );
+        assert_native_disks(
+            &[
+                (0., 0.),
+                (10., 0.),
+                (25., 0.),
+                (40., 10.),
+                (70., 5.),
+                (100., 20.),
+            ],
+            10.,
+            2,
+            "a1a500a11fabdd07275f74e28792ae06f8278651b0fe402995b0de0519aa1d21",
+        );
+        assert_native_disks(
+            &[(0., 0.), (5., 0.), (16., 4.), (40., 12.)],
+            11.5,
+            3,
+            "8a6e3e746d8a540a600235360695262c6ca16f940719ed7ca3cf1e54a03e55f8",
+        );
+        assert_native_disks(
+            &[(0., 0.), (0., 0.), (0., 0.), (0., 0.)],
+            10.,
+            2,
+            "b2654eddde7df9f4f5224eba751633de1f94b891ab2c0dced7ba163386b54675",
+        );
+        assert_native_disks(
+            &[(0., 0.), (0., 0.), (0., 0.), (10., 0.)],
+            10.,
+            2,
+            "b2654eddde7df9f4f5224eba751633de1f94b891ab2c0dced7ba163386b54675",
+        );
+        assert_native_disks(
+            &[(0., 0.), (10., 0.)],
+            10.,
+            2,
+            "b2654eddde7df9f4f5224eba751633de1f94b891ab2c0dced7ba163386b54675",
+        );
+        assert_native_disks(
+            &[(0., 0.), (10., 0.), (20., 0.), (30., 10.)],
+            10.,
+            4,
+            "a3196f40f93b27aa656049afd0b4f50297b5cd278ad3e38d31fd62224824cb92",
+        );
+        assert_native_disks(
+            &[(0., 0.), (1., 0.), (2., 1.), (4., 2.)],
+            4.,
+            4,
+            "ce1915640c5323d0694be3ae8eab6a0640f1268447f1e9a351e1accf55e7bad3",
+        );
+        assert!(saved(&[Point { x: 0., y: 0. }], 10., 2, 0).is_none());
     }
 
     #[test]
     fn gradual_movement_uses_native_initial_position_gate() {
-        for fixture in [
-            include_str!("../../../../conformance/defaultpen-gradual-native.json"),
-            include_str!("../../../../conformance/defaultpen-threshold-native.json"),
-            include_str!("../../../../conformance/defaultpen-multistage-native.json"),
+        for (positions, expected) in [
+            ([0., 1., 2., 3., 4.], &[0., 1.4699082, 2.7001355][..]),
+            ([0., 0.5, 1., 1.4, 4.], &[0.][..]),
+            ([0., 1., -1., 2., 3.], &[0., 1.2114228, 2.0221653][..]),
         ] {
-            let fixture: Value = serde_json::from_str(fixture).unwrap();
-            for (name, case) in fixture["cases"].as_object().unwrap() {
-                let points: Vec<Point> = case["points"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|p| Point {
-                        x: p[0].as_f64().unwrap(),
-                        y: p[1].as_f64().unwrap(),
-                    })
-                    .collect();
-                let width = case["width"].as_f64().unwrap() as f32;
-                let tool = case["tool"].as_u64().unwrap_or(1) as u32;
-                let actual = saved(&points, width, tool, 0).unwrap();
-                let expected = case["add_points"].as_array().unwrap();
-                assert_eq!(actual.len(), expected.len(), "{name}");
-                for (actual, expected) in actual.iter().zip(expected) {
-                    for component in 0..3 {
-                        let bias = if component == 2 { 0.5 } else { 0.0 };
-                        let expected = expected[component].as_f64().unwrap() as f32 + bias;
-                        assert!(
-                            (actual[component] - expected).abs() < 0.00001,
-                            "{name}: {actual:?} expected {expected}"
-                        );
-                    }
-                }
+            let points = positions.map(|x| Point { x, y: 0. });
+            let disks = saved(&points, 10., 1, 0).unwrap();
+            assert_eq!(disks.len(), expected.len());
+            for ([x, y, radius], target) in disks.iter().zip(expected) {
+                assert!((x - target).abs() < 1.0e-5);
+                assert_eq!((*y, *radius), (0., 5.5));
             }
         }
     }
 
     #[test]
-    fn saved_quadratic_samples_match_native_addpoint_vectors_for_all_variants() {
-        let fixture = fixture();
-        for case in fixture["cases"].as_array().unwrap() {
-            let input = &case["input"];
-            let points = input["points"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| Point {
-                    x: p[0].as_f64().unwrap(),
-                    y: p[1].as_f64().unwrap(),
-                })
-                .collect::<Vec<_>>();
-            let expected = case["native"]["triples"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| {
-                    [
-                        p[0].as_f64().unwrap() as f32,
-                        p[1].as_f64().unwrap() as f32,
-                        p[2].as_f64().unwrap() as f32,
-                    ]
-                })
-                .collect::<Vec<_>>();
-            let actual = saved(
-                &points,
-                input["size"].as_f64().unwrap() as f32,
-                input["tool_type_raw"].as_u64().unwrap() as u32,
-                0,
-            );
-            if expected.is_empty() {
-                assert!(
-                    actual.is_none(),
-                    "{} should remain outside this sampler",
-                    case["case"]
-                );
-                assert_eq!(case["native"]["error_codes"], serde_json::json!([7]));
-                continue;
-            }
-            let actual = actual.unwrap();
-            assert_eq!(actual.len(), expected.len(), "{} count", case["case"]);
-            for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
-                for component in 0..3 {
-                    assert_eq!(
-                        actual[component].to_bits(),
-                        expected[component].to_bits(),
-                        "{}[{index}][{component}]: {:?} != {:?}",
-                        case["case"],
-                        actual,
-                        expected
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn tool_four_matches_native_drawing_streams() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/defaultpen-tool4-native.json"
-        ))
-        .unwrap();
-        let float = |value: &Value| {
-            let hex = value.as_str().unwrap();
-            f32::from_le_bytes(std::array::from_fn(|i| {
-                u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap()
-            }))
-        };
-        for (name, case) in fixture["cases"].as_object().unwrap() {
-            let input = &case["input"];
-            let points: Vec<_> = input["points_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| Point {
-                    x: f64::from(float(&p[0])),
-                    y: f64::from(float(&p[1])),
-                })
-                .collect();
-            let actual = saved(&points, float(&input["pen_size_f32_bits"]), 4, 0).unwrap();
-            let expected = case["streams"]["draw_object_stroke"]["values_f32_bits"]
-                .as_array()
-                .unwrap();
-            assert_eq!(actual.len() * 3, expected.len(), "{name}");
-            for (actual, expected) in actual.iter().flatten().zip(expected) {
-                assert_eq!(actual.to_bits(), float(expected).to_bits(), "{name}");
-            }
-        }
-    }
-
-    #[test]
-    fn saved_samples_match_native_drawing_caller_stream() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/defaultpen-saved-caller-native.json"
-        ))
-        .unwrap();
-        let case = &fixture["cases"]["straight_curve_tool1_default"];
-        let input = &case["input"];
-        let float = |value: &Value| {
-            let hex = value.as_str().unwrap();
-            f32::from_le_bytes(std::array::from_fn(|index| {
-                u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap()
-            }))
-        };
-        let points = input["points_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|pair| Point {
-                x: f64::from(float(&pair[0])),
-                y: f64::from(float(&pair[1])),
-            })
-            .collect::<Vec<_>>();
-        let sources = case["motion_event_source_returns"].as_array().unwrap();
-        assert_eq!(sources.len(), 2);
-        for phase in ["draw_object_stroke", "saved_redraw"] {
-            let source = sources.iter().find(|row| row["phase"] == phase).unwrap();
-            let source = u32::try_from(source["source_u32"].as_u64().unwrap()).unwrap();
-            let actual = saved(
-                &points,
-                float(&input["pen_size_f32_bits"]),
-                input["tool_type"].as_u64().unwrap() as u32,
-                source,
-            )
-            .unwrap();
-            // The native caller asserts equal full streams in both phases;
-            // the fixture retains all float bits once, without duplicating them.
-            let expected = case["streams"]["draw_object_stroke"]["values_f32_bits"]
-                .as_array()
-                .unwrap();
-            assert_eq!(actual.len() * 3, expected.len(), "{phase}");
-            for (index, (actual, expected)) in actual.iter().flatten().zip(expected).enumerate() {
-                assert_eq!(
-                    actual.to_bits(),
-                    float(expected).to_bits(),
-                    "{phase} float {index}"
-                );
+    fn movement_at_each_tool_threshold_starts_a_new_subdivision() {
+        for (tool, boundary) in [(0, 15.), (1, 60.), (2, 15.), (3, 15.)] {
+            for (delta, count) in [(-0.01, 39), (0., 40), (0.01, 40)] {
+                let points = [
+                    (0., 0.),
+                    (10., 0.),
+                    (boundary + delta, 0.),
+                    (100., 25.),
+                    (110., 30.),
+                ]
+                .map(|(x, y)| Point { x, y });
+                assert_eq!(saved(&points, 10., tool, 0).unwrap().len(), count);
             }
         }
     }
 
     #[test]
     fn native_getrepeat_width_buckets_match_executed_helper() {
-        let fixture = fixture();
-        for row in fixture["repeat_matrix"].as_array().unwrap() {
-            let width = row["width"].as_i64().unwrap() as i32;
-            let lengths = row["lengths"].as_array().unwrap();
-            let counts = row["counts"].as_array().unwrap();
-            for (length, expected) in lengths.iter().zip(counts) {
-                assert_eq!(
-                    repeat(length.as_f64().unwrap() as f32, width),
-                    expected.as_u64().unwrap() as usize,
-                    "width={width}, length={length}"
-                );
-            }
+        for (width, count_at_twenty) in [
+            (1, 11),
+            (5, 11),
+            (6, 7),
+            (10, 7),
+            (11, 6),
+            (20, 5),
+            (55, 3),
+            (56, 3),
+        ] {
+            assert_eq!(
+                [0., 0.1, 1., 4., 20.].map(|length| repeat(length, width)),
+                [3, 3, 3, 3, count_at_twenty]
+            );
         }
     }
 

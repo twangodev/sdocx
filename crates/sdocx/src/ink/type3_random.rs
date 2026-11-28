@@ -65,7 +65,7 @@ mod tests {
 
     #[test]
     fn unsigned_seed_boundaries_match_crayon_capture_adapter() {
-        // First two draws of _CrayonBionicRandom in tools/crayon2-varied-path/capture.py.
+        // First two native _CrayonBionicRandom draws for each seed.
         for (seed, expected) in [
             (0, [2_059_215_011, 2_052_119_187]),
             (0x7fff_ffff, [977_399_425, 2_046_899_839]),
