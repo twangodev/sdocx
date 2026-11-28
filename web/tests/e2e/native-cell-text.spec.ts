@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { zipSync } from 'fflate';
 import { PDFDocument, PDFHexString, PDFObjectParser, PDFRawStream, PDFString, decodePDFRawStream } from 'pdf-lib';
 import { expect, test } from '../fixtures/browser';
-import { join, zero, u16, u32, f32, f64, frame } from '../fixtures/wdoc';
+import { join, zero, u16, u32, f32, f64, frame, lengthPrefixedUtf16, objectBase, singleLayerPage } from '../fixtures/wdoc';
 
 interface CapturedRun {
 	range_inclusive: [number, number];
@@ -29,7 +29,7 @@ const float = (bits: number) => {
 function cellNote(source: CapturedCell, offset: number) {
 	const width = source.measure_widths[0];
 	const bbox = [0, 0, width, 1000];
-	const base = () => frame(0, 1, join(u32(5500), u16(2), Buffer.from('tx'), zero(8), ...bbox.map(f64), zero(5)), f32(0));
+	const base = objectBase('tx', bbox);
 	const label = Buffer.from(source.text_utf8, 'utf16le');
 	const spans = source.requested_font_size_bits === null ? [] : [
 		join(u16(20), ...[3, 0, source.text_utf8.length, 1].map(u32), u32(source.requested_font_size_bits)),
@@ -37,28 +37,24 @@ function cellNote(source: CapturedCell, offset: number) {
 	];
 	const paragraph = join(u32(1), u16(16), ...[3, 0, 1, 2].map(u32));
 	const common = join(u32(source.text_utf8.length), label, u32(spans.length), ...spans, paragraph, zero(16), zero(11));
-	const text = join(base(), frame(6, 0), frame(7, 1, zero(0), join(u32(common.length), common)));
+	const text = join(base, frame(6, 0), frame(7, 1, zero(0), join(u32(common.length), common)));
 	const record = (fixed: Buffer) => join(u32(0), Buffer.from([1, 0, 1, 0]), fixed);
 	const cell = record(join(...[0, 1, 1, 0].map(u32), ...bbox.map(f64), zero(1), u32(text.length), text));
 	const row = record(join(f32(1000), u32(0), u32(1), u32(cell.length), cell));
-	const table = join(base(), frame(22, 12, zero(0), join(u32(1), f32(width), u32(1), u32(row.length), row), 4));
+	const table = join(base, frame(22, 12, zero(0), join(u32(1), f32(width), u32(1), u32(row.length), row), 4));
 	const objectSpan = join(u32(1), u32(0), u32(1), u32(table.length + 20), u32(table.length), u32(22), table, u32(0), u32(1), u32(0));
 	const bodyCommon = join(u32(1), u16(0xfffc), u32(0), u32(0), ...[offset, 0, 0, 0].map(f32), zero(1), u16(1), u32(0), u32(1), objectSpan);
-	const body = join(base(), frame(6, 0), frame(7, 1, zero(0), join(u32(bodyCommon.length), bodyCommon)));
+	const body = join(base, frame(6, 0), frame(7, 1, zero(0), join(u32(bodyCommon.length), bodyCommon)));
 	const emptyCommon = join(u32(0), u32(0), u32(0), zero(16), zero(11));
-	const title = join(base(), frame(6, 0), frame(7, 1, zero(0), join(u32(emptyCommon.length), emptyCommon)));
-	const utf16 = (value: string) => join(u16(value.length), Buffer.from(value, 'utf16le'));
-	const note = join(zero(4), Buffer.from([1, 0, 1, 0]), u32(5500), utf16('cell'), u32(12), zero(16), ...[800, 1600, 0, 0, 4000].map(u32), u32(title.length), title, u32(body.length), body, u32(360), u32(1600));
+	const title = join(base, frame(6, 0), frame(7, 1, zero(0), join(u32(emptyCommon.length), emptyCommon)));
+
+	const note = join(zero(4), Buffer.from([1, 0, 1, 0]), u32(5500), lengthPrefixedUtf16('cell'), u32(12), zero(16), ...[800, 1600, 0, 0, 4000].map(u32), u32(title.length), title, u32(body.length), body, u32(360), u32(1600));
 	note.writeUInt32LE(note.length, 0);
-	const completeNote = join(note, utf16('Samsung Notes'));
-	const header = join(zero(8), Buffer.from([1, 0, 5]), zero(5), ...[0, 800, 1600, 0, 0].map(u32), u16(4), Buffer.from('cell', 'utf16le'), zero(8), u32(5500), u32(4000));
-	header.writeUInt32LE(header.length, 0);
-	header.writeUInt32LE(header.length, 4);
-	const layer = join(u32(20), zero(4), Buffer.from([2, 2, 0, 3, 0, 0, 0]), zero(5), u32(0), zero(32));
-	const tag = join(u32(5500), utf16('cell'), zero(8), u32(0), utf16(''), u32(800), f32(1600), utf16('Samsung Notes'), u32(4), u32(4), utf16(''), u32(4000), zero(8), u32(0), u16(0), Buffer.from('Document for S-Pen SDK'));
+	const completeNote = join(note, lengthPrefixedUtf16('Samsung Notes'));
+	const tag = join(u32(5500), lengthPrefixedUtf16('cell'), zero(8), u32(0), lengthPrefixedUtf16(''), u32(800), f32(1600), lengthPrefixedUtf16('Samsung Notes'), u32(4), u32(4), lengthPrefixedUtf16(''), u32(4000), zero(8), u32(0), u16(0), Buffer.from('Document for S-Pen SDK'));
 	return zipSync({
 		'note.note': join(completeNote, createHash('sha256').update(completeNote).digest()),
-		'cell.page': join(header, u16(1), u16(0), layer, zero(32), Buffer.from('Page for SAMSUNG S-Pen SDK')),
+		'cell.page': singleLayerPage('cell', 800, 1600),
 		'end_tag.bin': join(u16(tag.length), tag)
 	});
 }

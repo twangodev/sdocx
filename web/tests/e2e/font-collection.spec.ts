@@ -5,7 +5,7 @@ import { zipSync } from 'fflate';
 import { fontCollection } from '../fixtures/font-collection';
 import { PDFDocument, PDFRawStream } from 'pdf-lib';
 import { expect, test } from '../fixtures/browser';
-import { join, zero, u16, u32, f32, f64, frame } from '../fixtures/wdoc';
+import { join, zero, u16, u32, f32, frame, objectBase, pageObject, singleLayerPage } from '../fixtures/wdoc';
 
 function collectionNote(): Buffer {
 	const source = 'iiiWWW';
@@ -17,14 +17,9 @@ function collectionNote(): Buffer {
 		join(u16(16 + name.length), ...[4, 0, source.length, 1].map(u32), name)
 	];
 	const common = join(u32(source.length), Buffer.from(source, 'utf16le'), u32(spans.length), ...spans, u32(0), zero(16), zero(11));
-	const base = frame(0, 1, join(u32(5500), u16(2), Buffer.from('tx'), zero(8), ...[10, 20, 310, 220].map(f64), zero(5)), f32(0));
+	const base = objectBase('tx', [10, 20, 310, 220]);
 	const payload = join(base, frame(6, 0), frame(7, 1, zero(0), join(u32(common.length), common)), frame(2, 0));
-	const object = join(Buffer.from([2]), u16(0), u32(payload.length + 32), payload, zero(32));
-	const header = join(zero(8), Buffer.from([1, 0, 5]), zero(5), ...[0, 400, 400, 0, 0].map(u32), u16(4), Buffer.from('face', 'utf16le'), zero(8), u32(5500), u32(4000));
-	header.writeUInt32LE(header.length, 0);
-	header.writeUInt32LE(header.length, 4);
-	const layer = join(u32(20), zero(4), Buffer.from([2, 2, 0, 3, 0, 0, 0]), zero(5), u32(1), object, zero(32));
-	return Buffer.from(zipSync({ 'face.page': join(header, u16(1), u16(0), layer, zero(32), Buffer.from('Page for SAMSUNG S-Pen SDK')) }));
+	return Buffer.from(zipSync({ 'face.page': singleLayerPage('face', 400, 400, pageObject(2, payload)) }));
 }
 
 test('standalone SVG paints the selected second face of a font collection', async ({ page, browserName }) => {

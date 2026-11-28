@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { zipSync } from 'fflate';
 import { PDFDocument, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
-import { join, zero, u16, u32, f32, f64, frame } from '../fixtures/wdoc';
+import { join, zero, u16, u32, f32, f64, frame, objectBase, pageObject, singleLayerPage } from '../fixtures/wdoc';
 
 interface BidiCase {
 	source: string;
@@ -50,7 +50,7 @@ const redPixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADE
 
 function imagePayload(image: NonNullable<BidiCase['image']>): Buffer {
 	const bbox = [0, 0, image.width, image.height];
-	const base = frame(0, 1, join(u32(5500), u16(2), Buffer.from('im'), zero(8), ...bbox.map(f64), zero(5)), f32(0));
+	const base = objectBase('im', bbox);
 	const fixed = join(u32(4), ...bbox.map(f64), f32(0), u32(0), zero(1));
 	const fill = join(zero(1), u32(7), ...[0, 0, 0, 0, 0, 0, 100, 100, 0].map(f32), zero(21));
 	return join(base, frame(6, 0), frame(7, 32, fixed, join(u32(fill.length), Buffer.from([2]), fill)), frame(3, 0));
@@ -72,15 +72,10 @@ function bidiNote(example: BidiCase, family: string): Buffer {
 		objectSpans = join(u32(1), u32(0), u32(1), u32(image.length + 20), u32(image.length), u32(3), image, u32(example.image.anchor), u32(1), u32(0));
 	}
 	const common = join(u32(label.length / 2), label, u32(spans.length), ...spans, u32(0), zero(16), zero(3), objectSpans);
-	const base = frame(0, 1, join(u32(5500), u16(2), Buffer.from('tx'), zero(8), ...[10, 20, 10 + example.width, 620].map(f64), zero(5)), f32(0));
+	const base = objectBase('tx', [10, 20, 10 + example.width, 620]);
 	const payload = join(base, frame(6, 0), frame(7, 1, zero(0), join(u32(common.length), common)), frame(2, 0));
-	const object = join(Buffer.from([2]), u16(0), u32(payload.length + 32), payload, zero(32));
-	const header = join(zero(8), Buffer.from([1, 0, 5]), zero(5), ...[0, 700, 800, 0, 0].map(u32), u16(4), Buffer.from('bidi', 'utf16le'), zero(8), u32(5500), u32(4000));
-	header.writeUInt32LE(header.length, 0);
-	header.writeUInt32LE(header.length, 4);
-	const layer = join(u32(20), zero(4), Buffer.from([2, 2, 0, 3, 0, 0, 0]), zero(5), u32(1), object, zero(32));
 	return Buffer.from(zipSync({
-		'bidi.page': join(header, u16(1), u16(0), layer, zero(32), Buffer.from('Page for SAMSUNG S-Pen SDK')),
+		'bidi.page': singleLayerPage('bidi', 700, 800, pageObject(2, payload)),
 		...(example.image ? { 'media/7@bidi.png': redPixel } : {})
 	}));
 }
