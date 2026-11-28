@@ -1392,7 +1392,10 @@ mod tests {
         let mut cell = table_record(&table_cell_fixed(), &[1], &[0, 0, 0, 0, 1], &[0xaa]);
         parse_table_cell(&cell, &ParseLimits::default(), "test cell", 0).unwrap();
         cell[..4].copy_from_slice(&0_u32.to_le_bytes());
-        assert!(parse_table_cell(&cell, &ParseLimits::default(), "test cell", 0).is_err());
+        assert!(
+            matches!(parse_table_cell(&cell, &ParseLimits::default(), "test cell", 0),
+            Err(crate::Error::Format(message)) if message == "test cell: table flexible-data offset is outside its record")
+        );
         for length in 0..12 {
             assert!(
                 parse_table_cell(&cell[..length], &ParseLimits::default(), "test cell", 0).is_err()

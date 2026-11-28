@@ -96,11 +96,9 @@ impl<'a> TableRecord<'a> {
         let flexible_offset = reader.read_u32("table flexible-data offset")? as usize;
         let properties = Mask::read(&mut reader)?;
         let fields = Mask::read(&mut reader)?;
-        let fixed_end = if flexible_offset == 0 && !fields.has_set_bits() {
-            data.len()
-        } else {
-            flexible_offset
-        };
+        let fixed_end = fields
+            .explicit_flexible_offset(flexible_offset)
+            .unwrap_or(data.len());
         if fixed_end < reader.position() || fixed_end > data.len() {
             return Err(Error::Format(format!(
                 "{context}: table flexible-data offset is outside its record"

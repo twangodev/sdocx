@@ -40,14 +40,11 @@ pub(crate) fn parse_layer_metadata(
     let absolute_flexible_offset = reader.read_u32("flexible offset")? as usize;
     let properties = Mask::read(&mut reader)?;
     let fields = Mask::read(&mut reader)?;
-    let flexible_offset = if absolute_flexible_offset == 0 && !fields.has_set_bits() {
-        header.len()
-    } else {
-        absolute_flexible_offset
-            .checked_sub(header_offset)
-            .ok_or_else(|| {
-                Error::Format("layer metadata: flexible offset precedes the layer".into())
-            })?
+    let flexible_offset = match fields.explicit_flexible_offset(absolute_flexible_offset) {
+        Some(offset) => offset.checked_sub(header_offset).ok_or_else(|| {
+            Error::Format("layer metadata: flexible offset precedes the layer".into())
+        })?,
+        None => header.len(),
     };
     if flexible_offset < reader.position() || flexible_offset > header.len() {
         return Err(Error::Format(

@@ -45,8 +45,8 @@ impl<'a> Mask<'a> {
         self.low_u32() & !known != 0 || self.0.iter().skip(4).any(|byte| *byte != 0)
     }
 
-    pub(crate) fn has_set_bits(self) -> bool {
-        self.0.iter().any(|byte| *byte != 0)
+    pub(crate) fn explicit_flexible_offset(self, stored_offset: usize) -> Option<usize> {
+        (stored_offset != 0 || self.0.iter().any(|byte| *byte != 0)).then_some(stored_offset)
     }
 }
 
@@ -73,11 +73,9 @@ impl<'a> Frame<'a> {
         let flexible_offset = header.read_u32("flexible-data offset")? as usize;
         let properties = Mask::read(&mut header)?;
         let fields = Mask::read(&mut header)?;
-        let fixed_end = if flexible_offset == 0 && !fields.has_set_bits() {
-            size
-        } else {
-            flexible_offset
-        };
+        let fixed_end = fields
+            .explicit_flexible_offset(flexible_offset)
+            .unwrap_or(size);
         if fixed_end < header.position() + 4 || fixed_end > size {
             return Err(Error::Format(format!(
                 "frame type {kind}: flexible-data offset {flexible_offset} is outside its data"
@@ -151,16 +149,24 @@ mod tests {
         for offset in [0_u32, 1, 11, 14, u32::MAX] {
             let mut bytes = vec![13, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 8];
             bytes[6..10].copy_from_slice(&offset.to_le_bytes());
-            assert!(Frame::read(&mut Reader::new(&bytes, "object")).is_err());
+            let expected =
+                format!("frame type 1: flexible-data offset {offset} is outside its data");
+            assert!(matches!(Frame::read(&mut Reader::new(&bytes, "object")),
+                Err(Error::Format(message)) if message == expected));
         }
     }
 
     #[test]
-    fn frame_without_flexible_fields_can_use_a_zero_offset() {
-        let bytes = [14, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 42, 43];
-        let frame = Frame::read(&mut Reader::new(&bytes, "object")).unwrap();
-        assert_eq!(frame.fixed, [42, 43]);
-        assert!(frame.flexible.is_empty());
-        assert!(frame.expect_kind(0).is_err());
+    fn frame_without_flexible_fields_honors_an_explicit_offset() {
+        let mut bytes = [14, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 42, 43];
+        for (offset, fixed, flexible) in
+            [(0_u32, &[42, 43][..], &[][..]), (13, &[42][..], &[43][..])]
+        {
+            bytes[6..10].copy_from_slice(&offset.to_le_bytes());
+            let frame = Frame::read(&mut Reader::new(&bytes, "object")).unwrap();
+            assert_eq!(frame.fixed, fixed);
+            assert_eq!(frame.flexible, flexible);
+            assert!(frame.expect_kind(0).is_err());
+        }
     }
 }

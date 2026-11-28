@@ -157,17 +157,23 @@ fn metadata_offsets_cannot_point_into_masks_objects_or_other_layers() {
     let parsed = parse_stored_page_bytes(&bytes).unwrap();
     let layer = &parsed.layers.layers[0];
     let offset = layer.header_offset;
-    for invalid_offset in [
-        0,
-        offset - 1,
-        offset + 11,
-        offset + 15,
-        offset + layer.header_size + 1,
-        parsed.layers.layers[1].header_offset,
+    let before_layer = "layer metadata: flexible offset precedes the layer";
+    let outside_header = "layer metadata: flexible offset is outside the header";
+    let short_number = "layer fixed fields: truncated number at offset 0x0 (need 4 bytes, have 3)";
+    for (invalid_offset, expected) in [
+        (0, before_layer),
+        (offset - 1, before_layer),
+        (offset + 11, outside_header),
+        (offset + 15, short_number),
+        (offset + layer.header_size + 1, outside_header),
+        (parsed.layers.layers[1].header_offset, outside_header),
     ] {
         let mut invalid = bytes.clone();
         invalid[offset + 4..offset + 8].copy_from_slice(&(invalid_offset as u32).to_le_bytes());
-        assert!(layer.metadata(&invalid).is_err(), "offset {invalid_offset}");
+        assert!(
+            matches!(layer.metadata(&invalid), Err(Error::Format(message)) if message == expected),
+            "offset {invalid_offset}"
+        );
     }
 }
 
