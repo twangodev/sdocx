@@ -131,8 +131,7 @@ fn line_samples(start: P, end: P, width: f32, used: &mut usize) -> Option<Vec<P>
     Some(out)
 }
 
-fn cubic_samples(start: P, c1: P, c2: P, end: P, width: f32, used: &mut usize) -> Option<Vec<P>> {
-    let path = Cubic::new([start, c1, c2, end]);
+fn cubic_samples(path: &Cubic, end: P, width: f32, used: &mut usize) -> Option<Vec<P>> {
     // endPen's zero-length terminal cubic takes its endpoint fallback instead
     // of calling getPosTan (which has no subdivision records to search).
     if path.is_empty() {
@@ -217,17 +216,7 @@ fn saved_redraw_paths(input: ObliqueInput<'_>) -> Option<(Vec<Vec<P>>, Vec<P>)> 
         if path.length == 0.0 {
             Some((saved, vec![end]))
         } else {
-            Some((
-                saved,
-                cubic_samples(
-                    start,
-                    control,
-                    control.mid(end),
-                    end,
-                    width,
-                    &mut used_samples,
-                )?,
-            ))
+            Some((saved, cubic_samples(&path, end, width, &mut used_samples)?))
         }
     } else {
         Some((
@@ -1204,7 +1193,8 @@ mod tests {
     fn zero_length_cubic_uses_native_terminal_endpoint_fallback() {
         let point = P { x: 17.0, y: 23.0 };
         let mut used = 0;
-        let samples = cubic_samples(point, point, point, point, 4.0, &mut used).unwrap();
+        let path = Cubic::new([point; 4]);
+        let samples = cubic_samples(&path, point, 4.0, &mut used).unwrap();
         assert_eq!(samples.len(), 1);
         assert_eq!(samples[0].x.to_bits(), point.x.to_bits());
         assert_eq!(samples[0].y.to_bits(), point.y.to_bits());
