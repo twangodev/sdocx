@@ -706,29 +706,57 @@ mod tests {
         }
     }
 
+    fn assert_native_centers_and_radii(dots: &Dots, expected: &str) {
+        assert_eq!(dots.points.len(), dots.radii.len());
+        let words = dots
+            .points
+            .iter()
+            .zip(&dots.radii)
+            .flat_map(|(p, r)| [p.x as f32, p.y as f32, *r as f32]);
+        assert_eq!(crate::ink::float_stream_sha256(words), expected);
+    }
+
     #[test]
-    fn v16_explicit_scale_changes_sampling_and_keeps_unit_scale_exact() {
-        let stroke = right_angle_v16();
-
-        let canonical =
-            prepare(&stroke, Preparation::Saved).expect("canonical native-backed V16 geometry");
-        let unit =
-            prepare(&stroke, Preparation::V16OutputScale(1.0)).expect("explicit unit profile");
-        assert_eq!(canonical.sample_ends, unit.sample_ends);
-        assert_eq!(canonical.points, unit.points);
-        assert_eq!(canonical.radii, unit.radii);
-        assert_eq!(canonical.points.len(), 48);
-
-        let down =
-            prepare(&stroke, Preparation::V16OutputScale(0.5)).expect("half-scale V16 geometry");
-        let up =
-            prepare(&stroke, Preparation::V16OutputScale(2.0)).expect("double-scale V16 geometry");
-        assert!(down.points.len() < unit.points.len());
-        assert!(up.points.len() > unit.points.len());
-        for dots in [&down, &unit, &up] {
+    fn v16_scaled_centers_and_radii_match_native_redraw() {
+        let document = crate::parse_bytes(include_bytes!(
+            "../../tests/assets/legacy-marker/synthetic-serialized.sdocx"
+        ))
+        .unwrap();
+        let mut stroke = document.pages[0].strokes().next().unwrap().clone();
+        stroke.rendering = right_angle_v16().rendering;
+        let style = &mut stroke.rendering.as_mut().unwrap().style;
+        style.pen_size = Some(1.);
+        style.initial_tolerance = Some(f32::from_bits(0x3fcb_7b12));
+        stroke.pen_width = 1.;
+        for (scale, count, native) in [
+            (
+                0.5,
+                39,
+                "fe543be5e0ccfc7556a2ddb6ee9b2a4ef61af1c2ae52fc539408e77cf637c166",
+            ),
+            (
+                1.,
+                76,
+                "e1626a7ea0d6b05684c2307875c7e352d260270f0c591772bf9d8ae53195a9d8",
+            ),
+            (
+                2.,
+                151,
+                "6fb05cfc7a16fcbbe8b464726d2d9717bb53fe999ed356b21cea56c845232a5b",
+            ),
+        ] {
+            let dots = prepare(&stroke, Preparation::V16OutputScale(scale)).unwrap();
+            assert_eq!(dots.points.len(), count);
+            assert_native_centers_and_radii(&dots, native);
             assert_eq!(dots.sample_ends.len(), stroke.points.len());
-            assert_eq!(dots.sample_ends.last().copied(), Some(dots.points.len()));
+            assert_eq!(dots.sample_ends.last().copied(), Some(count));
             assert!(dots.sample_ends.windows(2).all(|pair| pair[0] <= pair[1]));
+            if scale == 1. {
+                let canonical = prepare(&stroke, Preparation::Saved).unwrap();
+                assert_eq!(dots.points, canonical.points);
+                assert_eq!(dots.radii, canonical.radii);
+                assert_eq!(dots.sample_ends, canonical.sample_ends);
+            }
         }
     }
 
@@ -804,17 +832,10 @@ mod tests {
         assert_eq!(oversized.sample_ends, canonical.sample_ends);
         assert_eq!(oversized.fountain_output_scale, None);
 
-        use sha2::{Digest, Sha256};
-        let mut hash = Sha256::new();
-        for (point, radius) in ignored.points.iter().zip(ignored.radii) {
-            for word in [point.x, point.y, radius] {
-                hash.update((word as f32).to_le_bytes());
-            }
-        }
         assert_eq!(ignored.points.len(), 24);
-        assert_eq!(
-            format!("{:x}", hash.finalize()),
-            "f3d1f1096718aecad59df1436511d41014e70813eecf8c70493d72ac524f7f0f"
+        assert_native_centers_and_radii(
+            &ignored,
+            "f3d1f1096718aecad59df1436511d41014e70813eecf8c70493d72ac524f7f0f",
         );
     }
 

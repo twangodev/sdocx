@@ -1,4 +1,5 @@
 use super::{SavedFountainStroke, addpoint_record};
+use crate::ink::float_stream_sha256;
 use crate::{
     FountainV14Prepared, FountainV14Scene, InkRasterCanvas, InkRasterContext, InkRasterOrigin,
     Point,
@@ -213,20 +214,18 @@ fn saved_addpoint_records_include_native_directions_and_sample_boundaries() {
             "fb69a811ae405ec4f7d0a4d2f8f58d2b65e352ba9778af4f78b030a8c27af33e",
         ),
     ] {
-        let mut records = Sha256::new();
-        for ((&point, &radius), &direction) in dots.points.iter().zip(&dots.radii).zip(&directions)
-        {
-            for word in addpoint_record(point, radius, direction, scale).unwrap() {
-                records.update(word.to_le_bytes());
-            }
-        }
-        assert_eq!(
-            format!("{:x}", records.finalize()),
-            expected,
-            "scale {scale}"
-        );
+        let records = dots
+            .points
+            .iter()
+            .zip(&dots.radii)
+            .zip(&directions)
+            .flat_map(|((&point, &radius), &direction)| {
+                addpoint_record(point, radius, direction, scale).unwrap()
+            });
+        assert_eq!(float_stream_sha256(records), expected, "scale {scale}");
     }
 }
+
 #[test]
 fn saved_output_scale_controls_sampling_and_public_preparation() {
     let stroke = SavedFountainStroke::LongCurve.load();
@@ -254,24 +253,22 @@ fn saved_output_scale_controls_sampling_and_public_preparation() {
     ] {
         let dots = super::super::fountain::prepare_v14_with_output_scale(&stroke, scale).unwrap();
         assert_eq!(dots.points.len(), count);
-        let mut records = Sha256::new();
-        for ((p, r), d) in dots
+        let records = dots
             .points
             .iter()
             .zip(&dots.radii)
             .zip(dots.directions.as_ref().unwrap())
-        {
-            for word in [
-                p.x as f32, p.y as f32, *r as f32, d.x as f32, d.y as f32, 1.,
-            ] {
-                records.update(word.to_le_bytes());
-            }
-        }
-        assert_eq!(
-            format!("{:x}", records.finalize()),
-            expected,
-            "scale {scale}"
-        );
+            .flat_map(|((point, radius), direction)| {
+                [
+                    point.x as f32,
+                    point.y as f32,
+                    *radius as f32,
+                    direction.x as f32,
+                    direction.y as f32,
+                    1.,
+                ]
+            });
+        assert_eq!(float_stream_sha256(records), expected, "scale {scale}");
         let mut prepared = crate::prepare_stroke(&stroke, false);
         assert!(crate::ink::apply_fountain_v14_output_scale(
             &mut prepared,
