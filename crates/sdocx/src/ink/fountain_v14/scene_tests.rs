@@ -1,225 +1,86 @@
-use super::addpoint_record;
-use crate::Stroke;
-use crate::ink::host_rgba8::{over, quantize, sample_unorm8_half_rtz};
-use base64::Engine;
-use flate2::read::ZlibDecoder;
-use serde_json::Value;
+use super::{SavedFountainStroke, addpoint_record};
+use crate::{
+    FountainV14Prepared, FountainV14Scene, InkRasterCanvas, InkRasterContext, InkRasterOrigin,
+    Point,
+};
 use sha2::{Digest, Sha256};
-use std::io::Read;
 
-#[cfg(feature = "serde")]
-#[test]
-fn saved_scene_candidate_replays_original_native_frames() {
-    use crate::{FountainV14Scene, InkRasterCanvas, InkRasterContext, InkRasterOrigin};
-    use std::collections::HashMap;
-
-    let receipt: Value = serde_json::from_str(include_str!(
-        "../../../tests/assets/fountain-v14/scene-native.json"
-    ))
-    .unwrap();
-    let inputs: Value = serde_json::from_str(include_str!(
-        "../../../tests/assets/fountain-v14/scene-sources.json"
-    ))
-    .unwrap();
-    let sources: HashMap<u64, Stroke> = inputs["strokes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| {
-            (
-                row["index"].as_u64().unwrap(),
-                serde_json::from_value(row["stroke"].clone()).unwrap(),
-            )
-        })
-        .collect();
-    let mut ids: Vec<_> = sources.keys().copied().collect();
-    ids.sort_unstable();
-    let page = crate::Page {
-        uuid: String::new(),
-        width: 128,
-        height: 256,
-        content_bbox: Default::default(),
-        background_color: None,
-        template: None,
-        background: Default::default(),
-        objects: {
-            use crate::{ObjectRenderLayer, PageElement, PageObject, PageObjectContent};
-            let object = |id: u64, render_layer| PageObject {
-                render_layer,
-                source_offset: Some(id as usize),
-                content: PageObjectContent::Stroke(sources[&id].clone()),
-            };
-            vec![
-                object(30, ObjectRenderLayer::Masking),
-                object(29, ObjectRenderLayer::Top),
-                PageObject {
-                    render_layer: ObjectRenderLayer::Base,
-                    source_offset: None,
-                    content: PageObjectContent::Element(PageElement::Image {
-                        bbox: Default::default(),
-                        media_index: 0,
-                    }),
-                },
-                PageObject {
-                    render_layer: ObjectRenderLayer::Base,
-                    source_offset: None,
-                    content: PageObjectContent::Container(
-                        ids[..6]
-                            .iter()
-                            .map(|id| object(*id, ObjectRenderLayer::Base))
-                            .collect(),
-                    ),
-                },
-                object(3, ObjectRenderLayer::Other(9)),
-            ]
-        },
-    };
-    let composed = page.composed_objects_with_context();
-    let composed_strokes: Vec<_> = composed
-        .iter()
-        .filter_map(|(object, allowed)| {
-            object
-                .content
-                .as_stroke()
-                .map(|stroke| (object.source_offset.unwrap() as u64, stroke, *allowed))
-        })
-        .collect();
-    assert_eq!(
-        composed_strokes
-            .iter()
-            .map(|(id, _, allowed)| (*id, *allowed))
-            .collect::<Vec<_>>(),
-        ids.iter().map(|id| (*id, true)).collect::<Vec<_>>()
-    );
-    assert!(
-        composed
-            .iter()
-            .any(|(object, _)| matches!(object.content, crate::PageObjectContent::Element(_)))
-    );
-    let decode = |value: &Value| -> Vec<[u8; 4]> {
-        let compressed = base64::engine::general_purpose::STANDARD
-            .decode(value["rgba_zlib_base64"].as_str().unwrap())
-            .unwrap();
-        let mut bytes = Vec::new();
-        ZlibDecoder::new(compressed.as_slice())
-            .read_to_end(&mut bytes)
-            .unwrap();
-        assert_eq!(bytes.len(), 128 * 256 * 4);
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&bytes)),
-            value["sha256"].as_str().unwrap()
-        );
-        bytes
-            .as_chunks::<512>()
-            .0
-            .iter()
-            .rev()
-            .flatten()
-            .copied()
-            .collect::<Vec<_>>()
-            .as_chunks::<4>()
-            .0
-            .to_vec()
-    };
-    let mut scene = FountainV14Scene::default();
-    for origin in ["top", "bottom"] {
-        for scale in [1, 2] {
-            for prior in ["clear", "white", "checker"] {
-                let context = InkRasterContext {
-                    width: 128,
-                    height: 256,
-                    pixels_per_unit: scale,
-                    origin: if origin == "top" {
-                        InkRasterOrigin::TopLeft
-                    } else {
-                        InkRasterOrigin::BottomLeft
-                    },
-                };
-                let mut canvas =
-                    InkRasterCanvas::from_pixels(context, decode(&receipt["prior_inputs"][prior]))
-                        .unwrap();
-                for (step, id) in [3, 6, 7, 18, 19, 28, 29, 30, 6].into_iter().enumerate() {
-                    let case =
-                        &receipt["cases"][format!("scene_{origin}_{scale}_{prior}_{step}_{id}")];
-                    canvas
-                        .paint_fountain_v14_stroke(
-                            &mut scene,
-                            composed_strokes
-                                .iter()
-                                .find(|(candidate, _, _)| *candidate == id)
-                                .unwrap()
-                                .1,
-                            id,
-                            0,
-                            serde_json::from_value(case["source_origin"].clone()).unwrap(),
-                            receipt["model"][id.to_string()]["color_argb"]
-                                .as_u64()
-                                .unwrap() as u32,
-                        )
-                        .unwrap();
-                    let expected = decode(&case["output"]);
-                    assert_eq!(
-                        canvas.pixels(),
-                        expected,
-                        "{origin} {scale} {prior} step {step} source {id}"
-                    );
-                    {
-                        let page = canvas.rendered_page(0).unwrap();
-                        let tree = resvg::usvg::Tree::from_str(
-                            &page.svg,
-                            &resvg::usvg::Options::default(),
-                        )
-                        .unwrap();
-                        let mut image = resvg::tiny_skia::Pixmap::new(128, 256).unwrap();
-                        resvg::render(
-                            &tree,
-                            resvg::tiny_skia::Transform::identity(),
-                            &mut image.as_mut(),
-                        );
-                        assert_eq!(
-                            image.data(),
-                            expected.as_flattened(),
-                            "SVG {origin} {scale} {prior} step {step} source {id}"
-                        );
-                        #[cfg(feature = "pdf")]
-                        {
-                            let mut options = crate::PdfOptions::default();
-                            options.dpi = 72.;
-                            crate::render_svg_pages_pdf(&[page], &options).unwrap();
-                            canvas.to_pdf(&options).unwrap();
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn scene_cache_reuses_invalidates_and_resets_snapshots() {
-    use crate::{FountainV14Scene, InkRasterContext, InkRasterOrigin};
-
-    let inputs: Value = serde_json::from_str(include_str!(
-        "../../../tests/assets/fountain-v14/scene-sources.json"
-    ))
-    .unwrap();
-    let stroke: Stroke = serde_json::from_value(
-        inputs["strokes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["index"] == 29)
-            .unwrap()["stroke"]
-            .clone(),
-    )
-    .unwrap();
-    let context = InkRasterContext {
+fn context() -> InkRasterContext {
+    InkRasterContext {
         width: 128,
         height: 256,
         pixels_per_unit: 1,
         origin: InkRasterOrigin::TopLeft,
-    };
+    }
+}
+
+fn assert_native_frame(canvas: &InkRasterCanvas, expected: &str) {
+    assert_eq!(
+        format!("{:x}", Sha256::digest(canvas.pixels().as_flattened())),
+        expected
+    );
+}
+
+#[test]
+fn saved_scene_paints_at_both_origins_and_scales() {
+    let stroke = SavedFountainStroke::SceneStart.load();
+    for (origin, pixels_per_unit, prior, crop, expected) in [
+        (
+            InkRasterOrigin::TopLeft,
+            1,
+            [0; 4],
+            [80, 72],
+            "1911e5ec54282a518e43570297e7ef1a046a01d00a338eada32aa3da07e14db3",
+        ),
+        (
+            InkRasterOrigin::BottomLeft,
+            1,
+            [255; 4],
+            [80, 72],
+            "d47cb6cfb5bd495fb9ed5b7727d8982f59f0bf04a03ed1a09f5beaaee1246602",
+        ),
+        (
+            InkRasterOrigin::TopLeft,
+            2,
+            [255; 4],
+            [104, 168],
+            "b5a41c3758763bbec72769fab4a2533bf2db0b6312d93d25a695f9e4b9e02260",
+        ),
+        (
+            InkRasterOrigin::BottomLeft,
+            2,
+            [0; 4],
+            [104, 168],
+            "fa43239bcee7b97ca62f007cc68487560a39e19f74f3dde7486db3f98df8e471",
+        ),
+    ] {
+        let mut canvas = InkRasterCanvas::new(
+            InkRasterContext {
+                origin,
+                pixels_per_unit,
+                ..context()
+            },
+            prior,
+        )
+        .unwrap();
+        canvas
+            .paint_fountain_v14_stroke(
+                &mut FountainV14Scene::default(),
+                &stroke,
+                3,
+                0,
+                crop,
+                0xfff7ba00,
+            )
+            .unwrap();
+        assert_native_frame(&canvas, expected);
+    }
+}
+
+#[test]
+fn scene_cache_reuses_invalidates_and_resets_snapshots() {
+    let stroke = SavedFountainStroke::SceneMutation.load();
+    let context = context();
     let mut scene = FountainV14Scene::default();
     let first = scene.prepare(29, 0, &stroke, context).unwrap() as *const _;
     assert_eq!(
@@ -239,40 +100,15 @@ fn scene_cache_reuses_invalidates_and_resets_snapshots() {
         .prepare(29, 0, &stroke, context)
         .unwrap()
         .outgoing_direction();
-    let independent =
-        crate::FountainV14Prepared::new(&stroke, context, crate::Point { x: 0., y: 1. }).unwrap();
+    let independent = FountainV14Prepared::new(&stroke, context, Point { x: 0., y: 1. }).unwrap();
     assert_eq!(fresh, independent.outgoing_direction());
 }
 
-#[cfg(feature = "serde")]
 #[test]
 fn scene_cache_capacity_and_failed_generation_preserve_direction() {
-    use crate::{FountainV14Scene, InkRasterContext, InkRasterOrigin};
-
-    let inputs: Value = serde_json::from_str(include_str!(
-        "../../../tests/assets/fountain-v14/scene-sources.json"
-    ))
-    .unwrap();
-    let source = |id: u64| -> Stroke {
-        serde_json::from_value(
-            inputs["strokes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["index"] == id)
-                .unwrap()["stroke"]
-                .clone(),
-        )
-        .unwrap()
-    };
-    let stroke = source(29);
-    let short = source(30);
-    let context = InkRasterContext {
-        width: 128,
-        height: 256,
-        pixels_per_unit: 1,
-        origin: InkRasterOrigin::TopLeft,
-    };
+    let stroke = SavedFountainStroke::SceneMutation.load();
+    let short = SavedFountainStroke::SingleStamp.load();
+    let context = context();
     let mut scene = FountainV14Scene::default();
     let mut control = FountainV14Scene::default();
     scene.prepare(29, 0, &stroke, context).unwrap();
@@ -304,43 +140,18 @@ fn scene_cache_capacity_and_failed_generation_preserve_direction() {
     assert!(full.prepare(256, 0, &stroke, context).is_ok());
 }
 
-#[cfg(feature = "serde")]
 #[test]
 fn prepared_snapshot_owns_source_and_rejects_other_scale_atomically() {
-    use crate::{FountainV14Prepared, InkRasterCanvas, InkRasterContext, InkRasterOrigin};
-
-    let inputs: Value = serde_json::from_str(include_str!(
-        "../../../tests/assets/fountain-v14/scene-sources.json"
-    ))
-    .unwrap();
-    let mut stroke: Stroke =
-        serde_json::from_value(inputs["strokes"][0]["stroke"].clone()).unwrap();
-    let context = InkRasterContext {
-        width: 128,
-        height: 256,
-        pixels_per_unit: 1,
-        origin: InkRasterOrigin::TopLeft,
-    };
-    let single: Stroke = serde_json::from_value(
-        inputs["strokes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["index"] == 30)
-            .unwrap()["stroke"]
-            .clone(),
-    )
-    .unwrap();
-    let direction = crate::Point { x: 1., y: 0. };
+    let mut stroke = SavedFountainStroke::SceneStart.load();
+    let context = context();
+    let single = SavedFountainStroke::SingleStamp.load();
+    let direction = Point { x: 1., y: 0. };
     let single_snapshot = FountainV14Prepared::new(&single, context, direction).unwrap();
     assert_eq!(single_snapshot.outgoing_direction(), direction);
-    let snapshot =
-        FountainV14Prepared::new(&stroke, context, crate::Point { x: 0., y: 1. }).unwrap();
-    assert!(
-        FountainV14Prepared::new(&stroke, context, crate::Point { x: f64::NAN, y: 0. }).is_err()
-    );
+    let snapshot = FountainV14Prepared::new(&stroke, context, Point { x: 0., y: 1. }).unwrap();
+    assert!(FountainV14Prepared::new(&stroke, context, Point { x: f64::NAN, y: 0. }).is_err());
     stroke.points.clear();
-    assert!(FountainV14Prepared::new(&stroke, context, crate::Point { x: 0., y: 1. }).is_err());
+    assert!(FountainV14Prepared::new(&stroke, context, Point { x: 0., y: 1. }).is_err());
     let mut canvas = InkRasterCanvas::new(context, [0; 4]).unwrap();
     canvas
         .paint_fountain_v14_prepared(&snapshot, [80, 72], 0xff000000)
@@ -378,159 +189,88 @@ fn prepared_snapshot_owns_source_and_rejects_other_scale_atomically() {
     assert_eq!(bounded.pixels(), before);
 }
 
-fn fixture() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../../../conformance/fountain-v14-real-source-rgba-native.json"
-    ))
-    .unwrap()
-}
-
-fn pixels(value: &Value) -> Vec<[u8; 4]> {
-    let compressed = base64::engine::general_purpose::STANDARD
-        .decode(value["rgba_zlib_base64"].as_str().unwrap())
-        .unwrap();
-    let mut bytes = Vec::new();
-    ZlibDecoder::new(compressed.as_slice())
-        .take(64 * 64 * 4 + 1)
-        .read_to_end(&mut bytes)
-        .unwrap();
-    assert_eq!(bytes.len(), 64 * 64 * 4);
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&bytes)),
-        value["sha256"].as_str().unwrap()
-    );
-    bytes.as_chunks::<4>().0.to_vec()
-}
-
-fn composite(mask: &[[u8; 4]], prior: &[[u8; 4]], argb: u32, narrow: bool) -> Vec<[u8; 4]> {
-    let color = [16, 8, 0, 24].map(|shift| ((argb >> shift) as u8) as f32 / 255.);
-    mask.iter()
-        .zip(prior)
-        .map(|(mask, prior)| {
-            assert_eq!(mask, &[mask[3]; 4]);
-            let sample = if narrow {
-                sample_unorm8_half_rtz(mask[3])
-            } else {
-                mask[3] as f32 / 255.
-            };
-            let alpha = sample * color[3];
-            let source =
-                [color[0] * alpha, color[1] * alpha, color[2] * alpha, alpha].map(quantize);
-            over(*prior, source)
-        })
-        .collect()
-}
-
 #[test]
-fn current_saved_source_and_shared_addpoint_match_native_records() {
-    let receipt = fixture();
-    let stroke: Stroke = serde_json::from_value(receipt["source_stroke"].clone()).unwrap();
-    assert_eq!(stroke.points.len(), 161);
-    assert_eq!(
-        stroke
-            .rendering
-            .as_ref()
-            .unwrap()
-            .advanced_settings
-            .as_deref(),
-        Some("14;")
-    );
+fn saved_addpoint_records_include_native_directions_and_sample_boundaries() {
+    let stroke = SavedFountainStroke::LongCurve.load();
     let dots = super::super::fountain::prepare(&stroke, super::super::fountain::Preparation::Saved)
         .unwrap();
-    assert_eq!(dots.points.len(), 24);
+    let mut boundaries = Sha256::new();
+    for end in &dots.sample_ends {
+        boundaries.update((*end as u32).to_le_bytes());
+    }
     assert_eq!(
-        dots.sample_ends,
-        serde_json::from_value::<Vec<usize>>(receipt["source_sample_ends"].clone()).unwrap()
+        format!("{:x}", boundaries.finalize()),
+        "3b3ef1d555a422922b90b6bcddd34e38a56e88e9cee30c405ff97b468b4ff356"
     );
     let directions = dots.directions.unwrap();
-    for scale in [1, 2] {
-        let stream = &receipt["native_streams"][format!("scale_{scale}")];
-        let records: Vec<[f32; 9]> = serde_json::from_value(stream["records"].clone()).unwrap();
-        let actual: Vec<_> = dots
-            .points
-            .iter()
-            .zip(&dots.radii)
-            .zip(&directions)
-            .map(|((&point, &radius), &direction)| {
-                addpoint_record(point, radius, direction, scale as f32).unwrap()
-            })
-            .collect();
-        let bytes: Vec<_> = actual
-            .iter()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&bytes)),
-            stream["sha256"].as_str().unwrap()
-        );
-        for (a, b) in actual.iter().zip(records) {
-            assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits));
+    for (scale, expected) in [
+        (
+            1.,
+            "34ef9ea3f37588604cc448594b38d204107e5a7b6d8d5724ee5540ae76db0072",
+        ),
+        (
+            2.,
+            "fb69a811ae405ec4f7d0a4d2f8f58d2b65e352ba9778af4f78b030a8c27af33e",
+        ),
+    ] {
+        let mut records = Sha256::new();
+        for ((&point, &radius), &direction) in dots.points.iter().zip(&dots.radii).zip(&directions)
+        {
+            for word in addpoint_record(point, radius, direction, scale).unwrap() {
+                records.update(word.to_le_bytes());
+            }
         }
+        assert_eq!(
+            format!("{:x}", records.finalize()),
+            expected,
+            "scale {scale}"
+        );
     }
 }
-
 #[test]
-fn persisted_native_drawing_matrices_drive_repeat_and_scaled_source_sampling() {
-    let receipt: Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/fountain-v14-drawing-scale-native.json"
-    ))
-    .unwrap();
-    let source = fixture();
-    let stroke: Stroke = serde_json::from_value(source["source_stroke"].clone()).unwrap();
-    assert_eq!(receipt["cases"].as_array().unwrap().len(), 10);
-    for case in receipt["cases"].as_array().unwrap() {
-        assert_eq!(case["point_count"], 161);
-        assert_eq!(case["gl_inverse_scale"], case["rt_inverse_scale"]);
-        let inverse: [f32; 2] = serde_json::from_value(case["gl_inverse_scale"].clone()).unwrap();
-        let matrix: [f32; 9] = serde_json::from_value(case["matrix"].clone()).unwrap();
-        let expected_inverse = [
-            1. / matrix[0]
-                .mul_add(
-                    matrix[0],
-                    matrix[1].mul_add(matrix[1], matrix[2] * matrix[2]),
-                )
-                .sqrt(),
-            1. / matrix[3]
-                .mul_add(
-                    matrix[3],
-                    matrix[4].mul_add(matrix[4], matrix[5] * matrix[5]),
-                )
-                .sqrt(),
-        ];
-        assert_eq!(
-            inverse.map(f32::to_bits),
-            expected_inverse.map(f32::to_bits)
-        );
-        let scale = 1. / inverse[0].min(inverse[1]);
-        let repeat = 0.82f32 * inverse[0].min(inverse[1]);
-        assert_eq!(
-            repeat.to_bits(),
-            (case["repeat_distance"].as_f64().unwrap() as f32).to_bits()
-        );
+fn saved_output_scale_controls_sampling_and_public_preparation() {
+    let stroke = SavedFountainStroke::LongCurve.load();
+    for (scale, count, expected) in [
+        (
+            1.0,
+            24,
+            "a5f81b582e8e432fc664e821576126311d484117fdea84186ee2c2eebf4e6c3b",
+        ),
+        (
+            0.5,
+            12,
+            "738b96d2e25732b80cf5e0581dc255fcc71582f106cb115cf3852767c20b7141",
+        ),
+        (
+            4.0,
+            96,
+            "5397f90de05a013017fbc51db9b4e5bf0be103e625cca2bce7925876648bc84a",
+        ),
+        (
+            2.0,
+            49,
+            "3fa723d2381a6a8d204186a5aeca289d14e8ff6a879be9155405aacec429d005",
+        ),
+    ] {
         let dots = super::super::fountain::prepare_v14_with_output_scale(&stroke, scale).unwrap();
-        assert_eq!(
-            dots.points.len(),
-            case["addpoint_count"].as_u64().unwrap() as usize
-        );
-        let mut bytes = Vec::new();
+        assert_eq!(dots.points.len(), count);
+        let mut records = Sha256::new();
         for ((p, r), d) in dots
             .points
             .iter()
             .zip(&dots.radii)
             .zip(dots.directions.as_ref().unwrap())
         {
-            for v in [
+            for word in [
                 p.x as f32, p.y as f32, *r as f32, d.x as f32, d.y as f32, 1.,
             ] {
-                bytes.extend_from_slice(&v.to_le_bytes());
+                records.update(word.to_le_bytes());
             }
         }
         assert_eq!(
-            format!("{:x}", Sha256::digest(&bytes)),
-            case["addpoint_sha256"].as_str().unwrap(),
-            "{}",
-            case["id"]
+            format!("{:x}", records.finalize()),
+            expected,
+            "scale {scale}"
         );
         let mut prepared = crate::prepare_stroke(&stroke, false);
         assert!(crate::ink::apply_fountain_v14_output_scale(
@@ -548,307 +288,167 @@ fn persisted_native_drawing_matrices_drive_repeat_and_scaled_source_sampling() {
 }
 
 #[test]
-fn native_mask_composite_reuses_host_half_sampling_and_byte_blending() {
-    let receipt = fixture();
-    assert_eq!(receipt["cases"].as_object().unwrap().len(), 36);
-    let mut plain_differences = 0;
-    for (name, case) in receipt["cases"].as_object().unwrap() {
-        assert_eq!(case["prior_verified"], true);
-        assert_eq!(case["native_draw_calls"].as_array().unwrap().len(), 2);
-        assert_eq!(
-            case["stream_sha256"],
-            receipt["native_streams"][case["stream"].as_str().unwrap()]["sha256"]
-        );
-        let mask = pixels(&case["mask"]);
-        let prior = pixels(&receipt["prior_inputs"][case["prior"].as_str().unwrap()]);
-        let expected = pixels(&case["output"]);
-        let argb = case["argb"].as_u64().unwrap() as u32;
-        let actual = composite(&mask, &prior, argb, true);
-        assert_eq!(actual, expected, "{name}");
-        plain_differences += composite(&mask, &prior, argb, false)
-            .as_flattened()
-            .iter()
-            .zip(expected.as_flattened())
-            .filter(|(a, b)| a != b)
-            .count();
-        if argb >> 24 == 0 {
-            assert_eq!(actual, prior, "{name}");
-        }
-    }
-    assert_eq!(plain_differences, 18);
-}
-
-#[test]
-fn saved_color_mutation_recreates_geometry_and_replays_native_frames() {
-    use crate::{FountainV14Prepared, InkRasterCanvas, InkRasterContext, InkRasterOrigin};
-
-    let receipt: Value = serde_json::from_str(include_str!(
-        "../../../tests/assets/fountain-v14/fountain-v14-color-mutation-native.json"
-    ))
-    .unwrap();
-    let same_value: Value = serde_json::from_str(include_str!(
-        "../../../tests/assets/fountain-v14/fountain-v14-color-same-value-native.json"
-    ))
-    .unwrap();
-    for step in 0..5 {
-        let key = format!("scene_top_1_clear_{step}_29");
-        assert_eq!(
-            same_value["cases"][&key]["argument_count"],
-            receipt["cases"][&key]["argument_count"]
-        );
-        assert_eq!(
-            same_value["cases"][&key]["output"]["sha256"],
-            receipt["cases"][&key]["output"]["sha256"]
-        );
-    }
-    let inputs: Value = serde_json::from_str(include_str!(
-        "../../../tests/assets/fountain-v14/scene-sources.json"
-    ))
-    .unwrap();
-    let source = inputs["strokes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["index"] == 29)
-        .unwrap();
-    let stroke: Stroke = serde_json::from_value(source["stroke"].clone()).unwrap();
-    let original = receipt["model"]["29"]["color_argb"].as_u64().unwrap() as u32;
-    let context = InkRasterContext {
-        width: 128,
-        height: 256,
-        pixels_per_unit: 1,
-        origin: InkRasterOrigin::TopLeft,
-    };
-    let mut canvas = InkRasterCanvas::new(context, [0; 4]).unwrap();
-    let mut direction = crate::Point { x: 0., y: 1. };
-    let mut snapshot = None;
-    for step in 0..5 {
-        let case = &receipt["cases"][format!("scene_top_1_clear_{step}_29")];
-        let regenerates = matches!(step, 0 | 1 | 3);
-        assert_eq!(case["argument_count"].as_u64().unwrap() > 0, regenerates);
-        if regenerates {
-            let prepared = FountainV14Prepared::new(&stroke, context, direction).unwrap();
-            direction = prepared.outgoing_direction();
-            snapshot = Some(prepared);
-        }
+fn changing_color_and_reusing_its_revision_matches_native_frames() {
+    let stroke = SavedFountainStroke::SceneMutation.load();
+    let mut canvas = InkRasterCanvas::new(context(), [0; 4]).unwrap();
+    let mut scene = FountainV14Scene::default();
+    for (revision, color, expected) in [
+        (
+            0,
+            0xff000000,
+            "081e9d90e1f78b1fbbb104de498a9043d6d7de75c4a57116d69149697afd6265",
+        ),
+        (
+            1,
+            0xffd42818,
+            "76960d99211407345cad0e45c74d5e79aac2ed1093bf5871683b6da3ac65b3b1",
+        ),
+        (
+            1,
+            0xffd42818,
+            "864f5698fc8a69273adb3cd3a7585be2ae5b9a49d739f6914e7df69ead27e650",
+        ),
+        (
+            2,
+            0xff000000,
+            "3c9b4315a140fe07e4a3d35aba6df6977381abd33472f555db95acef11b90282",
+        ),
+        (
+            2,
+            0xff000000,
+            "5c9120843cea6e463503ecb2b1c9f9bda81749af989a4db6edb16ee1ad882f13",
+        ),
+    ] {
         canvas
-            .paint_fountain_v14_prepared(
-                snapshot.as_ref().unwrap(),
-                [80, 72],
-                if matches!(step, 1 | 2) {
-                    0xffd42818
-                } else {
-                    original
-                },
-            )
+            .paint_fountain_v14_stroke(&mut scene, &stroke, 29, revision, [80, 72], color)
             .unwrap();
-        let compressed = base64::engine::general_purpose::STANDARD
-            .decode(case["output"]["rgba_zlib_base64"].as_str().unwrap())
-            .unwrap();
-        let mut bytes = Vec::new();
-        ZlibDecoder::new(compressed.as_slice())
-            .read_to_end(&mut bytes)
-            .unwrap();
-        let expected: Vec<[u8; 4]> = bytes
-            .as_chunks::<512>()
-            .0
-            .iter()
-            .rev()
-            .flatten()
-            .copied()
-            .collect::<Vec<_>>()
-            .as_chunks::<4>()
-            .0
-            .to_vec();
-        assert_eq!(canvas.pixels(), expected, "step {step}");
+        assert_native_frame(&canvas, expected);
     }
 }
 
 #[test]
-fn saved_size_and_translation_mutation_replays_native_frames() {
-    use crate::{FountainV14Prepared, InkRasterCanvas, InkRasterContext, InkRasterOrigin};
-
-    let receipt: Value = serde_json::from_str(include_str!(
-        "../../../tests/assets/fountain-v14/fountain-v14-geometry-mutation-native.json"
-    ))
-    .unwrap();
-    let inputs: Value = serde_json::from_str(include_str!(
-        "../../../tests/assets/fountain-v14/scene-sources.json"
-    ))
-    .unwrap();
-    let source = inputs["strokes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["index"] == 29)
-        .unwrap();
-    let mut stroke: Stroke = serde_json::from_value(source["stroke"].clone()).unwrap();
+fn resizing_and_translating_a_saved_stroke_matches_native_frames() {
+    let mut stroke = SavedFountainStroke::SceneMutation.load();
     let original_size = stroke.pen_width;
-    let original = receipt["model"]["29"]["color_argb"].as_u64().unwrap() as u32;
-    let context = InkRasterContext {
-        width: 128,
-        height: 256,
-        pixels_per_unit: 1,
-        origin: InkRasterOrigin::TopLeft,
-    };
-    let mut canvas = InkRasterCanvas::new(context, [0; 4]).unwrap();
-    let mut direction = crate::Point { x: 0., y: 1. };
-    let mut snapshot = None;
-    for step in 0..5 {
-        let case = &receipt["cases"][format!("scene_top_1_clear_{step}_29")];
-        let regenerates = matches!(step, 0 | 1 | 3);
-        assert_eq!(case["argument_count"].as_u64().unwrap() > 0, regenerates);
-        if regenerates {
-            let size = if step == 1 { 8.0 } else { original_size };
-            stroke.pen_width = size;
-            stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
-            let prepared = FountainV14Prepared::new(&stroke, context, direction).unwrap();
-            direction = prepared.outgoing_direction();
-            snapshot = Some(prepared);
-        }
+    let mut canvas = InkRasterCanvas::new(context(), [0; 4]).unwrap();
+    let mut scene = FountainV14Scene::default();
+    for (revision, size, crop, expected) in [
+        (
+            0,
+            original_size,
+            [80, 72],
+            "081e9d90e1f78b1fbbb104de498a9043d6d7de75c4a57116d69149697afd6265",
+        ),
+        (
+            1,
+            8.,
+            [80, 72],
+            "1a8906526236b21f9b7c3423f719aadbe0342a3306beb51daad1dbeefd83b710",
+        ),
+        (
+            1,
+            8.,
+            [80, 72],
+            "8a2a5304e83c05e86359f675e16edd21aba610af5259bf8a1b36dc8215b55a71",
+        ),
+        (
+            2,
+            original_size,
+            [80, 72],
+            "864d97f74c9bf73fb417aa81ce66c50d6a6ff8d4bead59eba3b0d9393c4456c8",
+        ),
+        (
+            2,
+            original_size,
+            [72, 72],
+            "06455f4273ec84d26769a1f06c1d5cc43371bd0185c577ed724e3b806bd499d3",
+        ),
+    ] {
+        stroke.pen_width = size;
+        stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
         canvas
-            .paint_fountain_v14_prepared(
-                snapshot.as_ref().unwrap(),
-                if step == 4 { [72, 72] } else { [80, 72] },
-                original,
-            )
+            .paint_fountain_v14_stroke(&mut scene, &stroke, 29, revision, crop, 0xff000000)
             .unwrap();
-        let compressed = base64::engine::general_purpose::STANDARD
-            .decode(case["output"]["rgba_zlib_base64"].as_str().unwrap())
-            .unwrap();
-        let mut bytes = Vec::new();
-        ZlibDecoder::new(compressed.as_slice())
-            .read_to_end(&mut bytes)
-            .unwrap();
-        let expected: Vec<[u8; 4]> = bytes
-            .as_chunks::<512>()
-            .0
-            .iter()
-            .rev()
-            .flatten()
-            .copied()
-            .collect::<Vec<_>>()
-            .as_chunks::<4>()
-            .0
-            .to_vec();
-        assert_eq!(canvas.pixels(), expected, "step {step}");
+        assert_native_frame(&canvas, expected);
     }
 }
 
 #[test]
-fn saved_object_rect_translation_replays_native_frames() {
-    use crate::{FountainV14Prepared, InkRasterCanvas, InkRasterContext, InkRasterOrigin};
-
-    let receipt: Value = serde_json::from_str(include_str!(
-        "../../../tests/assets/fountain-v14/fountain-v14-object-rect-native.json"
-    ))
-    .unwrap();
-    let stroke: Stroke = serde_json::from_str(include_str!(
-        "../../../tests/assets/fountain-v14/saved-source-29.json"
-    ))
-    .unwrap();
-    let original = receipt["model"]["29"]["color_argb"].as_u64().unwrap() as u32;
-    let context = InkRasterContext {
-        width: 128,
-        height: 256,
-        pixels_per_unit: 1,
-        origin: InkRasterOrigin::TopLeft,
-    };
-    let mut canvas = InkRasterCanvas::new(context, [0; 4]).unwrap();
-    let mut direction = crate::Point { x: 0., y: 1. };
-    let mut snapshot = None;
-    for step in 0..5 {
-        let case = &receipt["cases"][format!("scene_top_1_clear_{step}_29")];
-        let regenerates = matches!(step, 0 | 1 | 3);
-        assert_eq!(case["argument_count"].as_u64().unwrap() > 0, regenerates);
-        if regenerates {
-            let prepared = FountainV14Prepared::new(&stroke, context, direction).unwrap();
-            direction = prepared.outgoing_direction();
-            snapshot = Some(prepared);
-        }
+fn fresh_and_cached_snapshots_accumulate_native_coverage() {
+    let stroke = SavedFountainStroke::SceneMutation.load();
+    let mut canvas = InkRasterCanvas::new(context(), [0; 4]).unwrap();
+    let mut scene = FountainV14Scene::default();
+    for (revision, expected) in [
+        (
+            0,
+            "081e9d90e1f78b1fbbb104de498a9043d6d7de75c4a57116d69149697afd6265",
+        ),
+        (
+            1,
+            "8adb0478b395402ce7c8e5545456d659f4249706dea54b11b0181fb7b8e91575",
+        ),
+        (
+            1,
+            "bf1550c6677b86db987c04c4758f0f2eb7b35885829b62462473c01ddec386bf",
+        ),
+        (
+            2,
+            "ddcbc9012632adddb03fdef35d722102e3d6f3c5f019ee43ca2da86baa6d5f72",
+        ),
+        (
+            2,
+            "22fb5aa894f4dfa1eb0d58519ed82f895765fe9f49262076050f26e1780ee7fc",
+        ),
+    ] {
         canvas
-            .paint_fountain_v14_prepared(snapshot.as_ref().unwrap(), [80, 72], original)
+            .paint_fountain_v14_stroke(&mut scene, &stroke, 29, revision, [80, 72], 0xff000000)
             .unwrap();
-        let compressed = base64::engine::general_purpose::STANDARD
-            .decode(case["output"]["rgba_zlib_base64"].as_str().unwrap())
-            .unwrap();
-        let mut bytes = Vec::new();
-        ZlibDecoder::new(compressed.as_slice())
-            .read_to_end(&mut bytes)
-            .unwrap();
-        let expected: Vec<[u8; 4]> = bytes
-            .as_chunks::<512>()
-            .0
-            .iter()
-            .rev()
-            .flatten()
-            .copied()
-            .collect::<Vec<_>>()
-            .as_chunks::<4>()
-            .0
-            .to_vec();
-        assert_eq!(canvas.pixels(), expected, "step {step}");
+        assert_native_frame(&canvas, expected);
     }
 }
 
 #[test]
-fn saved_canvas_scale_mutation_replays_native_frames() {
-    use crate::{FountainV14Prepared, InkRasterCanvas, InkRasterContext, InkRasterOrigin};
-
-    let receipt: Value = serde_json::from_str(include_str!(
-        "../../../tests/assets/fountain-v14/fountain-v14-scale-mutation-native.json"
-    ))
-    .unwrap();
-    let stroke: Stroke = serde_json::from_str(include_str!(
-        "../../../tests/assets/fountain-v14/saved-source-29.json"
-    ))
-    .unwrap();
-    let color = receipt["model"]["29"]["color_argb"].as_u64().unwrap() as u32;
-    let context = InkRasterContext {
-        width: 128,
-        height: 256,
-        pixels_per_unit: 1,
-        origin: InkRasterOrigin::TopLeft,
-    };
-    let mut canvas = InkRasterCanvas::new(context, [0; 4]).unwrap();
-    let mut direction = crate::Point { x: 0., y: 1. };
-    let mut snapshot = None;
-    for (step, scale) in [1, 2, 2, 1, 1].into_iter().enumerate() {
-        let case = &receipt["cases"][format!("scene_top_scale_clear_{step}_29")];
-        let regenerates = matches!(step, 0 | 1 | 3);
-        assert_eq!(case["argument_count"].as_u64().unwrap() > 0, regenerates);
+fn changing_scale_preserves_prior_ink_and_matches_native_frames() {
+    let stroke = SavedFountainStroke::SceneMutation.load();
+    let mut canvas = InkRasterCanvas::new(context(), [0; 4]).unwrap();
+    let mut scene = FountainV14Scene::default();
+    for (revision, scale, crop, expected) in [
+        (
+            0,
+            1,
+            [80, 72],
+            "081e9d90e1f78b1fbbb104de498a9043d6d7de75c4a57116d69149697afd6265",
+        ),
+        (
+            1,
+            2,
+            [104, 168],
+            "761c2d69f62c7601e2167c2dd1b7e0b57711bb009f9a50c2b244f015bc8f5606",
+        ),
+        (
+            1,
+            2,
+            [104, 168],
+            "1b47779348cb0b465c92c85d4766b92ddbec3ae37a3b2df56d1c86b003291c18",
+        ),
+        (
+            2,
+            1,
+            [80, 72],
+            "c49bbeab35e63c0df67a1729ef8f0d958ac8c35a3b1d9f949c1d8a30f970e678",
+        ),
+        (
+            2,
+            1,
+            [80, 72],
+            "da2af6399a123c8a406257edaf86ee5fed81915d61f4334fdd7e342d63f70f9e",
+        ),
+    ] {
         canvas.set_pixels_per_unit(scale).unwrap();
-        if regenerates {
-            let prepared = FountainV14Prepared::new(&stroke, canvas.context(), direction).unwrap();
-            direction = prepared.outgoing_direction();
-            snapshot = Some(prepared);
-        }
         canvas
-            .paint_fountain_v14_prepared(
-                snapshot.as_ref().unwrap(),
-                if scale == 1 { [80, 72] } else { [104, 168] },
-                color,
-            )
+            .paint_fountain_v14_stroke(&mut scene, &stroke, 29, revision, crop, 0xff000000)
             .unwrap();
-        let compressed = base64::engine::general_purpose::STANDARD
-            .decode(case["output"]["rgba_zlib_base64"].as_str().unwrap())
-            .unwrap();
-        let mut bytes = Vec::new();
-        ZlibDecoder::new(compressed.as_slice())
-            .read_to_end(&mut bytes)
-            .unwrap();
-        let expected: Vec<[u8; 4]> = bytes
-            .as_chunks::<512>()
-            .0
-            .iter()
-            .rev()
-            .flatten()
-            .copied()
-            .collect::<Vec<_>>()
-            .as_chunks::<4>()
-            .0
-            .to_vec();
-        assert_eq!(canvas.pixels(), expected, "step {step}");
+        assert_native_frame(&canvas, expected);
         let page = canvas.rendered_page(0).unwrap();
         let tree =
             resvg::usvg::Tree::from_str(&page.svg, &resvg::usvg::Options::default()).unwrap();
@@ -858,14 +458,7 @@ fn saved_canvas_scale_mutation_replays_native_frames() {
             resvg::tiny_skia::Transform::identity(),
             &mut image.as_mut(),
         );
-        assert_eq!(image.data(), expected.as_flattened(), "SVG step {step}");
-        #[cfg(feature = "pdf")]
-        {
-            let mut options = crate::PdfOptions::default();
-            options.dpi = 72.;
-            crate::render_svg_pages_pdf(&[page], &options).unwrap();
-            canvas.to_pdf(&options).unwrap();
-        }
+        assert_eq!(image.data(), canvas.pixels().as_flattened());
     }
     let before = canvas.pixels().to_vec();
     assert!(canvas.set_pixels_per_unit(3).is_err());

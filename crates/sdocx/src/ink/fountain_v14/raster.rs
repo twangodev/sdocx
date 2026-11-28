@@ -523,16 +523,11 @@ impl Plan {
     }
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn source() -> Stroke {
-        serde_json::from_str(include_str!(
-            "../../../tests/assets/fountain-v14/saved-source-29.json"
-        ))
-        .unwrap()
-    }
+    use super::super::test_stroke_v14;
 
     fn context() -> InkRasterContext {
         InkRasterContext {
@@ -545,7 +540,7 @@ mod tests {
 
     #[test]
     fn frame_and_crop_rejections_precede_source_and_work_rejections() {
-        let mut stroke = source();
+        let mut stroke = test_stroke_v14();
         stroke.rendering = None;
         let mut invalid_frame = context();
         invalid_frame.width = 0;
@@ -568,7 +563,8 @@ mod tests {
     #[test]
     fn snapshots_validate_each_paint_frame_and_crop_before_work() {
         let snapshot =
-            FountainV14Prepared::new(&source(), context(), crate::Point { x: 0., y: 1. }).unwrap();
+            FountainV14Prepared::new(&test_stroke_v14(), context(), crate::Point { x: 0., y: 1. })
+                .unwrap();
         let mut invalid_frame = context();
         invalid_frame.height = 0;
         assert!(matches!(
