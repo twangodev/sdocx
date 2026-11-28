@@ -1,11 +1,51 @@
 //! Transport page-occurrence structure trees and assemble output tagging state.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
 use super::graph_import::GraphCloner;
 use super::{ParsedPdf, deref, obj_dict};
+
+pub(super) struct TaggedOverlay<'a> {
+    pub(super) pdf: &'a ParsedPdf,
+    parent_tree: Option<BTreeMap<i64, &'a Object>>,
+}
+
+impl<'a> TaggedOverlay<'a> {
+    pub(super) fn new(pdf: &'a ParsedPdf) -> Self {
+        Self {
+            pdf,
+            parent_tree: None,
+        }
+    }
+
+    fn parent_slots(&mut self, key: i64) -> Result<&'a [Object], String> {
+        let doc = &self.pdf.doc;
+        let tree = match &mut self.parent_tree {
+            Some(tree) => tree,
+            slot @ None => slot.insert(
+                struct_parent_tree(doc)?
+                    .ok_or("page has StructParents but catalog has no ParentTree")?,
+            ),
+        };
+        let values = tree
+            .get(&key)
+            .ok_or_else(|| format!("ParentTree has no page key {key}"))?;
+        deref(doc, values)?
+            .as_array()
+            .map(Vec::as_slice)
+            .map_err(|e| format!("ParentTree page key {key} is not an array: {e}"))
+    }
+}
+
+pub(super) struct TaggedPage<'a> {
+    source_pdf: &'a ParsedPdf,
+    source_page_id: ObjectId,
+    source_key: i64,
+    parent_slots: &'a [Object],
+    pub(super) output_key: i64,
+}
 
 /// Output structure tree state. Each output page occurrence gets independent
 /// structure elements and a fresh ParentTree key, including duplicate pages.
@@ -14,7 +54,7 @@ pub(super) struct TaggedOutput {
     next_key: i64,
     reserved_keys: HashSet<i64>,
     root_kids: Vec<Object>,
-    parent_entries: std::collections::BTreeMap<i64, Vec<Object>>,
+    parent_entries: BTreeMap<i64, Vec<Object>>,
     role_map: Dictionary,
 }
 
@@ -30,31 +70,37 @@ impl TaggedOutput {
         }
     }
 
-    pub(super) fn page_has_tags(&self, doc: &Document, page_id: ObjectId) -> Result<bool, String> {
-        let page = doc.get_dictionary(page_id).map_err(|e| e.to_string())?;
-        let Some(key) = page.get(b"StructParents").ok() else {
-            return Ok(false);
+    pub(super) fn prepare_page<'a>(
+        &mut self,
+        overlay: &mut TaggedOverlay<'a>,
+        source_page_id: ObjectId,
+    ) -> Result<Option<TaggedPage<'a>>, String> {
+        let doc = &overlay.pdf.doc;
+        let page = doc
+            .get_dictionary(source_page_id)
+            .map_err(|e| e.to_string())?;
+        let Ok(key) = page.get(b"StructParents") else {
+            return Ok(None);
         };
-        let key = deref(doc, key)?
+        let source_key = deref(doc, key)?
             .as_i64()
             .map_err(|e| format!("page StructParents is not an integer: {e}"))?;
-        let tree = struct_parent_tree(doc)?
-            .ok_or("page has StructParents but catalog has no ParentTree")?;
-        let values = tree
-            .get(&key)
-            .ok_or_else(|| format!("ParentTree has no page key {key}"))?;
-        let values = deref(doc, values)?
-            .as_array()
-            .map_err(|e| format!("ParentTree page key {key} is not an array: {e}"))?;
-        for value in values {
+        let parent_slots = overlay.parent_slots(source_key)?;
+        for value in parent_slots {
             if !matches!(deref(doc, value)?, Object::Null) {
-                return Ok(true);
+                return Ok(Some(TaggedPage {
+                    source_pdf: overlay.pdf,
+                    source_page_id,
+                    source_key,
+                    parent_slots,
+                    output_key: self.allocate_key(),
+                }));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
-    pub(super) fn allocate_key(&mut self) -> i64 {
+    fn allocate_key(&mut self) -> i64 {
         while self.reserved_keys.contains(&self.next_key)
             || self.parent_entries.contains_key(&self.next_key)
         {
@@ -97,45 +143,21 @@ impl TaggedOutput {
     pub(super) fn append_page(
         &mut self,
         output: &mut Document,
-        source_pdf: &ParsedPdf,
-        source_page_id: ObjectId,
+        page: TaggedPage<'_>,
         output_page_id: ObjectId,
         form_id: Option<ObjectId>,
-        output_key: i64,
     ) -> Result<(), String> {
-        let source = &source_pdf.doc;
-        let source_page = source
-            .get_dictionary(source_page_id)
-            .map_err(|e| e.to_string())?;
-        let source_key = source_page
-            .get(b"StructParents")
-            .map_err(|e| e.to_string())?;
-        let source_key = deref(source, source_key)?
-            .as_i64()
-            .map_err(|e| e.to_string())?;
-        let parent_tree = struct_parent_tree(source)?.ok_or("tagged page has no ParentTree")?;
-        let source_parent_array = deref(
-            source,
-            parent_tree
-                .get(&source_key)
-                .ok_or_else(|| format!("ParentTree has no page key {source_key}"))?,
-        )?
-        .as_array()
-        .map_err(|e| format!("ParentTree page key {source_key} is not an array: {e}"))?
-        .as_slice();
+        let source = &page.source_pdf.doc;
         let root_id = struct_tree_root_id(source)?.ok_or("tagged page has no StructTreeRoot")?;
         let root = source.get_dictionary(root_id).map_err(|e| e.to_string())?;
         self.merge_role_map(source, root)?;
         reject_unsupported_structure_root(root)?;
         let roots = structure_kids(source, root.get(b"K").map_err(|e| e.to_string())?)?;
         let mut state = TagCloneState {
-            source_pdf,
-            page_remap: HashMap::from([(source_page_id, output_page_id)]),
-            source_page_id,
+            page_remap: HashMap::from([(page.source_page_id, output_page_id)]),
+            page,
             output_page_id,
             form_id,
-            source_parent_array,
-            source_key,
             output_parent_array: Vec::new(),
             seen_mcids: HashSet::new(),
             seen_elements: HashSet::new(),
@@ -151,17 +173,18 @@ impl TaggedOutput {
         if state.seen_mcids.is_empty() {
             return Err("page StructParents has no matching structure-tree MCIDs".into());
         }
-        for (mcid, value) in state.source_parent_array.iter().enumerate() {
+        for (mcid, value) in state.page.parent_slots.iter().enumerate() {
             if !matches!(deref(source, value)?, Object::Null)
                 && !state.seen_mcids.contains(&(mcid as i64))
             {
                 return Err(format!(
-                    "ParentTree key {source_key} has an unrepresented MCID {mcid}"
+                    "ParentTree key {} has an unrepresented MCID {mcid}",
+                    state.page.source_key
                 ));
             }
         }
         self.parent_entries
-            .insert(output_key, state.output_parent_array);
+            .insert(state.page.output_key, state.output_parent_array);
         Ok(())
     }
 
@@ -213,13 +236,10 @@ impl TaggedOutput {
 }
 
 struct TagCloneState<'a> {
-    source_pdf: &'a ParsedPdf,
+    page: TaggedPage<'a>,
     page_remap: HashMap<ObjectId, ObjectId>,
-    source_page_id: ObjectId,
     output_page_id: ObjectId,
     form_id: Option<ObjectId>,
-    source_parent_array: &'a [Object],
-    source_key: i64,
     output_parent_array: Vec<Object>,
     seen_mcids: HashSet<i64>,
     seen_elements: HashSet<ObjectId>,
@@ -243,9 +263,7 @@ fn struct_tree_root_id(doc: &Document) -> Result<Option<ObjectId>, String> {
     }
 }
 
-pub(super) fn struct_parent_tree(
-    doc: &Document,
-) -> Result<Option<std::collections::BTreeMap<i64, Object>>, String> {
+pub(super) fn struct_parent_tree(doc: &Document) -> Result<Option<BTreeMap<i64, &Object>>, String> {
     let Some(root_id) = struct_tree_root_id(doc)? else {
         return Ok(None);
     };
@@ -253,10 +271,10 @@ pub(super) fn struct_parent_tree(
     let Some(tree) = root.get(b"ParentTree").ok() else {
         return Ok(None);
     };
-    fn visit(
-        doc: &Document,
-        node: &Object,
-        output: &mut std::collections::BTreeMap<i64, Object>,
+    fn visit<'a>(
+        doc: &'a Document,
+        node: &'a Object,
+        output: &mut BTreeMap<i64, &'a Object>,
         seen: &mut HashSet<ObjectId>,
         depth: usize,
     ) -> Result<(), String> {
@@ -282,7 +300,7 @@ pub(super) fn struct_parent_tree(
             }
             for pair in nums.as_chunks::<2>().0 {
                 let key = deref(doc, &pair[0])?.as_i64().map_err(|e| e.to_string())?;
-                if output.insert(key, pair[1].clone()).is_some() {
+                if output.insert(key, &pair[1]).is_some() {
                     return Err(format!("duplicate ParentTree key {key}"));
                 }
                 if output.len() > 1_000_000 {
@@ -296,7 +314,7 @@ pub(super) fn struct_parent_tree(
         }
         Ok(())
     }
-    let mut output = std::collections::BTreeMap::new();
+    let mut output = BTreeMap::new();
     visit(doc, tree, &mut output, &mut HashSet::new(), 0)?;
     Ok(Some(output))
 }
@@ -344,10 +362,10 @@ fn check_page_parent_slot(
     source_element: Option<ObjectId>,
 ) -> Result<(), String> {
     let index = usize::try_from(mcid).map_err(|_| "negative MCID")?;
-    let parent = state.source_parent_array.get(index).ok_or_else(|| {
+    let parent = state.page.parent_slots.get(index).ok_or_else(|| {
         format!(
             "ParentTree key {} has no slot for MCID {mcid}",
-            state.source_key
+            state.page.source_key
         )
     })?;
     if matches!(deref(doc, parent)?, Object::Null) {
@@ -383,7 +401,7 @@ fn page_matches(
         inherited_page
     };
     if let Some(page) = page {
-        if page != state.source_page_id {
+        if page != state.page.source_page_id {
             return Ok(false);
         }
     } else if element_id.is_none() {
@@ -405,7 +423,7 @@ fn clone_structure_item(
     if depth > 128 {
         return Err("StructElem nesting exceeds 128".into());
     }
-    let source = &state.source_pdf.doc;
+    let source = &state.page.source_pdf.doc;
     match item {
         Object::Integer(mcid) => {
             if !page_matches(
@@ -493,7 +511,7 @@ fn clone_structure_dictionary(
     state: &mut TagCloneState<'_>,
     depth: usize,
 ) -> Result<Option<Object>, String> {
-    let source = &state.source_pdf.doc;
+    let source = &state.page.source_pdf.doc;
     let dict = match object {
         Object::Dictionary(dict) => dict,
         Object::Stream(stream) => stream.dict,
@@ -539,7 +557,7 @@ fn clone_structure_dictionary(
         ),
         None => inherited_page,
     };
-    if page.is_some_and(|page| page != state.source_page_id) {
+    if page.is_some_and(|page| page != state.page.source_page_id) {
         return Ok(None);
     }
 
@@ -574,7 +592,7 @@ fn clone_structure_dictionary(
             }
             _ => {
                 let mut cloner = GraphCloner::new(
-                    state.source_pdf,
+                    state.page.source_pdf,
                     target,
                     Some(&state.page_remap),
                     &mut state.graph_objects,

@@ -5,7 +5,7 @@ mod tagged_output;
 
 use graph_import::{GraphCloner, SourceImport};
 use std::collections::{HashMap, HashSet};
-use tagged_output::TaggedOutput;
+use tagged_output::{TaggedOutput, TaggedOverlay};
 
 use super::{paper_segments, paper_selection};
 use crate::render::ContinuousBodyQuerySnapshot;
@@ -1992,8 +1992,9 @@ fn assemble_prepared_output_pages(
             None
         };
 
+    let mut overlays: Vec<_> = inputs.overlays.iter().map(TaggedOverlay::new).collect();
     for (page, output_id) in inputs.pages.iter().zip(&output_page_ids) {
-        let overlay = &inputs.overlays[page.overlay_index];
+        let overlay = &mut overlays[page.overlay_index];
         let overlay_page_id = page.overlay_page_id;
         let page = match &page.imported {
             Some(imported) => {
@@ -2002,11 +2003,7 @@ fn assemble_prepared_output_pages(
                     .doc
                     .get_dictionary(imported.source_page_id)
                     .map_err(|e| e.to_string())?;
-                let structure_key = if tagged.page_has_tags(&overlay.doc, overlay_page_id)? {
-                    Some(tagged.allocate_key())
-                } else {
-                    None
-                };
+                let tags = tagged.prepare_page(overlay, overlay_page_id)?;
                 let mut cloner = source_imports
                     .get_mut(imported.source_key)
                     .expect("validated source has an import plan")
@@ -2016,32 +2013,26 @@ fn assemble_prepared_output_pages(
                 let form_id = add_overlay_form(
                     &mut output,
                     &mut page,
-                    overlay,
+                    overlay.pdf,
                     overlay_page_id,
                     imported.display_to_source,
                     imported.clip,
-                    structure_key,
+                    tags.as_ref().map(|tags| tags.output_key),
                 )?;
-                if let Some(key) = structure_key {
-                    tagged.append_page(
-                        &mut output,
-                        overlay,
-                        overlay_page_id,
-                        *output_id,
-                        Some(form_id),
-                        key,
-                    )?;
+                if let Some(tags) = tags {
+                    tagged.append_page(&mut output, tags, *output_id, Some(form_id))?;
                 }
                 page
             }
             None => {
                 let overlay_page = overlay
+                    .pdf
                     .doc
                     .get_dictionary(overlay_page_id)
                     .map_err(|e| e.to_string())?;
                 let mut cloned_objects = std::collections::HashMap::new();
                 let mut cloner = GraphCloner::new(
-                    overlay,
+                    overlay.pdf,
                     &mut output,
                     None,
                     &mut cloned_objects,
@@ -2049,17 +2040,9 @@ fn assemble_prepared_output_pages(
                 );
                 let mut page = cloner.clone_page(overlay_page, *output_id)?;
                 drop(cloner);
-                if tagged.page_has_tags(&overlay.doc, overlay_page_id)? {
-                    let key = tagged.allocate_key();
-                    page.set("StructParents", key);
-                    tagged.append_page(
-                        &mut output,
-                        overlay,
-                        overlay_page_id,
-                        *output_id,
-                        None,
-                        key,
-                    )?;
+                if let Some(tags) = tagged.prepare_page(overlay, overlay_page_id)? {
+                    page.set("StructParents", tags.output_key);
+                    tagged.append_page(&mut output, tags, *output_id, None)?;
                 }
                 page
             }
@@ -5197,7 +5180,7 @@ mod tests {
             let key = form.dict.get(b"StructParents").unwrap().as_i64().unwrap();
             structure_keys.push(key);
             form_ids.push(form_id);
-            let parent_array = deref(&output, &parent_tree[&key])
+            let parent_array = deref(&output, parent_tree[&key])
                 .unwrap()
                 .as_array()
                 .unwrap();
@@ -5248,10 +5231,7 @@ mod tests {
         let page = tail.get_dictionary(page_id).unwrap();
         let key = page.get(b"StructParents").unwrap().as_i64().unwrap();
         let parent_tree = tagged_output::struct_parent_tree(&tail).unwrap().unwrap();
-        let parent_array = deref(&tail, &parent_tree[&key])
-            .unwrap()
-            .as_array()
-            .unwrap();
+        let parent_array = deref(&tail, parent_tree[&key]).unwrap().as_array().unwrap();
         assert_eq!(parent_array.len(), 6);
         let mut mcrs = Vec::new();
         let root_id = tail
@@ -5457,7 +5437,7 @@ mod tests {
             .unwrap()
             .as_i64()
             .unwrap();
-        let parents = deref(&output, &parent_tree[&key])
+        let parents = deref(&output, parent_tree[&key])
             .unwrap()
             .as_array()
             .unwrap();
