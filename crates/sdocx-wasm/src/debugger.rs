@@ -99,6 +99,27 @@ fn nodes(objects: &[StoredObject]) -> Value {
     )
 }
 
+fn stored_page_index(stored_pages: &[sdocx::StoredArchivePage], layout: &LayoutDocument) -> Value {
+    let mut first_visible_indices = vec![None; stored_pages.len()];
+    for (visible_index, page) in layout.pages.iter().enumerate() {
+        if let Some(first_visible) = first_visible_indices.get_mut(page.source_page_index) {
+            first_visible.get_or_insert(visible_index);
+        }
+    }
+    stored_pages
+        .iter()
+        .enumerate()
+        .map(|(index, stored)| {
+            json!({
+                "index": index,
+                "visibleIndex": first_visible_indices[index],
+                "name": stored.archive_entry,
+                "id": stored.page.header.uuid,
+            })
+        })
+        .collect()
+}
+
 impl Source {
     pub fn new(bytes: &[u8]) -> Result<Self, JsError> {
         let zip_length =
@@ -213,19 +234,11 @@ impl Source {
                     let e = archive.by_index(i).map_err(|e| e.to_string())?;
                     entries.push(json!({"index":i,"name":e.name(),"size":e.size(),"compressedSize":e.compressed_size(),"crc32":e.crc32()}));
                 }
-                let pages = parsed.stored_pages.iter().enumerate().map(|(index, stored)| {
-                    json!({
-                        "index": index,
-                        "visibleIndex": layout.pages.iter().position(|page| page.source_page_index == index),
-                        "name": stored.archive_entry,
-                        "id": stored.page.header.uuid,
-                    })
-                });
                 Value::from_iter([
                     ("entries", Value::Array(entries)),
                     ("sourceSize", self.zip.source.len().into()),
                     ("zipLength", self.zip.length.into()),
-                    ("pages", pages.collect()),
+                    ("pages", stored_page_index(&parsed.stored_pages, layout)),
                 ])
             }
             "document" => {
@@ -888,7 +901,7 @@ mod source_tests {
     }
 
     #[test]
-    fn replay_and_background_keep_source_selection_and_omitted_page_fallback() {
+    fn index_and_previews_follow_the_current_layout_for_each_request() {
         let page = support::page(&[vec![support::object(99, &[1, 2, 3], &[])]], 0, &[]);
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for name in ["first.page", "second.page"] {
@@ -948,7 +961,15 @@ mod source_tests {
         let mut later_duplicate = selected.clone();
         later_duplicate.page.background_color = Some(sdocx::Color { r: 0, g: 255, b: 0 });
         let layout = LayoutDocument {
-            pages: vec![first.clone(), first.clone(), selected, later_duplicate],
+            pages: vec![
+                sdocx::LayoutPage {
+                    source_page_index: usize::MAX,
+                    ..first.clone()
+                },
+                selected,
+                first.clone(),
+                later_duplicate,
+            ],
             stored_page_count: 2,
             omitted_trailing_blank_page: false,
         };
@@ -960,7 +981,24 @@ mod source_tests {
         let fonts = sdocx::fonts::FontBook::default();
         let mut text_cache = sdocx::DocumentTextCache::default();
         let mut source = Source::new(&bytes).unwrap();
-        for layout in [&layout, &omitted, &layout] {
+        for (layout, expected_indices) in [
+            (&layout, json!([2, 1])),
+            (&omitted, json!([0, null])),
+            (&layout, json!([2, 1])),
+        ] {
+            let index: Value = serde_json::from_str(
+                &source
+                    .request(&parsed, layout, r#"{"kind":"index"}"#)
+                    .unwrap(),
+            )
+            .unwrap();
+            let visible_indices: Value = index["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|page| page["visibleIndex"].clone())
+                .collect();
+            assert_eq!(visible_indices, expected_indices);
             for (request_color_mode, color_mode) in [
                 ("dark", sdocx::RenderColorMode::Dark),
                 ("light", sdocx::RenderColorMode::Light),
