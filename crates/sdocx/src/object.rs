@@ -160,9 +160,8 @@ impl<'a> ObjectBaseSource<'a> {
             resize_mode_raw,
             properties: frame.properties,
             fields: frame.fields,
-            fixed_trailing_data: fixed.read_bytes(fixed.remaining(), "fixed trailing data")?,
-            flexible_trailing_data: flexible
-                .read_bytes(flexible.remaining(), "flexible trailing data")?,
+            fixed_trailing_data: fixed.remaining_bytes(),
+            flexible_trailing_data: flexible.remaining_bytes(),
         })
     }
 

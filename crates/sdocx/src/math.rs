@@ -183,12 +183,8 @@ fn parse_math_metadata(payload: &[u8], limits: &ParseLimits) -> Result<MathMetad
         property_mask: frame.properties.bytes().to_vec(),
         field_mask: frame.fields.bytes().to_vec(),
         fixed_trailing_data: frame.fixed.to_vec(),
-        flexible_trailing_data: flexible
-            .read_bytes(flexible.remaining(), "math flexible trailing data")?
-            .to_vec(),
-        trailing_data: reader
-            .read_bytes(reader.remaining(), "math trailing data")?
-            .to_vec(),
+        flexible_trailing_data: flexible.remaining_bytes().to_vec(),
+        trailing_data: reader.remaining_bytes().to_vec(),
     })
 }
 
@@ -265,12 +261,8 @@ fn parse_plot_metadata(payload: &[u8], limits: &ParseLimits) -> Result<PlotMetad
         property_mask: frame.properties.bytes().to_vec(),
         field_mask: frame.fields.bytes().to_vec(),
         fixed_trailing_data: frame.fixed.to_vec(),
-        flexible_trailing_data: flexible
-            .read_bytes(flexible.remaining(), "plot flexible trailing data")?
-            .to_vec(),
-        trailing_data: reader
-            .read_bytes(reader.remaining(), "plot trailing data")?
-            .to_vec(),
+        flexible_trailing_data: flexible.remaining_bytes().to_vec(),
+        trailing_data: reader.remaining_bytes().to_vec(),
     })
 }
 

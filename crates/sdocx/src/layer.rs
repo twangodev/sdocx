@@ -84,11 +84,7 @@ pub(crate) fn parse_layer_metadata(
         })?,
         property_mask: properties.bytes().to_vec(),
         field_mask: fields.bytes().to_vec(),
-        fixed_trailing_data: fixed
-            .read_bytes(fixed.remaining(), "fixed trailing data")?
-            .to_vec(),
-        flexible_trailing_data: flexible
-            .read_bytes(flexible.remaining(), "flexible trailing data")?
-            .to_vec(),
+        fixed_trailing_data: fixed.remaining_bytes().to_vec(),
+        flexible_trailing_data: flexible.remaining_bytes().to_vec(),
     })
 }

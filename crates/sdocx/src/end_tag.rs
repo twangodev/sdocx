@@ -85,9 +85,7 @@ impl StoredEndTag {
             salt: read_blob(&mut reader, "salt")?,
             initialization_vector: read_blob(&mut reader, "initialization vector")?,
             wrapped_key: read_blob(&mut reader, "wrapped key")?,
-            trailing_data: reader
-                .read_bytes(reader.remaining(), "trailing data")?
-                .to_vec(),
+            trailing_data: reader.remaining_bytes().to_vec(),
         }))
     }
 }
@@ -164,9 +162,7 @@ pub fn parse_end_tag_bytes_with_limits(data: &[u8], limits: &ParseLimits) -> Res
         read_string_units(r, units, u32::MAX, "application custom data", limits)
     })?
     .flatten();
-    tag.trailing_data = reader
-        .read_bytes(reader.remaining(), "trailing data")?
-        .to_vec();
+    tag.trailing_data = reader.remaining_bytes().to_vec();
     Ok(tag)
 }
 

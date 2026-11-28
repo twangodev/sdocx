@@ -143,9 +143,7 @@ pub fn parse_note_bytes_with_limits(data: &[u8], limits: &ParseLimits) -> Result
 
     Ok(StoredNote {
         fixed_data_end: reader.position(),
-        fixed_trailing_data: reader
-            .read_bytes(reader.remaining(), "fixed trailing data")?
-            .to_vec(),
+        fixed_trailing_data: reader.remaining_bytes().to_vec(),
         header: StoredNoteHeader {
             integrity_offset: flexible_data_offset,
             header_constant_1: properties.byte_count(),
@@ -530,9 +528,7 @@ fn parse_text_style_spans(
         let start_utf16 = record.read_u32("style span start")?;
         let end_utf16 = record.read_u32("style span end")?;
         let interval_type = SpanIntervalType::from(record.read_u32("style span interval type")?);
-        let payload = record
-            .read_bytes(record.remaining(), "style span payload")?
-            .to_vec();
+        let payload = record.remaining_bytes().to_vec();
         spans.push(RichTextSpan {
             kind,
             start_utf16,
@@ -571,9 +567,7 @@ fn parse_text_paragraphs(
         let kind = RichTextParagraphType::from(record.read_u32("paragraph type")?);
         let start_paragraph = record.read_u32("paragraph start")?;
         let end_paragraph = record.read_u32("paragraph end")?;
-        let payload = record
-            .read_bytes(record.remaining(), "paragraph payload")?
-            .to_vec();
+        let payload = record.remaining_bytes().to_vec();
         paragraphs.push(RichTextParagraph {
             kind,
             start_paragraph,

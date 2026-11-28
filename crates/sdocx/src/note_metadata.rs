@@ -269,18 +269,12 @@ impl NoteMetadataDecoder<'_> {
                 }
             }
         }
-        metadata.trailing_data = self.trailing(&mut reader)?;
+        metadata.trailing_data = reader.remaining_bytes().to_vec();
         Ok(metadata)
     }
 
     fn string(&self, reader: &mut Reader<'_>, field: &'static str) -> Result<String> {
         reader.read_utf16_u16_with_limit(field, self.limits.max_text_characters)
-    }
-
-    fn trailing(&self, reader: &mut Reader<'_>) -> Result<Vec<u8>> {
-        Ok(reader
-            .read_bytes(reader.remaining(), "trailing data")?
-            .to_vec())
     }
 
     fn reserve_entries(
@@ -324,7 +318,7 @@ impl NoteMetadataDecoder<'_> {
         }
         Ok(NoteStringTable {
             entries,
-            trailing_data: self.trailing(&mut reader)?,
+            trailing_data: reader.remaining_bytes().to_vec(),
         })
     }
 
@@ -374,7 +368,7 @@ impl NoteMetadataDecoder<'_> {
                 created_time,
                 events,
                 recording_time,
-                trailing_data: self.trailing(&mut voice)?,
+                trailing_data: voice.remaining_bytes().to_vec(),
             });
         }
         Ok(voices)
@@ -397,7 +391,7 @@ impl NoteMetadataDecoder<'_> {
                 fit_ratio: pen_reader.read_f32("fit ratio")?,
             });
         }
-        pen.trailing_data = self.trailing(&mut pen_reader)?;
+        pen.trailing_data = pen_reader.remaining_bytes().to_vec();
         Ok(pen)
     }
 

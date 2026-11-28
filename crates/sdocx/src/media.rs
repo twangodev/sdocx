@@ -188,9 +188,7 @@ pub fn parse_media_manifest_bytes_with_limits(
         let reference_count = record.read_u16("reference count")?;
         let modified_time_raw = record.read_i64("modification timestamp")?;
         let is_attached = record.read_u8("attached flag")? != 0;
-        let trailing_data = record
-            .read_bytes(record.remaining(), "media record extensions")?
-            .to_vec();
+        let trailing_data = record.remaining_bytes().to_vec();
         entries.push(MediaManifestEntry {
             bind_id,
             file_name,
@@ -207,8 +205,6 @@ pub fn parse_media_manifest_bytes_with_limits(
     Ok(MediaManifest {
         format_version,
         entries,
-        trailing_data: reader
-            .read_bytes(reader.remaining(), "manifest extensions")?
-            .to_vec(),
+        trailing_data: reader.remaining_bytes().to_vec(),
     })
 }

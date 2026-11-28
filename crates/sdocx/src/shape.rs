@@ -578,9 +578,7 @@ fn read_paint(
         }
     };
     let source = if has_single_byte_mask {
-        source.trailing_data = reader
-            .read_bytes(reader.remaining(), "color effect trailing data")?
-            .to_vec();
+        source.trailing_data = reader.remaining_bytes().to_vec();
         Some(ShapePaintSource::Color(source))
     } else if matches!(paint, ShapePaint::Unsupported { .. }) {
         None

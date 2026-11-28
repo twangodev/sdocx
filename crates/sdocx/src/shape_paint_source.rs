@@ -134,9 +134,7 @@ impl PatternPaintSource {
         rows.copy_from_slice(reader.read_bytes(8, "pattern rows")?);
         let foreground_argb = reader.read_u32("pattern foreground")?;
         let background_argb = reader.read_u32("pattern background")?;
-        let trailing_data = reader
-            .read_bytes(reader.remaining(), "pattern trailing data")?
-            .to_vec();
+        let trailing_data = reader.remaining_bytes().to_vec();
         Ok(Self {
             rows,
             foreground_argb,
@@ -202,9 +200,7 @@ impl ImagePaintSource {
         } else {
             None
         };
-        let trailing_data = reader
-            .read_bytes(reader.remaining(), "image fill trailing data")?
-            .to_vec();
+        let trailing_data = reader.remaining_bytes().to_vec();
         Ok(Some(Self {
             fill_mode,
             media_bind_id,
