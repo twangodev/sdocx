@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::fmt::Display;
 
 use sha2::{Digest, Sha256};
 
@@ -80,7 +81,7 @@ impl IntegrityVerifier {
         for layer in &page.layers.layers {
             let mut layer_digest = Sha256::new();
             self.verify_objects(data, &layer.objects, entry, &mut layer_digest);
-            let label = format!("layer at 0x{:x}", layer.header_offset);
+            let label = format_args!("layer at 0x{:x}", layer.header_offset);
             match layer.metadata_with_limits(data, limits) {
                 Ok(metadata) => {
                     if let (Some(uuid), Some(modified_time)) =
@@ -90,7 +91,7 @@ impl IntegrityVerifier {
                         self.compare(
                             Scope::Layer,
                             entry,
-                            &label,
+                            label,
                             layer.integrity_trailer,
                             layer_digest.finalize().into(),
                         );
@@ -149,12 +150,12 @@ impl IntegrityVerifier {
         layer_digest: &mut Sha256,
     ) {
         for object in objects {
-            let label = format!("object at 0x{:x}", object.payload_offset);
+            let label = format_args!("object at 0x{:x}", object.payload_offset);
             match object.base_source(data) {
                 Ok(metadata) => self.compare(
                     Scope::Object,
                     entry,
-                    &label,
+                    label,
                     object.integrity_trailer,
                     identity_hash(metadata.uuid(), metadata.modified_time_raw()),
                 ),
@@ -192,12 +193,12 @@ impl IntegrityVerifier {
                     .get_mut(&record.page_id)
                     .and_then(VecDeque::pop_front)
                     .flatten();
-                let label = format!("page link at manifest index {index}");
+                let label = format_args!("page link at manifest index {index}");
                 if let Some(stored) = stored {
                     self.compare(
                         Scope::Manifest,
                         "pageIdInfo.dat",
-                        &label,
+                        label,
                         record.integrity_hash,
                         stored,
                     );
@@ -234,7 +235,7 @@ impl IntegrityVerifier {
         &mut self,
         scope: Scope,
         entry: &str,
-        label: &str,
+        label: impl Display,
         stored: [u8; 32],
         computed: [u8; 32],
     ) {
@@ -246,9 +247,9 @@ impl IntegrityVerifier {
                 DiagnosticCode::IntegrityMismatch,
                 Some(entry.into()),
                 format!(
-                    "{label}: stored {}, computed {}",
-                    hex_hash(&stored),
-                    hex_hash(&computed)
+                    "{label}: stored {:x}, computed {:x}",
+                    sha2::digest::Output::<Sha256>::from(stored),
+                    sha2::digest::Output::<Sha256>::from(computed)
                 ),
             );
         }
@@ -269,8 +270,4 @@ fn identity_hash(uuid: &str, modified_time: i64) -> [u8; 32] {
     digest.update(uuid.as_bytes());
     digest.update(modified_time.to_string().as_bytes());
     digest.finalize().into()
-}
-
-fn hex_hash(hash: &[u8; 32]) -> String {
-    hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
