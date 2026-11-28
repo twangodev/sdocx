@@ -3518,6 +3518,14 @@ fn stroke_source_color(stroke: &Stroke) -> Option<Color> {
     })
 }
 
+fn parse_hex_rgb(text: &str) -> Option<Color> {
+    let hex = text.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok().map(argb_rgb)
+}
+
 fn argb_rgb(argb: u32) -> Color {
     Color {
         r: (argb >> 16) as u8,

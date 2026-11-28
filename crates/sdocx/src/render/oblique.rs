@@ -19,7 +19,7 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
     let Some(bounds) = mesh.bounds else {
         return false;
     };
-    let Some(color) = parse_rgb(&paint.color) else {
+    let Some(color) = super::parse_hex_rgb(&paint.color) else {
         return false;
     };
     if mesh.triangles.is_empty()
@@ -48,17 +48,17 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
         0.,
         0.,
         0.,
-        f64::from(color.0) / 255.,
+        f64::from(color.r) / 255.,
         0.,
         0.,
         0.,
         0.,
-        f64::from(color.1) / 255.,
+        f64::from(color.g) / 255.,
         0.,
         0.,
         0.,
         0.,
-        f64::from(color.2) / 255.,
+        f64::from(color.b) / 255.,
         1.,
         0.,
         0.,
@@ -106,7 +106,7 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
     let native_ink_id = if svg.retains_native_paint() {
         match svg
             .native_ink()
-            .register(mesh, [color.0, color.1, color.2], paint.opacity)
+            .register(mesh, [color.r, color.g, color.b], paint.opacity)
         {
             Ok(id) => Some(id),
             Err(_) => return false,
@@ -264,15 +264,6 @@ fn replay_sample(mesh: &CoverageMesh, triangle: usize, original_count: usize) ->
     }
     let source_boundary = mesh.sample_ends.partition_point(|end| *end <= triangle);
     source_boundary.saturating_add(1).min(original_count - 1)
-}
-
-fn parse_rgb(text: &str) -> Option<(u8, u8, u8)> {
-    let hex = text.strip_prefix('#')?;
-    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let value = u32::from_str_radix(hex, 16).ok()?;
-    Some(((value >> 16) as u8, (value >> 8) as u8, value as u8))
 }
 
 #[cfg(test)]

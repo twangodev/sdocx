@@ -69,16 +69,7 @@ impl ColorValue {
         b: 255,
     });
     pub fn from_hex(text: &str) -> Option<Self> {
-        let hex = text.strip_prefix('#')?;
-        if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return None;
-        }
-        let rgb = u32::from_str_radix(hex, 16).ok()?;
-        Some(Self::Rgb(crate::Color {
-            r: (rgb >> 16) as u8,
-            g: (rgb >> 8) as u8,
-            b: rgb as u8,
-        }))
+        crate::render::parse_hex_rgb(text).map(Self::Rgb)
     }
     pub fn gray(level: f64) -> Option<Self> {
         Number::new(level)

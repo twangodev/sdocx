@@ -317,6 +317,7 @@ fn colors_and_units_reject_invalid_inputs_and_preserve_fractional_gray() {
         "#12345",
         "#1234567",
         "#+12345",
+        "#12é34",
         "#12gg00",
         "red",
         "url(#paint)",
