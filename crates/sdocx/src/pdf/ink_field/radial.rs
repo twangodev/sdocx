@@ -3,6 +3,8 @@
 //! Records retain the native nine-f32 layout:
 //! `[cx, cy, rx, ry, edge, coverage, r, g, b]`.
 
+use super::radial_pdf_number;
+
 pub(crate) type PdfRadialRecord = [f32; 9];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,62 +136,19 @@ fn compile_with_quantization(
     })
 }
 
-fn pdf_number(value: f64) -> String {
-    // Use 18 significant decimal digits, then expand any exponent to PDF's
-    // fixed-decimal number grammar. Exponent notation is not valid in Type 4
-    // calculator code. This preserves f32 inputs and normalized f64 ratios.
-    let scientific = format!("{value:.17e}");
-    let (mantissa, exponent) = scientific
-        .split_once('e')
-        .expect("Rust scientific formatting always contains an exponent");
-    let exponent = exponent
-        .parse::<i32>()
-        .expect("formatted exponent is an integer");
-    let negative = mantissa.starts_with('-');
-    let digits = mantissa
-        .trim_start_matches('-')
-        .chars()
-        .filter(|character| *character != '.')
-        .collect::<String>();
-    let point = 1 + exponent;
-    let mut fixed = if point <= 0 {
-        format!("0.{}{}", "0".repeat((-point) as usize), digits)
-    } else if point as usize >= digits.len() {
-        format!("{}{}", digits, "0".repeat(point as usize - digits.len()))
-    } else {
-        let point = point as usize;
-        format!("{}.{}", &digits[..point], &digits[point..])
-    };
-    if fixed.contains('.') {
-        while fixed.ends_with('0') {
-            fixed.pop();
-        }
-        if fixed.ends_with('.') {
-            fixed.pop();
-        }
-    }
-    if fixed
-        .chars()
-        .all(|character| character == '0' || character == '.')
-    {
-        return "0".into();
-    }
-    if negative { format!("-{fixed}") } else { fixed }
-}
-
 fn coverage_expression(record: &[f64; 9], xy_depth: usize) -> String {
     let [cx, cy, rx, ry, edge, coverage, ..] = *record;
     let x_depth = xy_depth;
     format!(
         "{x_depth} index {} sub {} div dup mul {x_depth} index {} sub {} div dup mul add sqrt dup {} le {{ pop {} }} {{ dup 0.5 ge {{ pop 0 }} {{ 0.5 exch sub {} div {} mul }} ifelse }} ifelse",
-        pdf_number(cx),
-        pdf_number(2.0 * rx),
-        pdf_number(cy),
-        pdf_number(2.0 * ry),
-        pdf_number(edge),
-        pdf_number(coverage),
-        pdf_number(0.5 - edge),
-        pdf_number(coverage),
+        radial_pdf_number(cx),
+        radial_pdf_number(2.0 * rx),
+        radial_pdf_number(cy),
+        radial_pdf_number(2.0 * ry),
+        radial_pdf_number(edge),
+        radial_pdf_number(coverage),
+        radial_pdf_number(0.5 - edge),
+        radial_pdf_number(coverage),
     )
 }
 
@@ -208,7 +167,7 @@ fn compile_q(records: &[[f64; 9]], alpha: f64, per_draw_rgba8: bool) -> Vec<u8> 
     let mut code = String::from("{ 0 ");
     for record in records {
         code.push_str(&coverage_expression(record, 2));
-        code.push_str(&format!(" {} mul ", pdf_number(alpha)));
+        code.push_str(&format!(" {} mul ", radial_pdf_number(alpha)));
         // x y old_q a -> x y old_q + a * (1-old_q), then discard old state.
         code.push_str("1 index 1 exch sub 1 index mul 2 index add ");
         if per_draw_rgba8 {
@@ -225,9 +184,9 @@ fn compile_rgb(records: &[[f64; 9]], alpha: f64, per_draw_rgba8: bool) -> Vec<u8
     let mut code = String::from("{ 0 0 0 0 ");
     for record in records {
         code.push_str(&coverage_expression(record, 5));
-        code.push_str(&format!(" {} mul ", pdf_number(alpha)));
+        code.push_str(&format!(" {} mul ", radial_pdf_number(alpha)));
         for channel in 0..3 {
-            let source_channel = pdf_number(record[6 + channel]);
+            let source_channel = radial_pdf_number(record[6 + channel]);
             code.push_str(&format!(
                 "4 index {} index 1 exch sub mul {} index {} mul add ",
                 channel + 1,
@@ -615,7 +574,7 @@ mod tests {
     #[test]
     fn fixed_decimal_formatter_expands_small_and_large_numbers() {
         for value in [1.0e-30, -2.5e-9, 0.125, 1.0, -0.0] {
-            let formatted = pdf_number(value);
+            let formatted = radial_pdf_number(value);
             assert!(!formatted.contains('e') && !formatted.contains('E'));
             let parsed = formatted.parse::<f64>().unwrap();
             assert!((parsed - value).abs() <= value.abs().max(1.0) * 1e-16);
@@ -626,7 +585,7 @@ mod tests {
     fn pdf_local_y_is_flipped_for_the_svg_marker_coordinate_frame() {
         let record = [[0.31, 0.2, 0.04, 0.05, 0.07, 0.9, 0.1, 0.3, 0.6]];
         let program = compile(&record, bounds(), 1.0, PdfRadialCoverage::EnhancedMax).unwrap();
-        let expected_y = pdf_number(1.0 - f64::from(record[0][1]));
+        let expected_y = radial_pdf_number(1.0 - f64::from(record[0][1]));
         assert!(
             std::str::from_utf8(&program.rgb)
                 .unwrap()
