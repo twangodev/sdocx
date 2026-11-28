@@ -154,6 +154,16 @@ impl WrappedLine {
         }
     }
 
+    pub(super) fn cluster_indices_for(&self, source: &Range<usize>) -> Range<usize> {
+        let first = self
+            .placements
+            .partition_point(|placement| placement.cluster.source.end <= source.start);
+        let end = self
+            .placements
+            .partition_point(|placement| placement.cluster.source.start < source.end);
+        first..end
+    }
+
     pub fn text_position(&self, index: usize, canonical: bool) -> Option<LinePosition> {
         if canonical {
             match &self.geometry {
@@ -2047,6 +2057,9 @@ mod tests {
         assert_eq!(line.placements.len(), 2);
         assert_eq!(line.placements[0].cluster.source, 0..1);
         assert_eq!(line.placements[1].cluster.source, 2..3);
+        assert_eq!(line.cluster_indices_for(&(0..2)), 0..1);
+        assert_eq!(line.cluster_indices_for(&(1..2)), 1..1);
+        assert_eq!(line.cluster_indices_for(&(1..3)), 1..2);
         assert_eq!(line.placements[1].x, letter_width + 40.0);
         assert_eq!(line.objects.len(), 1);
         assert_eq!(line.objects[0].object.source, 1..2);
