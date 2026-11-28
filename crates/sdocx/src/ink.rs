@@ -895,14 +895,7 @@ fn point_bounds(prepared: &PreparedStroke<'_>) -> Option<BoundingBox> {
             x_max: point.x + rx,
             y_max: point.y + ry,
         };
-        if let Some(old) = &mut bounds {
-            old.x_min = old.x_min.min(next.x_min);
-            old.y_min = old.y_min.min(next.y_min);
-            old.x_max = old.x_max.max(next.x_max);
-            old.y_max = old.y_max.max(next.y_max);
-        } else {
-            bounds = Some(next);
-        }
+        bounds = Some(bounds.map_or(next, |bounds| bounds.union(next)));
     }
     bounds
 }

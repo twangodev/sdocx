@@ -1,6 +1,15 @@
 use crate::BoundingBox;
 
 impl BoundingBox {
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self {
+            x_min: self.x_min.min(other.x_min),
+            y_min: self.y_min.min(other.y_min),
+            x_max: self.x_max.max(other.x_max),
+            y_max: self.y_max.max(other.y_max),
+        }
+    }
+
     pub(crate) fn f32_edges(self) -> [f32; 4] {
         [self.x_min, self.y_min, self.x_max, self.y_max].map(|edge| edge as f32)
     }

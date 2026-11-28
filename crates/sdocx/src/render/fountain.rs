@@ -605,20 +605,13 @@ impl V16Plan {
                 let x_max = f64::from(x) + f64::from(extent_x);
                 let y_min = f64::from(y) - f64::from(extent_y);
                 let y_max = f64::from(y) + f64::from(extent_y);
-                field_bounds = Some(match field_bounds {
-                    Some(bounds) => crate::BoundingBox {
-                        x_min: bounds.x_min.min(x_min),
-                        y_min: bounds.y_min.min(y_min),
-                        x_max: bounds.x_max.max(x_max),
-                        y_max: bounds.y_max.max(y_max),
-                    },
-                    None => crate::BoundingBox {
-                        x_min,
-                        y_min,
-                        x_max,
-                        y_max,
-                    },
-                });
+                let stamp = crate::BoundingBox {
+                    x_min,
+                    y_min,
+                    x_max,
+                    y_max,
+                };
+                field_bounds = Some(field_bounds.map_or(stamp, |bounds| bounds.union(stamp)));
             }
             stamps.push(V16Stamp {
                 x,

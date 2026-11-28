@@ -295,10 +295,7 @@ impl PreparedNumber {
                         [x + line.x + placement.x, top + line.baseline],
                     );
                     let ink = marker_bounds(ink.x_min, ink.y_min, ink.x_max, ink.y_max)?;
-                    bounds.x_min = bounds.x_min.min(ink.x_min);
-                    bounds.y_min = bounds.y_min.min(ink.y_min);
-                    bounds.x_max = bounds.x_max.max(ink.x_max);
-                    bounds.y_max = bounds.y_max.max(ink.y_max);
+                    bounds = bounds.union(ink);
                 }
             }
         }

@@ -147,14 +147,7 @@ pub(crate) fn prepare_source_v1(stroke: &Stroke) -> Option<PreparedMagicPenV1> {
             x_max: f64::from(x + radius),
             y_max: f64::from(y + radius),
         };
-        if let Some(current) = &mut bounds {
-            current.x_min = current.x_min.min(next.x_min);
-            current.y_min = current.y_min.min(next.y_min);
-            current.x_max = current.x_max.max(next.x_max);
-            current.y_max = current.y_max.max(next.y_max);
-        } else {
-            bounds = Some(next);
-        }
+        bounds = Some(bounds.map_or(next, |bounds| bounds.union(next)));
     }
     Some(PreparedMagicPenV1 {
         records,
