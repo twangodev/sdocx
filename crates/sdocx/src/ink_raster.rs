@@ -525,10 +525,6 @@ impl InkRasterCanvas {
                 }
                 pencil2::SamplerError::Invalid(message) => InkRasterError::InvalidStroke(message),
                 pencil2::SamplerError::WorkLimit => InkRasterError::WorkLimit,
-                #[cfg(all(test, feature = "serde"))]
-                pencil2::SamplerError::MissingNativeState(message) => {
-                    InkRasterError::UnsupportedStroke(message)
-                }
             })?;
         let records: Vec<_> = sampled.into_iter().map(|record| record.lanes).collect();
         let context = device_raster::Context {
