@@ -1439,9 +1439,7 @@ fn try_layout_text_with_context(
     let mut paragraphs = styled.index.display_paragraphs().collect::<Vec<_>>();
     if paragraphs.is_empty()
         && styled.index.is_empty()
-        && paragraph_layout(text_box, 0, settings)
-            .bullet
-            .is_some_and(|bullet| !matches!(bullet.kind, BulletType::None | BulletType::Other(_)))
+        && text_box.has_supported_bullet(0)
         && let Some(paragraph) = styled.index.native_paragraphs().next()
     {
         paragraphs.push(Paragraph {

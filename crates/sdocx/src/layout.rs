@@ -4,8 +4,7 @@ use std::sync::Arc;
 use crate::PageObjectContent;
 use crate::text_index::TextIndex;
 use crate::types::{
-    BulletType, Document, Page, PageElement, RichTextBox, RichTextObjectContent,
-    RichTextParagraphType,
+    Document, Page, PageElement, RichTextBox, RichTextObjectContent, RichTextParagraphType,
 };
 
 mod source_identity;
@@ -119,11 +118,10 @@ fn capture_window_from_ranges(
         && index.slice(requested_start..requested_start.checked_add(1)?)? != "\n"
     {
         let paragraph_index = index.paragraph_index(requested_start)?;
-        if body.paragraphs.iter().any(|paragraph| {
-            paragraph.kind == crate::RichTextParagraphType::Bullet
-                && paragraph.start_paragraph <= paragraph_index
-                && paragraph.end_paragraph > paragraph_index
-        }) {
+        if body
+            .paragraph_attributes(paragraph_index)
+            .any(|attribute| attribute.kind == RichTextParagraphType::Bullet)
+        {
             let paragraph_start = index
                 .native_paragraphs()
                 .nth(usize::try_from(paragraph_index).ok()?)?
@@ -376,7 +374,7 @@ pub fn layout_document_with_progress(
                 if let Some(mut slice) = note_text.slice_indexed(index, range.clone())
                     && (!slice.text.is_empty()
                         || reflow_source.is_some()
-                        || has_supported_bullet(&slice, 0))
+                        || slice.has_supported_bullet(0))
                 {
                     translate_continuing_objects(
                         &mut slice,
@@ -425,19 +423,6 @@ pub fn layout_document_with_progress(
         stored_page_count: document.pages.len(),
         omitted_trailing_blank_page,
     }
-}
-
-fn has_supported_bullet(text_box: &RichTextBox, paragraph_index: u32) -> bool {
-    text_box
-        .paragraphs
-        .iter()
-        .rfind(|paragraph| {
-            paragraph.kind == RichTextParagraphType::Bullet
-                && paragraph.start_paragraph <= paragraph_index
-                && paragraph.end_paragraph > paragraph_index
-        })
-        .and_then(|paragraph| paragraph.bullet())
-        .is_some_and(|bullet| !matches!(bullet.kind, BulletType::None | BulletType::Other(_)))
 }
 
 fn omits_trailing_blank_page(document: &Document) -> bool {
