@@ -43,56 +43,50 @@ fn repeat_count(size: f32, length: f32) -> Option<usize> {
     (count <= MAX_SAMPLES).then_some(count)
 }
 
-/// Return the `getPosTan` positions emitted by one native V1 redrawLine path.
-/// The caller's endpoint `drawPoint` is separate and intentionally omitted.
-fn quadratic_path_samples(
-    start: P,
-    control: P,
-    end: P,
-    size: f32,
-    emission_budget: usize,
-) -> Option<Vec<P>> {
-    let path = Quad::new(start, control, end);
-    if path.length == 0.0 || !path.length.is_finite() {
-        return None;
-    }
-    let count = repeat_count(size, path.length)?;
-    if count > emission_budget {
-        return None;
-    }
-    let step = path.length / count as f32;
-    let mut distance = 0.0_f32;
-    let mut samples = Vec::with_capacity(count);
-    for _ in 0..count {
-        samples.push(path.at(distance));
-        distance += step;
-    }
-    Some(samples)
+enum SamplePhase {
+    Redraw,
+    Terminal,
 }
 
-fn quadratic_terminal_samples(
+impl SamplePhase {
+    fn distances(
+        self,
+        size: f32,
+        length: f32,
+        emission_budget: usize,
+    ) -> Option<impl ExactSizeIterator<Item = f32>> {
+        let repeats = repeat_count(size, length)?;
+        let samples = match self {
+            Self::Redraw => repeats,
+            Self::Terminal => repeats.checked_add(1)?,
+        };
+        if samples > emission_budget {
+            return None;
+        }
+        let step = length / repeats as f32;
+        let mut distance = 0.0;
+        Some((0..samples).map(move |_| {
+            let current = distance;
+            distance += step;
+            current
+        }))
+    }
+}
+
+fn quadratic_samples(
     start: P,
     control: P,
     end: P,
     size: f32,
+    phase: SamplePhase,
     emission_budget: usize,
 ) -> Option<Vec<P>> {
     let path = Quad::new(start, control, end);
-    if path.length == 0.0 || !path.length.is_finite() {
+    if path.length == 0.0 {
         return None;
     }
-    let count = repeat_count(size, path.length)?;
-    if count.checked_add(1)? > emission_budget {
-        return None;
-    }
-    let step = path.length / count as f32;
-    let mut distance = 0.0_f32;
-    let mut samples = Vec::with_capacity(count + 1);
-    for _ in 0..=count {
-        samples.push(path.at(distance));
-        distance += step;
-    }
-    Some(samples)
+    let distances = phase.distances(size, path.length, emission_budget)?;
+    Some(distances.map(|distance| path.at(distance)).collect())
 }
 
 fn line_path_samples(start: P, end: P, size: f32, emission_budget: usize) -> Option<Vec<P>> {
@@ -105,19 +99,13 @@ fn line_path_samples(start: P, end: P, size: f32, emission_budget: usize) -> Opt
     if length == 0.0 {
         return Some(Vec::new());
     }
-    let count = repeat_count(size, length)?;
-    if count > emission_budget {
-        return None;
-    }
-    let step = length / count as f32;
+    let distances = SamplePhase::Redraw.distances(size, length, emission_budget)?;
     let scale = 32767.0_f32 * f32::from_bits(0x3800_00fd);
-    let mut distance = 0.0_f32;
-    let mut samples = Vec::with_capacity(count);
-    for _ in 0..count {
-        samples.push(start.lerp(end, distance * scale / length));
-        distance += step;
-    }
-    Some(samples)
+    Some(
+        distances
+            .map(|distance| start.lerp(end, distance * scale / length))
+            .collect(),
+    )
 }
 
 struct Cubic {
@@ -208,18 +196,12 @@ fn cubic_terminal_samples(
     if path.length == 0.0 || !path.length.is_finite() || path.segments.is_empty() {
         return None;
     }
-    let count = repeat_count(size, path.length)?;
-    if count.checked_add(1)? > emission_budget {
-        return None;
+    let distances = SamplePhase::Terminal.distances(size, path.length, emission_budget)?;
+    let mut samples = Vec::with_capacity(distances.len());
+    for distance in distances {
+        samples.push(path.at(distance)?);
     }
-    let step = path.length / count as f32;
-    let mut out = Vec::with_capacity(count + 1);
-    let mut distance = 0.0_f32;
-    for _ in 0..=count {
-        out.push(path.at(distance)?);
-        distance += step;
-    }
-    Some(out)
+    Some(samples)
 }
 
 fn append_sampled_path(
@@ -379,7 +361,14 @@ pub(super) fn prepare_selected_v1_stream(
 
         let endpoint = control.mid(current);
         let path_budget = MAX_SAMPLES.checked_sub(output.len())?.checked_sub(1)?;
-        let path_samples = quadratic_path_samples(start, control, endpoint, size, path_budget)?;
+        let path_samples = quadratic_samples(
+            start,
+            control,
+            endpoint,
+            size,
+            SamplePhase::Redraw,
+            path_budget,
+        )?;
         append_sampled_path(&mut output, &mut rt_previous, path_samples.iter().copied())?;
         // The saved V1 redraw loop passes the endpoint flag to each
         // redrawLine call. This direct endpoint AddPoint does not update RT
@@ -414,7 +403,14 @@ pub(super) fn prepare_selected_v1_stream(
         append_sampled_path(
             &mut output,
             &mut rt_previous,
-            quadratic_terminal_samples(start, control, *points.last()?, size, terminal_budget)?,
+            quadratic_samples(
+                start,
+                control,
+                *points.last()?,
+                size,
+                SamplePhase::Terminal,
+                terminal_budget,
+            )?,
         )?;
     }
     (output.len() <= MAX_SAMPLES).then_some(V1CallbackStream {
