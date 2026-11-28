@@ -1,5 +1,8 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/svg.rs"]
+mod svg_support;
+
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, MediaAsset, ObjectSpanLayoutConstraint,
     ObjectSpanLayoutOption, ObjectType, Page, PageElement, PlacedImage, RichTextBox,
@@ -244,17 +247,7 @@ fn point(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
             .parse::<f64>()
             .unwrap()
     };
-    let mut point = (number("x"), number("y"));
-    for ancestor in node.ancestors() {
-        if let Some(transform) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = transform.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
-    point
+    svg_support::transformed_point(node, (number("x"), number("y")))
 }
 
 fn rectangles(svg: &str, color: &str) -> Vec<[f64; 5]> {

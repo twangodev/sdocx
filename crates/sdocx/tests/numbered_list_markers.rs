@@ -1,5 +1,9 @@
 #![cfg(feature = "render")]
 
+#[path = "support/svg.rs"]
+mod svg_support;
+use svg_support::svg_position;
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, Page, PageElement, RichTextBox, RichTextParagraph,
     RichTextParagraphType, RichTextSpan, RichTextSpanType,
@@ -77,30 +81,6 @@ fn node_source(node: roxmltree::Node<'_, '_>) -> String {
 
 fn source(svg: &str) -> String {
     node_source(roxmltree::Document::parse(svg).unwrap().root_element())
-}
-
-fn position(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
-    let value = |name| {
-        node.attribute(name)
-            .or_else(|| node.parent().unwrap().attribute(name))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut point = (value("x"), value("y"));
-    for node in node.ancestors() {
-        if let Some(transform) = node.attribute("transform") {
-            let transform: svgtypes::Transform = transform.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
-    point
 }
 
 fn assert_coordinate(actual: f64, expected: f64) {
@@ -198,8 +178,8 @@ fn numeric_reservations_and_retained_glyphs_use_pinned_default_face_metrics() {
                     .descendants()
                     .find(|node| node.has_tag_name("tspan"))
                     .unwrap();
-                assert_coordinate(position(span).0, 10.0);
-                assert_coordinate(position(span).1, marker_y);
+                assert_coordinate(svg_position(span).0, 10.0);
+                assert_coordinate(svg_position(span).1, marker_y);
                 assert_eq!(
                     span.attribute("font-size")
                         .or_else(|| marker_node.attribute("font-size"))
@@ -232,8 +212,8 @@ fn numeric_reservations_and_retained_glyphs_use_pinned_default_face_metrics() {
                     .descendants()
                     .find(|node| node.has_tag_name("tspan") && node.text() == Some("item"))
                     .unwrap();
-                assert_coordinate(position(body).0, expected_body_x);
-                assert_coordinate(position(body).1, size);
+                assert_coordinate(svg_position(body).0, expected_body_x);
+                assert_coordinate(svg_position(body).1, size);
             }
         }
     }
@@ -315,7 +295,7 @@ fn markers_use_first_content_size_with_one_delta_and_ignore_parent_face_styles()
                     .unwrap(),
                 marker_size
             );
-            assert_coordinate(position(span).1, marker_y);
+            assert_coordinate(svg_position(span).1, marker_y);
             let family = span
                 .ancestors()
                 .find_map(|node| node.attribute("font-family"))
@@ -341,8 +321,8 @@ fn markers_use_first_content_size_with_one_delta_and_ignore_parent_face_styles()
                 .descendants()
                 .find(|node| node.has_tag_name("tspan") && node.text() == Some("A"))
                 .unwrap();
-            assert_coordinate(position(first).0, expected_body_x);
-            assert_coordinate(position(first).1, body_size);
+            assert_coordinate(svg_position(first).0, expected_body_x);
+            assert_coordinate(svg_position(first).1, body_size);
             assert_eq!(source(&page.svg), "1.AB");
         }
     }
@@ -434,8 +414,8 @@ fn fractional_marker_width_is_ceiled_for_its_child_and_reserved_before_body_wrap
             .filter(|node| node.has_tag_name("tspan") && node.text() == Some("AA"))
             .collect();
         for (span, y) in body.into_iter().zip([20.0, 47.0]) {
-            assert_coordinate(position(span).0, body_x);
-            assert_coordinate(position(span).1, y);
+            assert_coordinate(svg_position(span).0, body_x);
+            assert_coordinate(svg_position(span).1, y);
         }
         assert!(page.text_diagnostics.is_empty());
     }
@@ -501,7 +481,7 @@ fn numeric_children_center_on_mixed_object_lines_and_explicit_pixel_spacing() {
                 .find(|node| node.has_tag_name("text") && node_source(*node) == "1.")
                 .unwrap();
             assert_coordinate(
-                position(
+                svg_position(
                     marker
                         .descendants()
                         .find(|node| node.has_tag_name("tspan"))
@@ -514,7 +494,7 @@ fn numeric_children_center_on_mixed_object_lines_and_explicit_pixel_spacing() {
                 .descendants()
                 .filter(|node| node.has_tag_name("tspan") && matches!(node.text(), Some("A" | "B")))
             {
-                assert_coordinate(position(span).1, body_y);
+                assert_coordinate(svg_position(span).1, body_y);
             }
             assert_eq!(source(&page.svg), "1.AB");
             assert!(page.object_diagnostics.is_empty());

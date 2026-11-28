@@ -1,5 +1,9 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/svg.rs"]
+mod svg_support;
+use svg_support::{node_or_parent_number, transformed_point};
+
 use base64::Engine;
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, MediaAsset, ObjectSpanLayoutConstraint,
@@ -100,40 +104,23 @@ fn source(xml: &roxmltree::Document<'_>) -> String {
         .collect()
 }
 
-fn number(node: roxmltree::Node<'_, '_>, name: &str) -> f64 {
-    node.attribute(name)
-        .or_else(|| node.parent().unwrap().attribute(name))
-        .unwrap()
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap()
-}
-
 fn image_baseline(xml: &roxmltree::Document<'_>) -> f64 {
     let image = xml
         .descendants()
         .find(|node| node.has_tag_name("image"))
         .unwrap();
-    let mut point = (
-        number(image, "x"),
-        number(image, "y") + number(image, "height"),
-    );
-    for ancestor in image.ancestors() {
-        if let Some(transform) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = transform.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
-    point.1
+    transformed_point(
+        image,
+        (
+            node_or_parent_number(image, "x"),
+            node_or_parent_number(image, "y") + node_or_parent_number(image, "height"),
+        ),
+    )
+    .1
 }
 
 fn baseline(xml: &roxmltree::Document<'_>, value: &str) -> f64 {
-    number(
+    node_or_parent_number(
         xml.descendants()
             .find(|node| node.has_tag_name("tspan") && node.text() == Some(value))
             .unwrap(),

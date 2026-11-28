@@ -1,5 +1,8 @@
 #![cfg(feature = "render")]
 
+#[path = "support/svg.rs"]
+mod svg_support;
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, RichTextBox, RichTextCodeBlock, RichTextObjectContent,
@@ -125,16 +128,7 @@ fn lines(svg: &str) -> Vec<(String, f64, f64)> {
                     .parse::<f64>()
                     .unwrap()
             };
-            let mut point = (coordinate("x"), coordinate("y"));
-            for ancestor in first.ancestors() {
-                if let Some(transform) = ancestor.attribute("transform") {
-                    let transform: svgtypes::Transform = transform.parse().unwrap();
-                    point = (
-                        transform.a * point.0 + transform.c * point.1 + transform.e,
-                        transform.b * point.0 + transform.d * point.1 + transform.f,
-                    );
-                }
-            }
+            let point = svg_support::transformed_point(first, (coordinate("x"), coordinate("y")));
             let size: f64 = first.attribute("font-size").unwrap().parse().unwrap();
             (source, point.1, size)
         })

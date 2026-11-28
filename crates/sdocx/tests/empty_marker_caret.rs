@@ -1,5 +1,8 @@
 #![cfg(feature = "render")]
 
+#[path = "support/svg.rs"]
+mod svg_support;
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, Page, PageElement, RenderedPage, RichTextBox,
     RichTextParagraph, RichTextParagraphType, RichTextSpan, RichTextSpanType, SpanIntervalType,
@@ -106,16 +109,10 @@ fn marker(page: &RenderedPage) -> (f64, Vec<f64>, (f64, f64)) {
         .split_whitespace()
         .map(|x| x.parse().unwrap())
         .collect();
-    let mut position = (xs[0], node.attribute("y").unwrap().parse::<f64>().unwrap());
-    for ancestor in node.ancestors() {
-        if let Some(transform) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = transform.parse().unwrap();
-            position = (
-                transform.a * position.0 + transform.c * position.1 + transform.e,
-                transform.b * position.0 + transform.d * position.1 + transform.f,
-            );
-        }
-    }
+    let position = svg_support::transformed_point(
+        node,
+        (xs[0], node.attribute("y").unwrap().parse::<f64>().unwrap()),
+    );
     (size, xs, position)
 }
 

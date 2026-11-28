@@ -1,5 +1,9 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/svg.rs"]
+mod svg_support;
+use svg_support::inherited_position;
+
 #[path = "support/text_fixture.rs"]
 mod text_fixture;
 
@@ -156,30 +160,6 @@ fn source(svg: &str) -> String {
         .collect()
 }
 
-fn point(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
-    let coordinate = |key| {
-        node.ancestors()
-            .find_map(|ancestor| ancestor.attribute(key))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut point = (coordinate("x"), coordinate("y"));
-    for ancestor in node.ancestors() {
-        if let Some(value) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = value.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
-    point
-}
-
 #[derive(Debug)]
 struct Glyph {
     text: String,
@@ -250,14 +230,17 @@ fn inline_images_follow_native_visual_order_and_context_specific_margins() {
                     let actual = glyphs(&page);
                     let origin = glyph(&actual, "A").x;
                     let margin = if flow { 4.0 * f64::from(density) } else { 0.0 };
-                    close(point(image).0, origin + 58.64501953125 + margin);
+                    close(
+                        inherited_position(image).0,
+                        origin + 58.64501953125 + margin,
+                    );
                     close(glyph(&actual, "C").x, origin + 29.35546875);
                     close(
                         glyph(&actual, "B").x,
                         origin + 78.64501953125 + 2.0 * margin,
                     );
                     close(glyph(&actual, "D").x, origin + 106.66015625 + 2.0 * margin);
-                    close(point(image).1 + 12.0, glyph(&actual, "A").y);
+                    close(inherited_position(image).1 + 12.0, glyph(&actual, "A").y);
                     assert_eq!(source(&page.svg), "A\u{202e}BC\u{202c}D");
                     assert!(
                         page.object_diagnostics.is_empty(),
@@ -301,8 +284,14 @@ fn multiple_images_reverse_visually_while_retaining_logical_child_order() {
                 let actual = glyphs(&page);
                 let origin = glyph(&actual, "A").x;
                 let margin = if flow { 4.0 * f64::from(density) } else { 0.0 };
-                close(point(images[1]).0, origin + 58.64501953125 + margin);
-                close(point(images[0]).0, origin + 88.64501953125 + 3.0 * margin);
+                close(
+                    inherited_position(images[1]).0,
+                    origin + 58.64501953125 + margin,
+                );
+                close(
+                    inherited_position(images[0]).0,
+                    origin + 88.64501953125 + 3.0 * margin,
+                );
                 close(
                     glyph(&actual, "B").x,
                     origin + 108.64501953125 + 4.0 * margin,
@@ -330,7 +319,7 @@ fn wrapping_filters_objects_into_the_retained_paragraph_order() {
             .unwrap();
         let actual = glyphs(&page);
         let first = glyph(&actual, "A");
-        close(point(image).0, first.x + 29.35546875);
+        close(inherited_position(image).0, first.x + 29.35546875);
         close(glyph(&actual, "B").x, first.x + 49.35546875);
         close(glyph(&actual, "C").x, first.x);
         close(glyph(&actual, "D").x, first.x + 29.28955078125);
@@ -364,7 +353,7 @@ fn justification_expands_visual_spaces_without_expanding_object_margins() {
             let origin = glyph(&actual, "A").x;
             close(glyph(&actual, "C").x, origin + 29.35546875);
             close(
-                point(image).0,
+                inherited_position(image).0,
                 origin + 58.64501953125 + if flow { 4.0 } else { 0.0 },
             );
             close(glyph(&actual, "B").x, origin + 242.4755859375);
@@ -395,7 +384,7 @@ fn nested_code_and_table_frames_keep_zero_inline_margins() {
                         .unwrap();
                     let actual = glyphs(&page);
                     let origin = glyph(&actual, "A").x;
-                    close(point(image).0, origin + 58.64501953125);
+                    close(inherited_position(image).0, origin + 58.64501953125);
                     close(glyph(&actual, "B").x, origin + 78.64501953125);
                     close(glyph(&actual, "C").x, origin + 29.35546875);
                     assert_eq!(source(&page.svg), "A\u{202e}BC\u{202c}D");

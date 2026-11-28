@@ -1,5 +1,8 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/svg.rs"]
+mod svg_support;
+
 #[cfg(feature = "pdf")]
 #[path = "support/pdf_geometry.rs"]
 mod pdf_geometry;
@@ -325,16 +328,7 @@ fn lines(svg: &str) -> Vec<(String, f64, f64)> {
                     .parse::<f64>()
                     .unwrap()
             };
-            let mut point = (coordinate("x"), coordinate("y"));
-            for ancestor in span.ancestors() {
-                if let Some(transform) = ancestor.attribute("transform") {
-                    let transform: svgtypes::Transform = transform.parse().unwrap();
-                    point = (
-                        transform.a * point.0 + transform.c * point.1 + transform.e,
-                        transform.b * point.0 + transform.d * point.1 + transform.f,
-                    );
-                }
-            }
+            let point = svg_support::transformed_point(span, (coordinate("x"), coordinate("y")));
             (value, point.0, point.1)
         })
         .collect()

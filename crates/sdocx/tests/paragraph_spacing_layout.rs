@@ -1,5 +1,8 @@
 #![cfg(feature = "render")]
 
+#[path = "support/svg.rs"]
+mod svg_support;
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, RichTextBox, RichTextCodeBlock, RichTextObjectContent,
@@ -131,27 +134,7 @@ fn glyph_y(xml: &roxmltree::Document<'_>, value: &str) -> f64 {
         .descendants()
         .find(|node| node.has_tag_name("tspan") && node.text() == Some(value))
         .unwrap_or_else(|| panic!("missing glyph {value}"));
-    let coordinate = |attribute| {
-        node.ancestors()
-            .find_map(|node| node.attribute(attribute))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut position = (coordinate("x"), coordinate("y"));
-    for ancestor in node.ancestors() {
-        if let Some(value) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = value.parse().unwrap();
-            position = (
-                transform.a * position.0 + transform.c * position.1 + transform.e,
-                transform.b * position.0 + transform.d * position.1 + transform.f,
-            );
-        }
-    }
-    position.1
+    svg_support::inherited_position(node).1
 }
 
 fn positions(context: Context, content: RichTextBox) -> [f64; 2] {

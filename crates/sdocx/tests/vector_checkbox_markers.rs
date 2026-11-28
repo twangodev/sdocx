@@ -1,5 +1,9 @@
 #![cfg(feature = "render")]
 
+#[path = "support/svg.rs"]
+mod svg_support;
+use svg_support::{inherited_number, inherited_position, transformed_point};
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, Page, PageElement, PointMarkerTarget, RenderColorMode,
     RenderOptions, RichTextBox, RichTextParagraph, RichTextParagraphType, RichTextSpan,
@@ -74,30 +78,6 @@ fn modes(
     ]
 }
 
-fn number(node: roxmltree::Node<'_, '_>, name: &str) -> f64 {
-    node.ancestors()
-        .find_map(|node| node.attribute(name))
-        .unwrap()
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap()
-}
-
-fn point(node: roxmltree::Node<'_, '_>, mut point: (f64, f64)) -> (f64, f64) {
-    for ancestor in node.ancestors() {
-        if let Some(value) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = value.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
-    point
-}
-
 fn checkbox<'a>(xml: &'a roxmltree::Document<'a>) -> roxmltree::Node<'a, 'a> {
     let paths: Vec<_> = xml
         .descendants()
@@ -125,10 +105,10 @@ fn geometry(
 ) {
     let xml = roxmltree::Document::parse(&page.svg).unwrap();
     let path = checkbox(&xml);
-    let p0 = point(path, (0.0, 0.0));
-    let p24 = point(path, (24.0, 0.0));
+    let p0 = transformed_point(path, (0.0, 0.0));
+    let p24 = transformed_point(path, (24.0, 0.0));
     close((p24.0 - p0.0).hypot(p24.1 - p0.1), side);
-    let actual = point(path, (12.0, 12.0));
+    let actual = transformed_point(path, (12.0, 12.0));
     close(actual.0, center.0);
     close(actual.1, center.1);
     let spans: Vec<_> = xml
@@ -142,7 +122,7 @@ fn geometry(
             .collect::<String>(),
         source
     );
-    let position = point(spans[0], (number(spans[0], "x"), number(spans[0], "y")));
+    let position = inherited_position(spans[0]);
     close(position.0, body.0);
     assert!((position.1 - body.1).abs() < 0.011);
     assert!(
@@ -165,7 +145,7 @@ fn checked_and_unchecked_assets_keep_native_compound_geometry_tint_and_alpha() {
                 let xml = roxmltree::Document::parse(&page.svg).unwrap();
                 let path = checkbox(&xml);
                 assert_eq!(path.attribute("stroke"), Some(foreground));
-                assert_eq!(number(path, "stroke-width"), 1.5);
+                assert_eq!(inherited_number(path, "stroke-width"), 1.5);
                 assert_eq!(path.attribute("stroke-linecap"), Some("round"));
                 assert_eq!(path.attribute("stroke-linejoin"), Some("round"));
                 let segments = svgtypes::PathParser::from(path.attribute("d").unwrap())

@@ -1,5 +1,9 @@
 #![cfg(feature = "render")]
 
+#[cfg(any(feature = "pdf", feature = "serde"))]
+#[path = "support/svg.rs"]
+mod svg_support;
+
 use base64::Engine;
 use sdocx::fonts::{FontBook, fontdb};
 use sha2::{Digest, Sha256};
@@ -1052,27 +1056,8 @@ fn add_composition_image_asset(document: &mut Document) {
 
 #[cfg(any(feature = "pdf", feature = "serde"))]
 fn svg_style_point(node: roxmltree::Node<'_, '_>) -> [f64; 2] {
-    let coordinate = |name| {
-        node.ancestors()
-            .find_map(|node| node.attribute(name))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut point = [coordinate("x"), coordinate("y")];
-    for ancestor in node.ancestors() {
-        if let Some(transform) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = transform.parse().unwrap();
-            point = [
-                transform.a * point[0] + transform.c * point[1] + transform.e,
-                transform.b * point[0] + transform.d * point[1] + transform.f,
-            ];
-        }
-    }
-    point
+    let (x, y) = svg_support::inherited_position(node);
+    [x, y]
 }
 
 #[cfg(feature = "pdf")]
