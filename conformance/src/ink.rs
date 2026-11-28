@@ -10,7 +10,7 @@ use std::io::{Error, ErrorKind};
 use serde_json::{Value, json};
 
 use crate::Result;
-use crate::image::{MetricsOptions, RgbImage, measure_pixels};
+use crate::image::{MetricsOptions, RgbImage, ink_coverage};
 
 const PADDING: i64 = 3;
 
@@ -194,29 +194,39 @@ pub fn compare(
     }
     validate_chroma_threshold(options.chroma_threshold)?;
     let (mask, stroke_count) = stroke_regions(rows, (reference.width, reference.height), options)?;
-    let reference_ink = selected_pixels(reference, &mask, options.chroma_threshold)?;
-    let candidate_ink = selected_pixels(candidate, &mask, options.chroma_threshold)?;
+    let reference_pixels = selected_pixels(reference, &mask, options.chroma_threshold)?;
+    let candidate_pixels = selected_pixels(candidate, &mask, options.chroma_threshold)?;
     let metrics_options = MetricsOptions::default();
     let mut common = 0usize;
-    let mut union = 0usize;
     let mut common_channel_error = 0u64;
-    let metrics = measure_pixels(
+    let mut ref_ink = vec![false; mask.len()];
+    let mut sdk_ink = vec![false; mask.len()];
+    for (index, (reference_pixel, candidate_pixel)) in
+        reference_pixels.zip(candidate_pixels).enumerate()
+    {
+        ref_ink[index] = metrics_options.is_ink(reference_pixel);
+        sdk_ink[index] = metrics_options.is_ink(candidate_pixel);
+        if ref_ink[index] && sdk_ink[index] {
+            common += 1;
+            common_channel_error += reference_pixel
+                .into_iter()
+                .zip(candidate_pixel)
+                .map(|(left, right)| u64::from(left.abs_diff(right)))
+                .sum::<u64>();
+        }
+    }
+    let (reference_coverage, candidate_coverage) = ink_coverage(
+        &ref_ink,
+        &sdk_ink,
         (reference.width, reference.height),
-        reference_ink.zip(candidate_ink),
-        metrics_options,
-        |_, delta| {
-            union += usize::from(delta.reference_is_ink || delta.candidate_is_ink);
-            if delta.reference_is_ink && delta.candidate_is_ink {
-                common += 1;
-                common_channel_error += delta.total_channel_error();
-            }
-        },
+        metrics_options.tolerance,
     );
+    let union = (reference_coverage.pixels - common) + candidate_coverage.pixels;
     Ok(json!({
-        "reference_ink_pixels": metrics.reference_ink_pixels,
-        "sdk_ink_pixels": metrics.sdk_ink_pixels,
-        "missing_ink_fraction": metrics.missing_ink_fraction,
-        "extra_ink_fraction": metrics.extra_ink_fraction,
+        "reference_ink_pixels": reference_coverage.pixels,
+        "sdk_ink_pixels": candidate_coverage.pixels,
+        "missing_ink_fraction": reference_coverage.unmatched_fraction,
+        "extra_ink_fraction": candidate_coverage.unmatched_fraction,
         "stroke_regions": stroke_count,
         "padding": PADDING,
         "tolerance": metrics_options.tolerance,
@@ -275,10 +285,10 @@ mod tests {
         let reference = RgbImage {
             width: 4,
             height: 1,
-            pixels: vec![[100, 80, 60], [223, 255, 255], [222, 255, 255], [0, 255, 0]],
+            pixels: vec![[100, 80, 60], [100, 132, 100], [100, 133, 100], [0, 255, 0]],
         };
         let candidate = RgbImage {
-            pixels: vec![[20, 100, 90], [222, 255, 255], [223, 255, 255], [255, 0, 0]],
+            pixels: vec![[20, 100, 90], [100, 133, 100], [100, 132, 100], [255, 0, 0]],
             ..reference.clone()
         };
         let options = InkOptions {

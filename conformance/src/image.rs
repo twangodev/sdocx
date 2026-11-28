@@ -90,7 +90,7 @@ pub struct MetricsOptions {
 }
 
 impl MetricsOptions {
-    fn is_ink(&self, pixel: [u8; 3]) -> bool {
+    pub(crate) fn is_ink(&self, pixel: [u8; 3]) -> bool {
         pixel
             .into_iter()
             .any(|channel| channel < 255 - self.ink_threshold)
@@ -126,95 +126,78 @@ pub fn measure(
         return Err("pixel comparison requires matching dimensions".into());
     }
     let mut difference = RgbImage::blank(reference.width, reference.height, [0; 3]);
-    let pixels = reference
-        .pixels
-        .iter()
-        .enumerate()
-        .map(|(i, &pixel)| (pixel, candidate.pixels[i]));
-    let metrics = measure_pixels(
+    let mut sum = 0u64;
+    let mut changed = 0usize;
+    let mut ref_ink = vec![false; reference.pixels.len()];
+    let mut sdk_ink = vec![false; candidate.pixels.len()];
+    for i in 0..reference.pixels.len() {
+        let mut pixel_changed = false;
+        for channel in 0..3 {
+            let error = reference.pixels[i][channel].abs_diff(candidate.pixels[i][channel]);
+            sum += u64::from(error);
+            pixel_changed |= error > options.channel_threshold;
+            difference.pixels[i][channel] = error.saturating_mul(4);
+        }
+        changed += usize::from(pixel_changed);
+        ref_ink[i] = options.is_ink(reference.pixels[i]);
+        sdk_ink[i] = options.is_ink(candidate.pixels[i]);
+    }
+    let (reference_coverage, candidate_coverage) = ink_coverage(
+        &ref_ink,
+        &sdk_ink,
         (reference.width, reference.height),
-        pixels,
-        options,
-        |index, delta| {
-            difference.pixels[index] = delta.channel_errors.map(|error| error.saturating_mul(4));
-        },
+        options.tolerance,
     );
+    let pixel_count = reference.pixels.len().max(1) as f64;
+    let metrics = PixelMetrics {
+        mean_absolute_rgb_error: sum as f64 / (3.0 * pixel_count) / 255.0,
+        changed_pixel_fraction: changed as f64 / pixel_count,
+        reference_ink_pixels: reference_coverage.pixels,
+        sdk_ink_pixels: candidate_coverage.pixels,
+        missing_ink_fraction: reference_coverage.unmatched_fraction,
+        extra_ink_fraction: candidate_coverage.unmatched_fraction,
+    };
     Ok((metrics, difference))
 }
 
-pub(crate) struct PixelDifference {
-    channel_errors: [u8; 3],
-    pub(crate) reference_is_ink: bool,
-    pub(crate) candidate_is_ink: bool,
+pub(crate) struct InkCoverage {
+    pub(crate) pixels: usize,
+    pub(crate) unmatched_fraction: f64,
 }
 
-impl PixelDifference {
-    pub(crate) fn total_channel_error(&self) -> u64 {
-        self.channel_errors.into_iter().map(u64::from).sum()
+impl InkCoverage {
+    fn from_mask(mask: &[bool], unmatched_pixels: i32) -> Self {
+        let pixels = mask.iter().filter(|&&ink| ink).count();
+        Self {
+            pixels,
+            unmatched_fraction: unmatched_pixels as f64 / pixels.max(1) as f64,
+        }
     }
 }
 
-pub(crate) fn measure_pixels(
+pub(crate) fn ink_coverage(
+    ref_ink: &[bool],
+    sdk_ink: &[bool],
     size: (u32, u32),
-    pixels: impl ExactSizeIterator<Item = ([u8; 3], [u8; 3])>,
-    options: MetricsOptions,
-    mut record_difference: impl FnMut(usize, PixelDifference),
-) -> PixelMetrics {
-    let mut sum = 0u64;
-    let mut changed = 0usize;
-    let mut ref_ink = Vec::with_capacity(pixels.len());
-    let mut sdk_ink = Vec::with_capacity(pixels.len());
-    for (index, (reference, candidate)) in pixels.enumerate() {
-        let delta = PixelDifference {
-            channel_errors: std::array::from_fn(|channel| {
-                reference[channel].abs_diff(candidate[channel])
-            }),
-            reference_is_ink: options.is_ink(reference),
-            candidate_is_ink: options.is_ink(candidate),
-        };
-        sum += delta.total_channel_error();
-        changed += usize::from(
-            delta
-                .channel_errors
-                .iter()
-                .any(|&error| error > options.channel_threshold),
-        );
-        ref_ink.push(delta.reference_is_ink);
-        sdk_ink.push(delta.candidate_is_ink);
-        record_difference(index, delta);
-    }
-    let ref_count = ref_ink.iter().filter(|&&v| v).count();
-    let sdk_count = sdk_ink.iter().filter(|&&v| v).count();
+    tolerance: u8,
+) -> (InkCoverage, InkCoverage) {
     let mut missing = 0;
     let mut extra = 0;
     for y in 0..size.1 as i32 {
         for x in 0..size.0 as i32 {
             let i = (y as u32 * size.0 + x as u32) as usize;
-            if ref_ink[i] && !dilated_contains(&sdk_ink, size, x, y, options.tolerance) {
+            if ref_ink[i] && !dilated_contains(sdk_ink, size, x, y, tolerance) {
                 missing += 1;
             }
-            if sdk_ink[i] && !dilated_contains(&ref_ink, size, x, y, options.tolerance) {
+            if sdk_ink[i] && !dilated_contains(ref_ink, size, x, y, tolerance) {
                 extra += 1;
             }
         }
     }
-    let n = ref_ink.len().max(1) as f64;
-    PixelMetrics {
-        mean_absolute_rgb_error: sum as f64 / (3.0 * n) / 255.0,
-        changed_pixel_fraction: changed as f64 / n,
-        reference_ink_pixels: ref_count,
-        sdk_ink_pixels: sdk_count,
-        missing_ink_fraction: if ref_count == 0 {
-            0.0
-        } else {
-            missing as f64 / ref_count as f64
-        },
-        extra_ink_fraction: if sdk_count == 0 {
-            0.0
-        } else {
-            extra as f64 / sdk_count as f64
-        },
-    }
+    (
+        InkCoverage::from_mask(ref_ink, missing),
+        InkCoverage::from_mask(sdk_ink, extra),
+    )
 }
 
 fn dilated_contains(
