@@ -1,6 +1,6 @@
 use super::super::native_wrap::{
-    NativeBlock, NativeEntryCursor, NativeHorizontalAlignment, NativeWrapEntries, NativeWrapEntry,
-    NativeWrapError, NativeWrapKind, NativeWrapMetrics, NativeWrapWidths,
+    NativeBlock, NativeEntryCursor, NativeWrapEntries, NativeWrapEntry, NativeWrapError,
+    NativeWrapKind, NativeWrapMetrics, NativeWrapWidths,
 };
 use super::native_slots::{append_cluster_entries, assign_break_ends};
 use super::*;
@@ -43,11 +43,6 @@ impl NativeMixedLine {
         width: f32,
         alignment: Option<crate::ParagraphAlignment>,
     ) -> Result<(f32, LineGeometry), MeasurementError> {
-        let alignment = match alignment {
-            Some(crate::ParagraphAlignment::Right) => NativeHorizontalAlignment::Right,
-            Some(crate::ParagraphAlignment::Center) => NativeHorizontalAlignment::Center,
-            _ => NativeHorizontalAlignment::Start,
-        };
         let origin = self
             .slots
             .block(styled, line.source.clone())?
@@ -86,7 +81,7 @@ impl NativeMixedSlots {
         if self.has_invalid_advances() {
             return Err(MeasurementError::InvalidCluster);
         }
-        let range = self.range(styled, source)?;
+        let range = native_slot_range(styled, self.origin_utf16, source)?;
         if range.is_empty() || range.end > self.entries.len() {
             return Err(MeasurementError::InvalidRange);
         }
@@ -206,53 +201,25 @@ impl NativeMixedSlots {
         }))
     }
 
-    fn range(
-        &self,
-        styled: &StyledText<'_>,
-        source: Range<usize>,
-    ) -> Result<Range<usize>, MeasurementError> {
-        let range = styled
-            .index
-            .source(source)
-            .ok_or(MeasurementError::InvalidRange)?;
-        let local = |offset: u32| {
-            offset
-                .checked_sub(self.origin_utf16)
-                .map(|offset| offset as usize)
-                .ok_or(MeasurementError::InvalidRange)
-        };
-        Ok(local(range.utf16().start)?..local(range.utf16().end)?)
-    }
-
     pub fn select(
         &mut self,
         styled: &StyledText<'_>,
         source: Range<usize>,
-        widths: [f64; 2],
+        [available, full]: [f64; 2],
         items: &mut [MeasuredItem],
         prepare: &mut impl FnMut(&mut PositionedObject),
     ) -> Result<Option<NativeMixedSelection>, MeasurementError> {
         if self.has_invalid_advances() {
             return Err(MeasurementError::InvalidCluster);
         }
-        let range = self.range(styled, source)?;
-        let width = |value| {
-            if value == f64::INFINITY {
-                Ok(f32::MAX)
-            } else {
-                native_geometry(value)
-            }
-        };
+        let range = native_slot_range(styled, self.origin_utf16, source)?;
         let mut cursor =
             NativeEntryCursor::new(0.0).map_err(|_| MeasurementError::InvalidCluster)?;
         let mut positioned_until = range.start;
         let mut prepared_items = Vec::new();
         let block = self.entries.select_with_objects(
             range.clone(),
-            NativeWrapWidths {
-                available: width(widths[0])?,
-                full: width(widths[1])?,
-            },
+            native_wrap_widths(available, full)?,
             |slot, _| {
                 // Placement folds physical advances continuously, separately from
                 // GetBlockInfo's committed/pending grouping. Each prefix slot is
@@ -296,9 +263,8 @@ impl NativeMixedSlots {
         let block = block.map_err(|_| MeasurementError::InvalidCluster)?;
         block
             .map(|block| {
-                let end = u32::try_from(*block.range_utf16_inclusive.end() + 1)
-                    .ok()
-                    .and_then(|end| end.checked_add(self.origin_utf16))
+                let end = block
+                    .exclusive_end_utf16(self.origin_utf16)
                     .and_then(|end| styled.index.utf16_to_char(end))
                     .ok_or(MeasurementError::InvalidCluster)?;
                 Ok(NativeMixedSelection {
@@ -338,7 +304,7 @@ impl NativeMixedSlots {
         styled: &StyledText<'_>,
         source: Range<usize>,
     ) -> Result<NativeBlock, MeasurementError> {
-        let range = self.range(styled, source)?;
+        let range = native_slot_range(styled, self.origin_utf16, source)?;
         let object = self.block_objects[range.start];
         if let Some(object) = object
             && (range.len() != 1 || !object.visible_width.is_finite())
@@ -347,13 +313,7 @@ impl NativeMixedSlots {
         }
         let mut block = self
             .entries
-            .select(
-                range,
-                NativeWrapWidths {
-                    available: f32::MAX,
-                    full: f32::MAX,
-                },
-            )
+            .select(range, NativeWrapWidths::UNBOUNDED)
             .map_err(|_| MeasurementError::InvalidCluster)?
             .ok_or(MeasurementError::InvalidCluster)?;
         if let Some(object) = object {
@@ -380,14 +340,14 @@ impl NativeMixedSlots {
         visual_entries: &[LineEntry],
         origin: f32,
     ) -> Result<LineGeometry, MeasurementError> {
-        let range = self.range(styled, line.source.clone())?;
+        let range = native_slot_range(styled, self.origin_utf16, line.source.clone())?;
         let mut positions = vec![None; self.entries.len()];
         let mut cursor =
             NativeEntryCursor::new(origin).map_err(|_| MeasurementError::InvalidCluster)?;
         let mut advance = 0.0;
         for &scalar in visual_scalars {
             let scalar = line.source.start + scalar;
-            for slot in self.range(styled, scalar..scalar + 1)? {
+            for slot in native_slot_range(styled, self.origin_utf16, scalar..scalar + 1)? {
                 if !range.contains(&slot) || positions[slot].is_some() {
                     return Err(MeasurementError::InvalidCluster);
                 }
@@ -406,7 +366,7 @@ impl NativeMixedSlots {
         }
         let position =
             |source: Range<usize>, margin: f64, rank| -> Result<LinePosition, MeasurementError> {
-                let owner = self.range(styled, source)?.start;
+                let owner = native_slot_range(styled, self.origin_utf16, source)?.start;
                 let placed = positions[owner].ok_or(MeasurementError::InvalidCluster)?;
                 let x = placed.left + native_geometry(margin)?;
                 if !x.is_finite() {

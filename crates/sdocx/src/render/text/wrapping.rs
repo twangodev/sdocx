@@ -7,6 +7,7 @@ use crate::render::RenderTheme;
 use super::bidi::BidiError;
 use super::breaks::{BreakCandidate, BreakKind, ParagraphBreaks, break_candidates};
 use super::measurement::{MeasuredCluster, MeasurementError, ParagraphMeasurer};
+use super::native_wrap::NativeWrapWidths;
 use super::objects::{MeasuredObject, ObjectMeasurementContext};
 use super::{StyledText, TextRenderer};
 
@@ -529,6 +530,38 @@ struct JustificationEntry {
     weight: u32,
     leading_weight: u32,
     rank: usize,
+}
+
+fn native_slot_range(
+    styled: &StyledText<'_>,
+    origin_utf16: u32,
+    source: Range<usize>,
+) -> Result<Range<usize>, MeasurementError> {
+    let range = styled
+        .index
+        .source(source)
+        .ok_or(MeasurementError::InvalidRange)?;
+    let local = |offset: u32| {
+        offset
+            .checked_sub(origin_utf16)
+            .map(|offset| offset as usize)
+            .ok_or(MeasurementError::InvalidRange)
+    };
+    Ok(local(range.utf16().start)?..local(range.utf16().end)?)
+}
+
+fn native_wrap_widths(available: f64, full: f64) -> Result<NativeWrapWidths, MeasurementError> {
+    let width = |value| {
+        if value == f64::INFINITY {
+            Ok(f32::MAX)
+        } else {
+            native_geometry(value)
+        }
+    };
+    Ok(NativeWrapWidths {
+        available: width(available)?,
+        full: width(full)?,
+    })
 }
 
 fn native_geometry(value: f64) -> Result<f32, MeasurementError> {

@@ -2,8 +2,8 @@ use super::super::native_entry::NativeEntryKind;
 #[cfg(test)]
 use super::super::native_wrap::select_native_block;
 use super::super::native_wrap::{
-    NativeBlock, NativeEntryCursor, NativeEntryPosition, NativeHorizontalAlignment,
-    NativeWrapEntries, NativeWrapEntry, NativeWrapKind, NativeWrapMetrics, NativeWrapWidths,
+    NativeBlock, NativeEntryCursor, NativeEntryPosition, NativeWrapEntries, NativeWrapEntry,
+    NativeWrapKind, NativeWrapMetrics, NativeWrapWidths,
 };
 use super::*;
 use crate::text_index::{TextIndex, TextSource};
@@ -65,14 +65,6 @@ pub(super) struct NativeAlignedLine {
     pub positions: Vec<LinePosition>,
     pub end: f64,
     pub dense: NativePlacedLine,
-}
-
-fn width(value: f64) -> Result<f32, MeasurementError> {
-    if value == f64::INFINITY {
-        Ok(f32::MAX)
-    } else {
-        native_geometry(value)
-    }
 }
 
 pub(super) fn append_cluster_entries(
@@ -216,28 +208,6 @@ impl NativeParagraphSlots {
         }))
     }
 
-    fn range(
-        &self,
-        styled: &StyledText<'_>,
-        source: Range<usize>,
-    ) -> Result<Range<usize>, MeasurementError> {
-        let range = styled
-            .index
-            .source(source)
-            .ok_or(MeasurementError::InvalidRange)?;
-        let start = range
-            .utf16()
-            .start
-            .checked_sub(self.origin_utf16)
-            .ok_or(MeasurementError::InvalidRange)? as usize;
-        let end = range
-            .utf16()
-            .end
-            .checked_sub(self.origin_utf16)
-            .ok_or(MeasurementError::InvalidRange)? as usize;
-        Ok(start..end)
-    }
-
     pub fn select(
         &self,
         styled: &StyledText<'_>,
@@ -245,22 +215,15 @@ impl NativeParagraphSlots {
         available: f64,
         full: f64,
     ) -> Result<Option<usize>, MeasurementError> {
-        let range = self.range(styled, source)?;
+        let range = native_slot_range(styled, self.origin_utf16, source)?;
         let block = self
             .entries
-            .select(
-                range,
-                NativeWrapWidths {
-                    available: width(available)?,
-                    full: width(full)?,
-                },
-            )
+            .select(range, native_wrap_widths(available, full)?)
             .map_err(|_| MeasurementError::InvalidCluster)?;
         block
             .map(|block| {
-                let end = u32::try_from(*block.range_utf16_inclusive.end() + 1)
-                    .ok()
-                    .and_then(|end| end.checked_add(self.origin_utf16))
+                let end = block
+                    .exclusive_end_utf16(self.origin_utf16)
                     .ok_or(MeasurementError::InvalidRange)?;
                 styled
                     .index
@@ -278,29 +241,27 @@ impl NativeParagraphSlots {
         visual_clusters: &[LineEntry],
         visual_scalars: &[usize],
     ) -> Result<NativeLineSlots, MeasurementError> {
-        let range = self.range(styled, source.clone())?;
+        let range = native_slot_range(styled, self.origin_utf16, source.clone())?;
         let block = self
             .entries
-            .select(
-                range.clone(),
-                NativeWrapWidths {
-                    available: f32::MAX,
-                    full: f32::MAX,
-                },
-            )
+            .select(range.clone(), NativeWrapWidths::UNBOUNDED)
             .map_err(|_| MeasurementError::InvalidCluster)?
             .ok_or(MeasurementError::InvalidCluster)?;
         let entries = self.entries[range.clone()].to_vec();
         let cluster_slots = clusters
             .iter()
             .map(|cluster| {
-                self.range(styled, cluster.cluster.source.clone())
+                native_slot_range(styled, self.origin_utf16, cluster.cluster.source.clone())
                     .map(|slots| slots.start - range.start..slots.end - range.start)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut visual_to_logical = Vec::with_capacity(entries.len());
         for &scalar in visual_scalars {
-            let slots = self.range(styled, source.start + scalar..source.start + scalar + 1)?;
+            let slots = native_slot_range(
+                styled,
+                self.origin_utf16,
+                source.start + scalar..source.start + scalar + 1,
+            )?;
             visual_to_logical.extend(slots.map(|slot| slot - range.start));
         }
         if visual_to_logical.len() != entries.len() {
@@ -348,14 +309,9 @@ impl NativeLineSlots {
         width: f32,
         alignment: Option<crate::ParagraphAlignment>,
     ) -> Result<NativeAlignedLine, MeasurementError> {
-        let native_alignment = match alignment {
-            Some(crate::ParagraphAlignment::Right) => NativeHorizontalAlignment::Right,
-            Some(crate::ParagraphAlignment::Center) => NativeHorizontalAlignment::Center,
-            _ => NativeHorizontalAlignment::Start,
-        };
         let origin = self
             .block
-            .aligned_origin(left, width, native_alignment)
+            .aligned_origin(left, width, alignment)
             .map_err(|_| MeasurementError::InvalidCluster)?;
         let share = if alignment == Some(crate::ParagraphAlignment::Both) {
             self.justification_share(f64::from(width))?
