@@ -2,11 +2,13 @@ interface IterableDirectory extends FileSystemDirectoryHandle {
 	entries(): AsyncIterableIterator<[string, FileSystemHandle]>;
 }
 
+type AssetDirectory = 'originals' | 'thumbnails';
+
 export interface AssetStore {
 	read(name: string): Promise<File>;
 	write(name: string, contents: Blob): Promise<void>;
 	remove(name: string): Promise<void>;
-	list(): Promise<string[]>;
+	list(directoryHint?: AssetDirectory): Promise<string[]>;
 }
 
 export class OpfsAssetStore implements AssetStore {
@@ -45,9 +47,9 @@ export class OpfsAssetStore implements AssetStore {
 		}
 	}
 
-	async list(): Promise<string[]> {
+	async list(directoryHint?: AssetDirectory): Promise<string[]> {
 		const names: string[] = [];
-		for (const kind of ['originals', 'thumbnails']) {
+		for (const kind of directoryHint ? [directoryHint] : ['originals', 'thumbnails']) {
 			const directory = await this.directory(kind);
 			for await (const [name, handle] of (directory as IterableDirectory).entries()) {
 				if (handle.kind === 'file') names.push(`${kind}/${name}`);

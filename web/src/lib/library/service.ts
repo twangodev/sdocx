@@ -140,26 +140,27 @@ export class LibraryService {
 		);
 	}
 
-	async deleteDocuments(ids: string[]): Promise<void> {
+	private async removeAssetsAfterCatalogCommit(commit: () => Promise<void>): Promise<void> {
 		await this.mutate(async () => {
-			await this.catalog.transaction(
-				'rw',
-				[this.catalog.documents, this.catalog.memberships, this.catalog.pendingDeletes],
-				async () => {
-					for (const id of ids) {
-						const document = await this.catalog.documents.get(id);
-						if (!document) continue;
-						await this.catalog.pendingDeletes.bulkPut(
-							[document.original, document.thumbnail]
-								.filter((name): name is string => !!name)
-								.map((name) => ({ name }))
-						);
-						await this.catalog.memberships.where('documentId').equals(id).delete();
-						await this.catalog.documents.delete(id);
-					}
-				}
-			);
+			await commit();
 			await this.removePendingAssets();
+		});
+	}
+
+	async deleteDocuments(ids: string[]): Promise<void> {
+		await this.removeAssetsAfterCatalogCommit(async () => {
+			const { documents, memberships, pendingDeletes } = this.catalog;
+			await this.catalog.transaction('rw', [documents, memberships, pendingDeletes], async () => {
+				for (const id of ids) {
+					const document = await documents.get(id);
+					if (!document) continue;
+					await this.catalog.queueAssetDeletes(
+						[document.original, document.thumbnail].filter((name): name is string => !!name)
+					);
+					await memberships.where('documentId').equals(id).delete();
+					await documents.delete(id);
+				}
+			});
 		});
 	}
 
@@ -182,50 +183,39 @@ export class LibraryService {
 	}
 
 	async clearThumbnails(): Promise<void> {
-		await this.mutate(async () => {
-			const names = (await this.assets.list()).filter((name) => name.startsWith('thumbnails/'));
-			await this.catalog.transaction(
-				'rw',
-				[this.catalog.documents, this.catalog.pendingDeletes],
-				async () => {
-					await this.catalog.pendingDeletes.bulkPut(names.map((name) => ({ name })));
-					await this.catalog.documents.toCollection().modify({ thumbnail: null });
-				}
-			);
-			await this.removePendingAssets();
+		await this.removeAssetsAfterCatalogCommit(async () => {
+			const { documents, pendingDeletes } = this.catalog;
+			const thumbnails = (await this.assets.list('thumbnails')).filter((name) => name.startsWith('thumbnails/'));
+			await this.catalog.transaction('rw', [documents, pendingDeletes], async () => {
+				await this.catalog.queueAssetDeletes(thumbnails);
+				await documents.toCollection().modify({ thumbnail: null });
+			});
 		});
 	}
 
 	async clearLibrary(): Promise<void> {
-		await this.mutate(async () => {
+		await this.removeAssetsAfterCatalogCommit(async () => {
+			const { documents, collections, memberships, pendingDeletes } = this.catalog;
 			const names = await this.assets.list();
-			await this.catalog.transaction(
-				'rw',
-				[
-					this.catalog.documents,
-					this.catalog.collections,
-					this.catalog.memberships,
-					this.catalog.pendingDeletes
-				],
-				async () => {
-					await this.catalog.pendingDeletes.bulkPut(names.map((name) => ({ name })));
-					await this.catalog.documents.clear();
-					await this.catalog.collections.clear();
-					await this.catalog.memberships.clear();
-				}
-			);
-			await this.removePendingAssets();
+			await this.catalog.transaction('rw', [documents, collections, memberships, pendingDeletes], async () => {
+				await this.catalog.queueAssetDeletes(names);
+				await documents.clear();
+				await collections.clear();
+				await memberships.clear();
+			});
 		});
 	}
 
 	async recover(): Promise<void> {
 		await this.exclusive(async () => {
 			await this.removePendingAssets();
+			const assets = await this.assets.list();
+			if (!assets.length) return;
 			const documents = await this.catalog.documents.toArray();
 			const referenced = new Set(
 				documents.flatMap((document) => [document.original, document.thumbnail])
 			);
-			for (const name of await this.assets.list()) {
+			for (const name of assets) {
 				if (!referenced.has(name)) await this.assets.remove(name);
 			}
 		});

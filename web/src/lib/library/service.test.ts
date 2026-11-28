@@ -123,7 +123,9 @@ it('clears thumbnails without losing originals and safely regenerates after inte
 	const { service, catalog, assets } = setup();
 	const { document } = await service.importDocument(note());
 	vi.spyOn(assets, 'remove').mockRejectedValueOnce(new Error('Busy'));
+	const list = vi.spyOn(assets, 'list');
 	await expect(service.clearThumbnails()).rejects.toThrow('Busy');
+	expect(list).toHaveBeenCalledExactlyOnceWith('thumbnails');
 	expect((await catalog.documents.get(document.id))?.thumbnail).toBeNull();
 	await service.cacheThumbnail(document.id, new Blob(['rebuilt']));
 	await service.recover();
@@ -142,6 +144,46 @@ it('deletes the entire library including orphan assets and memberships', async (
 	expect(assets.files.size).toBe(0);
 });
 
+
+it('rolls back the deletion queue and the catalog together before touching assets', async () => {
+	const { service, catalog, assets } = setup();
+	const collection = await service.saveCollection('Course');
+	await service.importDocument(note(), collection.id);
+	const before = await catalog.snapshot();
+	const remove = vi.spyOn(assets, 'remove');
+	vi.spyOn(catalog.memberships, 'clear').mockRejectedValueOnce(new Error('Catalog unavailable'));
+
+	await expect(service.clearLibrary()).rejects.toThrow('Catalog unavailable');
+	expect(await catalog.snapshot()).toEqual(before);
+	expect(await catalog.pendingDeletes.count()).toBe(0);
+	expect(remove).not.toHaveBeenCalled();
+
+	await service.clearLibrary();
+	expect(await catalog.snapshot()).toEqual({ documents: [], collections: [], memberships: [] });
+	expect(assets.files.size).toBe(0);
+});
+
+it('retries an already removed file when IndexedDB failed to acknowledge the deletion', async () => {
+	const { service, catalog, assets } = setup();
+	const { document } = await service.importDocument(note());
+	vi.spyOn(catalog.pendingDeletes, 'delete').mockRejectedValueOnce(new Error('Could not acknowledge'));
+
+	await expect(service.deleteDocuments([document.id])).rejects.toThrow('Could not acknowledge');
+	expect(await catalog.documents.count()).toBe(0);
+	expect(assets.files.has(document.original)).toBe(false);
+	expect(await catalog.pendingDeletes.get(document.original)).toEqual({ name: document.original });
+
+	await service.recover();
+	expect(await catalog.pendingDeletes.count()).toBe(0);
+	expect(assets.files.size).toBe(0);
+});
+
+it('skips the document scan when recovery finds no stored files', async () => {
+	const { service, catalog } = setup();
+	const documents = vi.spyOn(catalog.documents, 'toArray');
+	await service.recover();
+	expect(documents).not.toHaveBeenCalled();
+});
 
 it('invalidates old theme-dependent thumbnails while preserving notes and collections', async () => {
 	const name = `theme-upgrade-${crypto.randomUUID()}`;
