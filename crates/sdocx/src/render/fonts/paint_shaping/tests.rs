@@ -227,10 +227,6 @@ fn string(codepoints: impl IntoIterator<Item = u32>) -> String {
         .collect()
 }
 
-fn ink_bits(ink: PaintInkBounds) -> [u32; 4] {
-    [ink.left, ink.top, ink.right, ink.bottom].map(f32::to_bits)
-}
-
 fn compare_capture(bytes: &[u8], hash: &str, expected: [usize; 3]) {
     compare_capture_mode(bytes, hash, expected, false);
 }
@@ -463,7 +459,7 @@ fn compare_capture_mode(bytes: &[u8], hash: &str, expected: [usize; 3], factory:
                     case.name
                 );
                 assert_eq!(
-                    ink_bits(glyph.backend.ink),
+                    glyph.backend.ink.edges().map(f32::to_bits),
                     case.callbacks.raw_skia_bounds_bits[callback_index],
                     "{} ink {callback_index}",
                     case.name
@@ -1076,7 +1072,7 @@ fn entry_capture() -> Capture {
 #[test]
 fn captured_layout_geometry_converts_to_exact_native_logical_entries() {
     use crate::render::fonts::paint_layout::{
-        PaintLayoutChunk, PaintLayoutGlyphInput, PaintLayoutPaint, paint_layout,
+        PaintLayoutChunk, PaintLayoutPaint, captured_layout_glyph, paint_layout,
     };
     let capture = entry_capture();
     assert_eq!(capture.cases.len(), 8);
@@ -1092,16 +1088,13 @@ fn captured_layout_geometry_converts_to_exact_native_logical_entries() {
                     .infos
                     .iter()
                     .zip(&call.output.positions)
-                    .map(|(info, &[advance_x, advance_y, offset_x, offset_y])| {
-                        PaintLayoutGlyphInput {
-                            id: info.glyph_id,
-                            cluster_utf16: info.cluster,
-                            advance_x,
-                            advance_y,
-                            offset_x,
-                            offset_y,
-                            ink_bounds: bounds.next().unwrap().map(f32::from_bits),
-                        }
+                    .map(|(info, position)| {
+                        captured_layout_glyph(
+                            info.glyph_id,
+                            info.cluster,
+                            *position,
+                            *bounds.next().unwrap(),
+                        )
                     })
                     .collect()
             })

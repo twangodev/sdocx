@@ -1,4 +1,4 @@
-use super::{PaintShapeDirection, PaintShapedRun};
+use super::{PaintShapeDirection, PaintShapedGlyph, PaintShapedRun};
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -8,6 +8,8 @@ pub use entry_geometry::{PaintEntryError, PaintEntryGeometry, PaintEntryGlyph, P
 
 #[cfg(test)]
 mod fixture_tests;
+#[cfg(test)]
+pub(super) use fixture_tests::captured_layout_glyph;
 
 const MAX_UTF16_ENTRIES: usize = 250_000;
 const MAX_GLYPHS: usize = 1_000_000;
@@ -27,17 +29,6 @@ pub(super) struct PaintLayoutPaint {
     pub word_spacing: f32,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct PaintLayoutGlyphInput {
-    pub id: u32,
-    pub cluster_utf16: u32,
-    pub advance_x: i32,
-    pub advance_y: i32,
-    pub offset_x: i32,
-    pub offset_y: i32,
-    pub ink_bounds: [f32; 4],
-}
-
 #[derive(Debug)]
 pub(super) struct PaintLayoutChunk<'a> {
     pub source: Arc<str>,
@@ -47,7 +38,7 @@ pub(super) struct PaintLayoutChunk<'a> {
     pub script: u32,
     pub font_slot: u8,
     pub font_fakery: u32,
-    pub glyphs: &'a [PaintLayoutGlyphInput],
+    pub glyphs: &'a [PaintShapedGlyph],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -164,32 +155,9 @@ impl PaintLayout {
             word_spacing,
         };
         paint.spacing()?;
-        let inputs: Vec<Vec<_>> = runs
-            .iter()
-            .map(|run| {
-                run.glyphs
-                    .iter()
-                    .map(|glyph| PaintLayoutGlyphInput {
-                        id: glyph.id,
-                        cluster_utf16: glyph.owner_utf16,
-                        advance_x: glyph.x_advance,
-                        advance_y: glyph.y_advance,
-                        offset_x: glyph.x_offset,
-                        offset_y: glyph.y_offset,
-                        ink_bounds: [
-                            glyph.backend.ink.left,
-                            glyph.backend.ink.top,
-                            glyph.backend.ink.right,
-                            glyph.backend.ink.bottom,
-                        ],
-                    })
-                    .collect()
-            })
-            .collect();
         let chunks: Vec<_> = runs
             .iter()
-            .zip(&inputs)
-            .map(|(run, glyphs)| PaintLayoutChunk {
+            .map(|run| PaintLayoutChunk {
                 source: Arc::clone(&run.source),
                 source_utf16_length: run.source_utf16_length,
                 range_utf16: run.source_range_utf16.clone(),
@@ -200,7 +168,7 @@ impl PaintLayout {
                 script: u32::from_be_bytes(run.script),
                 font_slot: 0,
                 font_fakery: 0,
-                glyphs,
+                glyphs: &run.glyphs,
             })
             .collect();
         paint_layout(paint, &chunks)
@@ -331,16 +299,17 @@ pub(super) fn paint_layout(
         let mut cluster_origin = 0.0;
         let mut previous_owner = None;
         for glyph in chunk.glyphs {
-            if glyph.advance_y != 0 {
+            if glyph.y_advance != 0 {
                 return Err(PaintLayoutError::UnsupportedVerticalAdvance);
             }
-            if !glyph.ink_bounds.into_iter().all(f32::is_finite) {
+            let ink = glyph.backend.ink.edges();
+            if !ink.into_iter().all(f32::is_finite) {
                 return Err(PaintLayoutError::NonFiniteInk);
             }
-            if !chunk.range_utf16.contains(&glyph.cluster_utf16) {
+            if !chunk.range_utf16.contains(&glyph.owner_utf16) {
                 return Err(PaintLayoutError::OwnerOutOfRange);
             }
-            let Some(owner) = glyph.cluster_utf16.checked_sub(start) else {
+            let Some(owner) = glyph.owner_utf16.checked_sub(start) else {
                 return Err(PaintLayoutError::OwnerOutOfRange);
             };
             let Some(owner_advance) = character_advances.get_mut(owner as usize) else {
@@ -363,20 +332,20 @@ pub(super) fn paint_layout(
                 add_spacing(&mut cursor, half_spacing);
                 cluster_origin = cursor;
             }
-            let offset_x = paint_units(glyph.offset_x);
-            let offset_y = paint_units(glyph.offset_y);
+            let offset_x = paint_units(glyph.x_offset);
+            let offset_y = paint_units(glyph.y_offset);
             let sheared_x = (-offset_y).mul_add(paint.skew_x, offset_x);
             let y = 0.0 - offset_y;
             let full_position = [cursor + sheared_x, y];
             let owner_position = [(cursor - cluster_origin) + sheared_x, y];
-            let [left, top, right, bottom] = glyph.ink_bounds;
+            let [left, top, right, bottom] = ink;
             let ink_bounds = [
                 left + sheared_x,
                 top - offset_y,
                 right + sheared_x,
                 bottom - offset_y,
             ];
-            let advance = paint_units(glyph.advance_x);
+            let advance = paint_units(glyph.x_advance);
             character_advances[owner as usize] += advance;
             cursor += advance;
             if !full_position
