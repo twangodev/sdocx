@@ -285,16 +285,7 @@ fn project_stops(
         return Err(PaintDiagnosticKind::InvalidGradient);
     };
     if saved.len() == 1 {
-        return Ok(vec![
-            ProjectedStop {
-                offset: 0.0,
-                argb: first.argb,
-            },
-            ProjectedStop {
-                offset: 1.0,
-                argb: first.argb,
-            },
-        ]);
+        return Ok(constant_stops(first.argb));
     }
     let mut previous = 0.0;
     let mut descending = false;
@@ -380,38 +371,7 @@ fn project_linear_line_stops(
     if let [high, low] = stops.as_slice()
         && high.position.value() > low.position.value()
     {
-        let cache_index = gradient_cache_index(low.position.value());
-        if cache_index == 0 {
-            return Ok(vec![
-                ProjectedStop {
-                    offset: 0.0,
-                    argb: low.argb,
-                },
-                ProjectedStop {
-                    offset: 1.0,
-                    argb: low.argb,
-                },
-            ]);
-        }
-        let boundary = f64::from(cache_index) / 256.0;
-        return Ok(vec![
-            ProjectedStop {
-                offset: 0.0,
-                argb: high.argb,
-            },
-            ProjectedStop {
-                offset: boundary,
-                argb: high.argb,
-            },
-            ProjectedStop {
-                offset: boundary,
-                argb: low.argb,
-            },
-            ProjectedStop {
-                offset: 1.0,
-                argb: low.argb,
-            },
-        ]);
+        return Ok(descending_cache_step(high.argb, low));
     }
     project_stops(&stops)
 }
@@ -440,77 +400,41 @@ fn project_radial_line_stops(
         let consumed = stops.len().min(10);
         let high = &stops[0];
         let low = &stops[consumed - 1];
-        let cache_index = gradient_cache_index(low.position.value());
-        if cache_index == 0 || high.argb == low.argb {
-            return Ok(vec![
-                ProjectedStop {
-                    offset: 0.0,
-                    argb: low.argb,
-                },
-                ProjectedStop {
-                    offset: 1.0,
-                    argb: low.argb,
-                },
-            ]);
+        if high.argb == low.argb {
+            return Ok(constant_stops(low.argb));
         }
-        let boundary = f64::from(cache_index) / 256.0;
-        return Ok(vec![
-            ProjectedStop {
-                offset: 0.0,
-                argb: high.argb,
-            },
-            ProjectedStop {
-                offset: boundary,
-                argb: high.argb,
-            },
-            ProjectedStop {
-                offset: boundary,
-                argb: low.argb,
-            },
-            ProjectedStop {
-                offset: 1.0,
-                argb: low.argb,
-            },
-        ]);
+        return Ok(descending_cache_step(high.argb, low));
     }
-    if stops.len() != 2 {
-        return project_stops(&stops);
+    if let [high, low] = stops.as_slice()
+        && high.position.value() > low.position.value()
+        && high.argb != low.argb
+    {
+        return Ok(descending_cache_step(high.argb, low));
     }
+    project_stops(&stops)
+}
 
-    let [high, low] = stops.as_slice() else {
-        unreachable!("the stop count was checked")
-    };
-    let high_position = high.position.value();
-    let low_position = low.position.value();
-    if high_position <= low_position || high.argb == low.argb {
-        return project_stops(&stops);
-    }
+fn constant_stops(argb: u32) -> Vec<ProjectedStop> {
+    vec![
+        ProjectedStop { offset: 0.0, argb },
+        ProjectedStop { offset: 1.0, argb },
+    ]
+}
 
-    let cache_index = gradient_cache_index(low_position);
+fn descending_cache_step(high_argb: u32, low: &crate::GradientStopSource) -> Vec<ProjectedStop> {
+    let cache_index = gradient_cache_index(low.position.value());
     if cache_index == 0 {
-        return Ok(vec![
-            ProjectedStop {
-                offset: 0.0,
-                argb: low.argb,
-            },
-            ProjectedStop {
-                offset: 1.0,
-                argb: low.argb,
-            },
-        ]);
-    }
-    if !(1..256).contains(&cache_index) {
-        return project_stops(&stops);
+        return constant_stops(low.argb);
     }
     let boundary = f64::from(cache_index) / 256.0;
-    Ok(vec![
+    vec![
         ProjectedStop {
             offset: 0.0,
-            argb: high.argb,
+            argb: high_argb,
         },
         ProjectedStop {
             offset: boundary,
-            argb: high.argb,
+            argb: high_argb,
         },
         ProjectedStop {
             offset: boundary,
@@ -520,7 +444,7 @@ fn project_radial_line_stops(
             offset: 1.0,
             argb: low.argb,
         },
-    ])
+    ]
 }
 
 /// Return the 256-entry Skia gradient-cache index for a finite position in
