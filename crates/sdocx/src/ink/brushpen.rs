@@ -1,13 +1,4 @@
-//! Test-only BrushPen GLV10 -> RTV1 instance packing.
-//!
-//! The saved-native oracles execute the pinned GLV10 redraw path and record
-//! the arguments at each RTV1 `AddPoint` call. This leaf replays captured
-//! MotionEvent and ObjectStroke source channels through path construction,
-//! radius and opacity state, and stamp sampling, then models the 11-float
-//! records written by those calls. Constructor profiles and event shapes are
-//! narrow; saved device samples remain outside this module. The paint child
-//! joins this sampler to one manually configured native caller profile and a
-//! conditional host-Mesa frame; it is not a production dispatch route.
+//! BrushPen GLV10 motion sampling and RTV1 instance packing.
 
 #[cfg(any(feature = "render", all(test, feature = "serde")))]
 pub(crate) mod paint;
@@ -187,37 +178,6 @@ impl DrawLinePath {
     }
 }
 
-/// Build one smoothed path for RedrawPen's historical-event loop. The first
-/// event has the initial point duplicated as its quadratic control; later
-/// events continue from the previous pair's midpoint, through its latest
-/// source point, to the next midpoint.
-#[cfg(test)]
-fn motion_history_path(points: &[P], event_index: usize) -> Option<Quad> {
-    if points.len() < 3 || event_index == 0 || event_index >= points.len() - 1 {
-        return None;
-    }
-    if event_index == 1 {
-        Some(Quad::new(points[0], points[0], points[0].mid(points[1])))
-    } else {
-        Some(Quad::new(
-            points[event_index - 2].mid(points[event_index - 1]),
-            points[event_index - 1],
-            points[event_index - 1].mid(points[event_index]),
-        ))
-    }
-}
-
-#[cfg(test)]
-struct MotionHistoryTransition {
-    event_index: usize,
-    previous: P,
-    current: P,
-    elapsed_ms: f32,
-    prior_speed: f32,
-    smoothed_speed: f32,
-    path: Quad,
-}
-
 struct AdmittedMotionTransition {
     event_index: usize,
     accepted_current: P,
@@ -230,40 +190,6 @@ struct AdmittedMotionReplay {
     transitions: Vec<AdmittedMotionTransition>,
     terminal_flag226: u8,
     fallback_time_counter: f32,
-}
-
-/// Replay the historical-event loop in GLV10::redraw. It starts after the
-/// initial point and consumes indices 1 through len-2; the final current
-/// MotionEvent is reserved for endPen.
-#[cfg(test)]
-fn motion_history_transitions(
-    profile: Glv10RuntimeProfile,
-    points: &[P],
-    times: &[i64],
-) -> Option<Vec<MotionHistoryTransition>> {
-    if points.len() < 3 || times.len() != points.len() {
-        return None;
-    }
-    let mut prior_speed = 0.0;
-    let mut transitions = Vec::with_capacity(points.len() - 2);
-    for event_index in 1..points.len() - 1 {
-        let previous = points[event_index - 1];
-        let current = points[event_index];
-        let elapsed_ms = times[event_index].checked_sub(times[event_index - 1])? as f32;
-        let (speed, smoothed_speed) =
-            motion_line_scalar(profile, previous, current, prior_speed, elapsed_ms)?;
-        transitions.push(MotionHistoryTransition {
-            event_index,
-            previous,
-            current,
-            elapsed_ms,
-            prior_speed,
-            smoothed_speed,
-            path: motion_history_path(points, event_index)?,
-        });
-        prior_speed = speed;
-    }
-    Some(transitions)
 }
 
 /// Apply drawLine's movement gate to source history transitions. The native
@@ -412,41 +338,6 @@ fn motion_tilt(
     }
     let (sin, cos) = angle.sin_cos();
     Some([-sin * magnitude, cos * magnitude])
-}
-
-/// Native drawLine's distance scalar. The DSO computes
-/// `hypot(delta) * 10000 / (delta_time_ms * 1000) * .5`, clamps it to five units from the
-/// prior scalar, stores that clamped step, and averages old/new for the
-/// makeDrawPoint exponent. The first segment starts with prior scalar zero.
-#[cfg(test)]
-fn motion_line_scalar(
-    profile: Glv10RuntimeProfile,
-    previous: P,
-    current: P,
-    previous_scalar: f32,
-    delta_time_ms: f32,
-) -> Option<(f32, f32)> {
-    if ![
-        previous.x,
-        previous.y,
-        current.x,
-        current.y,
-        previous_scalar,
-        delta_time_ms,
-    ]
-    .into_iter()
-    .all(f32::is_finite)
-        || delta_time_ms <= 0.0
-    {
-        return None;
-    }
-    motion_line_scalar_us(
-        profile,
-        previous,
-        current,
-        previous_scalar,
-        delta_time_ms * 1000.0_f32,
-    )
 }
 
 fn motion_line_scalar_us(
@@ -685,27 +576,6 @@ fn motion_opacity_target(
     )
 }
 
-/// Replay the persistent radius updates observed at each makeDrawPoint
-/// epilogue. The initial prior radius is twice the constructor-profile seed;
-/// each historical event then supplies pressure-scaled interpolation and the
-/// smoothed speed state. Width factors reflect this fresh constructor's
-/// initial drawLine state and subsequent transition.
-#[cfg(test)]
-fn motion_history_radius_states(
-    profile: Glv10RuntimeProfile,
-    points: &[P],
-    times: &[i64],
-    pressures: &[f32],
-    tool_type: i32,
-    curve_enabled: bool,
-) -> Option<Vec<f32>> {
-    if pressures.len() != points.len() {
-        return None;
-    }
-    let history = admitted_motion_transitions(profile, points, times, tool_type, curve_enabled)?;
-    motion_radius_states_from_replay(profile, pressures, tool_type, &history)
-}
-
 fn motion_radius_states_from_replay(
     profile: Glv10RuntimeProfile,
     pressures: &[f32],
@@ -740,20 +610,6 @@ fn motion_radius_states_from_replay(
         states.push(radius);
     }
     Some(states)
-}
-
-#[cfg(test)]
-fn motion_history_radius_state(
-    profile: Glv10RuntimeProfile,
-    points: &[P],
-    times: &[i64],
-    pressures: &[f32],
-    tool_type: i32,
-    curve_enabled: bool,
-) -> Option<f32> {
-    motion_history_radius_states(profile, points, times, pressures, tool_type, curve_enabled)?
-        .last()
-        .copied()
 }
 
 /// Native makeEndPenPoint's target before its 0.5 multiplier. The runtime
@@ -899,150 +755,6 @@ pub fn sample_brushpen_glv10_host(
     )
 }
 
-/// Explicit context for the one manually configured Drawing caller profile
-/// joined to the retained 26x44 native buffer. This is test-only evidence,
-/// not a general saved-stroke admission rule.
-#[derive(Clone, Copy)]
-#[cfg(all(test, feature = "serde"))]
-struct SavedBrushPenNativeContext {
-    gl_version: u32,
-    screen_resolution: [i32; 2],
-    constructor_profile: Glv10RuntimeProfile,
-    fixed_width: f32,
-    fixed_width_enabled: bool,
-    fixed_opacity_enabled: bool,
-}
-
-#[cfg(all(test, feature = "serde"))]
-struct SavedBrushPenSamples {
-    output: Output,
-    argb: u32,
-}
-
-/// Bridge an explicitly supplied public `Stroke` through the saved-caller
-/// sampler profile. The fixture behind this bridge was assembled by manual
-/// native ObjectStroke setters; it is not a parsed Drawing/document stroke.
-/// Unknown pen identity, settings, flags, colors, sizes, or context fail closed.
-#[cfg(all(test, feature = "serde"))]
-fn sample_saved_native_stroke(
-    stroke: &crate::Stroke,
-    context: SavedBrushPenNativeContext,
-) -> Option<SavedBrushPenSamples> {
-    sample_native_stroke_with_size(stroke, context, 0x4049_374c, 0xff6c_dd8f)
-}
-
-#[cfg(all(test, feature = "serde"))]
-fn sample_native_stroke_with_size(
-    stroke: &crate::Stroke,
-    context: SavedBrushPenNativeContext,
-    expected_size_bits: u32,
-    expected_argb: u32,
-) -> Option<SavedBrushPenSamples> {
-    const NATIVE_PEN_NAME: &str = "com.samsung.android.sdk.pen.pen.preload.BrushPen";
-
-    if context.gl_version != GL_VERSION
-        || !matches!(context.screen_resolution, [1920, 1080] | [1080, 1920])
-        || context.constructor_profile != SAVED_GLV10_CONSTRUCTOR_PROFILE
-        || context.fixed_width.to_bits() != 0.0_f32.to_bits()
-        || context.fixed_width_enabled
-        || context.fixed_opacity_enabled
-    {
-        return None;
-    }
-
-    let rendering = stroke.rendering.as_ref()?;
-    let style = &rendering.style;
-    let properties = rendering.properties;
-    if rendering.pen_name.as_deref() != Some(NATIVE_PEN_NAME)
-        || !matches!(
-            rendering.advanced_settings.as_deref(),
-            Some("" | "10;" | "11;")
-        )
-        || rendering.tool_type_raw != 2
-        || !properties.compressed
-        || !properties.stylus_channels
-        || properties.replay_only
-        || properties.eraser
-        || properties.fixed_width
-        || properties.millisecond_timestamps
-        || properties.top_layer_pen
-        || properties.alpha_lock
-        || properties.binary_added
-        || properties.generated
-        || properties.fixed_opacity
-        || properties.rainbow_effect
-        || properties.straighten
-        || properties.reveal_mode
-        || style.fixed_width.is_some()
-        || style.size_level != Some(30)
-        || style.stroke_type_raw != Some(0)
-        || style.color_argb != Some(expected_argb)
-    {
-        return None;
-    }
-    let size = style.pen_size?;
-    if size.to_bits() != expected_size_bits || stroke.pen_width.to_bits() != expected_size_bits {
-        return None;
-    }
-    let argb = style.color_argb?;
-    let color = stroke.color?;
-    if [color.r, color.g, color.b]
-        != [
-            ((argb >> 16) & 0xff) as u8,
-            ((argb >> 8) & 0xff) as u8,
-            (argb & 0xff) as u8,
-        ]
-    {
-        return None;
-    }
-
-    let points = stroke
-        .points
-        .iter()
-        .map(|point| P {
-            x: point.x as f32,
-            y: point.y as f32,
-        })
-        .collect::<Vec<_>>();
-    let pressures = stroke
-        .pressures
-        .iter()
-        .map(|&value| value as f32)
-        .collect::<Vec<_>>();
-    let orientations = stroke
-        .orientations
-        .iter()
-        .map(|&value| value as f32)
-        .collect::<Vec<_>>();
-    let tilts = stroke
-        .tilts
-        .iter()
-        .map(|&value| value as f32)
-        .collect::<Vec<_>>();
-
-    let mut profile = context.constructor_profile;
-    profile.motion_settings_limits = context.screen_resolution;
-    let samples = sample_object_stroke_wrapper(
-        context.gl_version,
-        profile,
-        size,
-        context.fixed_width,
-        context.fixed_width_enabled,
-        properties.compressed,
-        context.fixed_opacity_enabled,
-        &points,
-        &stroke.timestamps,
-        &pressures,
-        &orientations,
-        &tilts,
-        i32::from(rendering.tool_type_raw),
-    )?;
-    Some(SavedBrushPenSamples {
-        output: sampled_instances(context.gl_version, &samples)?,
-        argb,
-    })
-}
-
 /// Native `makeDrawPoint` state after `drawLine` has built an SmPath.
 ///
 /// The path, radius, opacity, and fixed-width endpoints are explicit native
@@ -1120,18 +832,6 @@ pub(super) fn sampled_instances(gl_version: u32, samples: &[AddPointInput]) -> O
         output.instances.push(instance(sample)?);
     }
     Some(output)
-}
-
-/// Sample the native GLV10 `makeDrawPoint` path after its `drawLine` state
-/// setup. The native loop stamps at distance zero, advances by one quarter of
-/// the current radius, and linearly moves that radius toward its target over
-/// the remaining distance to half the SmPath length.
-#[cfg(test)]
-pub(super) fn sample_draw_point(
-    gl_version: u32,
-    input: DrawPointInput<'_>,
-) -> Option<Vec<AddPointInput>> {
-    sample_draw_point_bounded(gl_version, input, MAX_SAMPLES)
 }
 
 fn sample_draw_point_bounded(
@@ -1274,39 +974,6 @@ fn sample_end_pen_point_bounded(
         distance = next_distance;
     }
     Some(output)
-}
-
-/// endPen chooses a cubic or quadratic from persistent drawable flag +226,
-/// independently of tool type. The last admitted drawLine transition supplies
-/// moveTo/control state; the terminal MotionEvent supplies the endpoint.
-// Keep the recovered native event channels and path state explicit here.
-#[allow(clippy::too_many_arguments)]
-#[cfg(test)]
-fn sample_motion_end_segment(
-    gl_version: u32,
-    points: &[P],
-    last_draw_previous: P,
-    last_draw_current: P,
-    cubic: bool,
-    tool_type: i32,
-    radius_start: f32,
-    radius_target: f32,
-    tilt: [f32; 2],
-    pattern_start: usize,
-) -> Option<Vec<AddPointInput>> {
-    sample_motion_end_segment_bounded(
-        gl_version,
-        points,
-        last_draw_previous,
-        last_draw_current,
-        cubic,
-        tool_type,
-        radius_start,
-        radius_target,
-        tilt,
-        pattern_start,
-        MAX_SAMPLES,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1559,596 +1226,31 @@ fn sample_object_stroke_wrapper(
     )
 }
 
-/// Reconstruct one explicitly parameterized first GLV10 MotionEvent segment.
-/// Source-driven multi-event replay is provided by `sample_motion_events`.
-// These are the exact fields passed through the recovered first-segment path.
-#[allow(clippy::too_many_arguments)]
-#[cfg(test)]
-pub(super) fn sample_first_motion_segment(
-    gl_version: u32,
-    previous: P,
-    current: P,
-    radius_start: f32,
-    radius_target: f32,
-    opacity: f32,
-    tilt: [f32; 2],
-    point_offset: [f32; 2],
-) -> Option<Vec<AddPointInput>> {
-    if gl_version != GL_VERSION {
-        return None;
-    }
-    let path = Quad::new(previous, previous, previous.mid(current));
-    sample_draw_point(
-        gl_version,
-        DrawPointInput {
-            path: EndPath::Quad(&path),
-            half_length: path.length,
-            radius_start,
-            radius_target,
-            fixed_radius: None,
-            opacity_start: opacity.trunc() as i32,
-            opacity_target: opacity.trunc() as i32,
-            tilt,
-            point_offset,
-            pattern_start: 0,
-        },
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
+    use sha2::{Digest, Sha256};
 
-    fn f32_bits(value: &Value) -> f32 {
-        let hex = value.as_str().unwrap();
-        let mut bytes = [0_u8; 4];
-        for (index, byte) in bytes.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap();
+    fn native_geometry(stroke: &crate::Stroke, width: i32, height: i32) -> String {
+        let records = sample_brushpen_glv10_host(stroke, width, height).unwrap();
+        let mut hash = Sha256::new();
+        for word in records.into_iter().flatten() {
+            hash.update(word.to_le_bytes());
         }
-        f32::from_bits(u32::from_le_bytes(bytes))
+        format!("{:x}", hash.finalize())
     }
 
-    fn bytes_from_hex(hex: &str) -> Vec<u8> {
-        assert_eq!(hex.len() % 2, 0);
-        hex.as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| {
-                let text = std::str::from_utf8(pair).unwrap();
-                u8::from_str_radix(text, 16).unwrap()
-            })
-            .collect()
+    pub(super) fn serialized_stroke(payload: &[u8]) -> crate::Stroke {
+        let mut stroke =
+            crate::decode::decode_stroke(payload, &crate::ParseLimits::default()).unwrap();
+        let rendering = stroke.rendering.as_mut().unwrap();
+        rendering.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.BrushPen".into());
+        rendering.advanced_settings = Some("10;".into());
+        stroke
     }
 
-    fn f32s_from_hex(hex: &str) -> Vec<f32> {
-        bytes_from_hex(hex)
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|bytes| f32::from_le_bytes(*bytes))
-            .collect()
-    }
-
-    fn recorded_call(call: &Value) -> AddPointInput {
-        let vector = call["vector4_bits_le"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(f32_bits)
-            .collect::<Vec<_>>();
-        let registers = call["s0_s7_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(f32_bits)
-            .collect::<Vec<_>>();
-        AddPointInput {
-            vector: [vector[0], vector[1], vector[2], vector[3]],
-            opacity: registers[0],
-            tilt: [registers[1], registers[2]],
-            direction: [registers[3], registers[4]],
-            // The remaining native call values are retained as explicit zero
-            // synthetic inputs in these four profiles. Their host meaning is
-            // unresolved; do not infer them from event channels.
-            auxiliary: [0.0; 3],
-        }
-    }
-
-    #[test]
-    fn glv10_samples_pack_every_captured_rtv1_instance_word() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/brushpen-saved-native.json"
-        ))
-        .unwrap();
-        assert!(
-            fixture["library_sha256"]["BrushPen"]
-                .as_str()
-                .unwrap()
-                .eq("acf59300dbdf53942680761a6cfe57e5164e0e6c45076d30fc56b9efa04ea0ce")
-        );
-
-        for case in fixture["synthetic_cases"].as_array().unwrap() {
-            let admission = &case["admission"];
-            assert_eq!(
-                admission["actual_getVersion"].as_u64(),
-                Some(GL_VERSION.into())
-            );
-            assert!(admission["selected_GLVx_vtable_symbol_plus_16"].is_string());
-            assert!(admission["constructed_RTV1_vtable_symbol_plus_16"].is_string());
-            assert_eq!(
-                admission["constructor_setting_parser_inputs"][0]["text"].as_str(),
-                Some("10")
-            );
-
-            let calls = case["callback_arguments"].as_array().unwrap();
-            let buffers = case["buffer_records"].as_array().unwrap();
-            assert_eq!(calls.len(), buffers.len(), "{} calls", case["label"]);
-            let input = calls.iter().map(recorded_call).collect::<Vec<_>>();
-            let output = sampled_instances(GL_VERSION, &input).unwrap();
-            assert_eq!(
-                output.instances.len(),
-                calls.len(),
-                "{} count",
-                case["label"]
-            );
-
-            for (index, (actual, buffer)) in output.instances.iter().zip(buffers).enumerate() {
-                assert_eq!(buffer["append_index"].as_u64(), Some(index as u64));
-                assert_eq!(
-                    buffer["count_f32"].as_u64(),
-                    Some(((index + 1) * 11) as u64)
-                );
-                let values = buffer["instance_bits_le"].as_array().unwrap();
-                assert_eq!(values.len(), 11, "{} record", case["label"]);
-                assert_eq!(values.len(), 11);
-                for (word, value) in values.iter().enumerate() {
-                    let expected = f32_bits(value);
-                    assert_eq!(
-                        actual.values[word].to_bits(),
-                        expected.to_bits(),
-                        "{} sample {index} word {word}",
-                        case["label"]
-                    );
-                }
-            }
-        }
-        assert!(sampled_instances(9, &[]).is_none());
-        assert!(
-            sampled_instances(
-                GL_VERSION,
-                &[AddPointInput {
-                    vector: [f32::NAN, 0.0, 1.0, 0.0],
-                    opacity: 255.0,
-                    tilt: [0.0; 2],
-                    direction: [0.0; 2],
-                    auxiliary: [0.0; 3],
-                }]
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn glv10_motion_segments_match_native_saved_records() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/brushpen-saved-native.json"
-        ))
-        .unwrap();
-        let profile = SAVED_GLV10_CONSTRUCTOR_PROFILE;
-        let expected_counts = [16, 15, 16];
-
-        for (case_index, case) in fixture["synthetic_cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .take(3)
-            .enumerate()
-        {
-            let source = &case["synthetic_input"];
-            assert_eq!(
-                case["admission"]["actual_getVersion"].as_u64(),
-                Some(GL_VERSION.into())
-            );
-            assert_eq!(
-                case["admission"]["constructor_setting_parser_inputs"][0]["text"].as_str(),
-                Some("10")
-            );
-            let points = source["points"].as_array().unwrap();
-            let point = |index: usize| P {
-                x: points[index][0].as_f64().unwrap() as f32,
-                y: points[index][1].as_f64().unwrap() as f32,
-            };
-            let source_points = (0..points.len()).map(point).collect::<Vec<_>>();
-            let previous = point(0);
-            let current = point(1);
-            let tool_type = source["tool_type"].as_i64().unwrap() as i32;
-            let orientation = source["orientations"][1].as_f64().unwrap() as f32;
-            let source_tilt = source["tilts"][1].as_f64().unwrap() as f32;
-            let tilt = motion_tilt(profile, tool_type, orientation, source_tilt).unwrap();
-            let pressure =
-                motion_pressure(tool_type, source["pressures"][1].as_f64().unwrap() as f32);
-            let times = source["times"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|time| time.as_i64().unwrap())
-                .collect::<Vec<_>>();
-            let history = motion_history_transitions(profile, &source_points, &times).unwrap();
-            assert_eq!(history.len(), source_points.len() - 2);
-            assert_eq!(history[0].event_index, 1);
-            assert_eq!(history[0].previous.x.to_bits(), previous.x.to_bits());
-            assert_eq!(history[0].current.y.to_bits(), current.y.to_bits());
-            assert_eq!(
-                history[0].elapsed_ms.to_bits(),
-                ((times[1] - times[0]) as f32).to_bits()
-            );
-            assert_eq!(history[0].prior_speed.to_bits(), 0.0_f32.to_bits());
-            let line_scalar = history[0].smoothed_speed;
-            let radius_start = motion_radius_seed(profile, line_scalar, pressure).unwrap();
-            let expected_radius: f32 = [0.287_913_08, 0.288_141_28, 0.288_455_9][case_index];
-            assert_eq!(radius_start.to_bits(), expected_radius.to_bits());
-            let samples = sample_first_motion_segment(
-                GL_VERSION,
-                previous,
-                current,
-                radius_start,
-                1.0,
-                255.0,
-                tilt,
-                tilt,
-            )
-            .unwrap();
-            let calls = case["callback_arguments"].as_array().unwrap();
-            assert_eq!(
-                samples.len(),
-                expected_counts[case_index],
-                "case {case_index} first segment"
-            );
-
-            for (index, (actual, call)) in samples.iter().zip(calls).enumerate() {
-                let expected = recorded_call(call);
-                assert_eq!(
-                    actual.vector.map(f32::to_bits),
-                    expected.vector.map(f32::to_bits),
-                    "case {case_index} sample {index} position, size, and pattern counter"
-                );
-                assert_eq!(actual.opacity.to_bits(), expected.opacity.to_bits());
-                assert_eq!(
-                    actual.tilt.map(f32::to_bits),
-                    expected.tilt.map(f32::to_bits)
-                );
-                assert_eq!(
-                    actual.direction.map(f32::to_bits),
-                    expected.direction.map(f32::to_bits),
-                    "case {case_index} sample {index} direction"
-                );
-            }
-            let output = sampled_instances(GL_VERSION, &samples).unwrap();
-            for (index, (actual, buffer)) in output
-                .instances
-                .iter()
-                .zip(case["buffer_records"].as_array().unwrap())
-                .enumerate()
-            {
-                let expected = buffer["instance_bits_le"].as_array().unwrap();
-                assert_eq!(expected.len(), 11);
-                for (word, value) in expected.iter().enumerate() {
-                    assert_eq!(
-                        actual.values[word].to_bits(),
-                        f32_bits(value).to_bits(),
-                        "case {case_index} sample {index} instance word {word}: actual={} expected={}",
-                        actual.values[word],
-                        f32_bits(&expected[word]),
-                    );
-                }
-            }
-
-            if case_index == 1 {
-                let next_scalar = history[1].smoothed_speed;
-                assert_eq!(next_scalar.to_bits(), 1.507_801_3_f32.to_bits());
-                let path = &history[1].path;
-                let radius_states = motion_history_radius_states(
-                    profile,
-                    &source_points,
-                    &times,
-                    &source["pressures"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|pressure| pressure.as_f64().unwrap() as f32)
-                        .collect::<Vec<_>>(),
-                    tool_type,
-                    true,
-                )
-                .unwrap();
-                // drawLine uses the just-updated drawable radius field, halved
-                // by its makeDrawPoint setup, as the next segment's target.
-                let target = radius_states[1] * 0.5;
-                let second = sample_draw_point(
-                    GL_VERSION,
-                    DrawPointInput {
-                        path: EndPath::Quad(path),
-                        half_length: path.length,
-                        radius_start: radius_states[0] * 0.5,
-                        radius_target: target,
-                        fixed_radius: None,
-                        opacity_start: 255,
-                        opacity_target: 255,
-                        tilt,
-                        point_offset: tilt,
-                        pattern_start: samples.len(),
-                    },
-                )
-                .unwrap();
-                let calls = case["callback_arguments"].as_array().unwrap();
-                assert_eq!(second.len(), 16);
-                for (index, (actual, call)) in second.iter().zip(&calls[15..31]).enumerate() {
-                    let expected = recorded_call(call);
-                    assert_eq!(
-                        actual.vector.map(f32::to_bits),
-                        expected.vector.map(f32::to_bits),
-                        "case 1 second segment sample {index}"
-                    );
-                    assert_eq!(actual.opacity.to_bits(), expected.opacity.to_bits());
-                    assert_eq!(
-                        actual.tilt.map(f32::to_bits),
-                        expected.tilt.map(f32::to_bits)
-                    );
-                    assert_eq!(
-                        actual.direction.map(f32::to_bits),
-                        expected.direction.map(f32::to_bits),
-                        "case 1 second segment direction {index}"
-                    );
-                }
-                let packed = sampled_instances(GL_VERSION, &second).unwrap();
-                let buffers = case["buffer_records"].as_array().unwrap();
-                for (index, (actual, buffer)) in
-                    packed.instances.iter().zip(&buffers[15..31]).enumerate()
-                {
-                    for (word, expected) in buffer["instance_bits_le"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .enumerate()
-                    {
-                        assert_eq!(
-                            actual.values[word].to_bits(),
-                            f32_bits(expected).to_bits(),
-                            "case 1 second segment sample {index} record word {word}"
-                        );
-                    }
-                }
-            }
-        }
-        assert!(
-            sample_first_motion_segment(
-                9,
-                P { x: 0.0, y: 0.0 },
-                P { x: 4.0, y: 2.0 },
-                0.287_913_08,
-                1.0,
-                255.0,
-                [-0.0, 0.0001],
-                [0.0, 0.0001],
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn glv10_end_pen_sampling_matches_terminal_native_records() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/brushpen-saved-native.json"
-        ))
-        .unwrap();
-        let profile = SAVED_GLV10_CONSTRUCTOR_PROFILE;
-        // The expected scalar/path constants are independent native checks;
-        // persistent radius fields are now replayed from constructor/profile
-        // state and each source MotionEvent transition below.
-        let captured = [
-            (1usize, 31usize, 1.247_835_5_f32, 3.692_831_8_f32),
-            (2usize, 16usize, 1.118_034_f32, 2.586_188_3_f32),
-        ];
-        let tilt = motion_tilt(profile, 1, 0.0, 0.0).unwrap();
-        for (case_index, first, expected_prior_speed, expected_terminal_scalar) in captured {
-            let case = &fixture["synthetic_cases"][case_index];
-            assert_eq!(
-                case["admission"]["actual_getVersion"].as_u64(),
-                Some(GL_VERSION.into())
-            );
-            assert_eq!(
-                case["admission"]["constructor_setting_parser_inputs"][0]["text"].as_str(),
-                Some("10")
-            );
-            let source = &case["synthetic_input"];
-            let points = source["points"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| P {
-                    x: p[0].as_f64().unwrap() as f32,
-                    y: p[1].as_f64().unwrap() as f32,
-                })
-                .collect::<Vec<_>>();
-            let tool_type = source["tool_type"].as_i64().unwrap() as i32;
-            let times = source["times"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|time| time.as_i64().unwrap())
-                .collect::<Vec<_>>();
-            let end_state = motion_end_state(profile, &points, &times, tool_type, true).unwrap();
-            assert_eq!(
-                end_state.previous.x.to_bits(),
-                points[points.len() - 2].x.to_bits()
-            );
-            assert_eq!(
-                end_state.previous.y.to_bits(),
-                points[points.len() - 2].y.to_bits()
-            );
-            assert_eq!(
-                end_state.current.x.to_bits(),
-                points[points.len() - 1].x.to_bits()
-            );
-            assert_eq!(
-                end_state.current.y.to_bits(),
-                points[points.len() - 1].y.to_bits()
-            );
-            assert_eq!(
-                end_state.elapsed_ms.to_bits(),
-                ((times[times.len() - 1] - times[times.len() - 2]) as f32).to_bits()
-            );
-            assert_eq!(
-                end_state.prior_speed.to_bits(),
-                expected_prior_speed.to_bits(),
-                "case {case_index} drawLine state before endPen"
-            );
-            let terminal_scalar = end_state.terminal_scalar;
-            assert_eq!(
-                terminal_scalar.to_bits(),
-                expected_terminal_scalar.to_bits(),
-                "case {case_index} endPen scalar from event pairs"
-            );
-            let pressures = source["pressures"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|pressure| pressure.as_f64().unwrap() as f32)
-                .collect::<Vec<_>>();
-            let radius_field =
-                motion_history_radius_state(profile, &points, &times, &pressures, tool_type, true)
-                    .unwrap();
-            let expected_radius_field = if case_index == 1 {
-                f32::from_bits(0x400d_5d65)
-            } else {
-                2.0_f32
-            };
-            assert_eq!(
-                radius_field.to_bits(),
-                expected_radius_field.to_bits(),
-                "case {case_index} source-derived radius field"
-            );
-            let radius_start = radius_field * 0.5;
-            if tool_type == 1 {
-                let n = points.len();
-                let path = Cubic::new([
-                    points[n - 3].mid(points[n - 2]),
-                    points[n - 2],
-                    points[n - 2].mid(points[n - 1]),
-                    points[n - 1],
-                ]);
-                assert_eq!(path.length.to_bits(), 7.031_569_5_f32.to_bits());
-            } else {
-                let n = points.len();
-                let path = Quad::new(
-                    points[n - 3].mid(points[n - 2]),
-                    points[n - 2],
-                    points[n - 1],
-                );
-                assert_eq!(path.length.to_bits(), 6.403_124_3_f32.to_bits());
-            }
-            let pressure = motion_pressure(
-                tool_type,
-                source["pressures"][points.len() - 1].as_f64().unwrap() as f32,
-            );
-            let target = motion_end_radius_target(profile, terminal_scalar, pressure).unwrap();
-            let samples = sample_motion_end_segment(
-                GL_VERSION,
-                &points,
-                points[points.len() - 3],
-                points[points.len() - 2],
-                tool_type == 1,
-                tool_type,
-                radius_start,
-                target,
-                tilt,
-                first,
-            )
-            .unwrap();
-            let buffers = case["buffer_records"].as_array().unwrap();
-            assert_eq!(
-                samples.len(),
-                buffers.len() - first,
-                "case {case_index} terminal count"
-            );
-            let packed = sampled_instances(GL_VERSION, &samples).unwrap();
-            for (offset, (sample, record)) in samples.iter().zip(&buffers[first..]).enumerate() {
-                let expected = record["instance_bits_le"].as_array().unwrap();
-                let expected_call = recorded_call(&case["callback_arguments"][first + offset]);
-                assert_eq!(
-                    sample.vector.map(f32::to_bits),
-                    expected_call.vector.map(f32::to_bits),
-                    "case {case_index} terminal sample {offset} vector"
-                );
-                assert_eq!(
-                    sample.direction.map(f32::to_bits),
-                    expected_call.direction.map(f32::to_bits),
-                    "case {case_index} terminal sample {offset} tangent"
-                );
-                assert_eq!(expected.len(), 11);
-                for (word, value) in expected.iter().enumerate() {
-                    assert_eq!(
-                        packed.instances[offset].values[word].to_bits(),
-                        f32_bits(value).to_bits(),
-                        "case {case_index} terminal sample {offset} word {word}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn glv10_make_draw_point_radius_state_replays_all_saved_motion_events() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/brushpen-saved-native.json"
-        ))
-        .unwrap();
-        let profile = SAVED_GLV10_CONSTRUCTOR_PROFILE;
-        // Directly observed at GLV10::makeDrawPoint's +256 store. These are
-        // persistent drawable fields after each source-history drawLine path.
-        let expected = [2.0_f32, f32::from_bits(0x400d_5d65), 2.0_f32];
-        for (case_index, case) in fixture["synthetic_cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .take(3)
-            .enumerate()
-        {
-            let source = &case["synthetic_input"];
-            let points = source["points"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|point| P {
-                    x: point[0].as_f64().unwrap() as f32,
-                    y: point[1].as_f64().unwrap() as f32,
-                })
-                .collect::<Vec<_>>();
-            let times = source["times"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|time| time.as_i64().unwrap())
-                .collect::<Vec<_>>();
-            let pressures = source["pressures"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|pressure| pressure.as_f64().unwrap() as f32)
-                .collect::<Vec<_>>();
-            let tool_type = source["tool_type"].as_i64().unwrap() as i32;
-            let radius =
-                motion_history_radius_state(profile, &points, &times, &pressures, tool_type, true)
-                    .unwrap();
-            assert_eq!(
-                radius.to_bits(),
-                expected[case_index].to_bits(),
-                "case {case_index} source-derived persistent radius"
-            );
-        }
-    }
+    const NATIVE_PAYLOAD: &[u8] =
+        include_bytes!("../../tests/fixtures/native/ink_brush/brushpen-v10.bin");
 
     #[test]
     fn make_draw_point_uses_literal_prior_weight_in_fused_blend() {
@@ -2167,499 +1269,6 @@ mod tests {
         assert_eq!(literal_decimal_weight.to_bits(), 0x3ecc_cccd);
         assert_eq!(wrong.to_bits(), 0x400e_c56e);
         assert_ne!(actual.to_bits(), wrong.to_bits());
-    }
-
-    #[test]
-    fn saved_constructor_profile_matches_pinned_glv10_numeric_constants() {
-        let profile = SAVED_GLV10_CONSTRUCTOR_PROFILE;
-        assert_eq!(profile.runtime_size.to_bits(), 0x4049_374c);
-        assert_eq!(profile.pressure_scale.to_bits(), 0x3fd5_5555);
-        assert_eq!(profile.pressure_min.to_bits(), 0x3c23_d70a);
-        assert_eq!(profile.radius_bias.to_bits(), 0x3fd5_c28f_5c28_f5c3);
-        assert_eq!(profile.radius_scale.to_bits(), 0x3fe8_a3d7_0000_0000);
-        assert_eq!(profile.radius_state_smoothing.to_bits(), 0x3f19_999a);
-        assert_eq!(profile.radius_state_prior_weight.to_bits(), 0x3ecc_cccc);
-        assert_eq!(profile.initial_motion_width.to_bits(), 0x3f45_1eb8);
-        assert_eq!(profile.first_draw_width.to_bits(), 0x3f61_47ae);
-        assert_eq!(profile.steady_draw_width.to_bits(), 0x3f80_0000);
-        assert_eq!(profile.motion_distance_threshold.to_bits(), 0x4026_6666);
-        assert_eq!(profile.motion_settings_limits, [1440, 2560]);
-    }
-
-    #[test]
-    fn glv10_source_motion_events_reconstruct_all_captured_instance_records() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/brushpen-saved-native.json"
-        ))
-        .unwrap();
-        let profile = SAVED_GLV10_CONSTRUCTOR_PROFILE;
-        let mut mismatches = Vec::new();
-        for case in fixture["synthetic_cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|case| {
-                case["label"]
-                    .as_str()
-                    .is_some_and(|label| label.starts_with("synthetic-motion-"))
-            })
-        {
-            let source = &case["synthetic_input"];
-            let points = source["points"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|point| P {
-                    x: point[0].as_f64().unwrap() as f32,
-                    y: point[1].as_f64().unwrap() as f32,
-                })
-                .collect::<Vec<_>>();
-            let times = source["times"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|time| time.as_i64().unwrap())
-                .collect::<Vec<_>>();
-            let channels = |field: &str| {
-                source[field]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|value| value.as_f64().unwrap() as f32)
-                    .collect::<Vec<_>>()
-            };
-            let tool_type = source["tool_type"].as_i64().unwrap() as i32;
-            let samples = sample_motion_events(
-                GL_VERSION,
-                profile,
-                &points,
-                &times,
-                &channels("pressures"),
-                &channels("orientations"),
-                &channels("tilts"),
-                tool_type,
-                true,
-                false,
-            )
-            .unwrap_or_else(|| {
-                panic!(
-                    "source sampler returned None for {}",
-                    case["label"].as_str().unwrap()
-                )
-            });
-            let records = case["buffer_records"].as_array().unwrap();
-            if samples.len() != records.len() {
-                mismatches.push(format!(
-                    "{} count {} != {}",
-                    case["label"].as_str().unwrap(),
-                    samples.len(),
-                    records.len()
-                ));
-            }
-            let packed = sampled_instances(GL_VERSION, &samples).unwrap();
-            let mut first_difference = None;
-            for (index, (actual, record)) in packed.instances.iter().zip(records).enumerate() {
-                let expected = record["instance_bits_le"].as_array().unwrap();
-                assert_eq!(expected.len(), 11);
-                for (word, value) in expected.iter().enumerate() {
-                    if actual.values[word].to_bits() != f32_bits(value).to_bits()
-                        && first_difference.is_none()
-                    {
-                        first_difference =
-                            Some((index, word, actual.values[word], f32_bits(value)));
-                    }
-                }
-            }
-            if let Some(mismatch) = first_difference {
-                mismatches.push(format!("{}: {mismatch:?}", case["label"].as_str().unwrap()));
-            }
-        }
-        assert!(
-            mismatches.is_empty(),
-            "source parity mismatches: {mismatches:?}"
-        );
-    }
-
-    #[test]
-    fn glv10_drawing_caller_screen_limits_reconstruct_full_native_buffer() {
-        for (fixture_text, width, height, hash) in [
-            (
-                include_str!("../../../../conformance/brushpen-translation-native.json"),
-                1920,
-                1080,
-                "d8589df5da6e70ddb71f1e2c299ac9b84cc1437eeceec5912bbd37525338b218",
-            ),
-            (
-                include_str!("../../../../conformance/brushpen-saved-caller-native.json"),
-                1920,
-                1080,
-                "57405d81981cd9deb40190fc185572dc9d5885ff5a92cf885e1ef53d652cee92",
-            ),
-            (
-                include_str!("../../../../conformance/brushpen-2560x1440-native.json"),
-                2560,
-                1440,
-                "83f6f5b115f2826000a79875b78f62374a571e3921299eff08c199cb04627199",
-            ),
-        ] {
-            let fixture: Value = serde_json::from_str(fixture_text).unwrap();
-            assert!(matches!(
-                fixture["schema"].as_str(),
-                Some("brushpen-saved-caller-native-v1" | "brushpen-saved-admission-probe-v1")
-            ));
-            assert_eq!(fixture["profile"]["width"], width);
-            assert_eq!(fixture["profile"]["height"], height);
-
-            let source = &fixture["input"]["source_arrays"];
-            let points_flat = f32s_from_hex(source["points"]["data_hex"].as_str().unwrap());
-            assert_eq!(points_flat.len() % 2, 0);
-            let points = points_flat
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|xy| P { x: xy[0], y: xy[1] })
-                .collect::<Vec<_>>();
-            let times_bytes = bytes_from_hex(source["timestamps"]["data_hex"].as_str().unwrap());
-            let times = times_bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|bytes| i32::from_le_bytes(*bytes) as i64)
-                .collect::<Vec<_>>();
-            let pressures = f32s_from_hex(source["pressures"]["data_hex"].as_str().unwrap());
-            let orientations = f32s_from_hex(source["orientations"]["data_hex"].as_str().unwrap());
-            let tilts = f32s_from_hex(source["tilts"]["data_hex"].as_str().unwrap());
-
-            let mut profile = SAVED_GLV10_CONSTRUCTOR_PROFILE;
-            profile.runtime_size = f32_bits(&fixture["input"]["size_f32_bits"]);
-            profile.motion_settings_limits = [
-                fixture["profile"]["width"].as_i64().unwrap() as i32,
-                fixture["profile"]["height"].as_i64().unwrap() as i32,
-            ];
-            assert_eq!(
-                SAVED_GLV10_CONSTRUCTOR_PROFILE.motion_settings_limits,
-                [1440, 2560]
-            );
-            assert_eq!(profile.motion_settings_limits, [width, height]);
-
-            let samples = sample_object_stroke_wrapper(
-                GL_VERSION,
-                profile,
-                profile.runtime_size,
-                0.0,
-                false,
-                fixture["input"]["curve_enabled"].as_bool().unwrap(),
-                false,
-                &points,
-                &times,
-                &pressures,
-                &orientations,
-                &tilts,
-                fixture["input"]["tool_type"].as_i64().unwrap() as i32,
-            )
-            .expect("captured Drawing source should be admitted by the bounded GLV10 profile");
-            let packed = sampled_instances(GL_VERSION, &samples).unwrap();
-            let actual_bytes = packed
-                .instances
-                .iter()
-                .flat_map(|instance| instance.values.iter())
-                .flat_map(|value| value.to_le_bytes())
-                .collect::<Vec<_>>();
-            let expected_bytes =
-                bytes_from_hex(fixture["producer"]["buffer_hex"].as_str().unwrap());
-            assert_eq!(actual_bytes.len(), 1144);
-            assert_eq!(samples.len(), 26);
-            assert_eq!(actual_bytes, expected_bytes);
-            assert_eq!(fixture["producer"]["buffer_sha256"].as_str().unwrap(), hash);
-        }
-    }
-
-    #[test]
-    fn glv10_object_stroke_source_reconstructs_all_saved_wrapper_profiles() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/brushpen-saved-wrapper-native.json"
-        ))
-        .unwrap();
-        assert_eq!(fixture["schema"], "sdocx-brushpen-saved-wrapper-native-v1");
-        let mut checked = 0;
-        for case in fixture["cases"].as_array().unwrap() {
-            let input = &case["input"];
-            let channels = |field: &str| {
-                input[field]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|value| value.as_f64().unwrap() as f32)
-                    .collect::<Vec<_>>()
-            };
-            let points = input["points"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|point| P {
-                    x: point[0].as_f64().unwrap() as f32,
-                    y: point[1].as_f64().unwrap() as f32,
-                })
-                .collect::<Vec<_>>();
-            let times = input["times"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|time| time.as_i64().unwrap())
-                .collect::<Vec<_>>();
-            let size = case["style_setters"]["native_GetSize_f32"]
-                .as_f64()
-                .unwrap() as f32;
-            let fixed_width_size = case["style_setters"]["native_GetFixedWidth_f32"]
-                .as_f64()
-                .unwrap() as f32;
-            let fixed_width = case["style_setters"]["native_fixed_width_enabled_input"]
-                .as_bool()
-                .unwrap();
-            let curve_enabled = input["curve_enabled"].as_bool().unwrap_or(true);
-            let fixed_opacity_enabled = input["fixed_opacity_enabled"].as_bool().unwrap_or(false);
-            assert_eq!(case["native_admission"]["actual_getVersion"], GL_VERSION);
-            assert_eq!(
-                case["object_setters_and_getters"]["native_saved_size_f32"]
-                    .as_f64()
-                    .unwrap() as f32,
-                size
-            );
-            assert_eq!(
-                case["object_setters_and_getters"]["native_saved_tool_type"],
-                input["tool_type"]
-            );
-            assert_eq!(
-                fixed_width_size.to_bits(),
-                (case["style_setters"]["fixed_width_argument"]
-                    .as_f64()
-                    .unwrap() as f32)
-                    .to_bits()
-            );
-            assert_eq!(
-                case["style_setters"]["native_fixed_width_enabled_byte_offset_89"],
-                u8::from(fixed_width)
-            );
-            assert_eq!(
-                case["object_setters_and_getters"]["native_curve_enabled"],
-                curve_enabled
-            );
-            assert_eq!(
-                case["object_setters_and_getters"]["native_fixed_opacity_enabled"],
-                fixed_opacity_enabled
-            );
-            if matches!(input["tool_type"].as_i64(), Some(1 | 3)) {
-                let terminal = &case["endPen_terminal_record"];
-                if curve_enabled {
-                    assert_eq!(terminal["selected_path_method"], "cubicTo");
-                    assert_eq!(terminal["emitted_addpoint_count"], 9);
-                } else {
-                    assert_eq!(terminal["selected_path_method"], "lineTo");
-                    assert_eq!(terminal["path_length_f32"], 0.0);
-                    assert_eq!(terminal["emitted_addpoint_count"], 0);
-                }
-            }
-            if fixed_opacity_enabled {
-                let contract = &case["native_fixed_opacity_contract"];
-                assert_eq!(contract["GetMorphable_result_is_pen_plus_96"], true);
-                assert_eq!(contract["setter_symbol_target_match"], true);
-                assert_eq!(contract["getter_symbol_target_match"], true);
-                assert_eq!(contract["vtable_slot_8_brush_elf_offset"], "0x566e0");
-                assert_eq!(contract["vtable_slot_9_brush_elf_offset"], "0x566e8");
-                let native_calls = contract["native_calls"].as_array().unwrap();
-                assert_eq!(native_calls.len(), 2);
-                for (call, input_value) in native_calls.iter().zip([false, true]) {
-                    assert_eq!(call["setter_input"], input_value);
-                    assert_eq!(call["setter_return_w0_u32"], 1);
-                    assert_eq!(call["getter_return_w0_u32"], 0);
-                    assert_eq!(call["pen_256_bytes_unchanged"], true);
-                    assert_eq!(call["settings_96_bytes_unchanged"], true);
-                }
-            }
-            let object_getters =
-                &case["object_setters_and_getters"]["native_channel_getter_import_calls"];
-            for getter in [
-                "SPen::ObjectStroke::GetOrientation() const",
-                "SPen::ObjectStroke::GetPoint() const",
-                "SPen::ObjectStroke::GetPointCount() const",
-                "SPen::ObjectStroke::GetPressure() const",
-                "SPen::ObjectStroke::GetTilt() const",
-                "SPen::ObjectStroke::GetTimeStamp() const",
-            ] {
-                assert_eq!(object_getters[getter], 1, "{getter}");
-            }
-            let final_index = points.len() - 1;
-            let motion_ctor = &case["native_MotionEvent_constructor_calls"][0];
-            assert_eq!(
-                motion_ctor["arguments_decoded"]["down_time_ms_i64"],
-                times[0]
-            );
-            let coords = &motion_ctor["pointer_coords_decoded_from_Base_getter_offsets"];
-            assert_eq!(coords["event_time_i64_ms"], times[final_index]);
-            assert_eq!(
-                coords["x_f64"].as_f64().unwrap() as f32,
-                points[final_index].x
-            );
-            assert_eq!(
-                coords["y_f64"].as_f64().unwrap() as f32,
-                points[final_index].y
-            );
-            assert_eq!(
-                coords["pressure_f32"].as_f64().unwrap() as f32,
-                channels("pressures")[final_index]
-            );
-            let getter_returns = case["native_MotionEvent_getter_returns"]
-                .as_array()
-                .unwrap();
-            let find_getter = |suffix: &str| {
-                getter_returns
-                    .iter()
-                    .find(|getter| getter["name"].as_str().unwrap().ends_with(suffix))
-                    .unwrap()
-            };
-            assert_eq!(
-                find_getter("GetEventTime() const")["return_x0"],
-                times[final_index] - times[0]
-            );
-            assert_eq!(
-                find_getter("GetX(int) const")["return_d0_f64"]
-                    .as_f64()
-                    .unwrap() as f32,
-                points[final_index].x
-            );
-            assert_eq!(
-                find_getter("GetY(int) const")["return_d0_f64"]
-                    .as_f64()
-                    .unwrap() as f32,
-                points[final_index].y
-            );
-            assert_eq!(
-                find_getter("GetToolType(int) const")["return_x0"],
-                input["tool_type"]
-            );
-            if input["tool_type"] == 2 {
-                assert_eq!(
-                    find_getter("GetPressure(int) const")["return_s0_f32"]
-                        .as_f64()
-                        .unwrap() as f32,
-                    channels("pressures")[final_index]
-                );
-            }
-            let samples = sample_object_stroke_wrapper(
-                GL_VERSION,
-                SAVED_GLV10_CONSTRUCTOR_PROFILE,
-                size,
-                fixed_width_size,
-                fixed_width,
-                curve_enabled,
-                fixed_opacity_enabled,
-                &points,
-                &times,
-                &channels("pressures"),
-                &channels("orientations"),
-                &channels("tilts"),
-                input["tool_type"].as_i64().unwrap() as i32,
-            )
-            .unwrap();
-            let records = case["native_AddPoint_records"].as_array().unwrap();
-            assert_eq!(samples.len(), records.len(), "{} count", case["label"]);
-            if fixed_opacity_enabled {
-                let baseline = fixture["cases"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|candidate| {
-                        candidate["label"]
-                            == "tool-2-curve-1-fixed-opacity-0-size-3.144-fixed-width-0"
-                    })
-                    .unwrap();
-                assert_eq!(
-                    case["native_output_buffer_f32_le_hex"],
-                    baseline["native_output_buffer_f32_le_hex"]
-                );
-                assert_eq!(
-                    case["native_AddPoint_records"],
-                    baseline["native_AddPoint_records"]
-                );
-                assert_eq!(
-                    case["native_fixed_opacity_buffer_comparison"]["native_buffer_bytes_equal"],
-                    true
-                );
-                assert_eq!(
-                    case["native_fixed_opacity_buffer_comparison"]["native_AddPoint_records_equal"],
-                    true
-                );
-            }
-            let draw_calls = case["native_drawPattern_calls"].as_array().unwrap();
-            let style_steps = case["native_drawPattern_style_transition_steps"]
-                .as_array()
-                .unwrap();
-            assert_eq!(
-                draw_calls.len(),
-                records.len(),
-                "{} DrawPattern calls",
-                case["label"]
-            );
-            assert_eq!(
-                style_steps.len(),
-                records.len(),
-                "{} style steps",
-                case["label"]
-            );
-            let packed = sampled_instances(GL_VERSION, &samples).unwrap();
-            for (index, ((actual, expected), (draw_call, style_step))) in packed
-                .instances
-                .iter()
-                .zip(records)
-                .zip(draw_calls.iter().zip(style_steps))
-                .enumerate()
-            {
-                let expected = expected["instance_bits_le"].as_array().unwrap();
-                let working_radius = style_step["working_radius_s14_f32"].as_f64().unwrap() as f32;
-                let derived_radius = if fixed_width {
-                    fixed_width_size * 0.5_f32
-                } else {
-                    (draw_call["radius_argument_s0_f32"].as_f64().unwrap() as f32).max(1.0)
-                };
-                let input_opacity = draw_call["input_opacity_u32"].as_u64().unwrap() as u32;
-                let derived_opacity = if fixed_width { 255 } else { input_opacity };
-                assert_eq!(
-                    actual.values[2].to_bits(),
-                    working_radius.to_bits(),
-                    "{} DrawPattern S14 at call {index}",
-                    case["label"]
-                );
-                assert_eq!(
-                    working_radius.to_bits(),
-                    derived_radius.to_bits(),
-                    "{} S14 from fixed-width/radius input at call {index}",
-                    case["label"]
-                );
-                assert_eq!(
-                    style_step["working_opacity_w20_u32"].as_u64().unwrap() as u32,
-                    derived_opacity,
-                    "{} DrawPattern W20 opacity at call {index}",
-                    case["label"]
-                );
-                assert_eq!(
-                    samples[index].opacity.to_bits(),
-                    (derived_opacity as f32).to_bits(),
-                    "{} sampled opacity at call {index}",
-                    case["label"]
-                );
-                assert_eq!(expected.len(), 11);
-                for (word, value) in expected.iter().enumerate() {
-                    assert_eq!(
-                        actual.values[word].to_bits(),
-                        f32_bits(value).to_bits(),
-                        "{} instance {index} word {word}",
-                        case["label"]
-                    );
-                }
-            }
-            checked += 1;
-        }
-        assert_eq!(checked, fixture["cases"].as_array().unwrap().len());
     }
 
     #[test]
@@ -2690,24 +1299,6 @@ mod tests {
             default_pen.map(f32::to_bits),
             [0.033_985_835_f32, 0.679_150_16_f32].map(f32::to_bits)
         );
-    }
-}
-
-#[cfg(test)]
-mod serialized_native_controls {
-    use super::*;
-    use std::io::Read;
-
-    fn serialized_profile(width: i32, height: i32) -> Option<Glv10RuntimeProfile> {
-        if width <= 0 || height <= 0 {
-            return None;
-        }
-        let mut profile = SAVED_GLV10_CONSTRUCTOR_PROFILE;
-        profile.motion_distance_threshold = f32::from_bits(0x3fcb_7b12);
-        profile.motion_alternation_threshold = 2.6_f32 * (width.min(height) as f32 / 360.0_f32);
-        profile.motion_settings_limits = [width, height];
-        profile.allow_empty_curved_paths = true;
-        Some(profile)
     }
 
     #[test]
@@ -2782,516 +1373,268 @@ mod serialized_native_controls {
             .len(),
             full_end.len()
         );
-        assert!(MAX_SAMPLES.checked_sub(MAX_SAMPLES + 1).is_none());
     }
-
     #[test]
-    fn serialized_profile_rejects_invalid_screen_dimensions() {
-        assert!(serialized_profile(0, 1080).is_none());
-        assert!(serialized_profile(1920, -1).is_none());
-    }
-
-    #[test]
-    fn serialized_glv1_capture_inputs_and_stream_match_native_receipt() {
-        use sha2::{Digest, Sha256};
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/brushpen-serialized/receipt.json"
-        ))
-        .unwrap();
-        let decode = |name: &str| -> Vec<u8> {
-            let hex = fixture["v1_original_bytes_hex"][name]
-                .as_str()
-                .unwrap()
-                .as_bytes();
-            let (pairs, remainder) = hex.as_chunks::<2>();
-            assert!(remainder.is_empty());
-            pairs
-                .iter()
-                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-                .collect()
-        };
-        let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
-        let capture = &fixture["cases"]["v1"];
-        assert_eq!(hash(&decode("v1-frame.bin")), capture["frame_sha256"]);
-        assert_eq!(hash(&decode("v1-table.bin")), capture["table_sha256"]);
-        let compressed = decode("v1-native-stream.zlib");
-        assert_eq!(
-            hash(&compressed),
-            "3130711798d011ddd825ed1e13540146e9de1a086b9a5c3a1459d2cc2382fd2d"
-        );
-        let mut stream = Vec::new();
-        flate2::read::ZlibDecoder::new(compressed.as_slice())
-            .read_to_end(&mut stream)
-            .unwrap();
-        assert_eq!(
-            stream.len() as u64,
-            capture["native_stream_bytes"].as_u64().unwrap()
-        );
-        assert_eq!(
-            stream.len() as u64,
-            capture["native_records"].as_u64().unwrap() * 44
-        );
-        assert_eq!(hash(&stream), capture["native_stream_sha256"]);
-    }
-
-    #[test]
-    fn matches_controlled_serialized_glv10_native_streams() {
-        let stroke = crate::decode::decode_stroke(
-            include_bytes!("../../../../conformance/brushpen-serialized/v10-payload.bin"),
-            &crate::ParseLimits::default(),
+    fn terminal_motion_uses_last_admitted_point_and_native_speed() {
+        let points = [[2.0, 1.0], [5.0, 4.0], [8.0, 7.0], [13.0, 8.0]].map(|[x, y]| P { x, y });
+        let state = motion_end_state(
+            SAVED_GLV10_CONSTRUCTOR_PROFILE,
+            &points,
+            &[100, 112, 129, 150],
+            1,
+            true,
         )
         .unwrap();
-        use sha2::{Digest, Sha256};
-        let receipt: serde_json::Value = serde_json::from_slice(include_bytes!(
-            "../../../../conformance/brushpen-serialized/receipt.json"
-        ))
-        .unwrap();
-        let controls: serde_json::Value =
-            serde_json::from_str(receipt["controls_receipt_original"].as_str().unwrap()).unwrap();
-        let channels = &receipt["cases"]["v10"]["native_arrays"];
-        let check = |name: &str, count: usize, bytes: Vec<u8>| {
-            assert_eq!(
-                channels[name]["count"].as_u64().unwrap(),
-                count as u64,
-                "{name}"
-            );
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&bytes)),
-                channels[name]["sha256"].as_str().unwrap(),
-                "{name}"
-            );
-        };
-        check(
-            "points",
-            stroke.points.len(),
-            stroke
-                .points
-                .iter()
-                .flat_map(|p| [(p.x as f32).to_le_bytes(), (p.y as f32).to_le_bytes()])
-                .flatten()
-                .collect(),
-        );
-        check(
-            "timestamps",
-            stroke.timestamps.len(),
-            stroke
-                .timestamps
-                .iter()
-                .flat_map(|&v| i32::try_from(v).unwrap().to_le_bytes())
-                .collect(),
-        );
-        check(
-            "pressure",
-            stroke.pressures.len(),
-            stroke
-                .pressures
-                .iter()
-                .flat_map(|&v| (v as f32).to_le_bytes())
-                .collect(),
-        );
-        check(
-            "orientation",
-            stroke.orientations.len(),
-            stroke
-                .orientations
-                .iter()
-                .flat_map(|&v| (v as f32).to_le_bytes())
-                .collect(),
-        );
-        check(
-            "tilt",
-            stroke.tilts.len(),
-            stroke
-                .tilts
-                .iter()
-                .flat_map(|&v| (v as f32).to_le_bytes())
-                .collect(),
-        );
-        let base_points: Vec<P> = stroke
-            .points
-            .iter()
-            .map(|p| P {
-                x: p.x as f32,
-                y: p.y as f32,
-            })
-            .collect();
-        let base_pressure: Vec<f32> = stroke.pressures.iter().map(|&v| v as f32).collect();
-        let base_orientation: Vec<f32> = stroke.orientations.iter().map(|&v| v as f32).collect();
-        let base_tilt: Vec<f32> = stroke.tilts.iter().map(|&v| v as f32).collect();
-        assert!(
-            sample_object_stroke_wrapper(
-                GL_VERSION,
-                SAVED_GLV10_CONSTRUCTOR_PROFILE,
-                stroke.pen_width,
-                0.0,
-                false,
-                true,
-                false,
-                &base_points,
-                &stroke.timestamps,
-                &base_pressure,
-                &base_orientation,
-                &base_tilt,
-                2
-            )
-            .is_none()
-        );
-        let setting11: serde_json::Value = serde_json::from_slice(include_bytes!(
-            "../../../../tools/brushpen-transform/setting11-receipt.json"
-        ))
-        .unwrap();
-        assert_eq!(
-            setting11["drawing"]["stream_sha256"],
-            receipt["cases"]["v10"]["native_stream_sha256"]
-        );
-        let cases: &[(&str, &[u8])] = &[
-            (
-                "base",
-                include_bytes!("../../../../conformance/brushpen-serialized/v10-native-stream.zlib")
-                    as &[u8],
-            ),
-            (
-                "variant-stationary",
-                include_bytes!(
-                    "../../../../conformance/brushpen-serialized/variant-stationary.bin.zlib"
-                ) as &[u8],
-            ),
-            (
-                "variant-curveoff",
-                include_bytes!(
-                    "../../../../conformance/brushpen-serialized/variant-curveoff.bin.zlib"
-                ) as &[u8],
-            ),
-            (
-                "variant-boundary1.5896",
-                include_bytes!(
-                    "../../../../conformance/brushpen-serialized/variant-boundary1.5896.bin.zlib"
-                ) as &[u8],
-            ),
-            (
-                "variant-boundary1.5898",
-                include_bytes!(
-                    "../../../../conformance/brushpen-serialized/variant-boundary1.5898.bin.zlib"
-                ) as &[u8],
-            ),
-            (
-                "state_trace",
-                include_bytes!("../../../../conformance/brushpen-serialized/v10-native-stream.zlib")
-                    as &[u8],
-            ),
-            (
-                "variant-size1",
-                include_bytes!("../../../../conformance/brushpen-serialized/variant-size1.bin.zlib")
-                    as &[u8],
-            ),
-            (
-                "variant-size4",
-                include_bytes!("../../../../conformance/brushpen-serialized/variant-size4.bin.zlib")
-                    as &[u8],
-            ),
-            (
-                "variant-size16",
-                include_bytes!(
-                    "../../../../conformance/brushpen-serialized/variant-size16.bin.zlib"
-                ) as &[u8],
-            ),
-            (
-                "variant-pressure",
-                include_bytes!(
-                    "../../../../conformance/brushpen-serialized/variant-pressure.bin.zlib"
-                ) as &[u8],
-            ),
-            (
-                "variant-tilt",
-                include_bytes!("../../../../conformance/brushpen-serialized/variant-tilt.bin.zlib")
-                    as &[u8],
-            ),
-            (
-                "variant-duplicate",
-                include_bytes!(
-                    "../../../../conformance/brushpen-serialized/variant-duplicate.bin.zlib"
-                ) as &[u8],
-            ),
-            (
-                "variant-nearzero",
-                include_bytes!(
-                    "../../../../conformance/brushpen-serialized/variant-nearzero.bin.zlib"
-                ) as &[u8],
-            ),
-            (
-                "dim-1080x1920",
-                include_bytes!("../../../../conformance/brushpen-serialized/v10-native-stream.zlib")
-                    as &[u8],
-            ),
-            (
-                "dim-2560x1440",
-                include_bytes!("../../../../conformance/brushpen-serialized/dim-2560x1440.bin.zlib")
-                    as &[u8],
-            ),
-            (
-                "dim-960x540",
-                include_bytes!("../../../../conformance/brushpen-serialized/dim-960x540.bin.zlib")
-                    as &[u8],
-            ),
-            (
-                "dim-3840x2160",
-                include_bytes!("../../../../conformance/brushpen-serialized/dim-3840x2160.bin.zlib")
-                    as &[u8],
-            ),
-            (
-                "dim-1001x777",
-                include_bytes!("../../../../conformance/brushpen-serialized/dim-1001x777.bin.zlib")
-                    as &[u8],
-            ),
-            (
-                "dim-777x1001",
-                include_bytes!("../../../../conformance/brushpen-serialized/dim-1001x777.bin.zlib")
-                    as &[u8],
-            ),
-            (
-                "dim-1921x1081",
-                include_bytes!("../../../../conformance/brushpen-serialized/dim-1921x1081.bin.zlib")
-                    as &[u8],
-            ),
-            (
-                "dim-333x777",
-                include_bytes!("../../../../conformance/brushpen-serialized/dim-333x777.bin.zlib")
-                    as &[u8],
-            ),
-        ];
-        for &(case, compressed) in cases {
-            let mut points: Vec<P> = stroke
-                .points
-                .iter()
-                .map(|p| P {
-                    x: p.x as f32,
-                    y: p.y as f32,
-                })
-                .collect();
-            let mut pressure: Vec<f32> = stroke.pressures.iter().map(|&p| p as f32).collect();
-            let mut tilt: Vec<f32> = stroke.tilts.iter().map(|&p| p as f32).collect();
-            let orientation: Vec<f32> = stroke.orientations.iter().map(|&p| p as f32).collect();
-            let mut size = stroke.pen_width;
-            let (mut width, mut height) = (1920, 1080);
-            if let Some(dim) = case.strip_prefix("dim-") {
-                let (w, h) = dim.split_once('x').unwrap();
-                width = w.parse::<i32>().unwrap();
-                height = h.parse::<i32>().unwrap();
-            }
-            match case {
-                "variant-size1" => size = 1.0,
-                "variant-size4" => size = 4.0,
-                "variant-size16" => size = 16.0,
-                "variant-pressure" => {
-                    pressure[1] = 0.4;
-                    pressure[2] = 0.8;
-                }
-                "variant-tilt" => {
-                    tilt[1] = 0.2;
-                    tilt[2] = 0.8;
-                }
-                "variant-duplicate" => points[2] = points[0],
-                "variant-nearzero" => points[1].x = points[0].x + 0.001,
-                "variant-stationary" => {
-                    let p = points[49];
-                    for item in &mut points[50..62] {
-                        *item = p;
-                    }
-                }
-                "variant-boundary1.5896" => points[1].x = points[0].x + 1.5896,
-                "variant-boundary1.5898" => points[1].x = points[0].x + 1.5898,
-                _ => (),
-            }
-            let profile = serialized_profile(width, height).unwrap();
-            let result = sample_object_stroke_wrapper(
-                GL_VERSION,
-                profile,
-                size,
-                0.0,
-                false,
-                case != "variant-curveoff",
-                false,
-                &points,
-                &stroke.timestamps,
-                &pressure,
-                &orientation,
-                &tilt,
-                2,
-            );
-            let samples = result.unwrap();
-            let actual: Vec<u8> = sampled_instances(GL_VERSION, &samples)
-                .unwrap()
-                .instances
-                .iter()
-                .flat_map(|r| r.values)
-                .flat_map(f32::to_le_bytes)
-                .collect();
-            let mut expected = Vec::new();
-            flate2::read::ZlibDecoder::new(compressed)
-                .read_to_end(&mut expected)
-                .unwrap();
-            if case != "base" {
-                let capture = &controls["cases"][case];
-                assert_eq!(
-                    expected.len(),
-                    capture["count"].as_u64().unwrap() as usize * 44
-                );
-                assert_eq!(
-                    format!("{:x}", Sha256::digest(&expected)),
-                    capture["sha256"]
-                );
-            }
-            assert!(actual == expected, "native stream mismatch for {case}");
-            let mut public = stroke.clone();
-            public.points = points
-                .iter()
-                .map(|p| crate::Point {
-                    x: p.x.into(),
-                    y: p.y.into(),
-                })
-                .collect();
-            public.pressures = pressure.iter().map(|&v| v.into()).collect();
-            public.tilts = tilt.iter().map(|&v| v.into()).collect();
-            public.pen_width = size;
-            let rendering = public.rendering.as_mut().unwrap();
-            rendering.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.BrushPen".into());
-            rendering.advanced_settings = Some("10;".into());
-            rendering.style.pen_size = Some(size);
-            rendering.properties.compressed = case != "variant-curveoff";
-            let public_bytes: Vec<u8> = crate::sample_brushpen_glv10_host(&public, width, height)
-                .unwrap()
-                .into_iter()
-                .flatten()
-                .flat_map(f32::to_le_bytes)
-                .collect();
-            assert_eq!(public_bytes, expected, "public sampler mismatch for {case}");
-        }
+        assert_eq!([state.previous.x, state.previous.y], [8.0, 7.0]);
+        assert_eq!([state.current.x, state.current.y], [13.0, 8.0]);
+        assert_eq!(state.elapsed_ms, 21.0);
+        assert_eq!(state.prior_speed.to_bits(), 1.247_835_5_f32.to_bits());
+        assert_eq!(state.terminal_scalar.to_bits(), 3.692_831_8_f32.to_bits());
     }
 
     #[test]
-    fn curveoff_small_movement_native_controls() {
-        use sha2::{Digest, Sha256};
-        let stroke = crate::decode::decode_stroke(
-            include_bytes!("../../../../conformance/brushpen-serialized/v10-payload.bin"),
-            &crate::ParseLimits::default(),
-        )
-        .unwrap();
-        let receipt: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/brushpen-curveoff-controls/receipt.json"
-        ))
-        .unwrap();
-        let payload = include_bytes!("../../../../conformance/brushpen-serialized/v10-payload.bin");
-        let helper = include_bytes!("../../../../tools/brushpen-transform/curveoff_capture.py");
+    fn native_instance_pack_preserves_all_words() {
+        let small = f32::from_bits(0x38d1_b717);
+        let call = AddPointInput {
+            vector: [0., small, 1., 0.],
+            opacity: 255.,
+            tilt: [-0., small],
+            direction: [0.; 2],
+            auxiliary: [0.; 3],
+        };
+        let instance = sampled_instances(GL_VERSION, &[call]).unwrap().instances[0];
         assert_eq!(
-            format!("{:x}", Sha256::digest(payload)),
-            receipt["source_payload_sha256"].as_str().unwrap()
+            instance.values.map(f32::to_bits),
+            [
+                0,
+                0x38d1_b717,
+                0x3f80_0000,
+                0x3e82_8f5c,
+                0x8000_0000,
+                0x38d1_b717,
+                0,
+                0,
+                0,
+                0,
+                0
+            ]
         );
-        assert_eq!(
-            format!("{:x}", Sha256::digest(helper)),
-            receipt["capture_helper_sha256"].as_str().unwrap()
-        );
-        for (name, compressed) in [
+        assert!(sampled_instances(9, &[call]).is_none());
+        let mut bad = call;
+        bad.vector[0] = f32::NAN;
+        assert!(sampled_instances(GL_VERSION, &[bad]).is_none());
+    }
+
+    #[test]
+    fn serialized_glv10_geometry_uses_native_screen_limits() {
+        let stroke = serialized_stroke(NATIVE_PAYLOAD);
+        for (width, height, expected) in [
             (
-                "zero",
-                include_bytes!("../../../../conformance/brushpen-curveoff-controls/zero.bin.zlib")
-                    as &[u8],
+                1080,
+                1920,
+                "becc134bf38d9c9c3488d7d9163eee94d56a6ef94456e66c61248d0fce65888a",
             ),
             (
-                "ulp",
-                include_bytes!("../../../../conformance/brushpen-curveoff-controls/ulp.bin.zlib"),
+                1921,
+                1081,
+                "6369e9fe2985d548d7c361c7bfcff6ff24f4a085bb422d6efdd2599e09c317e1",
             ),
             (
-                "below",
-                include_bytes!("../../../../conformance/brushpen-curveoff-controls/below.bin.zlib"),
+                2560,
+                1440,
+                "1253886a4ece2fdabec06db5d49225657e0b5a822b2afc17c08d0b4faf42c2fa",
             ),
             (
-                "exact",
-                include_bytes!("../../../../conformance/brushpen-curveoff-controls/below.bin.zlib"),
+                960,
+                540,
+                "ccc35a52fe1c912d461ad4f810bd78743e03ef612680c6c0e1184f89847c4798",
             ),
             (
-                "above",
-                include_bytes!("../../../../conformance/brushpen-curveoff-controls/above.bin.zlib"),
+                1001,
+                777,
+                "177ce3143c7779fbc91265eefebedf847109da5b417ef4029868ed71a9c82446",
             ),
             (
-                "priorx",
-                include_bytes!(
-                    "../../../../conformance/brushpen-curveoff-controls/priorx.bin.zlib"
-                ),
+                777,
+                1001,
+                "177ce3143c7779fbc91265eefebedf847109da5b417ef4029868ed71a9c82446",
             ),
             (
-                "priory",
-                include_bytes!(
-                    "../../../../conformance/brushpen-curveoff-controls/priory.bin.zlib"
-                ),
+                333,
+                777,
+                "1a3160435793db82598841428e90efbd26e75d4305a0c2fbb3f555156de509f5",
             ),
             (
-                "priordiag",
-                include_bytes!(
-                    "../../../../conformance/brushpen-curveoff-controls/priordiag.bin.zlib"
-                ),
+                3840,
+                2160,
+                "eabc0028424da990c97e8a9ce24e0504d125ca6e332e6cf87c06e53882486c3d",
             ),
         ] {
-            let case = &receipt["cases"][name];
-            let mut points: Vec<P> = stroke
-                .points
-                .iter()
-                .map(|p| P {
-                    x: p.x as f32,
-                    y: p.y as f32,
-                })
-                .collect();
-            for (p, xy) in points.iter_mut().zip(case["points"].as_array().unwrap()) {
-                p.x = xy[0].as_f64().unwrap() as f32;
-                p.y = xy[1].as_f64().unwrap() as f32;
-            }
-            let pressure: Vec<f32> = stroke.pressures.iter().map(|&x| x as f32).collect();
-            let orientation: Vec<f32> = stroke.orientations.iter().map(|&x| x as f32).collect();
-            let tilt: Vec<f32> = stroke.tilts.iter().map(|&x| x as f32).collect();
-            let result = sample_object_stroke_wrapper(
-                GL_VERSION,
-                serialized_profile(1920, 1080).unwrap(),
-                stroke.pen_width,
-                0.0,
-                false,
-                false,
-                false,
-                &points,
-                &stroke.timestamps,
-                &pressure,
-                &orientation,
-                &tilt,
-                2,
-            );
-            let mut expected = Vec::new();
-            flate2::read::ZlibDecoder::new(compressed)
-                .read_to_end(&mut expected)
-                .unwrap();
             assert_eq!(
-                expected.len(),
-                case["records"].as_u64().unwrap() as usize * 44
+                native_geometry(&stroke, width, height),
+                expected,
+                "{width} × {height}"
             );
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&expected)),
-                case["sha256"].as_str().unwrap(),
-                "{name}"
-            );
-            if matches!(name, "below" | "exact") {
-                assert_eq!(&expected[24..32], &[0; 8], "{name}");
-            }
-            if name == "above" {
-                assert_eq!(&expected[24..32], &[0, 0, 128, 63, 0, 0, 0, 0]);
-            }
-            let actual: Vec<u8> = sampled_instances(GL_VERSION, &result.unwrap())
-                .unwrap()
-                .instances
-                .iter()
-                .flat_map(|r| r.values)
-                .flat_map(f32::to_le_bytes)
-                .collect();
-            assert_eq!(actual, expected, "{name}");
         }
+    }
+
+    #[test]
+    fn serialized_glv10_geometry_observes_curve_state_and_size() {
+        let mut stroke = serialized_stroke(NATIVE_PAYLOAD);
+        stroke.rendering.as_mut().unwrap().properties.compressed = false;
+        assert_eq!(
+            native_geometry(&stroke, 1920, 1080),
+            "c80a173e3db54c0bfc2a5f504dd6141f9ecbae9b18b41e2b77de7ecd0db0acd3"
+        );
+        stroke.rendering.as_mut().unwrap().properties.compressed = true;
+        for (size, expected) in [
+            (
+                1.0,
+                "6d0aebb3a2888f8c27255f261436af4afee4e653473ecaf846c9d2403aab86ba",
+            ),
+            (
+                4.0,
+                "8708b71e8cd410ab62ffff074cd5262042fae155a4f90af7409a1baafa8111e2",
+            ),
+            (
+                16.0,
+                "1cef980f83410519b116743105651c990e0d4645b1d796978a52be46b98f75b7",
+            ),
+        ] {
+            stroke.pen_width = size;
+            stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
+            assert_eq!(
+                native_geometry(&stroke, 1920, 1080),
+                expected,
+                "size {size}"
+            );
+        }
+    }
+
+    #[test]
+    fn serialized_channel_changes_match_native_geometry() {
+        let source = serialized_stroke(NATIVE_PAYLOAD);
+        let mut stroke = source.clone();
+        stroke.pressures[1] = 0.4;
+        stroke.pressures[2] = 0.8;
+        assert_eq!(
+            native_geometry(&stroke, 1920, 1080),
+            "8e6b568b58fb495c5e7c4a32430055cc62559bb334498b4676c74f718dd96e05"
+        );
+        let mut stroke = source.clone();
+        stroke.tilts[1] = 0.2;
+        stroke.tilts[2] = 0.8;
+        assert_eq!(
+            native_geometry(&stroke, 1920, 1080),
+            "85b64f3c9c9a194fd5c62eb4007ad41e46ff921ecbe48b83773d2c364b951a57"
+        );
+        let mut stroke = source.clone();
+        stroke.points[2] = stroke.points[0];
+        assert_eq!(
+            native_geometry(&stroke, 1920, 1080),
+            "1a05581676c59ccd426767bb2f27b68a18fb9fab19748a3a00053d75b3404398"
+        );
+        let mut stroke = source.clone();
+        let repeated = stroke.points[49];
+        stroke.points[50..62].fill(repeated);
+        assert_eq!(
+            native_geometry(&stroke, 1920, 1080),
+            "4fa6e1a14223e75034b2bdb1b47aa49504a2a4d0cef4d4c29b60d9c3b0e8a7f5"
+        );
+    }
+
+    #[test]
+    fn uncurved_strokes_preserve_native_direction_at_the_movement_threshold() {
+        let mut stroke = serialized_stroke(NATIVE_PAYLOAD);
+        stroke.rendering.as_mut().unwrap().properties.compressed = false;
+        let threshold = 0.000244140625_f32;
+        for (x, expected) in [
+            (
+                0.,
+                "46b651f2f4c6b50e786e394551de8cf61944cb98a18c4b04804f668a32e23677",
+            ),
+            (
+                f32::from_bits(1),
+                "8e579dbc249ecd86fc2f8259420edb4c6cb6acc1a255bc9ffb81f184b2eb14e6",
+            ),
+            (
+                threshold.next_down(),
+                "e5cbdf25efa94b96121d7b3d63114a4e060a70a424def14401694f55af19dc49",
+            ),
+            (
+                threshold,
+                "e5cbdf25efa94b96121d7b3d63114a4e060a70a424def14401694f55af19dc49",
+            ),
+            (
+                threshold.next_up(),
+                "98a67d614d3730fb524c126dba8c0ddb8f596852d131bae175cb570b7a71d04c",
+            ),
+        ] {
+            stroke.points[0] = crate::Point { x: 0., y: 0. };
+            stroke.points[1] = crate::Point { x: x.into(), y: 0. };
+            stroke.points[2] = crate::Point { x: 10., y: 10. };
+            assert_eq!(native_geometry(&stroke, 1920, 1080), expected);
+        }
+    }
+
+    #[test]
+    fn public_sampler_checks_screen_limits_and_source_channels() {
+        let mut public_stroke = serialized_stroke(NATIVE_PAYLOAD);
+        let records = sample_brushpen_glv10_host(&public_stroke, 1920, 1080).unwrap();
+        for (w, h) in [(0, 1080), (1920, -1), (16385, 1080), (1920, 16385)] {
+            assert!(sample_brushpen_glv10_host(&public_stroke, w, h).is_none());
+        }
+        let original = public_stroke.rendering.as_ref().unwrap();
+        assert!(original.properties.millisecond_timestamps);
+        assert!(original.properties.binary_added);
+        assert!(!original.properties.fixed_width);
+        assert_eq!(original.style.fixed_width, Some(stroke.pen_width));
+        assert_eq!(original.style.size_level, None);
+        assert_eq!(original.style.stroke_type_raw, None);
+        for (size_level, stroke_type) in [(Some(31), None), (None, Some(1))] {
+            let mut unsupported = public_stroke.clone();
+            let style = &mut unsupported.rendering.as_mut().unwrap().style;
+            style.size_level = size_level;
+            style.stroke_type_raw = stroke_type;
+            assert!(crate::sample_brushpen_glv10_host(&unsupported, 1920, 1080).is_none());
+        }
+        let mut metadata_variant = public_stroke.clone();
+        let rendering = metadata_variant.rendering.as_mut().unwrap();
+        rendering.properties.millisecond_timestamps = false;
+        rendering.properties.binary_added = false;
+        rendering.style.fixed_width = Some(123.0);
+        assert_eq!(metadata_variant.timestamps, public_stroke.timestamps);
+        assert_eq!(
+            crate::sample_brushpen_glv10_host(&metadata_variant, 1920, 1080).unwrap(),
+            records
+        );
+
+        assert!(crate::sample_brushpen_glv10_host(&public_stroke, 0, 1080).is_none());
+        let mut invalid = public_stroke.clone();
+        invalid.pressures.pop();
+        assert!(crate::sample_brushpen_glv10_host(&invalid, 1920, 1080).is_none());
+        invalid = public_stroke.clone();
+        invalid
+            .points
+            .resize(MAX_SAMPLES + 1, crate::Point { x: 0.0, y: 0.0 });
+        invalid.timestamps.resize(MAX_SAMPLES + 1, 0);
+        invalid.pressures.resize(MAX_SAMPLES + 1, 0.0);
+        invalid.orientations.resize(MAX_SAMPLES + 1, 0.0);
+        invalid.tilts.resize(MAX_SAMPLES + 1, 0.0);
+        assert!(crate::sample_brushpen_glv10_host(&invalid, 1920, 1080).is_none());
+        invalid = public_stroke.clone();
+        invalid.timestamps[0] = i64::MIN;
+        invalid.timestamps[1] = i64::MAX;
+        assert!(crate::sample_brushpen_glv10_host(&invalid, 1920, 1080).is_none());
+        public_stroke
+            .rendering
+            .as_mut()
+            .unwrap()
+            .properties
+            .fixed_width = true;
+        assert!(crate::sample_brushpen_glv10_host(&public_stroke, 1920, 1080).is_none());
     }
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod serialized_native_tests;
