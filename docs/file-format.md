@@ -43,15 +43,14 @@ Primary writer paths in the decompiled APK:
 - `libSPenWDoc.so`: native WDoc load handlers and object serializers.
 - `libSPenModel.so`: native object model and type-specific frame serializers.
 
-Historical fixture validation used the three inputs identified by SHA-256 in
-[`fixture-validation.md`](fixture-validation.md):
+The original three archived fixtures contained 2,769, 3,228 and 1,185 strokes
+respectively. The historical findings cited by filename in this reference
+are stored under `docs/reverse-engineering/` in revision `be5dc219` of the
+research archive. For example, in the archived checkout, run:
 
-- Fixture A: 2,769 strokes / 321,776 points.
-- Fixture B: 3,228 strokes / 431,933 points.
-- Fixture C: 1,185 strokes / 170,733 points.
-
-These inputs are retired. Current corpus coverage is documented in
-[`conformance/README.md`](../../conformance/README.md).
+```sh
+git show be5dc219:docs/reverse-engineering/fixture-validation.md
+```
 
 The generic frame boundaries and compressed-stroke byte counts matched all
 7,182 strokes with zero boundary errors.
@@ -91,7 +90,7 @@ container:
 | `size.dat` | Cached unpacked-directory size written during close. |
 | `refer.dat` | Generic SPen model cache reference count; WDoc does not import that path. |
 | `.bak`, `_back` | Save/recovery artifacts. |
-| `*.ssf` | Snapshot forms of selected metadata and page cache files; canonical pages use `.page`. See [native source selection](vector-retention-findings.md#native-note-opening-and-recovery-sources). |
+| `*.ssf` | Snapshot forms of selected metadata and page cache files; canonical pages use `.page`. See native source selection (`vector-retention-findings.md`). |
 
 `attach/attachInfo.dat` belongs to the generic `NoteDoc`/`FileManager` path,
 not the modern WDoc save path. That compatibility form is:
@@ -196,7 +195,7 @@ EOF-32:
 The existing Rust name `integrity_offset` is misleading: offset 0 is the start
 of the document-level flexible field area, not the final hash offset.
 The SDK exposes its meaning through `flexible_data_offset()` and retains
-both complete masks; see [note-header findings](note-header-findings.md).
+both complete masks; see note-header findings (`note-header-findings.md`).
 
 ### Document flexible-field mask
 
@@ -226,7 +225,7 @@ The APK Java writer confirms these currently used bits:
 | 22 | `0x400000` | app custom data (`utf16_u32`) |
 
 `StoredNote::metadata` explicitly decodes these fields from a complete
-uncompressed note entry. See [note metadata findings](note-metadata-findings.md)
+uncompressed note entry. See note metadata findings (`note-metadata-findings.md`)
 for native evidence, size-prefix conventions, historical optional fields,
 unknown-bit handling and allocation limits.
 
@@ -286,7 +285,7 @@ objects.
 Current table decoding also exposes optional minimum sizes, content bounds,
 auto-fit mode, size limits, heading/default colors and per-edge border styles.
 Row-height constraints use a nonnumerical field order: bit 9 precedes bit 1.
-See [native table and code-block records](table-code-findings.md) for the
+See native table and code-block records (`table-code-findings.md`) for the
 complete field map and nested record boundaries.
 
 ## `pageIdInfo.dat`
@@ -326,7 +325,7 @@ independently of each layer's number. Native page loading assigns that layer
 to the object handler used by page queries and Standard list-page PDF export.
 The SDK decodes its semantic page objects from this layer while retaining and
 structurally validating all layers. See
-[saved physical-layer selection](page-layer-selection-findings.md) for the
+saved physical-layer selection (`page-layer-selection-findings.md`) for the
 loader and exporter evidence.
 
 ### Page header
@@ -446,7 +445,7 @@ true boolean permits continuing, while false fails. Saving checks bindings
 before emitting a record (`0xd67e0`); the same boolean permits skipping invalid
 entries or failing, and the writer backpatches the emitted count. These are
 static admission rules, not an observed archive round-trip. Custom semantics
-and expanded appearance remain unresolved; see [source retention](vector-retention-findings.md#page-custom-objects-and-attached-source).
+and expanded appearance remain unresolved; see source retention (`vector-retention-findings.md`).
 
 ### Layer record
 
@@ -485,7 +484,7 @@ and shadow-visible. Flexible-field bits are:
 
 The native writer and Java reader consume a one-byte transparency value, but
 the decompiled Java writer emits four bytes for that field. See
-[layer findings](layer-findings.md) for the exact call sites, decoding contract
+layer findings (`layer-findings.md`) for the exact call sites, decoding contract
 and unresolved export behavior.
 
 All three fixtures contain one layer with property mask `0x02`, field mask
@@ -543,7 +542,7 @@ offset. This includes undecoded container/group payloads even when their child
 records can be decoded. `StoredObject::payload(page_bytes)` borrows the matching
 original uncompressed page bytes. `StoredObject` owns no payload bytes; opt-in
 detailed `StoredArchivePage.source_bytes` can own the matching page buffer. See the
-[source ownership boundary](vector-retention-findings.md#original-page-bytes-are-external-to-the-parsed-model).
+source ownership boundary (`vector-retention-findings.md`).
 Child traversal continues. Unknown future IDs retain the separate
 `UnknownObjectType` diagnostic. Neither category implies that omitted content
 was rendered.
@@ -552,19 +551,19 @@ Outer type 21 has the frame chain `0 + 21`. The math frame contains optional
 sized formula binaries, four `f64` margins, a `u32` angle mode and
 length-prefixed textual UUID references to plots. These embedded formula
 binaries differ from the outer page's child records. See
-[math-object findings](math-findings.md) for the evidence and explicit
+math-object findings (`math-findings.md`) for the evidence and explicit
 `StoredObject::math_metadata` inspection API.
 
 Outer type 20 uses `0 + 20` and exposes coordinate/color fields, graph
 expressions and substitutions, line styles and angle mode through
 `StoredObject::plot_metadata`. Graph strings use `u16` byte lengths; graph
-records have no enclosing size or field mask. See [plot findings](plot-findings.md).
+records have no enclosing size or field mask. See plot findings (`plot-findings.md`).
 
 Outer type 11 uses `0 + 11`. `StoredObject::formula_metadata` exposes LaTeX
 inputs/results/substitutions, image and rectangle fields, embedded strokes,
 answer text and label graphs. Its physical field order places bit 3 before
 bit 2. `FormulaMetadata::parse_bytes` also accepts the sized formula binaries
-inside math objects. See [formula findings](formula-findings.md) for the mixed
+inside math objects. See formula findings (`formula-findings.md`) for the mixed
 string encodings, nested limits and unresolved enum meanings.
 
 ## Generic object payload frames
@@ -622,7 +621,7 @@ mask `0x6000`. Confirmed base property bits describe rotatable (0), selectable
 (1), movable (2), visible (3), replayable (4), out-of-canvas-enabled (5),
 template (6), flip-enabled (7), floating drawn bounds (8), locked (9) and
 inverted removable (12) behavior. See
-[common object findings](object-base-findings.md) for getter evidence and the
+common object findings (`object-base-findings.md`) for getter evidence and the
 bounded metadata API. Known flexible fields include rotation; attachment/media
 IDs; min/max dimensions; append time; owner dimensions; layout type; pivot;
 group/page indices; and render-layer ID.
@@ -651,7 +650,7 @@ Frame type 6 is a shared shape-base component, not an outer object type.
 Standalone text boxes follow the `0 + 6 + 7 + 2` chain in the Rust parser.
 Frame 7 field bit 0 contains a sized `TextCommon` payload shared with note text;
 frame 2 carries text-box settings, including masked border fields. See
-[`text-box-findings.md`](text-box-findings.md) for the confirmed native layout,
+`text-box-findings.md` for the confirmed native layout,
 regressions and remaining semantics. The implementation reads all fields
 relative to variable-length masks, rather than using the audited stroke
 offsets shown above for other object types.
@@ -661,7 +660,7 @@ contains outline effects; type 7 carries shape geometry, text and fill, while
 type 8 carries endpoints and optional native path commands. Shape rotation
 belongs to type 7, with type 0 normally storing drawn bounds and zero rotation.
 Line endpoints already include rotation. Pen fields reference name/settings
-strings rather than colors. See [`shape-line-findings.md`](shape-line-findings.md)
+strings rather than colors. See `shape-line-findings.md`
 for field layouts, supported rendering and unresolved semantics.
 
 ## Stroke frame
@@ -724,7 +723,7 @@ The high byte also holds magnitude bits, so testing it only for `0x00` or
 `0x80` cannot determine where a channel ends. Use the declared point count.
 
 This describes encoded values;
-[native restoration and Rust decoded precision](object-transform-findings.md#compressed-format-loss-and-native-restoration-precision-are-separate)
+native restoration and Rust decoded precision (`object-transform-findings.md`)
 have distinct accumulation widths.
 
 The uncompressed ordering was rechecked directly in
@@ -808,7 +807,7 @@ Confirmed native serializer mappings:
 Example: the common `0x258e` mask contains bits 1, 2, 3, 7, 8, 10 and 13.
 Its 28 flexible bytes decode as seven four-byte values: advanced-setting ID,
 ARGB color, size, pen-name ID, fixed width, particle density and initial tolerance.
-The [native getters and writer](pen-selection-findings.md#stored-reference-identity)
+The native getters and writer (`pen-selection-findings.md`)
 confirm the two reference identities; earlier documentation had swapped them.
 
 The little-endian `u32` color is stored as B, G, R, A bytes. Field-mask bit 2
@@ -817,7 +816,7 @@ size. A color-looking byte sequence or an `0xff` alpha byte is not a field
 delimiter. The current Rust `Stroke` exposes RGB only, so alpha fidelity remains
 a rendering limitation. Explicit `StoredObject::stroke_metadata` inspection
 preserves the full ARGB value, native properties and 25 mapped optional
-fields. See [stroke metadata findings](stroke-metadata-findings.md) for exact
+fields. See stroke metadata findings (`stroke-metadata-findings.md`) for exact
 types, native call sites, unknown-field boundaries and parser validation.
 
 ## `media/mediaInfo.dat`
@@ -871,7 +870,7 @@ The pinned native New writer emits version 5500 (`0x290548–0x290560`) and
 `EOFX` (`0x290710`, `0x290924`).
 
 This unversioned WDoc hash-and-timestamp layout differs from the plain
-NoteDoc manager's [CRC manifest](painting-source-findings.md#source-media-uses-the-legacy-manifest).
+NoteDoc manager's CRC manifest (`painting-source-findings.md`).
 The same archive filename does not identify the document family or record schema.
 These are static findings from the pinned APK; no real unversioned WDoc archive
 or native execution validated this branch. The Java writer's two-byte empty
@@ -882,7 +881,7 @@ the explicit `EOF` contract described here.
 Media names are resolved as `media/<file_name>`. Media payloads are not one
 format: objects may reference PNG/JPEG/PDF/audio/video or Samsung-specific
 formats. Fixture A contains `0@page_0000000.spi`; its pixels remain
-undecoded. The [native SPI trace](spi-media-findings.md) identifies
+undecoded. The native SPI trace (`spi-media-findings.md`) identifies
 Maetel codec dispatch and two length-prefixed blocks, with an encoded-header
 marker after the first length. This framing has not been validated against
 that fixture in this investigation. Its manifest's
@@ -899,7 +898,7 @@ filesystem admission and support for decoding a media payload.
 A filename's numeric prefix is only a warned fallback
 when the manifest is absent. In native image objects (`0 + 6 + 7 + 3`), the main
 ID is inside type 7's bit-5 image fill; type 3's border/original IDs are separate.
-See [`image-findings.md`](image-findings.md) for field layouts and limitations.
+See `image-findings.md` for field layouts and limitations.
 
 ## `end_tag.bin`
 
@@ -946,7 +945,7 @@ These EndTag strings are counted inline values. For the `u16` fields, native
 `ReadString2` treats `0xffff` as 65,535 units rather than null; zero means empty.
 Generic Java nullable-string helpers and the current Rust sentinel handling
 have different admission behavior, as detailed in the
-[EndTag findings](end-tag-findings.md#field-boundaries).
+EndTag findings (`end-tag-findings.md`).
 
 The end tag in fixture A is 144 bytes: its first `u16` is 142 and its last 22
 bytes are the signature. Its two variable blobs are empty and it predates the
@@ -975,7 +974,7 @@ a captured 20-byte ZIP EOCD prefix and zero comment length. SDK password save
 supplies a fresh current native save; direct-file lock changes the type tag
 before encryption. Decryption bounds ciphertext using the saved plaintext size
 and subsequently rewrites EndTag. These source-confirmed
-[protected-carrier boundaries](vector-retention-findings.md#native-protected-carriers)
+protected-carrier boundaries (`vector-retention-findings.md`)
 do not establish exact original-byte recovery or an encrypted-fixture round trip.
 
 ## Why the legacy decoder produced top-right strokes
@@ -1027,7 +1026,7 @@ length-prefixed; existing public header field names are retained for API
 compatibility. Color and pen size are read in field-mask order, with later
 unexposed style bytes safely left inside their frame. Current object decoding,
 end-tag handling and optional integrity checks are documented in
-[parser findings](parser-findings.md).
+parser findings (`parser-findings.md`).
 
 ## Still unresolved
 
@@ -1035,7 +1034,7 @@ end-tag handling and optional integrity checks are documented in
 - Complete fixed/flexible layouts for every non-stroke object type.
 - General `.spi` compatibility and SDK integration; recovered framing and
   experimental codec behavior are documented in
-  [SPI media findings](spi-media-findings.md).
+  SPI media findings (`spi-media-findings.md`).
 - Byte-exact protected/encrypted end-tag variant without an encrypted fixture.
 
 ## Separate legacy SDoc family

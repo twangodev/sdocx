@@ -47,3 +47,15 @@ await init();
 const doc = parse(new Uint8Array(await file.arrayBuffer()));
 console.log(doc.pages);
 ```
+
+## Develop locally
+
+```sh
+cargo build --workspace --locked
+cargo test --workspace --all-features --locked
+```
+
+The SDK, CLI and WASM bindings form the Cargo workspace. The browser viewer
+has its own [build and test commands](web/README.md).
+For the archive structure and saved-record layout, see the
+[SDOCX file format](docs/file-format.md).

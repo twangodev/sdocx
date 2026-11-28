@@ -1,8 +1,8 @@
-# Native captures are hash-pinned and must retain their exact bytes on every platform.
-tools/** -text
-conformance/*.json -text
-conformance/**/*.json -text
-conformance/*.rgba -text
-crates/sdocx/tests/fixtures/fountain-v16-scale-native.json -text
-crates/sdocx/src/ink/pencil2/test_assets/drawing/changed-input/** -text
-crates/sdocx/src/ink/montblanc_nine_streams.json -text
+*.bin -text
+*.rgba -text
+*.sdocx -text
+*.zlib -text
+*.png -text
+*.ttf -text
+*.woff2 -text
+crates/**/*.json -text

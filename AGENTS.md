@@ -16,5 +16,7 @@ Rust harnesses. Set `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, and
 `CARGO_PROFILE_TEST_DEBUG=0` for these checks. Coordinate builds instead of creating
 per-agent target directories; normal user debug builds need not use these settings.
 
-Keep native inputs, capture scripts and compact evidence receipts. Remove obsolete
-build caches and reproducible render intermediates; avoid bulk artifact copies.
+Keep capture scripts, original inputs and evidence receipts in the research
+archive. Keep the small independent fixtures required by Rust regressions with
+the tests that use them. Remove obsolete build caches and reproducible render
+intermediates.

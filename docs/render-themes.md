@@ -19,20 +19,6 @@ adaptation on dark-mode compatibility and an exact canonical white match.
 `#010101`. The renderer uses `#252525` for export paper; the native page surface
 has not been verified separately from composer UI chrome.
 
-## Native evidence
-
-Local APK sources are under `scratch/apk-analysis-decompiled/sources/`:
-
-- `com/samsung/android/support/senl/nt/composer/main/base/util/BackgroundColorUtil.java`:
-  `isDarkModeNote`, `isComposerViewDarkTheme`, and `getBackgroundThemeColor`.
-- `com/samsung/android/sdk/pen/util/color/SpenReverseColorTheme.java`:
-  `getColorByLightControl` reverses HSL lightness outside the inclusive 0.4–0.6
-  interval and preserves alpha.
-- `scratch/native-dark-theme-color.txt`: `libSPenBase.so` native
-  `DarkColorTheme::GetColor` and `getColorByLightControl` corroborate that
-  algorithm. The native constants at offsets `0x41734` and `0x41724` are
-  exactly the f32 representations of 0.4 and 0.6.
-
 ## Foreground adaptation
 
 Handwriting, text, foreground spans, links, shape fills and outlines share the
@@ -52,20 +38,8 @@ Text in a highlighted box, filled shape, table cell, or code block receives its
 local surface. Table fills use native heading overrides, owned colors or table
 defaults and preserve alpha. Text contrast uses the fill composited over paper;
 a transparent fill retains the actual paper color, including custom paper.
-See [cell background selection](reverse-engineering/table-code-findings.md#cell-background-selection).
 Compatibility-disabled documents preserve explicit foreground colors; missing
 colors still receive readable defaults.
-
-Run the optional APK oracle from the repository root:
-
-```sh
-PYTHONPATH=scratch/apk-analysis-runtime/python python3 conformance/theme_native.py
-```
-
-The oracle reuses the existing hash-pinned ARM64 loader. Native `GetColor`,
-`ColorToHSL`, and `HSLToColor` execute unchanged; only libc remainders are host
-supplied. `conformance/theme-colors.json` runs in ordinary Rust CI without APK
-binaries. Native LightColorTheme is also checked to preserve its input.
 
 ## Highlighters and thumbnails
 
@@ -74,14 +48,13 @@ on dark paper. The dark-paper rule preserves light ink and keeps colored marks
 visible on black. Rust pixel tests cover normal/replay equality, and PDF tests
 verify a Lighten blend state without image objects.
 
-Static [page-capture findings](reverse-engineering/capture-composition-findings.md#top-pass-composition)
-trace Lighten selection when the converted background is dark and the page has
+The native page-capture path selects Lighten when the converted background is dark and the page has
 no PDF background; otherwise capture selects Darken. The native shader maps
 those modes to component-wise maximum and minimum. This establishes mode
 selection and blend math, without captured appearance, sampling or edge-coverage
 parity. The SDK shares its background-based blend policy across SVG, replay and
 vector PDF. Samsung's separate
-[Standard list-page PDF path](reverse-engineering/standard-pdf-composition-findings.md#highlighter-blend-reaches-the-pdf-image-object)
+Standard list-page PDF path
 always selects Darken for its highlighter batch, including on dark paper.
 
 Library import and regeneration both render the first page in Auto mode,
@@ -91,20 +64,6 @@ original notes, collections and memberships. Thumbnails regenerate when notes
 are opened. Stale results from a replaced document are rejected.
 
 ## Validation and parity limits
-
-`web/tests/e2e/themes.spec.ts` renders every visible page of the four compatibility
-fixtures in Auto, Light, and Dark: ten pages and thirty mode/page combinations.
-It compares normal and replay pixels in Chromium, unchanged path geometry and
-embedded image references, selected PDF paper colors, and vector blend states.
-Image-free source pages remain image-free PDFs; source images remain embedded.
-The formatting fixture includes tables and code blocks on later pages.
-
-Rust regressions separately cover contradictory stored backgrounds, compatibility
-opt-out, explicit black and white handwriting/text, alpha-preserving shape paint,
-white highlights on dark pages, dark highlights on light pages, custom inherited
-table paper, highlighter visibility, and vector PDF/replay preservation.
-Thumbnail tests cover canonical mode, stale results, and catalog migration without
-losing originals or collection membership.
 
 Native evidence limits:
 
@@ -124,5 +83,4 @@ Native evidence limits:
   not been established; it is not claimed to be fixed by lightness reversal.
 
 The interface theme remains independent of document mode. Auto follows stored
-paper, not the browser color scheme. Firefox fails the fountain-mask visibility
-and maximum-blending checks; see [fountain vector parity](reverse-engineering/fountain-parity.md).
+paper. Fountain-mask coverage and maximum blending vary across browser engines.
