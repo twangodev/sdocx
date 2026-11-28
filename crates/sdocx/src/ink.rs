@@ -33,6 +33,17 @@ fn float_stream_sha256(values: impl IntoIterator<Item = f32>) -> String {
     format!("{:x}", hash.finalize())
 }
 
+#[cfg(test)]
+fn disk_stream_sha256(points: &[crate::Point], radii: &[f32]) -> String {
+    assert_eq!(points.len(), radii.len());
+    float_stream_sha256(
+        points
+            .iter()
+            .zip(radii)
+            .flat_map(|(point, radius)| [point.x as f32, point.y as f32, *radius]),
+    )
+}
+
 mod defaultpen;
 mod fountain;
 pub(crate) mod fountain_v14;
@@ -2320,7 +2331,7 @@ mod tests {
                     0 => rendering.properties.top_layer_pen = true,
                     1 => {
                         rendering.properties.fixed_width = true;
-                        rendering.style.fixed_width = Some(size);
+                        rendering.style.fixed_width = rendering.style.pen_size;
                     }
                     _ => rendering.properties.eraser = true,
                 }
@@ -2650,13 +2661,8 @@ mod tests {
         let prepared = prepare_inkpen_v1_for_page(&input).unwrap();
         assert_eq!(prepared.argb, 0xff00_0000);
         assert_eq!(prepared.terminal, 64..68);
-        let stream = prepared
-            .points
-            .iter()
-            .zip(&prepared.radii)
-            .flat_map(|(p, r)| [p.x as f32, p.y as f32, *r]);
         assert_eq!(
-            float_stream_sha256(stream),
+            disk_stream_sha256(&prepared.points, &prepared.radii),
             "89ec7813be3240ec2057158ff775dc3432e6326eb68967bd12c881daa07a2029"
         );
         use sha2::{Digest, Sha256};
@@ -2674,13 +2680,8 @@ mod tests {
         let actual = prepare_inkpen_v4_for_page(&v4_input, 1920, 1080).unwrap();
         assert_eq!(actual.argb, 0xff00_0000);
         assert_eq!(actual.points.len(), 75);
-        let stream = actual
-            .points
-            .iter()
-            .zip(&actual.radii)
-            .flat_map(|(p, r)| [p.x as f32, p.y as f32, *r]);
         assert_eq!(
-            float_stream_sha256(stream),
+            disk_stream_sha256(&actual.points, &actual.radii),
             "ba210c31db12c036facbc682ce85fe69643ed28ee575da0fcc169b443043e934"
         );
         let options = crate::RenderOptions {

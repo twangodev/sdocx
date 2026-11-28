@@ -818,6 +818,7 @@ pub(super) fn prepare_v1_bounded(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ink::disk_stream_sha256;
     use crate::{StrokeProperties, StrokeStyle};
 
     fn sample_stroke(setting: Option<&str>) -> Stroke {
@@ -870,15 +871,6 @@ mod tests {
         }
     }
 
-    fn callback_hash(ink: &InkPenInk) -> String {
-        crate::ink::float_stream_sha256(
-            ink.points
-                .iter()
-                .zip(&ink.radii)
-                .flat_map(|(p, r)| [p.x as f32, p.y as f32, *r]),
-        )
-    }
-
     #[test]
     fn v4_native_callback_stream_depends_on_display_size() {
         let stroke = sample_stroke(Some(""));
@@ -918,7 +910,11 @@ mod tests {
                 },
             )
             .unwrap();
-            assert_eq!(callback_hash(&ink), hash, "{width}x{height}");
+            assert_eq!(
+                disk_stream_sha256(&ink.points, &ink.radii),
+                hash,
+                "{width}x{height}"
+            );
         }
         assert!(prepare(&sample_stroke(None), context(true)).is_none());
     }
@@ -985,6 +981,87 @@ mod tests {
         }
     }
 
+    fn five_sample_stroke() -> Stroke {
+        let mut stroke = sample_stroke(None);
+        stroke.points = [(0., 0.), (10., 0.), (20., 10.), (28., 14.), (40., 0.)]
+            .map(|(x, y)| Point { x, y })
+            .to_vec();
+        stroke.pressures = vec![0.2, 0.4, 0.6, 0.8, 1.];
+        stroke.timestamps = vec![10, 20, 30, 40, 50];
+        stroke
+    }
+
+    #[test]
+    fn v1_page_admits_tools_three_and_four_with_native_geometry_and_saved_paint() {
+        for (curved, tool, expected) in [
+            (
+                true,
+                3,
+                "bf3479cb83014fb6b8c79afbbf1c55a18bb60477004dc73fac5cd255fbf8e4aa",
+            ),
+            (
+                true,
+                4,
+                "8b994792c489cd42921f9fbd4c50c93875961f8fa6d27c47ae39467efbfaac42",
+            ),
+            (
+                false,
+                3,
+                "c3d3b401ee7e0b7a2e0ea99e527ae500c5aae93a422ac8b1ecc0b48b6585ad5e",
+            ),
+            (
+                false,
+                4,
+                "c3d3b401ee7e0b7a2e0ea99e527ae500c5aae93a422ac8b1ecc0b48b6585ad5e",
+            ),
+        ] {
+            let mut stroke = five_sample_stroke();
+            let rendering = stroke.rendering.as_mut().unwrap();
+            rendering.style.color_argb = Some(0xff336699);
+            rendering.tool_type_raw = tool;
+            rendering.properties.compressed = curved;
+            if !curved {
+                stroke.points = [
+                    (7.25, 3.5),
+                    (8.5, 10.),
+                    (16.25, 12.75),
+                    (24.5, 4.25),
+                    (32.75, 18.5),
+                ]
+                .map(|(x, y)| Point { x, y })
+                .to_vec();
+                stroke.pressures = vec![0.2, 0.35, 0.5, 0.65, 0.8];
+                stroke.timestamps = vec![100, 117, 134, 151, 168];
+                rendering.style.pen_size = Some(4.);
+                stroke.pen_width = 4.;
+            }
+            let ink = crate::ink::prepare_inkpen_v1_for_page(&stroke).unwrap();
+            assert_eq!(disk_stream_sha256(&ink.points, &ink.radii), expected);
+            assert_eq!(ink.argb, 0xff336699);
+            if !curved {
+                assert_eq!(ink.sample_ends, [0, 10, 23, 41, 66]);
+                assert_eq!(ink.terminal, 66..66);
+            }
+            assert_eq!(
+                crate::prepare_stroke_for_page(&stroke, false).support,
+                crate::InkSupport::Reconstructed
+            );
+        }
+        for (tool, setting) in [(5, None), (3, Some("4;"))] {
+            let mut stroke = five_sample_stroke();
+            let rendering = stroke.rendering.as_mut().unwrap();
+            rendering.properties.compressed = false;
+            rendering.tool_type_raw = tool;
+            rendering.advanced_settings = setting.map(str::to_owned);
+            rendering.style.color_argb = Some(0xff336699);
+            assert!(crate::ink::prepare_inkpen_v1_for_page(&stroke).is_none());
+            assert_eq!(
+                crate::prepare_stroke_for_page(&stroke, false).support,
+                crate::InkSupport::Approximate
+            );
+        }
+    }
+
     #[test]
     fn v1_fixed_width_streams_preserve_native_replay_boundaries() {
         for (tool, curve, width, ends, terminal, hash) in [
@@ -1029,12 +1106,7 @@ mod tests {
                 "6e7890b6aca2bfeb3e65a0e36294c90b0f6ce8ac34a2ada3626c17082f11e7a7",
             ),
         ] {
-            let mut stroke = sample_stroke(None);
-            stroke.points = [(0., 0.), (10., 0.), (20., 10.), (28., 14.), (40., 0.)]
-                .map(|(x, y)| Point { x, y })
-                .to_vec();
-            stroke.pressures = vec![0.2, 0.4, 0.6, 0.8, 1.];
-            stroke.timestamps = vec![10, 20, 30, 40, 50];
+            let mut stroke = five_sample_stroke();
             let r = stroke.rendering.as_mut().unwrap();
             r.tool_type_raw = tool;
             r.properties.compressed = curve;
@@ -1043,7 +1115,7 @@ mod tests {
             let ink = prepare_v1(&stroke, context(curve)).unwrap();
             assert_eq!(ink.sample_ends, ends);
             assert_eq!(ink.terminal, terminal);
-            assert_eq!(callback_hash(&ink), hash);
+            assert_eq!(disk_stream_sha256(&ink.points, &ink.radii), hash);
         }
     }
 
@@ -1085,7 +1157,7 @@ mod tests {
         input.rendering.as_mut().unwrap().style.color_argb = Some(0x8033_6699);
         let ink = prepare_v1(&input, context(true)).unwrap();
         assert_eq!(
-            callback_hash(&ink),
+            disk_stream_sha256(&ink.points, &ink.radii),
             "729db51fe3a6d6d8062a3e5cc99273f5023e971a517468133368d01ae124103c"
         );
         assert_eq!(ink.sample_ends.last().copied(), Some(ink.terminal.start));
