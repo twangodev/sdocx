@@ -1971,6 +1971,13 @@ fn assemble_prepared_output_pages(
     output_pages: &[OutputPage<'_>],
 ) -> Result<Vec<u8>, String> {
     let inputs = validate_assembly_inputs(parsed, output_pages)?;
+    let mut output = assemble_page_graph(inputs)?;
+    let mut bytes = Vec::new();
+    output.save_modern(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+fn assemble_page_graph(inputs: ValidatedAssemblyInputs<'_>) -> Result<Document, String> {
     let mut output = Document::with_version("1.7");
     let AssemblyIdentities {
         pages_root_id,
@@ -2067,14 +2074,14 @@ fn assemble_prepared_output_pages(
     let catalog_id = retained_catalog_id.unwrap_or_else(|| {
         output.add_object(lopdf::dictionary! {"Type" => "Catalog", "Pages" => pages_root_id})
     });
-    finish_assembled_pdf(output, catalog_id, tagged)
+    finish_page_graph(output, catalog_id, tagged)
 }
 
-fn finish_assembled_pdf(
+fn finish_page_graph(
     mut output: Document,
     catalog_id: ObjectId,
     tagged: TaggedOutput,
-) -> Result<Vec<u8>, String> {
+) -> Result<Document, String> {
     if let Some((root_id, root)) = tagged.finish(&mut output) {
         output.objects.insert(root_id, Object::Dictionary(root));
         let catalog = output
@@ -2089,9 +2096,7 @@ fn finish_assembled_pdf(
     if output.objects.len() > 2_000_000 {
         return Err("assembled PDF exceeds 2,000,000 reachable and structural objects".into());
     }
-    let mut bytes = Vec::new();
-    output.save_modern(&mut bytes).map_err(|e| e.to_string())?;
-    Ok(bytes)
+    Ok(output)
 }
 
 fn catalog_is_page_tree_only(doc: &Document) -> Result<bool, String> {
