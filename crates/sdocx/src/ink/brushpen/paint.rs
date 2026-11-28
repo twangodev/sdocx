@@ -2,6 +2,8 @@
 //! The public canvas supplies explicit textures and uniforms to this host model;
 //! normal document dispatch and Android-device pixel parity are outside its scope.
 
+use crate::ink::host_rgba8::sample_unorm8_half_rtz;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Rgba8<'a> {
     pub width: usize,
@@ -266,11 +268,7 @@ fn sample_nearest(tex: Rgba8<'_>, mut u: f32, mut v: f32, repeat: bool) -> f32 {
     }
     let x = ((u * tex.width as f32).floor() as usize).min(tex.width - 1);
     let y = ((v * tex.height as f32).floor() as usize).min(tex.height - 1);
-    // The active host-Mesa sampler narrows normalized R8 to binary16 with RTZ.
-    // Every nonzero R8/255 is normal in binary16, so clearing the low 13
-    // mantissa bits gives that value widened back to f32 without another helper.
-    let normalized = tex.bytes[(y * tex.width + x) * 4] as f32 / 255.0;
-    f32::from_bits(normalized.to_bits() & !0x1fff)
+    sample_unorm8_half_rtz(tex.bytes[(y * tex.width + x) * 4])
 }
 
 fn validate_texture(tex: Rgba8<'_>) -> Result<(), Error> {
