@@ -312,13 +312,34 @@ mod tests {
         stroke
     }
 
+    fn assert_native_centers(actual: &[Point], expected: &[u8]) {
+        let (coordinates, remainder) = expected.as_chunks::<8>();
+        assert!(remainder.is_empty());
+        assert_eq!(actual.len(), coordinates.len());
+        for (index, (point, pair)) in actual.iter().zip(coordinates).enumerate() {
+            let x = f64::from(f32::from_le_bytes(pair[..4].try_into().unwrap()));
+            let y = f64::from(f32::from_le_bytes(pair[4..].try_into().unwrap()));
+            assert!(
+                (point.x - x).abs() < 1e-4,
+                "stamp {index}: x {} vs {x}",
+                point.x
+            );
+            assert!(
+                (point.y - y).abs() < 1e-4,
+                "stamp {index}: y {} vs {y}",
+                point.y
+            );
+        }
+    }
+
     #[test]
     fn saved_and_finger_routes_match_native_turns() {
         let saved = prepare(&turning_stroke(2, 0.4)).unwrap();
         assert_eq!(saved.sample_ends, [0, 4, 10, 18, 29]);
-        assert_eq!(saved.points.len(), 29);
-        let mid = saved.points[14];
-        assert!((mid.x - 29.481083).abs() < 1e-4 && (mid.y - 27.859142).abs() < 1e-4);
+        assert_native_centers(
+            &saved.points,
+            include_bytes!("../../tests/fixtures/native/ink_markers/marker4-saved-turn.xy-f32le"),
+        );
         assert_eq!(saved.stamp.angle, 0.);
         assert!((saved.stamp.width - 2.2869).abs() < 1e-4);
         assert!((saved.stamp.height - 2.97).abs() < 1e-4);
@@ -327,9 +348,10 @@ mod tests {
         assert!(prepare(&source).is_none());
         let finger = prepare_v7_finger(&source).unwrap();
         assert_eq!(finger.sample_ends, [0, 0, 6, 6, 22]);
-        assert_eq!(finger.points.len(), 22);
-        let mid = finger.points[11];
-        assert!((mid.x - 26.088972).abs() < 1e-4 && (mid.y - 28.749567).abs() < 1e-4);
+        assert_native_centers(
+            &finger.points,
+            include_bytes!("../../tests/fixtures/native/ink_markers/marker4-finger-turn.xy-f32le"),
+        );
         assert!((finger.stamp.angle - 0.610725939).abs() < 1e-6);
         assert!((finger.stamp.width - 3.8577).abs() < 1e-4);
         assert!((finger.stamp.height - 5.01).abs() < 1e-4);
