@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use fontdb::{Family, Query, Style, Weight};
+
 use super::{FontBook, FontError, PaintShapeDirection, ResolvedFace};
 
 const MAX_NAME_BYTES: usize = 4096;
@@ -13,6 +15,27 @@ pub struct NativeFontStyle {
 }
 
 impl NativeFontStyle {
+    pub(super) fn from_flags(bold: bool, italic: bool) -> Self {
+        let weight = if bold { Weight::BOLD } else { Weight::NORMAL };
+        Self {
+            weight: weight.0,
+            italic,
+        }
+    }
+
+    pub(super) fn query<'a>(self, families: &'a [Family<'a>]) -> Query<'a> {
+        Query {
+            families,
+            weight: Weight(self.weight),
+            style: if self.italic {
+                Style::Italic
+            } else {
+                Style::Normal
+            },
+            ..Query::default()
+        }
+    }
+
     pub fn weight(self) -> u16 {
         self.weight
     }
@@ -289,7 +312,7 @@ impl FontBook {
             .get(native_family)
             .ok_or(NativeFontNameError::UnsupportedConfiguration)?;
         let style = request.style_override.unwrap_or(REGULAR);
-        let face = self.resolve_native_style(physical_family, style)?;
+        let face = self.resolve_style(physical_family, style)?;
         let typeface_style = if let Some(style) = request.style_override {
             style
         } else {

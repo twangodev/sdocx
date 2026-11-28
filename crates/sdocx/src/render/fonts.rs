@@ -185,15 +185,6 @@ pub enum FontError {
     InvalidData { family: String },
 }
 
-fn requested_style_query<'a>(families: &'a [Family<'a>], bold: bool, italic: bool) -> Query<'a> {
-    Query {
-        families,
-        weight: if bold { Weight::BOLD } else { Weight::NORMAL },
-        style: if italic { Style::Italic } else { Style::Normal },
-        ..Query::default()
-    }
-}
-
 impl FontBook {
     pub fn new(database: Arc<Database>) -> Self {
         Self {
@@ -264,9 +255,10 @@ impl FontBook {
         }
         let mut candidates = self.database.as_ref().clone();
         let named = self.sorted_family_names().into_iter().map(Family::Name);
+        let style = NativeFontStyle::from_flags(bold, italic);
         for family in std::iter::once(Family::SansSerif).chain(named) {
             let families = [family];
-            let query = requested_style_query(&families, bold, italic);
+            let query = style.query(&families);
             while let Some(id) = candidates.query(&query) {
                 candidates.remove_face(id);
                 let name = self.database.family_name(&family);
@@ -303,25 +295,10 @@ impl FontBook {
         bold: bool,
         italic: bool,
     ) -> Result<ResolvedFace, FontError> {
-        let query_family = match family {
-            "sans-serif" => Family::SansSerif,
-            "monospace" => Family::Monospace,
-            "serif" => Family::Serif,
-            name => Family::Name(name),
-        };
-        let missing = || FontError::MissingFont {
-            family: family.to_owned(),
-            bold,
-            italic,
-        };
-        let id = self
-            .database
-            .query(&requested_style_query(&[query_family], bold, italic))
-            .ok_or_else(missing)?;
-        self.resolve_id(id, family)
+        self.resolve_style(family, NativeFontStyle::from_flags(bold, italic))
     }
 
-    fn resolve_native_style(
+    fn resolve_style(
         &self,
         family: &str,
         style: NativeFontStyle,
@@ -334,16 +311,7 @@ impl FontBook {
         };
         let id = self
             .database
-            .query(&Query {
-                families: &[query_family],
-                weight: Weight(style.weight()),
-                style: if style.italic() {
-                    Style::Italic
-                } else {
-                    Style::Normal
-                },
-                ..Query::default()
-            })
+            .query(&style.query(&[query_family]))
             .ok_or_else(|| FontError::MissingFont {
                 family: family.to_owned(),
                 bold: style.weight() >= 600,
