@@ -9,8 +9,8 @@
 //! not reconstruct the platform math library or establish Android parity.
 
 use super::{
-    colored_pencil::GlibcRand,
     path::{P, Quad},
+    type3_random::Type3Random,
 };
 use crate::Point;
 
@@ -338,7 +338,7 @@ where
     // startPen seeds three fixed-radius dabs after srand(0). Reuse the
     // source-level glibc TYPE_3 implementation shared with Colored Pencil;
     // Android/bionic RNG parity remains unverified.
-    let mut rng = GlibcRand::seeded(0);
+    let mut rng = Type3Random::from_glibc_seed(0);
     for _ in 0..3 {
         let x = first.x + ((rng.next() & 3) as f32 + NEG_ONE_AND_HALF);
         let y = first.y + ((rng.next() & 3) as f32 + NEG_ONE_AND_HALF);

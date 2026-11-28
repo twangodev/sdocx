@@ -6,7 +6,10 @@
 //! glibc TYPE_3 host profile and does not claim Android bionic parity. Native
 //! pre-jitter points and path outputs are test assertions, never sampler input.
 
-use super::path::{P, Quad};
+use super::{
+    path::{P, Quad},
+    type3_random::Type3Random,
+};
 
 const MAX_INPUT_POINTS: usize = 4_096;
 const MAX_OUTPUT_SAMPLES: usize = 65_536;
@@ -70,50 +73,6 @@ struct Sampled {
     records: Vec<[f32; 5]>,
 }
 
-/// glibc 2.41 TYPE_3 `rand` sequence, including `srand(0)` normalization.
-/// This is a source-level implementation of the captured host profile.
-pub(super) struct GlibcRand {
-    state: [u32; 31],
-    front: usize,
-    rear: usize,
-}
-
-impl GlibcRand {
-    pub(super) fn seeded(seed: u32) -> Self {
-        let seed = if seed == 0 { 1 } else { seed };
-        let mut state = [0; 31];
-        state[0] = seed;
-        for i in 1..31 {
-            // glibc stores each word as int32_t before the Park–Miller step.
-            let previous = state[i - 1] as i32 as i64;
-            let next = 16_807 * (previous % 127_773) - 2_836 * (previous / 127_773);
-            state[i] = if next < 0 {
-                (next + 0x7fff_ffff) as u32
-            } else {
-                next as u32
-            };
-        }
-        let mut rng = Self {
-            state,
-            front: 3,
-            rear: 0,
-        };
-        for _ in 0..310 {
-            rng.next();
-        }
-        rng
-    }
-
-    pub(super) fn next(&mut self) -> u32 {
-        let sum = self.state[self.front].wrapping_add(self.state[self.rear]);
-        self.state[self.front] = sum;
-        let result = (sum >> 1) & 0x7fff_ffff;
-        self.front = (self.front + 1) % 31;
-        self.rear = (self.rear + 1) % 31;
-        result
-    }
-}
-
 fn spacing(size: f32, pen: PenData) -> f32 {
     let minimum = pen.width.min(pen.height);
     let density = if minimum == 0 {
@@ -152,7 +111,7 @@ fn rotate(candidate: P, center: P, angle: f32) -> P {
     }
 }
 
-fn draw_point(input: DabInput, _seed: u32, rng: &mut GlibcRand) -> Dab {
+fn draw_point(input: DabInput, _seed: u32, rng: &mut Type3Random) -> Dab {
     let dab_size = input.size.max(2.0);
     let r0 = rng.next();
     let r1 = rng.next();
@@ -287,7 +246,7 @@ fn sample(input: &StrokeInput, pen: PenData) -> Result<Sampled, SampleError> {
             return Err(SampleError::NonfiniteDabSize);
         }
         let current_seed = seed;
-        let mut rng = GlibcRand::seeded(current_seed);
+        let mut rng = Type3Random::from_glibc_seed(current_seed);
         let dab = draw_point(
             DabInput {
                 point,
@@ -390,7 +349,7 @@ fn sample(input: &StrokeInput, pen: PenData) -> Result<Sampled, SampleError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GlibcRand, P, PenData, StrokeInput, next_seed, sample};
+    use super::{P, PenData, StrokeInput, Type3Random, next_seed, sample};
     use serde_json::Value;
     use sha2::{Digest, Sha256};
 
@@ -708,7 +667,7 @@ mod tests {
         for case in controls["cases"].as_array().unwrap() {
             let seed = case["seed_u32"].as_u64().unwrap() as u32;
             let expected = case["first_four_rand_u31"].as_array().unwrap();
-            let mut rng = GlibcRand::seeded(seed);
+            let mut rng = Type3Random::from_glibc_seed(seed);
             for (index, expected) in expected.iter().enumerate() {
                 assert_eq!(
                     rng.next(),

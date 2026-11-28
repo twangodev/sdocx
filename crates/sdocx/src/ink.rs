@@ -22,6 +22,7 @@ pub(crate) mod pencil2;
 pub(crate) mod simplebrush;
 #[cfg(test)]
 mod smudge;
+mod type3_random;
 pub(crate) mod watercolor;
 
 #[cfg(test)]
