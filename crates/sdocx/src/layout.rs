@@ -229,11 +229,6 @@ impl LayoutPage {
             return None;
         }
         let ranges = self.validated_inspection_ranges(document, &index)?;
-        let page_heights = document
-            .pages
-            .iter()
-            .map(|page| f64::from(page.height))
-            .collect::<Vec<_>>();
         let mut capture = body.slice_indexed(&index, window.source_range.clone())?;
         translate_continuing_objects(
             &mut capture,
@@ -241,7 +236,7 @@ impl LayoutPage {
             &window.source_range,
             window.first_page_index,
             &ranges,
-            &page_heights,
+            &document.pages,
         );
         Some(capture)
     }
@@ -299,11 +294,6 @@ impl LayoutPage {
         if expected_range != metadata.source_range {
             return None;
         }
-        let page_heights = document
-            .pages
-            .iter()
-            .map(|page| f64::from(page.height))
-            .collect::<Vec<_>>();
         let mut expected = body.slice_indexed(index, expected_range.clone())?;
         translate_continuing_objects(
             &mut expected,
@@ -311,7 +301,7 @@ impl LayoutPage {
             &expected_range,
             self.source_page_index,
             &ranges,
-            &page_heights,
+            &document.pages,
         );
         if !same_text_source(&expected, inspection) {
             return None;
@@ -354,12 +344,6 @@ pub fn layout_document_with_progress(
                 None => (balanced_line_ranges(&body.text, visible_count), Some(body)),
             },
         );
-    let page_heights = document
-        .pages
-        .iter()
-        .take(visible_count)
-        .map(|page| f64::from(page.height))
-        .collect::<Vec<_>>();
     let reflow_source = reflow_body.map(|body| Arc::new(SourceSnapshot::capture(body)));
     let mut progress =
         crate::progress::WorkProgress::new(observer, crate::ProgressStage::Layout, visible_count);
@@ -389,7 +373,7 @@ pub fn layout_document_with_progress(
                         &range,
                         source_page_index,
                         &text_ranges,
-                        &page_heights,
+                        &document.pages,
                     );
                     page.objects.insert(0, PageElement::TextBox(slice).into());
                     body_text = Some(BodyTextSlice {
@@ -488,13 +472,17 @@ fn trim_inspection_lf(index: &TextIndex<'_>, range: &mut Range<usize>, page: usi
     }
 }
 
+pub(crate) fn stacked_page_height(pages: &[Page]) -> f64 {
+    pages.iter().map(|page| f64::from(page.height)).sum()
+}
+
 fn translate_continuing_objects(
     slice: &mut RichTextBox,
     source: &TextIndex<'_>,
     source_range: &Range<usize>,
     page_index: usize,
     page_ranges: &[Range<usize>],
-    page_heights: &[f64],
+    pages: &[Page],
 ) {
     let Some(section_start_utf16) = source.char_to_utf16(source_range.start) else {
         return;
@@ -518,7 +506,7 @@ fn translate_continuing_objects(
         if anchor_page >= page_index {
             continue;
         }
-        let delta_y = -page_heights[anchor_page..page_index].iter().sum::<f64>();
+        let delta_y = -stacked_page_height(&pages[anchor_page..page_index]);
         translate_object_content_y(object_span.content.as_mut(), delta_y);
     }
 }

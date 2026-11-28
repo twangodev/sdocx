@@ -701,10 +701,9 @@ impl PreparedBodyText {
             cache.plans.push((key, Rc::clone(&plan)));
             plan
         };
-        let page_top = document.pages[first_page_index..page.source_page_index]
-            .iter()
-            .map(|page| f64::from(page.height))
-            .sum::<f64>();
+        let page_top = crate::layout::stacked_page_height(
+            &document.pages[first_page_index..page.source_page_index],
+        );
         // Keep native overshooting tail geometry in the root SVG/canvas, but
         // select body text only from this physical note page. Otherwise a
         // fallback plan without certified native line ownership can admit
