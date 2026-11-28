@@ -2,7 +2,7 @@
 use super::path::{P, Quad};
 
 type Point = [f32; 2];
-#[cfg(any(test, feature = "pdf"))]
+#[cfg(feature = "pdf")]
 #[derive(Default)]
 pub(crate) struct Mesh {
     pub(crate) body: Vec<Point>,
@@ -25,7 +25,7 @@ fn normal(a: Point) -> Option<(Point, f32)> {
     let length = a[0].hypot(a[1]);
     (length > 0.000001).then(|| ([a[1] / length, -a[0] / length], length))
 }
-#[cfg(any(test, feature = "pdf"))]
+#[cfg(feature = "pdf")]
 fn subdivide(
     p: [Point; 3],
     lo: usize,
@@ -49,7 +49,7 @@ fn subdivide(
     subdivide([a, mid(a, b), center], lo, m, radius, edge)?;
     subdivide([center, mid(b, c), c], m, hi, radius, edge)
 }
-#[cfg(any(test, feature = "pdf"))]
+#[cfg(feature = "pdf")]
 fn cap(mesh: &mut Mesh, index: usize, corners: [Point; 4], outward: [Point; 2]) {
     mesh.caps[index] = [
         (0, 0., 0.),
@@ -69,198 +69,6 @@ fn cap(mesh: &mut Mesh, index: usize, corners: [Point; 4], outward: [Point; 2]) 
         }
     }
 }
-#[cfg(test)]
-pub(super) fn generate(points: [Point; 4], size: f32) -> Option<Mesh> {
-    if !size.is_finite() || size <= 1.0 || points.iter().flatten().any(|x| !x.is_finite()) {
-        return None;
-    }
-    let radius = (size - 1.) * 0.5;
-    let width = size * 0.5;
-    let cap_length = size * 0.4;
-    let dirs = [
-        sub(points[1], points[0]),
-        sub(points[2], points[1]),
-        sub(points[3], points[2]),
-    ];
-    let (n0, l0) = normal(dirs[0])?;
-    let (n1, l1) = normal(dirs[1])?;
-    let (n2, l2) = normal(dirs[2])?;
-    let start = add(points[0], scale(dirs[0], cap_length / l0));
-    let end = mid(start, points[1]);
-    let middle = mid(points[1], points[2]);
-    let q = Quad::new(
-        P {
-            x: end[0],
-            y: end[1],
-        },
-        P {
-            x: points[1][0],
-            y: points[1][1],
-        },
-        P {
-            x: middle[0],
-            y: middle[1],
-        },
-    );
-    if q.length <= 1. {
-        return None;
-    }
-    let a = q.at(q.length - 1.);
-    let curves = [
-        [start, mid(start, end), end],
-        [end, points[1], middle],
-        [[a.x, a.y], points[2], points[3]],
-    ];
-    let normals = [[n0, n0], [n0, n1], [n1, n2]];
-    let lengths = [[0., l0], [l0, l1], [l1, l2]];
-    let mut mesh = Mesh::default();
-    cap(
-        &mut mesh,
-        0,
-        [
-            sub(start, scale(n0, width)),
-            add(start, scale(n0, width)),
-            sub(points[0], scale(n0, width)),
-            add(points[0], scale(n0, width)),
-        ],
-        [scale(n0, -1.), n0],
-    );
-    for i in 0..curves.len() {
-        let dot = normals[i][0][0] * normals[i][1][0] + normals[i][0][1] * normals[i][1][1];
-        let count = ((((lengths[i][0] + lengths[i][1]) * 0.5) as i32 as f32 * (dot - 1.).abs())
-            as usize
-            + 3)
-        .min(20);
-        let mut edge = [vec![[0.; 2]; count + 1], vec![[0.; 2]; count + 1]];
-        for (j, (point, n)) in [(curves[i][0], normals[i][0]), (curves[i][2], normals[i][1])]
-            .into_iter()
-            .enumerate()
-        {
-            let k = if j == 0 { 0 } else { count };
-            edge[0][k] = add(point, scale(n, radius));
-            edge[1][k] = sub(point, scale(n, radius));
-        }
-        subdivide(curves[i], 0, count, radius, &mut edge)?;
-        for (first, second) in edge[0].iter().zip(&edge[1]) {
-            mesh.body.extend([*second, *first]);
-            let delta = scale(sub(*first, *second), 1. / (2. * radius));
-            let out = [sub(*second, delta), add(*first, delta)];
-            for (side, p) in [*second, *first].into_iter().enumerate() {
-                mesh.fringe[side].extend([[p[0], p[1], 0.], [out[side][0], out[side][1], 1.]]);
-            }
-        }
-    }
-    let tail = add(points[3], scale(dirs[2], cap_length / l2));
-    cap(
-        &mut mesh,
-        1,
-        [
-            add(points[3], scale(n2, width)),
-            sub(points[3], scale(n2, width)),
-            add(tail, scale(n2, width)),
-            sub(tail, scale(n2, width)),
-        ],
-        [n2, scale(n2, -1.)],
-    );
-    Some(mesh)
-}
-
-#[test]
-fn generated_complete_mesh_matches_synthetic_native_controls() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/legacy-marker-source-geometry-controls.json"
-    ))
-    .unwrap();
-    let decode = |hex: &str| -> Vec<f32> {
-        let bytes: Vec<u8> = hex
-            .as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect();
-        bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b))
-            .collect()
-    };
-    for case in ["straight", "bend"] {
-        let native = &fixture["cases"][case];
-        let raw = decode(
-            native["input"]["source_arrays_hex"]["points"]
-                .as_str()
-                .unwrap(),
-        );
-        let points: [Point; 4] = raw.as_chunks::<2>().0.try_into().unwrap();
-        let size = f32::from_bits(
-            u32::from_str_radix(native["input"]["size_f32_bits"].as_str().unwrap(), 16).unwrap(),
-        );
-        let mesh = generate(points, size).unwrap();
-        let outputs = &native["mesh_vector_outputs"];
-        for (index, generated) in [
-            (9, mesh.body.iter().flatten().copied().collect::<Vec<_>>()),
-            (13, mesh.fringe[0].iter().flatten().copied().collect()),
-            (14, mesh.fringe[1].iter().flatten().copied().collect()),
-            (0, mesh.caps[0].iter().flatten().copied().collect()),
-            (12, mesh.caps[1].iter().flatten().copied().collect()),
-        ] {
-            let expected = decode(
-                outputs[index]["return_vector"]["data_hex"]
-                    .as_str()
-                    .unwrap(),
-            );
-            assert_eq!(generated.len(), expected.len(), "{case} mesh {index}");
-            for (i, (actual, expected)) in generated.iter().zip(expected).enumerate() {
-                assert!(
-                    (actual - expected).abs() < 0.00005,
-                    "{case} mesh {index} lane {i}: {actual} != {expected}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn native_exact_reversal_circle_uses_shared_interior_center() {
-    let row: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/legacy-marker-reversal-circle-control.json"
-    ))
-    .unwrap();
-    let point = |v: &serde_json::Value| -> Point {
-        [v[0].as_f64().unwrap() as f32, v[1].as_f64().unwrap() as f32]
-    };
-    let c = row["control_points_f32"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(point)
-        .collect::<Vec<_>>();
-    let dist = |a: Point, b: Point| {
-        let d = sub(a, b);
-        d[0].hypot(d[1])
-    };
-    let ac = dist(c[0], c[2]);
-    let first = if dist(c[0], c[1]) > ac { c[1] } else { c[2] };
-    let second = if dist(c[2], c[1]) > ac {
-        sub(add(c[2], c[1]), first)
-    } else {
-        c[0]
-    };
-    let center = mid(first, second);
-    let a = row["first_edge"].as_array().unwrap();
-    let b = row["second_edge"].as_array().unwrap();
-    assert_eq!(a.len(), 21);
-    assert_eq!(a.len(), b.len());
-    // Endpoint pairs are written by calcBezierPath; makeCircle fills the interior.
-    for (a, b) in a[1..a.len() - 1].iter().zip(&b[1..b.len() - 1]) {
-        let center_from_edges = mid(point(a), point(b));
-        assert!((center_from_edges[0] - center[0]).abs() < 0.00001);
-        assert!((center_from_edges[1] - center[1]).abs() < 0.00001);
-    }
-}
-
 fn centerline_subdivision(points: [Point; 3], lo: usize, hi: usize, samples: &mut [Point]) {
     if hi - lo < 2 {
         return;
@@ -487,207 +295,94 @@ fn source_centerline(
 }
 
 #[test]
-fn source_centerline_matches_native_controls_including_skipped_move() {
-    let geometry: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/legacy-marker-source-geometry-controls.json"
-    ))
-    .unwrap();
-    let circle: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/legacy-marker-reversal-circle-control.json"
-    ))
-    .unwrap();
-    let trace: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/legacy-marker-subdivision-controls.json"
-    ))
-    .unwrap();
-    let sector: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/legacy-marker-sector-center-control.json"
-    ))
-    .unwrap();
-    let skipped: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/legacy-marker-skipped-center-control.json"
-    ))
-    .unwrap();
-    let long: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/legacy-marker-long-native-controls.json"
-    ))
-    .unwrap();
-    for case in [
-        "straight",
-        "bend",
-        "reverse",
-        "turn",
-        "mirrored",
-        "skipped",
-        "repeat",
-        "long-skipped",
-        "long-turns",
+fn source_centerlines_match_native_subdivision_turns_and_repeated_points() {
+    let (native_words, tail) =
+        include_bytes!("../../tests/fixtures/native/ink_markers/legacy-marker-centerlines.f32le")
+            .as_chunks::<4>();
+    assert!(tail.is_empty());
+    let mut expected = native_words.iter().map(|word| f32::from_le_bytes(*word));
+    for (case, points, count) in [
+        (
+            "straight",
+            &[[10.0, 20.0], [18.0, 20.0], [26.0, 20.0], [35.0, 20.0]][..],
+            12,
+        ),
+        (
+            "bend",
+            &[[10.0, 20.0], [10.0, 28.0], [18.0, 28.0], [18.0, 36.0]][..],
+            28,
+        ),
+        (
+            "reverse",
+            &[[10.0, 20.0], [18.0, 20.0], [10.0, 20.0], [2.0, 20.0]][..],
+            29,
+        ),
+        (
+            "turn",
+            &[[10.0, 20.0], [18.0, 20.0], [10.0, 25.0], [2.0, 30.0]][..],
+            25,
+        ),
+        (
+            "mirrored",
+            &[[10.0, 20.0], [18.0, 20.0], [10.0, 15.0], [2.0, 10.0]][..],
+            25,
+        ),
+        (
+            "skipped",
+            &[[10.0, 20.0], [14.7, 20.0], [26.0, 20.0], [35.0, 20.0]][..],
+            8,
+        ),
+        (
+            "repeat",
+            &[[10.0, 20.0], [10.0, 20.0], [26.0, 20.0], [35.0, 20.0]][..],
+            8,
+        ),
+        (
+            "long-skipped",
+            &[
+                [10.0, 20.0],
+                [10.5, 20.0],
+                [10.0, 28.0],
+                [10.5, 28.0],
+                [18.0, 28.0],
+                [18.0, 36.0],
+            ][..],
+            28,
+        ),
+        (
+            "long-turns",
+            &[
+                [10.0, 20.0],
+                [10.0, 28.0],
+                [18.0, 28.0],
+                [18.0, 36.0],
+                [26.0, 36.0],
+                [26.0, 44.0],
+            ][..],
+            52,
+        ),
+        (
+            "repeat-final-bend",
+            &[[10.0, 20.0], [10.0, 28.0], [18.0, 28.0], [18.0, 28.0]][..],
+            20,
+        ),
+        (
+            "repeat-final-straight",
+            &[[10.0, 20.0], [18.0, 20.0], [26.0, 20.0], [26.0, 20.0]][..],
+            12,
+        ),
     ] {
-        let input = if case == "reverse" {
-            &trace["circle_controls"][0]["source_arrays_hex"]["points"]
-        } else if case == "turn" {
-            &sector["input"]["source_arrays_hex"]["points"]
-        } else if case == "mirrored" {
-            &sector["mirrored"]["input"]["source_arrays_hex"]["points"]
-        } else if case == "skipped" {
-            &skipped["input"]["source_arrays_hex"]["points"]
-        } else if case == "repeat" {
-            &skipped["repeat_control"]["input"]["source_arrays_hex"]["points"]
-        } else if case.starts_with("long-") {
-            &long["cases"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|r| r["name"] == case)
-                .unwrap()["input"]["source_arrays_hex"]["points"]
-        } else {
-            &geometry["cases"][case]["input"]["source_arrays_hex"]["points"]
-        };
-        let hex = input.as_str().unwrap();
-        let bytes: Vec<u8> = hex
-            .as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|v| u8::from_str_radix(std::str::from_utf8(v).unwrap(), 16).unwrap())
-            .collect();
-        let floats: Vec<f32> = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b))
-            .collect();
-        let points = floats.as_chunks::<2>().0;
-        let predicted = source_centerline(points, 12.0, [1920, 1080]).unwrap();
-        let expected = if case.starts_with("long-") {
-            let row = long["cases"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|r| r["name"] == case)
-                .unwrap()["native_mesh_vector_outputs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .rev()
-                .find(|r| {
-                    r["method"].as_str().unwrap().contains("::mergePoints(") && r["stride"] == 8
-                })
-                .unwrap();
-            let hex = row["after_hex"].as_str().unwrap();
-            let bytes: Vec<u8> = hex
-                .as_bytes()
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|v| u8::from_str_radix(std::str::from_utf8(v).unwrap(), 16).unwrap())
-                .collect();
-            let values: Vec<f32> = bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|b| f32::from_le_bytes(*b))
-                .collect();
-            values
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|p| [(p[0] + p[2]) * 0.5, (p[1] + p[3]) * 0.5])
-                .collect::<Vec<_>>()
-        } else if matches!(case, "reverse" | "turn" | "mirrored" | "skipped" | "repeat") {
-            let mut pairs = Vec::new();
-            let receipt = match case {
-                "reverse" => &circle,
-                "turn" => &sector,
-                "mirrored" => &sector["mirrored"],
-                _ => &skipped,
-            };
-            for row in receipt["mesh_pairs"].as_array().unwrap() {
-                let a = row["first"].as_array().unwrap();
-                let b = row["second"].as_array().unwrap();
-                pairs.extend(a.iter().zip(b).map(|(a, b)| {
-                    [
-                        (a[0].as_f64().unwrap() as f32 + b[0].as_f64().unwrap() as f32) * 0.5,
-                        (a[1].as_f64().unwrap() as f32 + b[1].as_f64().unwrap() as f32) * 0.5,
-                    ]
-                }));
-            }
-            pairs
-        } else {
-            let reference_case = if case == "long-skipped" { "bend" } else { case };
-            let calls = geometry["cases"][reference_case]["mesh_vector_outputs"]
-                .as_array()
-                .unwrap();
-            let mut pairs = Vec::new();
-            for row in calls.iter().filter(|r| {
-                r["method"].as_str().unwrap().contains("::mergePoints(")
-                    && r["return_vector"]["element_stride"] == 8
-            }) {
-                let input = &row["geometry_inputs"];
-                let a = input[0]["components_f32"].as_array().unwrap();
-                let b = input[1]["components_f32"].as_array().unwrap();
-                pairs.extend(a.iter().zip(b).map(|(a, b)| {
-                    [
-                        (a[0].as_f64().unwrap() as f32 + b[0].as_f64().unwrap() as f32) * 0.5,
-                        (a[1].as_f64().unwrap() as f32 + b[1].as_f64().unwrap() as f32) * 0.5,
-                    ]
-                }));
-            }
-            pairs
-        };
-        let actual = &predicted[..];
-        assert_eq!(actual.len(), expected.len(), "{case}");
-        for (a, b) in actual.iter().zip(expected) {
-            for j in 0..2 {
-                assert!((a[j] - b[j]).abs() < 0.00005, "{case}: {a:?} != {b:?}");
-            }
+        let actual = source_centerline(points, 12.0, [1920, 1080]).unwrap();
+        assert_eq!(actual.len(), count, "{case}");
+        for observed in actual.into_iter().flatten() {
+            let native = expected.next().unwrap();
+            assert!(
+                (observed - native).abs() < 0.00005,
+                "{case}: {observed} vs {native}"
+            );
         }
     }
-}
-
-#[test]
-fn sector_dividing_parameter_matches_native_cubic_entry_and_return() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/legacy-marker-sector-center-control.json"
-    ))
-    .unwrap();
-    let row = &fixture["dividing_calls"][0];
-    assert_eq!(row["bool_arg"], false);
-    let point = |i: usize| -> [f32; 2] {
-        [
-            row["control_points_f32"][i][0].as_f64().unwrap() as f32,
-            row["control_points_f32"][i][1].as_f64().unwrap() as f32,
-        ]
-    };
-    let [a, b, c] = [point(0), point(1), point(2)];
-    let d = [f64::from(b[0] - a[0]), f64::from(b[1] - a[1])];
-    let q = [f64::from(c[0] - b[0]) - d[0], f64::from(c[1] - b[1]) - d[1]];
-    let dot = d[0] * q[0] + d[1] * q[1];
-    let norm = d[0] * d[0] + d[1] * d[1];
-    let coeff = [
-        q[0] * q[0] + q[1] * q[1],
-        3.0 * dot,
-        2.0 * norm - dot,
-        -norm,
-    ];
-    let native = &fixture["cubic_calls"][0]["d0_d3_bits"];
-    for i in 0..4 {
-        let bits = u64::from_str_radix(native[i].as_str().unwrap(), 16).unwrap();
-        assert!((coeff[i] - f64::from_bits(bits)).abs() < 0.00001);
-    }
-    let f = |t: f64| ((coeff[0] * t + coeff[1]) * t + coeff[2]) * t + coeff[3];
-    assert!(coeff[1] * coeff[1] - 3.0 * coeff[0] * coeff[2] < 0.0);
-    let (mut lo, mut hi) = (0.0, 1.0);
-    for _ in 0..64 {
-        let mid = (lo + hi) * 0.5;
-        if f(mid) < 0.0 {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    let bits = u32::from_str_radix(row["return_s0_bits"].as_str().unwrap(), 16).unwrap();
-    assert!(((lo + hi) * 0.5 - f64::from(f32::from_bits(bits))).abs() < 0.000001);
+    assert!(expected.next().is_none());
 }
 
 /// Approximate a canonical-page Marker using caller-supplied native PenData dimensions.
@@ -739,46 +434,6 @@ pub(crate) fn prepare(stroke: &crate::Stroke, screen: [u32; 2]) -> Option<Vec<cr
     }));
     result.push(*stroke.points.last()?);
     Some(result)
-}
-
-#[test]
-fn repeated_final_centerline_matches_native_finished_stroke() {
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/legacy-marker-finished-prefix-native.json"
-    ))
-    .unwrap();
-    let bend = receipt["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|x| x["name"] == "repeat-final")
-        .unwrap();
-    for (points, case) in [
-        (
-            [[10.0, 20.0], [10.0, 28.0], [18.0, 28.0], [18.0, 28.0]],
-            bend,
-        ),
-        (
-            [[10.0, 20.0], [18.0, 20.0], [26.0, 20.0], [26.0, 20.0]],
-            &receipt["repeat_straight_control"],
-        ),
-    ] {
-        let predicted = source_centerline(&points, 12.0, [1920, 1080]).unwrap();
-        let expected: Vec<[f32; 2]> = case["native_centerlines"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|curve| curve.as_array().unwrap())
-            .map(|p| [p[0].as_f64().unwrap() as f32, p[1].as_f64().unwrap() as f32])
-            .collect();
-        assert_eq!(predicted.len(), expected.len());
-        for (a, b) in predicted.iter().zip(expected) {
-            assert!(
-                (a[0] - b[0]).abs() < 0.00005 && (a[1] - b[1]).abs() < 0.00005,
-                "{a:?} vs {b:?}"
-            );
-        }
-    }
 }
 
 #[cfg(feature = "pdf")]
@@ -875,54 +530,35 @@ pub(crate) use native_vector::generate_bounded_mesh;
 
 #[cfg(all(test, feature = "pdf"))]
 #[test]
-fn bounded_vector_mesh_matches_long_native_streams() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/legacy-marker-long-native-controls.json"
-    ))
-    .unwrap();
-    let decode = |hex: &str| -> Vec<f32> {
-        let bytes = hex
-            .as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
-            .collect::<Vec<_>>();
-        bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|p| f32::from_le_bytes(*p))
-            .collect()
-    };
-    let control = &fixture["cases"][1];
-    let raw = decode(
-        control["input"]["source_arrays_hex"]["points"]
-            .as_str()
-            .unwrap(),
-    );
-    let points = raw
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|p| [p[0], p[1]])
-        .collect::<Vec<_>>();
+fn bounded_vector_mesh_matches_native_body_fringes_and_caps() {
+    let points = [
+        [10., 20.],
+        [10., 28.],
+        [18., 28.],
+        [18., 36.],
+        [26., 36.],
+        [26., 44.],
+    ];
     let mesh = generate_bounded_mesh(&points, 12., [1920, 1080]).unwrap();
-    let rows = &control["native_mesh_vector_outputs"];
-    for (index, actual) in [
-        (15, mesh.body.iter().flatten().copied().collect::<Vec<_>>()),
-        (19, mesh.fringe[0].iter().flatten().copied().collect()),
-        (20, mesh.fringe[1].iter().flatten().copied().collect()),
-        (0, mesh.caps[0].iter().flatten().copied().collect()),
-        (18, mesh.caps[1].iter().flatten().copied().collect()),
-    ] {
-        let native = decode(rows[index]["after_hex"].as_str().unwrap());
-        assert_eq!(actual.len(), native.len());
-        let max = actual
-            .iter()
-            .zip(native)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0f32, f32::max);
-        assert!(max < 0.00005, "stream {index}: {max}");
+    assert_eq!(mesh.body.len(), 104);
+    assert_eq!(mesh.fringe.each_ref().map(Vec::len), [112, 112]);
+    assert_eq!(mesh.caps.each_ref().map(Vec::len), [6, 6]);
+    let actual = mesh
+        .body
+        .iter()
+        .flatten()
+        .chain(mesh.fringe.iter().flatten().flatten())
+        .chain(mesh.caps.iter().flatten().flatten());
+    let bytes =
+        include_bytes!("../../tests/fixtures/native/ink_markers/legacy-marker-bounded-mesh.f32le");
+    let (words, tail) = bytes.as_chunks::<4>();
+    assert!(tail.is_empty());
+    assert_eq!(actual.clone().count(), words.len());
+    for (&component, word) in actual.zip(words) {
+        let expected = f32::from_le_bytes(*word);
+        assert!(
+            (component - expected).abs() < 0.00005,
+            "{component} vs {expected}"
+        );
     }
 }

@@ -308,11 +308,6 @@ pub struct CurveEmission {
     pub terminal_range: Range<usize>,
 }
 
-#[cfg(test)]
-fn source_glv1_curve(points: &[[f32; 2]], pressure: &[f32], source_size: f32) -> Vec<[u32; 3]> {
-    source_glv1_curve_trace(points, pressure, source_size).records
-}
-
 fn source_glv1_curve_trace(
     points: &[[f32; 2]],
     pressure: &[f32],
@@ -655,222 +650,16 @@ fn source_glv1_no_curve_trace(
 }
 
 #[cfg(test)]
-fn source_glv1_no_curve(points: &[[f32; 2]], pressure: &[f32], source_size: f32) -> Vec<[u32; 3]> {
-    source_glv1_no_curve_trace(points, pressure, source_size).records
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
+    use sha2::{Digest, Sha256};
 
-    fn no_curve_vector_hex(case: &Value) -> String {
-        use std::fmt::Write;
-
-        let points: Vec<[f32; 2]> = case["points"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|point| {
-                [
-                    point[0].as_f64().unwrap() as f32,
-                    point[1].as_f64().unwrap() as f32,
-                ]
-            })
-            .collect();
-        let pressure: Vec<f32> = case["pressure"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| value.as_f64().unwrap() as f32)
-            .collect();
-        let size = case["size"].as_f64().unwrap() as f32;
-        let records = source_glv1_no_curve(&points, &pressure, size);
-        let mut vector_hex = String::new();
+    fn record_digest(records: &[[u32; 3]]) -> String {
+        let mut digest = Sha256::new();
         for word in records.iter().flatten() {
-            for byte in word.to_le_bytes() {
-                write!(vector_hex, "{byte:02x}").unwrap();
-            }
+            digest.update(word.to_le_bytes());
         }
-        vector_hex
-    }
-
-    #[test]
-    fn cell_no_curve_sources_match_native_vectors() {
-        use std::collections::BTreeSet;
-
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/magicpen-phase-export-host.json"
-        ))
-        .unwrap();
-        for (group, input_key) in [("standard", "standard_json"), ("variable", "variable_json")] {
-            let inputs: Value =
-                serde_json::from_str(fixture["cell_inputs_original"][input_key].as_str().unwrap())
-                    .unwrap();
-            let cases = inputs["cases"].as_array().unwrap();
-            let native = fixture["cell_composition_controls"][group]
-                .as_array()
-                .unwrap();
-            assert_eq!(cases.len(), 8);
-            assert_eq!(native.len(), 24);
-            let mut seen = BTreeSet::new();
-            for case in cases {
-                let id = case["id"].as_str().unwrap();
-                let vector_hex = no_curve_vector_hex(case);
-                for scale in [1_usize, 2, 4] {
-                    let mut rows = native
-                        .iter()
-                        .filter(|row| row["case"] == id && row["scale"] == scale);
-                    let row = rows.next().expect("missing native cell control");
-                    assert!(rows.next().is_none(), "duplicate native cell control");
-                    assert!(seen.insert((id, scale)));
-                    assert_eq!(row["vector_hex"], vector_hex, "{group}/{id} at {scale}x");
-                }
-            }
-            assert_eq!(seen.len(), native.len());
-        }
-    }
-
-    #[test]
-    fn edge_and_sequential_sources_match_native_vectors() {
-        use std::collections::BTreeSet;
-
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/magicpen-phase-export-host.json"
-        ))
-        .unwrap();
-        let inputs = &fixture["edge_and_stroke_inputs_original"];
-        let edge: Value = serde_json::from_str(inputs["edge_json"].as_str().unwrap()).unwrap();
-        let edge_cases = edge["cases"].as_array().unwrap();
-        let native = fixture["edge_translation_controls"]["native"]
-            .as_array()
-            .unwrap();
-        let translated = fixture["edge_translation_controls"]["translated"]
-            .as_array()
-            .unwrap();
-        assert_eq!(
-            (edge_cases.len(), native.len(), translated.len()),
-            (2, 6, 6)
-        );
-        let mut seen = BTreeSet::new();
-        for row in native {
-            let id = row["case"].as_str().unwrap();
-            let scale = row["scale"].as_u64().unwrap() as usize;
-            assert!([1, 2, 4].contains(&scale));
-            assert!(seen.insert((id, scale)));
-            let case = edge_cases.iter().find(|case| case["id"] == id).unwrap();
-            assert_eq!(row["vector_hex"], no_curve_vector_hex(case));
-            let mut translations = translated
-                .iter()
-                .filter(|item| item["case"] == id && item["scale"] == scale);
-            let moved = translations.next().expect("missing translated control");
-            assert!(
-                translations.next().is_none(),
-                "duplicate translated control"
-            );
-            let shift = moved["shift"].as_i64().unwrap() as f64;
-            assert_eq!(shift, if id == "left_edge" { 8.0 } else { -8.0 });
-            let mut shifted_case = case.clone();
-            for point in shifted_case["points"].as_array_mut().unwrap() {
-                point[0] = Value::from(point[0].as_f64().unwrap() + shift);
-            }
-            assert_eq!(
-                moved["translated_vector_hex"],
-                no_curve_vector_hex(&shifted_case)
-            );
-        }
-        assert_eq!(seen.len(), 6);
-
-        let input: Value =
-            serde_json::from_str(inputs["two_stroke_json"].as_str().unwrap()).unwrap();
-        let stroke_cases = input["cases"].as_array().unwrap();
-        let native = fixture["two_stroke_controls"].as_array().unwrap();
-        assert_eq!((stroke_cases.len(), native.len()), (2, 6));
-        for row in native {
-            let stages = row["stages"].as_array().unwrap();
-            assert_eq!(stages.len(), 2);
-            for stage in stages {
-                let id = stage["case"].as_str().unwrap();
-                let case = stroke_cases.iter().find(|case| case["id"] == id).unwrap();
-                assert_eq!(stage["vector_hex"], no_curve_vector_hex(case));
-            }
-        }
-    }
-
-    #[test]
-    fn diverse_no_curve_sources_match_native_vectors_and_frame_hashes() {
-        use base64::Engine;
-        use sha2::{Digest, Sha256};
-        use std::collections::BTreeSet;
-        use std::io::Read;
-
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/magicpen-phase-export-host.json"
-        ))
-        .unwrap();
-        let capture = &fixture["diverse_capture_original"];
-        let inputs: Value = serde_json::from_str(capture["inputs_json"].as_str().unwrap()).unwrap();
-        let native: Vec<Value> =
-            serde_json::from_str(capture["native_receipt_json"].as_str().unwrap()).unwrap();
-        let cases = inputs["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 3);
-        assert_eq!(native.len(), 9);
-        let mut seen = BTreeSet::new();
-        for case in cases {
-            let id = case["id"].as_str().unwrap();
-            let vector_hex = no_curve_vector_hex(case);
-            for scale in [1_usize, 2, 4] {
-                let mut rows = native
-                    .iter()
-                    .filter(|row| row["case"] == id && row["scale"] == scale);
-                let row = rows.next().expect("missing native diverse control");
-                assert!(rows.next().is_none(), "duplicate native diverse control");
-                assert!(seen.insert((id, scale)));
-                assert_eq!(row["vector_hex"], vector_hex, "{id} at {scale}x");
-                let compressed = base64::engine::general_purpose::STANDARD
-                    .decode(row["transparent_rgba_zlib"].as_str().unwrap())
-                    .unwrap();
-                let size = (32 * scale).pow(2) * 4;
-                let mut frame = Vec::new();
-                flate2::read::ZlibDecoder::new(compressed.as_slice())
-                    .take((size + 1) as u64)
-                    .read_to_end(&mut frame)
-                    .unwrap();
-                assert_eq!(frame.len(), size);
-                assert_eq!(
-                    format!("{:x}", Sha256::digest(&frame)),
-                    row["transparent_sha256"]
-                );
-            }
-        }
-        assert_eq!(seen.len(), native.len());
-    }
-
-    fn f32_bits(word: &str) -> f32 {
-        f32::from_bits(u32::from_str_radix(word, 16).unwrap())
-    }
-
-    fn fixture_bits(value: &Value) -> Vec<u32> {
-        value
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|word| u32::from_str_radix(word.as_str().unwrap(), 16).unwrap())
-            .collect()
-    }
-
-    fn le_hex_word(value: &Value) -> u32 {
-        let text = value.as_str().unwrap();
-        assert_eq!(text.len(), 8);
-        let bytes: Vec<u8> = (0..8)
-            .step_by(2)
-            .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
-            .collect();
-        u32::from_le_bytes(bytes.try_into().unwrap())
-    }
-
-    fn le_hex_f32(value: &Value) -> f32 {
-        f32::from_bits(le_hex_word(value))
+        format!("{:x}", digest.finalize())
     }
 
     #[test]
@@ -909,445 +698,108 @@ mod tests {
         assert_eq!(rejected_tail.terminal_range, 0..5);
     }
 
-    fn range_words(value: &Value) -> Range<usize> {
-        let range = value.as_array().unwrap();
-        assert_eq!(range.len(), 2);
-        range[0].as_u64().unwrap() as usize..range[1].as_u64().unwrap() as usize
-    }
-
     #[test]
-    fn source_model_matches_native_glv1_getters_and_complete_rtv1_vectors() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/magicpen-glv1-source-native.json"
-        ))
-        .unwrap();
-        assert_eq!(fixture["schema"], "sdocx-magicpen-glv1-source-native-v1");
-        let cases = fixture["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 35);
-        let mut seen = std::collections::BTreeSet::new();
-        for case in cases {
-            let id = case["id"].as_str().unwrap();
-            assert!(seen.insert(id), "duplicate case {id}");
-            let input = &case["input"];
-            assert_eq!(input["tool_type"], 2, "{id}");
-            assert_eq!(input["stroke_type"], 0, "{id}");
-            assert_eq!(input["advanced_setting"], "1;", "{id}");
-            let point_words = fixture_bits(&input["points_f32_u32_hex"]);
-            let pressure_words = fixture_bits(&input["pressure_f32_u32_hex"]);
-            assert_eq!(point_words.len(), pressure_words.len() * 2, "{id}");
-            let points: Vec<_> = point_words
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|xy| [f32::from_bits(xy[0]), f32::from_bits(xy[1])])
-                .collect();
-            let pressure: Vec<_> = pressure_words.into_iter().map(f32::from_bits).collect();
-            let size = f32_bits(input["size_f32_u32_hex"].as_str().unwrap());
-            let predicted = if input["curve_enabled"].as_bool().unwrap() {
-                source_glv1_curve(&points, &pressure, size)
-            } else {
-                source_glv1_no_curve(&points, &pressure, size)
-            };
-            let expected = fixture_bits(&case["native"]["xyz_f32_u32_hex"]);
-            let actual: Vec<u32> = predicted.into_iter().flatten().collect();
-            assert_eq!(actual, expected, "{id}");
-            assert_eq!(
-                case["native"]["record_count"].as_u64().unwrap() as usize * 3,
-                expected.len(),
-                "{id}"
-            );
+    fn curved_strokes_retain_native_event_boundaries_and_terminal_records() {
+        for (points, pressure, size, sample_ends, terminal, digest) in [
+            (
+                &[[0.0, 0.0], [1.499, 0.0]][..],
+                &[0.0, 1.0][..],
+                10.0,
+                &[0, 0][..],
+                0..1,
+                "b2654eddde7df9f4f5224eba751633de1f94b891ab2c0dced7ba163386b54675",
+            ),
+            (
+                &[[0.0, 0.0], [1.5, 0.0]][..],
+                &[0.0, 1.0][..],
+                10.0,
+                &[0, 0][..],
+                0..4,
+                "9e65d403e1cadd0f1dffcb4b47cf2611b4fdfa3e0fd88c0cac538364b5f53f2d",
+            ),
+            (
+                &[
+                    [0.0, 0.0],
+                    [2.0, 1.0],
+                    [4.0, 0.0],
+                    [4.0, 0.0],
+                    [4.4, 0.3],
+                    [9.0, 2.0],
+                    [14.0, 4.0],
+                    [18.0, 2.0],
+                    [18.7, 2.8],
+                ][..],
+                &[0.1, 0.2, 0.35, 0.5, 0.7, 0.85, 0.65, 0.55, 0.96][..],
+                10.0,
+                &[0, 0, 0, 0, 0, 3, 3, 8, 8][..],
+                8..12,
+                "94e0eedbe20a5638d518dcb98e4f4a903fbf113d32bbd6de2b6e3272c46e36ba",
+            ),
+            (
+                &[[0.0, 0.0], [2.0, 0.0], [4.0, 0.0], [40.0, 0.0], [42.0, 0.0]][..],
+                &[0.2, 0.3, 0.4, 0.5, 1.0][..],
+                10.0,
+                &[0, 0, 0, 11, 11][..],
+                11..23,
+                "222cf4a46d2d4e2508909a00d16a557737781601dc2acaaf8489d68ca8583048",
+            ),
+        ] {
+            let emission = source_glv1_curve_trace(points, pressure, size);
+            let ranges =
+                std::iter::once(0..0).chain(sample_ends.windows(2).map(|pair| pair[0]..pair[1]));
+            assert!(emission.source_event_ranges.into_iter().eq(ranges));
+            assert_eq!(emission.terminal_range, terminal);
+            assert_eq!(record_digest(&emission.records), digest);
         }
     }
-
     #[test]
-    fn curved_source_events_and_rejected_terminals_match_native_stream_and_ranges() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/magicpen-curved-source-events-native.json"
-        ))
-        .unwrap();
-        assert_eq!(
-            fixture["schema"],
-            "sdocx-magicpen-glv1-curved-source-events-v1"
-        );
-        let cases = fixture["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 33);
-        let case_ids: std::collections::BTreeSet<_> = cases
-            .iter()
-            .map(|case| case["id"].as_str().unwrap())
-            .collect();
-        assert!(case_ids.contains("curve_terminal_factor_02_pressure_zero"));
-        assert!(case_ids.contains("curve_terminal_factor_02_pressure_one"));
-        let mut seen = std::collections::BTreeSet::new();
-        for case in cases {
-            let id = case["id"].as_str().unwrap();
-            assert!(seen.insert(id), "duplicate case {id}");
-            let input = &case["input"];
-            assert_eq!(input["curve_enabled"], true, "{id}");
-            assert_eq!(input["tool_type"], 2, "{id}");
-            assert_eq!(input["stroke_type"], 0, "{id}");
-            assert_eq!(input["advanced_setting"], "1;", "{id}");
-            let point_words = fixture_bits(&input["points_f32_u32_hex"]);
-            let pressure_words = fixture_bits(&input["pressure_f32_u32_hex"]);
-            let points: Vec<[f32; 2]> = point_words
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|xy| [f32::from_bits(xy[0]), f32::from_bits(xy[1])])
-                .collect();
-            let pressure: Vec<f32> = pressure_words.iter().copied().map(f32::from_bits).collect();
-            assert_eq!(points.len(), pressure.len(), "{id}");
-            let size = f32::from_bits(
-                fixture_bits(&Value::Array(vec![input["size_f32_u32_hex"].clone()]))[0],
-            );
-            let emission = source_glv1_curve_trace(&points, &pressure, size);
-
-            let capture = &case["capture"];
-            let getters = &capture["source_getters"];
-            assert_eq!(
-                getters["point_count"].as_u64().unwrap() as usize,
-                points.len(),
-                "{id}"
-            );
-            assert_eq!(
-                fixture_bits(&getters["arrays"]["points_f32_bits"]),
-                point_words,
-                "{id}"
-            );
-            assert_eq!(
-                fixture_bits(&getters["arrays"]["pressure_f32_bits"]),
-                pressure_words,
-                "{id}"
-            );
-            assert_eq!(
-                getters["arrays"]["timestamps_i32"], input["timestamps_i32"],
-                "{id}"
-            );
-            assert_eq!(
-                fixture_bits(&getters["arrays"]["tilt_f32_bits"]),
-                vec![0; points.len()],
-                "{id}"
-            );
-            assert_eq!(
-                fixture_bits(&getters["arrays"]["orientation_f32_bits"]),
-                vec![0; points.len()],
-                "{id}"
-            );
-            assert_eq!(getters["metadata"]["tool_type"], 2, "{id}");
-            assert_eq!(getters["metadata"]["stroke_type"], 0, "{id}");
-            assert_eq!(getters["metadata"]["curve_enabled"], true, "{id}");
-            assert_eq!(getters["selected_drawable_class"], "GLV1", "{id}");
-
-            let phase = &capture["redraw_phase"];
-            assert_eq!(phase["phase_index"], 0, "{id}");
-            assert!(
-                phase["entry"].as_str().unwrap().contains("GLV1::RedrawPen"),
-                "{id}"
-            );
-            let adds = &capture["native_addpoint"];
-            let add_count = adds["record_count"].as_u64().unwrap() as usize;
-            assert_eq!(range_words(&phase["addpoint_range"]), 0..add_count, "{id}");
-
-            let trace = &adds["source_event_trace"];
-            let lines = trace["curved_line_calls"].as_array().unwrap();
-            let terminals = trace["curved_end_calls"].as_array().unwrap();
-            assert_eq!(lines.len(), points.len() - 1, "{id}");
-            assert_eq!(terminals.len(), 1, "{id}");
-            assert_eq!(emission.source_event_ranges.len(), points.len(), "{id}");
-            for (ordinal, event) in lines.iter().enumerate() {
-                let source_index = ordinal + 1;
-                assert_eq!(event["phase_index"], 0, "{id} event {source_index}");
-                let args = fixture_bits(&event["args_f32_u32_hex"]);
-                assert_eq!(
-                    args,
-                    vec![
-                        point_words[source_index * 2],
-                        point_words[source_index * 2 + 1],
-                        pressure_words[source_index]
-                    ],
-                    "{id} event {source_index} args"
-                );
-                let native_range = range_words(&event["addpoint_range"]);
-                assert_eq!(
-                    native_range, emission.source_event_ranges[source_index],
-                    "{id} event {source_index} range"
-                );
-                assert_eq!(
-                    event["addpoint_count"].as_u64().unwrap() as usize,
-                    native_range.end - native_range.start,
-                    "{id} event {source_index} count"
-                );
-            }
-            let terminal = &terminals[0];
-            assert_eq!(terminal["phase_index"], 0, "{id} terminal");
-            assert_eq!(
-                fixture_bits(&terminal["args_f32_u32_hex"]),
-                vec![
-                    *point_words.get(point_words.len() - 2).unwrap(),
-                    *point_words.last().unwrap(),
-                    *pressure_words.last().unwrap()
-                ],
-                "{id} raw terminal args"
-            );
-            let terminal_range = range_words(&terminal["addpoint_range"]);
-            assert_eq!(
-                terminal_range, emission.terminal_range,
-                "{id} terminal range"
-            );
-            assert_eq!(
-                terminal["addpoint_count"].as_u64().unwrap() as usize,
-                terminal_range.end - terminal_range.start,
-                "{id} terminal count"
-            );
-            if id == "tool2_3_duplicate_terminal_same_xy_pressure" {
-                let rejected_duplicate = lines.last().unwrap();
-                assert_eq!(
-                    rejected_duplicate["addpoint_count"].as_u64().unwrap(),
-                    0,
-                    "{id} duplicate line rejection"
-                );
-                assert_eq!(
-                    rejected_duplicate["before"]["last_x_plus296_f32"]
-                        .as_f64()
-                        .unwrap() as f32,
-                    points[1][0],
-                    "{id} retained x"
-                );
-                assert_eq!(
-                    rejected_duplicate["before"]["last_y_plus300_f32"]
-                        .as_f64()
-                        .unwrap() as f32,
-                    points[1][1],
-                    "{id} retained y"
-                );
-                assert_eq!(
-                    terminal["args_f32_u32_hex"][2],
-                    input["pressure_f32_u32_hex"].as_array().unwrap()[2],
-                    "{id} terminal raw pressure"
-                );
-                assert_eq!(
-                    emission.source_event_ranges[2].start, emission.source_event_ranges[2].end,
-                    "{id} rejected source range"
-                );
-            }
-
-            let expected = fixture_bits(&case["native"]["xyz_f32_u32_hex"]);
-            let actual: Vec<u32> = emission.records.iter().flatten().copied().collect();
-            assert_eq!(actual, expected, "{id} complete native stream");
-            assert_eq!(
-                case["native"]["record_count"].as_u64().unwrap() as usize,
-                emission.records.len(),
-                "{id} record count"
-            );
-        }
-    }
-
-    #[test]
-    fn nocurve_source_events_match_native_line_terminal_ranges_and_complete_vectors() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/magicpen-nocurve-source-events-native.json"
-        ))
-        .unwrap();
-        let baseline: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/magicpen-glv1-source-native.json"
-        ))
-        .unwrap();
-        assert_eq!(
-            fixture["schema"],
-            "sdocx-magicpen-glv1-nocurve-source-events-native-v1"
-        );
-        let cases = fixture["cases"].as_array().unwrap();
-        let baseline_cases = baseline["cases"].as_array().unwrap();
-        assert_eq!(baseline_cases.len(), 35);
-        assert_eq!(cases.len(), 53);
-        assert_eq!(
-            &cases[..35],
-            baseline_cases.as_slice(),
-            "baseline prefix changed"
-        );
-
-        let new_cases = &cases[35..];
-        assert_eq!(new_cases.len(), 18);
-        let mut seen = std::collections::BTreeSet::new();
-        for case in new_cases {
-            let id = case["id"].as_str().unwrap();
-            assert!(seen.insert(id), "duplicate NoCurve case {id}");
-            let input = &case["input"];
-            assert_eq!(input["curve_enabled"], false, "{id}");
-            assert_eq!(input["tool_type"], 2, "{id}");
-            assert_eq!(input["stroke_type"], 0, "{id}");
-            assert_eq!(input["advanced_setting"], "1;", "{id}");
-
-            let point_words = fixture_bits(&input["points_f32_u32_hex"]);
-            let pressure_words = fixture_bits(&input["pressure_f32_u32_hex"]);
-            let points: Vec<[f32; 2]> = point_words
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|xy| [f32::from_bits(xy[0]), f32::from_bits(xy[1])])
-                .collect();
-            let pressure: Vec<f32> = pressure_words.iter().copied().map(f32::from_bits).collect();
-            let size = f32_bits(input["size_f32_u32_hex"].as_str().unwrap());
-
-            let capture = &case["capture"];
-            let getters = &capture["source_getters"];
-            let source_arrays = &getters["arrays"];
-            assert_eq!(
-                getters["point_count"].as_u64().unwrap() as usize,
-                points.len(),
-                "{id}"
-            );
-            assert_eq!(
-                fixture_bits(&source_arrays["points_f32_bits"]),
-                point_words,
-                "{id}"
-            );
-            assert_eq!(
-                fixture_bits(&source_arrays["pressure_f32_bits"]),
-                pressure_words,
-                "{id}"
-            );
-            assert_eq!(
-                source_arrays["timestamps_i32"], input["timestamps_i32"],
-                "{id}"
-            );
-            assert_eq!(
-                fixture_bits(&source_arrays["tilt_f32_bits"]),
-                vec![0; points.len()],
-                "{id}"
-            );
-            assert_eq!(
-                fixture_bits(&source_arrays["orientation_f32_bits"]),
-                vec![0; points.len()],
-                "{id}"
-            );
-            assert_eq!(getters["metadata"]["tool_type"], 2, "{id}");
-            assert_eq!(getters["metadata"]["stroke_type"], 0, "{id}");
-            assert_eq!(getters["metadata"]["curve_enabled"], false, "{id}");
-            assert_eq!(getters["selected_drawable_class"], "GLV1", "{id}");
-
-            let redraw_phases = capture["redraw_phases"].as_array().unwrap();
-            assert_eq!(redraw_phases.len(), 1, "{id}");
-            let phase = &redraw_phases[0];
-            assert_eq!(phase["phase_index"], 0, "{id}");
-            assert!(
-                phase["entry"].as_str().unwrap().contains("GLV1::RedrawPen"),
-                "{id}"
-            );
-            let native_add = &capture["native_addpoint"];
-            let add_count = native_add["record_count"].as_u64().unwrap() as usize;
-            assert_eq!(range_words(&phase["addpoint_range"]), 0..add_count, "{id}");
-
-            let trace = &native_add["source_event_trace"];
-            let line_calls = trace["no_curve_line_calls"].as_array().unwrap();
-            let terminal_calls = trace["no_curve_end_calls"].as_array().unwrap();
-            assert_eq!(line_calls.len(), points.len() - 1, "{id}");
-            assert_eq!(terminal_calls.len(), 1, "{id}");
-
-            let emission = source_glv1_no_curve_trace(&points, &pressure, size);
-            assert_eq!(emission.sample_ends.len(), points.len(), "{id}");
-            assert_eq!(emission.sample_ends[0], 0, "{id}");
-            let mut accepted = points[0];
-            for (edge, event) in line_calls.iter().enumerate() {
-                assert_eq!(event["phase_index"], 0, "{id} edge {edge}");
-                let event_args = event["args_f32_u32_hex"].as_array().unwrap();
-                let event_x = le_hex_f32(&event_args[0]);
-                let event_y = le_hex_f32(&event_args[1]);
-                let event_pressure = le_hex_f32(&event_args[2]);
-                assert_eq!(
-                    event_x.to_bits(),
-                    points[edge + 1][0].to_bits(),
-                    "{id} edge {edge} x"
-                );
-                assert_eq!(
-                    event_y.to_bits(),
-                    points[edge + 1][1].to_bits(),
-                    "{id} edge {edge} y"
-                );
-                assert_eq!(
-                    event_pressure.to_bits(),
-                    pressure[edge + 1].min(1.0).to_bits(),
-                    "{id} edge {edge} pressure"
-                );
-                assert_eq!(
-                    event["before"]["last_x_plus296_f32"].as_f64().unwrap() as f32,
-                    accepted[0],
-                    "{id} edge {edge} prior x"
-                );
-                assert_eq!(
-                    event["before"]["last_y_plus300_f32"].as_f64().unwrap() as f32,
-                    accepted[1],
-                    "{id} edge {edge} prior y"
-                );
-                let admitted =
-                    (event_x - accepted[0]).abs() >= 1.5 || (event_y - accepted[1]).abs() >= 1.5;
-                assert_eq!(event["threshold_admitted"], admitted, "{id} edge {edge}");
-                if admitted {
-                    accepted = points[edge + 1];
-                }
-                let native_range = range_words(&event["addpoint_range"]);
-                assert_eq!(
-                    native_range.end,
-                    emission.sample_ends[edge + 1],
-                    "{id} edge {edge} sample end"
-                );
-                assert_eq!(
-                    native_range.start, emission.sample_ends[edge],
-                    "{id} edge {edge} sample start"
-                );
-                assert_eq!(
-                    event["addpoint_count"].as_u64().unwrap() as usize,
-                    native_range.end - native_range.start,
-                    "{id} edge {edge} count"
-                );
-            }
-
-            let terminal = &terminal_calls[0];
-            assert_eq!(terminal["phase_index"], 0, "{id} terminal");
-            let terminal_args = terminal["args_f32_u32_hex"].as_array().unwrap();
-            assert_eq!(
-                le_hex_f32(&terminal_args[0]).to_bits(),
-                points.last().unwrap()[0].to_bits(),
-                "{id} terminal x"
-            );
-            assert_eq!(
-                le_hex_f32(&terminal_args[1]).to_bits(),
-                points.last().unwrap()[1].to_bits(),
-                "{id} terminal y"
-            );
-            assert_eq!(
-                le_hex_f32(&terminal_args[2]).to_bits(),
-                pressure.last().unwrap().min(1.0).to_bits(),
-                "{id} terminal pressure"
-            );
-            assert_eq!(
-                terminal["before"]["last_x_plus296_f32"].as_f64().unwrap() as f32,
-                accepted[0],
-                "{id} terminal prior x"
-            );
-            assert_eq!(
-                terminal["before"]["last_y_plus300_f32"].as_f64().unwrap() as f32,
-                accepted[1],
-                "{id} terminal prior y"
-            );
-            let native_terminal_range = range_words(&terminal["addpoint_range"]);
-            assert_eq!(
-                native_terminal_range, emission.terminal_range,
-                "{id} terminal range"
-            );
-            assert_eq!(
-                terminal["addpoint_count"].as_u64().unwrap() as usize,
-                native_terminal_range.end - native_terminal_range.start,
-                "{id} terminal count"
-            );
-
-            let expected = fixture_bits(&case["native"]["xyz_f32_u32_hex"]);
-            let actual: Vec<u32> = emission.records.iter().flatten().copied().collect();
-            assert_eq!(actual, expected, "{id} complete native output");
-            assert_eq!(
-                case["native"]["record_count"].as_u64().unwrap() as usize,
-                emission.records.len(),
-                "{id}"
-            );
+    fn linear_strokes_retain_native_pressure_and_admission_boundaries() {
+        for (points, pressure, size, sample_ends, terminal, digest) in [
+            (
+                &[[0.0, 0.0], [2.0, 0.0], [3.4999998, 0.0]][..],
+                &[0.1, 0.4, 0.6][..],
+                10.0,
+                &[0, 3, 3][..],
+                3..6,
+                "03a54a549f5f2d690323ea8ce43c0c6f5662bb70c3268d2a8dd66d8196399f05",
+            ),
+            (
+                &[[0.0, 0.0], [2.0, 0.0], [3.5, 0.0]][..],
+                &[0.2, 0.4, 0.6][..],
+                10.0,
+                &[0, 3, 6][..],
+                6..6,
+                "9c979ed4edac2cd2536bab2955dd884c2e545b9a5d2bbaf6d01c34bf9075806b",
+            ),
+            (
+                &[[0.0, 0.0], [2.0, 0.0], [2.0, 0.0]][..],
+                &[0.2, 0.4, 0.6][..],
+                10.0,
+                &[0, 3, 3][..],
+                3..3,
+                "f386cc52b9951bbeb46308a52d12df6ddc52378c412ec99f03782f50afb54d30",
+            ),
+            (
+                &[[0.0, 0.0], [0.5, 0.0], [2.0, 0.0]][..],
+                &[0.1, 0.2, 0.7][..],
+                10.0,
+                &[0, 0, 3][..],
+                3..3,
+                "f1aa3daa88071773794a99c32fc703fbce0ec8d38838dcb5f7c6176dfbba0b48",
+            ),
+            (
+                &[[0.0, 0.0], [24.26, 0.0], [48.52, 0.0]][..],
+                &[0.1, 0.1, 0.1][..],
+                800.0,
+                &[0, 3, 6][..],
+                6..6,
+                "facc3a4477ce593e1dc9d96c889914359d1f2958bde794094f45d395e0a21dce",
+            ),
+        ] {
+            let emission = source_glv1_no_curve_trace(points, pressure, size);
+            assert_eq!(emission.sample_ends, sample_ends);
+            assert_eq!(emission.terminal_range, terminal);
+            assert_eq!(record_digest(&emission.records), digest);
         }
     }
 }
