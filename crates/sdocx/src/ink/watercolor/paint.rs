@@ -94,8 +94,8 @@ fn triangle_image_transform(v: [Vertex; 4], t: [usize; 3]) -> [f64; 6] {
     let pos: [(f32, f32); 3] = t.map(|i| (v[i].x as f32, 256.0_f32 - v[i].y as f32));
     let values_u = t.map(|i| v[i].u as f32);
     let values_v = t.map(|i| v[i].v as f32);
-    let (u0, ux, uy) = mesa_linear_coeff(pos, values_u);
-    let (v0, vx, vy) = mesa_linear_coeff(pos, values_v);
+    let (u0, ux, uy) = mesa_linear_coeff(pos, values_u).coefficients;
+    let (v0, vx, vy) = mesa_linear_coeff(pos, values_v).coefficients;
     // Convert the integer-index setup plane to physical screen pixel centers.
     let uc = (u0 - ux * 0.5) - uy * 0.5;
     let vc = (v0 - vx * 0.5) - vy * 0.5;

@@ -14,7 +14,13 @@ pub(crate) fn strip_triangles(y_up: bool) -> [[usize; 3]; 2] {
     }
 }
 
-pub(crate) fn linear_coeff(pos: [(f32, f32); 3], values: [f32; 3]) -> (f32, f32, f32) {
+pub(crate) struct PlaneSetup {
+    pub(crate) signed_area: f32,
+    /// Half-pixel origin followed by the x and y derivatives.
+    pub(crate) coefficients: (f32, f32, f32),
+}
+
+pub(crate) fn linear_coeff(pos: [(f32, f32); 3], values: [f32; 3]) -> PlaneSetup {
     let [(x0, y0), (x1, y1), (x2, y2)] = pos;
     let [a0, a1, a2] = values;
     let x0_center = x0 - 0.5;
@@ -34,7 +40,10 @@ pub(crate) fn linear_coeff(pos: [(f32, f32); 3], values: [f32; 3]) -> (f32, f32,
     let dadx = da01 * dy20_ooa - da20 * dy01_ooa;
     let dady = da20 * dx01_ooa - da01 * dx20_ooa;
     let origin_offset = dadx * x0_center + dady * y0_center;
-    (a0 - origin_offset, dadx, dady)
+    PlaneSetup {
+        signed_area: area,
+        coefficients: (a0 - origin_offset, dadx, dady),
+    }
 }
 
 /// Axis-aligned strip setup for the captured Pencil2/ColoredPencil host paths.
@@ -68,7 +77,9 @@ impl<const N: usize> AxisRect<N> {
         ];
         let positions = [(x[0], y[0]), (x[0], y[1]), (x[1], y[0]), (x[1], y[1])];
         let planes = strip_triangles(y_up).map(|triangle| {
-            values.map(|v| linear_coeff(triangle.map(|i| positions[i]), triangle.map(|i| v[i])))
+            values.map(|v| {
+                linear_coeff(triangle.map(|i| positions[i]), triangle.map(|i| v[i])).coefficients
+            })
         });
         if planes
             .iter()
@@ -178,7 +189,8 @@ pub(crate) fn clip_triangle(
             triangle.swap(0, 1);
             position.swap(0, 1);
         }
-        let uv = [0, 1].map(|axis| linear_coeff(position, triangle.map(|v| v.uv[axis])));
+        let uv =
+            [0, 1].map(|axis| linear_coeff(position, triangle.map(|v| v.uv[axis])).coefficients);
         if uv
             .iter()
             .any(|&(a, dx, dy)| !a.is_finite() || !dx.is_finite() || !dy.is_finite())

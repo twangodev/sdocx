@@ -7,7 +7,8 @@ use super::vector::{
     ColorValue, Definitions, Gradient, Group, Image, LinearGradient, Mask, Paint, Rectangle,
     ReplayPart, Scene, Stop, StrokeIndex, Styled, SvgMask, Transform, Use,
 };
-use crate::{Color, Stroke, ink::airbrush};
+use crate::ink::{airbrush, host_raster::linear_coeff};
+use crate::{Color, Stroke};
 
 use super::{AirBrushRenderProfile, RenderTheme, argb_rgb};
 
@@ -367,27 +368,11 @@ fn orient_strip_triangles(quad: NativeQuad) -> Option<[NativeTriangle; 2]> {
 // Captured Mesa setup_variant_0: keep separate binary32 operations and its
 // half-pixel origin. Replacing this with an ideal affine loses nearest-cell ties.
 fn mesa_linear_plane(p: [[f32; 2]; 3], a: [f32; 3]) -> Option<UvPlane> {
-    let [p0, p1, p2] = p;
-    let [a0, a1, a2] = a;
-    let dx01 = p0[0] - p1[0];
-    let dy01 = p0[1] - p1[1];
-    let dx20 = p2[0] - p0[0];
-    let dy20 = p2[1] - p0[1];
-    let area = dx01 * dy20 - dy01 * dx20;
-    if area == 0.0 || !area.is_finite() {
+    let plane = linear_coeff(p.map(|[x, y]| (x, y)), a);
+    if plane.signed_area == 0.0 || !plane.signed_area.is_finite() {
         return None;
     }
-    let ooa = 1.0 / area;
-    let dy20ooa = dy20 * ooa;
-    let dy01ooa = dy01 * ooa;
-    let dx20ooa = dx20 * ooa;
-    let dx01ooa = dx01 * ooa;
-    let da01 = a0 - a1;
-    let da20 = a2 - a0;
-    let dx = da01 * dy20ooa - da20 * dy01ooa;
-    let dy = da20 * dx01ooa - da01 * dx20ooa;
-    let centered = dx * (p0[0] - 0.5) + dy * (p0[1] - 0.5);
-    let origin = a0 - centered;
+    let (origin, dx, dy) = plane.coefficients;
     (origin.is_finite() && dx.is_finite() && dy.is_finite()).then_some(UvPlane { origin, dx, dy })
 }
 

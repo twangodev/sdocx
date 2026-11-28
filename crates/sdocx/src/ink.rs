@@ -13,7 +13,7 @@ pub use crayon2::{
     Crayon2HostGrid, Crayon2HostMaterial, render_crayon2_host_grid_svg, render_crayon2_host_svg,
 };
 mod host_half;
-mod host_raster;
+pub(crate) mod host_raster;
 mod host_rgba8;
 pub(crate) mod montblanc;
 #[cfg(any(feature = "render", all(test, feature = "serde")))]
