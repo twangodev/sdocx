@@ -1,6 +1,6 @@
+import { corpusNotebook } from '../fixtures/optional-notebooks';
 import { expect, test, type Page } from '../fixtures/browser';
 import { readFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import { pdfObjectText } from '../fixtures/pdf-objects';
@@ -90,9 +90,8 @@ test('PDF reports unsupported page dimensions without claiming a download', asyn
 	await expect(page.getByRole('dialog').getByText('Download started', { exact: true })).toBeVisible();
 });
 
-const realFixture = resolve('../hf/01-basic-formatting.sdocx');
 test('real WASM document exports all pages as a PDF', async ({ page }) => {
-	test.skip(!existsSync(realFixture), 'External corpus is not checked out.');
+	const realFixture = corpusNotebook('01-basic-formatting.sdocx');
 	await page.route('https://rybbit.twango.dev/api/script.js', (route) => route.fulfill({ body: '' }));
 	await page.goto('/');
 	await page.locator('input[type=file]').setInputFiles(realFixture);

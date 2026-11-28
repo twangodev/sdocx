@@ -1,10 +1,5 @@
+import { corpusNotebook, externalNotebook } from '../fixtures/optional-notebooks';
 import { test, expect } from '../fixtures/browser';
-import { resolve } from 'node:path';
-import { existsSync } from 'node:fs';
-const fixture = resolve('../hf/01-basic-formatting.sdocx');
-const handwriting =
-	process.env.SDOCX_DEBUG_FIXTURE ??
-	resolve('../tmp/stroke-conformance/handwritten.sdocx');
 test.beforeEach(async ({ page }) => {
 	await page.route('https://rybbit.twango.dev/api/script.js', (r) =>
 		r.fulfill({ body: '' })
@@ -45,7 +40,7 @@ test('SVG fountain masks preserve maximum coverage at overlaps', async ({ page, 
 	expect(alpha, 'The first stamp is fully opaque at this interior overlap pixel').toBe(255);
 });
 test('V14 fountain SVG retains visible ink when loaded as an image', async ({ page }, testInfo) => {
-	test.skip(!existsSync(handwriting), 'Local handwriting fixture is absent');
+	const handwriting = externalNotebook('SDOCX_DEBUG_FIXTURE');
 	await page.goto('/');
 	await page.locator('input[type=file]').setInputFiles(handwriting);
 	await page.getByRole('button', { name: 'Debugger', exact: true }).click();
@@ -111,7 +106,7 @@ test('V14 fountain SVG retains visible ink when loaded as an image', async ({ pa
 test('debugger exposes physical pages, metadata and original source bytes', async ({
 	page
 }) => {
-	test.skip(!existsSync(fixture), 'Local fixture is absent');
+	const fixture = corpusNotebook('01-basic-formatting.sdocx');
 	const errors: string[] = [];
 	page.on('pageerror', (e) => errors.push(e.message));
 	await page.goto('/');
@@ -151,7 +146,7 @@ test('debugger exposes physical pages, metadata and original source bytes', asyn
 test('handwriting replay scrubs and selects source samples', async ({
 	page
 }) => {
-	test.skip(!existsSync(handwriting), 'Local handwriting fixture is absent');
+	const handwriting = externalNotebook('SDOCX_DEBUG_FIXTURE');
 	const errors: string[] = [];
 	page.on('pageerror', (e) => errors.push(e.message));
 	await page.goto('/');
@@ -179,7 +174,7 @@ test('handwriting replay scrubs and selects source samples', async ({
 	expect(errors).toEqual([]);
 });
 test('debugger switches panels at narrow widths', async ({ page }) => {
-	test.skip(!existsSync(fixture), 'Local fixture is absent');
+	const fixture = corpusNotebook('01-basic-formatting.sdocx');
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto('/');
 	await page.locator('input[type=file]').setInputFiles(fixture);
@@ -195,9 +190,10 @@ test('dense replay measures frame cadence and releases browser resources', async
 	browserName
 }, testInfo) => {
 	test.skip(
-		browserName !== 'chromium' || !existsSync(handwriting),
+		browserName !== 'chromium',
 		'Chromium with local dense fixture required'
 	);
+	const handwriting = externalNotebook('SDOCX_DEBUG_FIXTURE');
 	await page.goto('/');
 	await page.evaluate(() => {
 		const live = new Set<string>();
@@ -277,7 +273,7 @@ test('dense replay measures frame cadence and releases browser resources', async
 test('sidebar preserves the viewer images, camera and gesture cache', async ({
 	page
 }) => {
-	test.skip(!existsSync(handwriting), 'Local handwriting fixture is absent');
+	const handwriting = externalNotebook('SDOCX_DEBUG_FIXTURE');
 	await page.goto('/');
 	await page.locator('input[type=file]').setInputFiles(handwriting);
 	const image = page.locator(
@@ -379,7 +375,7 @@ test('sidebar preserves the viewer images, camera and gesture cache', async ({
 test('sidebar and existing page navigation stay synchronized', async ({
 	page
 }) => {
-	test.skip(!existsSync(fixture), 'Local fixture is absent');
+	const fixture = corpusNotebook('01-basic-formatting.sdocx');
 	await page.goto('/');
 	await page.locator('input[type=file]').setInputFiles(fixture);
 	await page.getByRole('button', { name: 'Debugger', exact: true }).click();
@@ -403,7 +399,7 @@ test('sidebar and existing page navigation stay synchronized', async ({
 
 test('dense vector scrubbing preserves state across reverse seeks', async ({ page }, testInfo) => {
 	test.setTimeout(90000);
-	test.skip(!existsSync(handwriting), 'Local dense fixture required');
+	const handwriting = externalNotebook('SDOCX_DEBUG_FIXTURE');
 	await page.goto('/');
 	await page.evaluate(() => {
 		const blobs = new Map<string, Blob>();
@@ -511,7 +507,7 @@ test('dense vector scrubbing preserves state across reverse seeks', async ({ pag
 test.describe('vector replay at high screen density', () => {
 	test.use({ deviceScaleFactor: 2 });
 	test('retains vector geometry through zoom and scrolling', async ({ page }, testInfo) => {
-		test.skip(!existsSync(handwriting), 'Local dense fixture required');
+		const handwriting = externalNotebook('SDOCX_DEBUG_FIXTURE');
 		const errors: string[] = [];
 		page.on('pageerror', error => errors.push(error.message));
 		const { vector, geometry, initial } = await test.step('Prepare high-density vector replay', async () => {
@@ -554,8 +550,7 @@ test.describe('vector replay at high screen density', () => {
 test('dotted fixture shares native geometry between the viewer and replay', async ({
 	page
 }, testInfo) => {
-	const shapes = resolve('../hf/02-shapes-and-dot-calibration.sdocx');
-	test.skip(!existsSync(shapes), 'Local shapes fixture is absent');
+	const shapes = corpusNotebook('02-shapes-and-dot-calibration.sdocx');
 	const errors: string[] = [];
 	page.on('pageerror', (error) => errors.push(error.message));
 	await page.goto('/');

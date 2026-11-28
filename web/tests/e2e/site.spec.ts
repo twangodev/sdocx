@@ -1,8 +1,6 @@
+import { corpusNotebook } from '../fixtures/optional-notebooks';
 import { expect, test, type Locator, type Page } from '../fixtures/browser';
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
 
-const localFixture = process.env.SDOCX_E2E_FIXTURE ?? resolve('../hf/01-basic-formatting.sdocx');
 const analyticsScriptUrl = 'https://rybbit.twango.dev/api/script.js';
 const zoomAnchor = { x: 500, y: 400 } as const;
 
@@ -184,7 +182,7 @@ test('interface motion follows the reduced-motion preference', async ({ page }) 
 
 test('real fixture parses, renders, and exports without an upload', async ({ page }, testInfo) => {
 	test.skip(testInfo.project.name !== 'chromium', 'One real WASM smoke test is sufficient.');
-	test.skip(!existsSync(localFixture), 'Set SDOCX_E2E_FIXTURE or check out the external corpus.');
+	const localFixture = process.env.SDOCX_E2E_FIXTURE ?? corpusNotebook('01-basic-formatting.sdocx');
 	const remoteRequests = collectUnexpectedRemoteRequests(page);
 
 	await page.goto('/');

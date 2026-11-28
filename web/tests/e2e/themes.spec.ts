@@ -1,6 +1,6 @@
+import { corpusNotebook } from '../fixtures/optional-notebooks';
 import { test, expect } from '../fixtures/browser';
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { PDFDocument, PDFName, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
 
 interface ThemeRenderResult {
@@ -36,8 +36,7 @@ async function rasterizeSvg(svg: string): Promise<Uint8ClampedArray> {
 
 for (const fixture of ['01-basic-formatting', '02-shapes-and-dot-calibration', '03-image-placement', '04-marker4-highlighter']) {
 	test(`${fixture} preserves visible vectors across document themes`, async ({ page }, testInfo) => {
-		const path = resolve(`../hf/${fixture}.sdocx`);
-		test.skip(!existsSync(path), 'External compatibility fixture is absent');
+		const path = corpusNotebook(`${fixture}.sdocx`);
 		await page.route('**/__theme.sdocx', route => route.fulfill({ body: readFileSync(path) }));
 		await page.goto('/');
 		const wasm = await test.step('Initialize browser WASM', () => page.evaluateHandle(async () => {

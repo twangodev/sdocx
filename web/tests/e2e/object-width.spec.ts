@@ -12,7 +12,7 @@ interface WidthCase {
 	wrapped: boolean;
 }
 
-// conformance/table-text-shaping-consumer-metrics.json: native_AB_F10 A = 652 paint units.
+// The native AB measurement at size 10 gives A an advance of 652 paint units.
 const nativeAAdvance = Math.fround(652 / 100);
 
 const cases: WidthCase[] = [

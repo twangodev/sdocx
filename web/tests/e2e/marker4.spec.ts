@@ -1,11 +1,10 @@
+import { externalNotebook } from '../fixtures/optional-notebooks';
 import { test, expect } from '../fixtures/browser';
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
 import type { Replay } from '../../src/lib/debugger/model';
 
 test('V7 highlighters retain native width and opacity in WASM export and replay', async ({ page }) => {
-	const fixture = resolve('../tmp/stroke-conformance/quiz.sdocx');
-	test.skip(!existsSync(fixture), 'Local V7 fixture is absent');
+	const fixture = externalNotebook('SDOCX_MARKER4_FIXTURE');
 	await page.route('**/__marker4.sdocx', route => route.fulfill({ body: readFileSync(fixture) }));
 	await page.goto('/');
 	const result = await page.evaluate(async () => {
