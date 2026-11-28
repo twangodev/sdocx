@@ -153,22 +153,47 @@ fn effective_crop(doc: &Document, page: &Dictionary) -> Result<[f64; 4], String>
     Ok(r)
 }
 
-/// PDF affine matrix [a b c d e f], mapping page user coordinates to the
-/// origin-normalized displayed page. `/UserUnit` is incorporated for Form use.
-fn page_to_display(doc: &Document, page: &Dictionary) -> Result<([f64; 6], [f64; 4]), String> {
-    let r = effective_crop(doc, page)?;
+#[derive(Clone)]
+struct PageGeometry {
+    crop: [f64; 4],
+    page_to_display: [f64; 6],
+    display_size: [f64; 2],
+    user_unit: f64,
+}
+
+fn page_geometry(doc: &Document, page: &Dictionary) -> Result<PageGeometry, String> {
+    let crop @ [left, bottom, right, top] = effective_crop(doc, page)?;
     let unit = page_user_unit(doc, page)?;
     if !unit.is_finite() || unit <= 0.0 {
         return Err("invalid UserUnit".into());
     }
-    let m = match page_rotation(doc, page)? {
-        0 => [unit, 0.0, 0.0, unit, -r[0] * unit, -r[1] * unit],
-        90 => [0.0, -unit, unit, 0.0, -r[1] * unit, r[2] * unit],
-        180 => [-unit, 0.0, 0.0, -unit, r[2] * unit, r[3] * unit],
-        270 => [0.0, unit, -unit, 0.0, r[3] * unit, -r[0] * unit],
+    let width = (right - left) * unit;
+    let height = (top - bottom) * unit;
+    let (page_to_display, display_size) = match page_rotation(doc, page)? {
+        0 => (
+            [unit, 0.0, 0.0, unit, -left * unit, -bottom * unit],
+            [width, height],
+        ),
+        90 => (
+            [0.0, -unit, unit, 0.0, -bottom * unit, right * unit],
+            [height, width],
+        ),
+        180 => (
+            [-unit, 0.0, 0.0, -unit, right * unit, top * unit],
+            [width, height],
+        ),
+        270 => (
+            [0.0, unit, -unit, 0.0, top * unit, -left * unit],
+            [height, width],
+        ),
         _ => return Err("non-quarter-turn page rotation is unsupported".into()),
     };
-    Ok((m, r))
+    Ok(PageGeometry {
+        crop,
+        page_to_display,
+        display_size,
+        user_unit: unit,
+    })
 }
 
 fn contents_bytes(doc: &Document, page: &Dictionary) -> Result<Vec<u8>, String> {
@@ -579,9 +604,7 @@ struct PreparedPdfPaperRecords {
 struct ImportedSourcePage {
     source_key: String,
     source_page_index: i32,
-    source_to_display: [f64; 6],
-    source_crop: [f64; 4],
-    physical_surface: [f64; 2],
+    geometry: PageGeometry,
 }
 
 /// A page in the measured SingleX output stream. The native query has already
@@ -858,34 +881,12 @@ fn admit_singlex_pdf_paper<'a>(
             .doc
             .get_dictionary(record.source_page_id)
             .map_err(|_| reject(record_index, "source page dictionary is invalid"))?;
-        let (source_to_display, crop) = page_to_display(&source.doc, source_page)
+        let geometry = page_geometry(&source.doc, source_page)
             .map_err(|_| reject(record_index, "source page geometry is unsupported"))?;
-        let unit = page_user_unit(&source.doc, source_page)
-            .map_err(|_| reject(record_index, "source page UserUnit is invalid"))?;
-        let rotation = page_rotation(&source.doc, source_page)
-            .map_err(|_| reject(record_index, "source page rotation is invalid"))?;
-        if unit != 1.0 {
+        if geometry.user_unit != 1.0 {
             return Err(reject(
                 record_index,
                 "source pages with UserUnit other than 1 are not supported",
-            ));
-        }
-        let crop_width = crop[2] - crop[0];
-        let crop_height = crop[3] - crop[1];
-        let source_surface = match rotation {
-            0 | 180 => [crop_width, crop_height],
-            90 | 270 => [crop_height, crop_width],
-            _ => {
-                return Err(reject(record_index, "source page geometry is unsupported"));
-            }
-        };
-        if source_surface
-            .iter()
-            .any(|value| !value.is_finite() || *value <= 0.0)
-        {
-            return Err(reject(
-                record_index,
-                "source physical dimensions are invalid",
             ));
         }
         admitted_records.push(AdmittedPaperRecord {
@@ -893,9 +894,7 @@ fn admit_singlex_pdf_paper<'a>(
             source: ImportedSourcePage {
                 source_key: record.source_key,
                 source_page_index: record.source_page_index,
-                source_to_display,
-                source_crop: crop,
-                physical_surface: source_surface,
+                geometry,
             },
         });
     }
@@ -1111,12 +1110,9 @@ fn plan_admitted_singlex_pdf_paper(
                     }
                 }
             }
-            let (physical_width, physical_height) = if let Some(imported_source) = &imported_source
+            let [physical_width, physical_height] = if let Some(imported_source) = &imported_source
             {
-                (
-                    imported_source.physical_surface[0],
-                    imported_source.physical_surface[1],
-                )
+                imported_source.geometry.display_size
             } else {
                 let height =
                     native_surface_height(600, slice.height, note_width_i32).map_err(|_| {
@@ -1125,7 +1121,7 @@ fn plan_admitted_singlex_pdf_paper(
                             "continuation surface dimensions overflow",
                         )
                     })?;
-                (600.0, f64::from(height))
+                [600.0, f64::from(height)]
             };
             let note_scale = physical_width / f64::from(note_width);
             let scene_height_f64 = (physical_height / note_scale).ceil();
@@ -1428,10 +1424,8 @@ impl SingleXPaperPlan {
             let overlay_page_number = u32::try_from(index + 1)
                 .map_err(|_| super::PdfError::InvalidPageSize { page_index: index })?;
             if let Some(imported_source) = &output.imported_source {
-                let (display_to_source, clip) = imported_overlay_placement(
-                    imported_source.source_to_display,
-                    imported_source.source_crop,
-                    [output.physical_width, output.physical_height],
+                let display_to_source = imported_overlay_placement(
+                    &imported_source.geometry,
                     [f64::from(self.note_width), f64::from(output.scene_height)],
                     0.0,
                     overlay_units,
@@ -1443,7 +1437,7 @@ impl SingleXPaperPlan {
                     overlay_bytes: &constrained_overlay_bytes,
                     overlay_page_number,
                     display_to_source,
-                    clip,
+                    clip: imported_source.geometry.crop,
                 });
             } else {
                 outputs.push(OutputPage::OverlayOnly {
@@ -2193,7 +2187,7 @@ fn add_overlay_form(
     let overlay_page = overlay
         .get_dictionary(overlay_page_id)
         .map_err(|e| e.to_string())?;
-    let (overlay_matrix, overlay_crop) = page_to_display(overlay, overlay_page)?;
+    let geometry = page_geometry(overlay, overlay_page)?;
     let content = contents_bytes(overlay, overlay_page)?;
     let mut cloned_objects = std::collections::HashMap::new();
     let mut cloner = GraphCloner::new(overlay_pdf, target, None, &mut cloned_objects, (0, 0));
@@ -2213,14 +2207,16 @@ fn add_overlay_form(
     form.set("FormType", 1);
     form.set(
         "BBox",
-        overlay_crop
+        geometry
+            .crop
             .iter()
             .map(|v| form_number(*v))
             .collect::<Result<Vec<_>, _>>()?,
     );
     form.set(
         "Matrix",
-        overlay_matrix
+        geometry
+            .page_to_display
             .iter()
             .map(|v| form_number(*v))
             .collect::<Result<Vec<_>, _>>()?,
@@ -2311,49 +2307,26 @@ fn native_surface_height(
 }
 
 /// Map a full-note SDK overlay PDF page to one measured imported source surface.
-/// `source_to_display` and `source_crop` come from the source PDF page tree; physical
-/// dimensions and note dimensions are explicit caller inputs. This composes PDF geometry;
-/// it does not establish that the native writer honors `/UserUnit` in the same way.
 fn imported_overlay_placement(
-    source_to_display: [f64; 6],
-    source_crop: [f64; 4],
-    source_surface: [f64; 2],
+    geometry: &PageGeometry,
     note_size: [f64; 2],
     note_offset: f64,
     overlay_pdf_units_per_note_unit: f64,
-) -> Result<([f64; 6], [f64; 4]), String> {
-    if !source_to_display
-        .iter()
-        .chain(source_crop.iter())
-        .chain(source_surface.iter())
-        .chain(note_size.iter())
-        .chain(std::iter::once(&note_offset))
-        .chain(std::iter::once(&overlay_pdf_units_per_note_unit))
-        .all(|value| value.is_finite())
-        || source_surface.iter().any(|value| *value <= 0.0)
-        || note_size.iter().any(|value| *value <= 0.0)
-        || note_offset < 0.0
-        || note_offset >= note_size[1]
-        || overlay_pdf_units_per_note_unit <= 0.0
-        || source_crop[2] <= source_crop[0]
-        || source_crop[3] <= source_crop[1]
-    {
-        return Err("imported overlay geometry must be finite and positive".into());
-    }
+) -> Result<[f64; 6], String> {
     let overlay_to_display = note_canvas_to_physical_affine(
         note_size,
         note_offset,
-        source_surface,
+        geometry.display_size,
         overlay_pdf_units_per_note_unit,
     )?;
     let display_to_source = compose_affine(
-        invert_affine(source_to_display).ok_or("source display transform is singular")?,
+        invert_affine(geometry.page_to_display).ok_or("source display transform is singular")?,
         overlay_to_display,
     );
     if !display_to_source.iter().all(|value| value.is_finite()) {
         return Err("imported overlay matrix is non-finite".into());
     }
-    Ok((display_to_source, source_crop))
+    Ok(display_to_source)
 }
 
 /// Convert full-note SDK PDF coordinates to one physical output surface while
@@ -2449,7 +2422,7 @@ fn constrain_overlay_page_in_document(
         .get_dictionary(page_id)
         .map_err(|error| error.to_string())?
         .clone();
-    let (overlay_to_display, overlay_crop) = page_to_display(pdf, &page)?;
+    let geometry = page_geometry(pdf, &page)?;
     if !overlay_pdf_units_per_note_unit.is_finite() || overlay_pdf_units_per_note_unit <= 0.0 {
         return Err("overlay PDF scale must be finite and positive".into());
     }
@@ -2459,8 +2432,9 @@ fn constrain_overlay_page_in_document(
         f64::from(note_width) * overlay_pdf_units_per_note_unit,
         f64::from(note_height) * overlay_pdf_units_per_note_unit,
     ];
-    if overlay_to_display != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-        || overlay_crop
+    if geometry.page_to_display != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        || geometry
+            .crop
             .iter()
             .zip(expected_crop)
             .any(|(actual, expected)| (actual - expected).abs() > 1e-6)
@@ -2923,9 +2897,12 @@ mod tests {
         page.set("Rotate", 90);
         page.set("UserUnit", 1);
         let page = doc.get_dictionary(page_id).unwrap();
-        let (matrix, crop) = page_to_display(&doc, page).unwrap();
-        assert_eq!(crop, [10.0, 10.0, 180.0, 90.0]);
-        assert_eq!(matrix, [0.0, -1.0, 1.0, 0.0, -10.0, 180.0]);
+        let geometry = page_geometry(&doc, page).unwrap();
+        assert_eq!(geometry.crop, [10.0, 10.0, 180.0, 90.0]);
+        assert_eq!(
+            geometry.page_to_display,
+            [0.0, -1.0, 1.0, 0.0, -10.0, 180.0]
+        );
     }
 
     #[test]
@@ -3024,9 +3001,12 @@ mod tests {
         let page = dictionary! {
             "MediaBox" => vec![16_777_217_i64.into(), 0.into(), 16_777_317_i64.into(), 200.into()],
         };
-        let (matrix, crop) = page_to_display(&doc, &page).unwrap();
-        assert_eq!(crop, [16_777_217.0, 0.0, 16_777_317.0, 200.0]);
-        assert_eq!(matrix, [1.0, 0.0, 0.0, 1.0, -16_777_217.0, 0.0]);
+        let geometry = page_geometry(&doc, &page).unwrap();
+        assert_eq!(geometry.crop, [16_777_217.0, 0.0, 16_777_317.0, 200.0]);
+        assert_eq!(
+            geometry.page_to_display,
+            [1.0, 0.0, 0.0, 1.0, -16_777_217.0, 0.0]
+        );
         let too_large = Object::Array(vec![
             0.into(),
             0.into(),
@@ -3066,9 +3046,9 @@ mod tests {
         let full_note_pdf = super::super::render_svg_pages_pdf(&[overlay], &options).unwrap();
         let original = Document::load_mem(&full_note_pdf).unwrap();
         let original_page = original.get_dictionary(original.get_pages()[&1]).unwrap();
-        let (orientation, crop) = page_to_display(&original, original_page).unwrap();
-        assert_eq!(orientation, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
-        assert_eq!(crop, [0.0, 0.0, 1359.0, 11529.0]);
+        let geometry = page_geometry(&original, original_page).unwrap();
+        assert_eq!(geometry.page_to_display, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(geometry.crop, [0.0, 0.0, 1359.0, 11529.0]);
         assert_eq!(page_rotation(&original, original_page).unwrap(), 0);
         assert_eq!(page_user_unit(&original, original_page).unwrap(), 1.0);
         let original_content = contents_bytes(&original, original_page).unwrap();
@@ -3086,9 +3066,9 @@ mod tests {
         let constrained = Document::load_mem(&wrapped).unwrap();
         let page_id = constrained.get_pages()[&1];
         let page = constrained.get_dictionary(page_id).unwrap();
-        let (orientation, physical_box) = page_to_display(&constrained, page).unwrap();
-        assert_eq!(orientation, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
-        assert_eq!(physical_box, [0.0, 0.0, 600.0, 505.0]);
+        let geometry = page_geometry(&constrained, page).unwrap();
+        assert_eq!(geometry.page_to_display, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(geometry.crop, [0.0, 0.0, 600.0, 505.0]);
         assert_eq!(page_rotation(&constrained, page).unwrap(), 0);
         assert_eq!(page_user_unit(&constrained, page).unwrap(), 1.0);
         let wrapped_content = contents_bytes(&constrained, page).unwrap();
@@ -3111,8 +3091,10 @@ mod tests {
     fn imported_overlay_mapping_composes_crop_rotation_and_user_unit() {
         let source = Document::load_mem(&source_pdf()).unwrap();
         let page = source.get_dictionary(source.get_pages()[&1]).unwrap();
-        let (source_to_display, crop) = page_to_display(&source, page).unwrap();
-        assert_eq!(crop, [10.0, 12.0, 190.0, 148.0]);
+        let geometry = page_geometry(&source, page).unwrap();
+        let source_to_display = geometry.page_to_display;
+        let crop = geometry.crop;
+        assert_eq!(geometry.crop, [10.0, 12.0, 190.0, 148.0]);
         assert_eq!(page_rotation(&source, page).unwrap(), 90);
         assert_eq!(page_user_unit(&source, page).unwrap(), 2.0);
         assert_eq!(source_to_display, [0.0, -2.0, 2.0, 0.0, -24.0, 380.0]);
@@ -3121,17 +3103,15 @@ mod tests {
         // SingleX `GetPageSize` was observed to ignore UserUnit, so production must reject
         // or separately gate UserUnit != 1 until native source-page placement is pinned.
         let source_surface = [272.0, 360.0];
+        assert_eq!(geometry.display_size, source_surface);
         let note_size = [1812.0, 15372.0];
-        let (overlay_to_source, clip) = imported_overlay_placement(
-            source_to_display,
-            crop,
-            source_surface,
+        let overlay_to_source = imported_overlay_placement(
+            &geometry,
             note_size,
             1485.0,
             SDK_OVERLAY_PDF_UNITS_PER_NOTE_UNIT_AT_96_DPI,
         )
         .unwrap();
-        assert_eq!(clip, crop);
 
         let scale = source_surface[0] / note_size[0];
         let expected_overlay_to_display = [
