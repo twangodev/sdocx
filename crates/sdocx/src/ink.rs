@@ -16,7 +16,6 @@ mod host_half;
 pub(crate) mod host_raster;
 mod host_rgba8;
 pub(crate) mod montblanc;
-#[cfg(any(feature = "render", all(test, feature = "serde")))]
 pub(crate) mod oilbrush3;
 pub(crate) mod pencil2;
 pub(crate) mod simplebrush;
