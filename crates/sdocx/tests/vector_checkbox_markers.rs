@@ -8,8 +8,8 @@ mod svg_support;
 use svg_support::{inherited_number, inherited_position, transformed_point};
 
 use sdocx::{
-    Document, PageElement, PointMarkerTarget, RenderColorMode, RenderOptions, RichTextBox,
-    RichTextParagraph, RichTextParagraphType, RichTextSpan, RichTextSpanType,
+    BoundingBox, Document, PageElement, PointMarkerTarget, RenderColorMode, RenderOptions,
+    RichTextBox, RichTextParagraph, RichTextParagraphType, RichTextSpan, RichTextSpanType,
 };
 
 fn document(width: u32, checked: bool) -> Document {
