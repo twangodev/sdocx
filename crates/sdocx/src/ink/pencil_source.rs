@@ -331,6 +331,26 @@ mod tests {
     }
 
     #[test]
+    fn mixed_channels_with_signed_timestamps_match_native_stream() {
+        let mut stroke = baseline_stroke();
+        stroke.pen_width = 13.25;
+        stroke.rendering.as_mut().unwrap().style.pen_size = Some(stroke.pen_width);
+        stroke.points = [[1., 2.], [8., 6.], [17., 11.], [28., 4.], [43., 19.]]
+            .map(|[x, y]| Point { x, y })
+            .to_vec();
+        stroke.pressures = vec![0.05, 0.93, 0.37, 0.72, 1.2];
+        stroke.timestamps = vec![100, -40, 120, 1000, 1020];
+        stroke.tilts = vec![0.1, 0.3, 0.6, 0.8, 0.05];
+        stroke.orientations = vec![0.0, 0.5, -0.2, 0.9, 1.1];
+        let prepared = prepare_pencil3_v3_source(&stroke, 1920, 1080).unwrap();
+        assert_eq!(
+            stream_hash(&prepared),
+            "aeec8326e2a21948a380ddea1f00a9a5fe70782c046fdeb11c9a536f4087475d"
+        );
+        assert!(prepared.bounds.x_min.is_finite() && prepared.bounds.x_max.is_finite());
+    }
+
+    #[test]
     fn tool_and_curve_routes_match_native_streams() {
         for (mut stroke, curve, width, height, expected) in [
             (
