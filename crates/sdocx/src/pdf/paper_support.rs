@@ -1579,35 +1579,13 @@ pub(super) fn render_singlex_pdf_paper_plan(
             scene.text.set_visual_only(id);
         }
     }
-    let overlay_bytes = super::render_scenes_pdf_with_progress(&scenes, pdf_options, observer)?;
+    let overlay = super::GeneratedPdf::from_scenes(&scenes, pdf_options, observer)?;
+    let pages = scenes
+        .into_iter()
+        .map(|scene| super::PdfPageDiagnostics::from_rendered_page(0, scene.page))
+        .collect();
     let overlay_units = 72.0 / f64::from(pdf_options.dpi);
-    let mut output_overlay = Document::load_mem(&overlay_bytes)
-        .map(ParsedPdf::new)
-        .map_err(|_| super::PdfError::InvalidPageSize { page_index: 0 })?;
-    for (index, output) in plan.output_pages.iter().enumerate() {
-        if output.imported_source.is_some() {
-            continue;
-        }
-        let page_number = u32::try_from(index + 1)
-            .map_err(|_| super::PdfError::InvalidPageSize { page_index: index })?;
-        constrain_overlay_page_in_document(
-            &mut output_overlay,
-            page_number,
-            0,
-            i32::try_from(plan.note_width)
-                .map_err(|_| super::PdfError::InvalidPageSize { page_index: index })?,
-            i32::try_from(output.scene_height)
-                .map_err(|_| super::PdfError::InvalidPageSize { page_index: index })?,
-            [output.physical_width as i32, output.physical_height as i32],
-            overlay_units,
-        )
-        .map_err(|_| super::PdfError::InvalidPageSize { page_index: index })?;
-    }
-    let mut constrained_overlay_bytes = Vec::new();
-    output_overlay
-        .doc
-        .save_to(&mut constrained_overlay_bytes)
-        .map_err(|_| super::PdfError::InvalidPageSize { page_index: 0 })?;
+    let constrained_overlay_bytes = plan.constrain_overlay(overlay, overlay_units)?;
     let mut outputs = Vec::with_capacity(plan.output_pages.len());
     for (index, output) in plan.output_pages.iter().enumerate() {
         let overlay_page_number = u32::try_from(index + 1)
@@ -1639,11 +1617,43 @@ pub(super) fn render_singlex_pdf_paper_plan(
     }
     let assembled = assemble_prepared_output_pages(&plan.parsed_sources, &outputs)
         .map_err(|_| super::PdfError::InvalidPageSize { page_index: 0 })?;
-    let pages = scenes
-        .into_iter()
-        .map(|scene| super::PdfPageDiagnostics::from_rendered_page(0, scene.page))
-        .collect();
     Ok(super::PdfOutput::new(assembled, pages))
+}
+
+impl SingleXPaperPlan {
+    fn constrain_overlay(
+        &self,
+        mut overlay: super::GeneratedPdf,
+        overlay_units: f64,
+    ) -> Result<Vec<u8>, super::PdfError> {
+        let mut output_overlay = overlay
+            .take_document()
+            .map(ParsedPdf::new)
+            .map_err(|_| super::PdfError::InvalidPageSize { page_index: 0 })?;
+        for (index, output) in self.output_pages.iter().enumerate() {
+            if output.imported_source.is_some() {
+                continue;
+            }
+            let page_number = u32::try_from(index + 1)
+                .map_err(|_| super::PdfError::InvalidPageSize { page_index: index })?;
+            constrain_overlay_page_in_document(
+                &mut output_overlay,
+                page_number,
+                0,
+                i32::try_from(self.note_width)
+                    .map_err(|_| super::PdfError::InvalidPageSize { page_index: index })?,
+                i32::try_from(output.scene_height)
+                    .map_err(|_| super::PdfError::InvalidPageSize { page_index: index })?,
+                [output.physical_width as i32, output.physical_height as i32],
+                overlay_units,
+            )
+            .map_err(|_| super::PdfError::InvalidPageSize { page_index: index })?;
+        }
+        overlay
+            .serialize(output_overlay.doc)
+            .map_err(|_| super::PdfError::InvalidPageSize { page_index: 0 })?;
+        Ok(overlay.bytes)
+    }
 }
 
 /// Resolve saved PDF records in order and parse each bound source once.

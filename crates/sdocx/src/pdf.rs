@@ -477,7 +477,7 @@ fn render_pages_pdf<'a>(
     pages: impl IntoIterator<Item = PdfPage<'a>>,
     options: &PdfOptions,
 ) -> Result<Vec<u8>, PdfError> {
-    render_pages_pdf_with_progress(pages, options, &mut |_| {})
+    Ok(render_pages_pdf_with_progress(pages, options, &mut |_| {})?.bytes)
 }
 
 pub(crate) fn render_scenes_pdf_with_progress(
@@ -485,18 +485,7 @@ pub(crate) fn render_scenes_pdf_with_progress(
     options: &PdfOptions,
     observer: &mut dyn FnMut(Progress),
 ) -> Result<Vec<u8>, PdfError> {
-    render_pages_pdf_with_progress(
-        scenes.iter().map(|scene| PdfPage {
-            page: &scene.page,
-            content: PdfPageContent::Retained {
-                text: &scene.text,
-                ink: &scene.ink,
-            },
-            text_error: scene.text_error.as_deref(),
-        }),
-        options,
-        observer,
-    )
+    Ok(GeneratedPdf::from_scenes(scenes, options, observer)?.bytes)
 }
 
 struct PreparedPdfPage<'a> {
@@ -644,7 +633,7 @@ fn render_pages_pdf_with_progress<'a>(
     pages: impl IntoIterator<Item = PdfPage<'a>>,
     options: &PdfOptions,
     observer: &mut dyn FnMut(Progress),
-) -> Result<Vec<u8>, PdfError> {
+) -> Result<GeneratedPdf, PdfError> {
     if !options.dpi.is_finite() || options.dpi <= 0.0 {
         return Err(PdfError::InvalidDpi);
     }
@@ -745,7 +734,7 @@ fn finalize_generated_pdf(
     retained_text: bool,
     has_airbrush: bool,
     fields: &[ink_field::PdfInkField<'_>],
-) -> Result<Vec<u8>, PdfError> {
+) -> Result<GeneratedPdf, PdfError> {
     let mut pdf = GeneratedPdf {
         bytes,
         document: None,
@@ -767,7 +756,7 @@ fn finalize_generated_pdf(
             Ok(true)
         })?;
     }
-    Ok(pdf.bytes)
+    Ok(pdf)
 }
 
 struct GeneratedPdf {
@@ -776,24 +765,51 @@ struct GeneratedPdf {
 }
 
 impl GeneratedPdf {
+    fn from_scenes(
+        scenes: &[crate::render::RenderedScene],
+        options: &PdfOptions,
+        observer: &mut dyn FnMut(Progress),
+    ) -> Result<Self, PdfError> {
+        render_pages_pdf_with_progress(
+            scenes.iter().map(|scene| PdfPage {
+                page: &scene.page,
+                content: PdfPageContent::Retained {
+                    text: &scene.text,
+                    ink: &scene.ink,
+                },
+                text_error: scene.text_error.as_deref(),
+            }),
+            options,
+            observer,
+        )
+    }
+
+    fn take_document(&mut self) -> lopdf::Result<lopdf::Document> {
+        match self.document.take() {
+            Some(document) => Ok(document),
+            None => lopdf::Document::load_mem(&self.bytes),
+        }
+    }
+
+    fn serialize(&mut self, mut document: lopdf::Document) -> std::io::Result<()> {
+        self.bytes.clear();
+        document.save_to(&mut self.bytes)
+    }
+
     fn rewrite(
         &mut self,
         stage: &str,
         rewrite: impl FnOnce(&mut lopdf::Document) -> Result<bool, String>,
     ) -> Result<(), PdfError> {
         let failure = |error| PdfError::Conversion(format!("{stage} failed: {error}"));
-        let mut document = match self.document.take() {
-            Some(document) => document,
-            None => lopdf::Document::load_mem(&self.bytes)
-                .map_err(|error| failure(error.to_string()))?,
-        };
+        let mut document = self
+            .take_document()
+            .map_err(|error| failure(error.to_string()))?;
         if rewrite(&mut document).map_err(failure)? {
             // Keep the serialized graph authoritative after edits. A reload can
             // change object allocation, even with classic xrefs when deduplication
             // removes the highest object. An unchanged pass can share its graph.
-            self.bytes.clear();
-            document
-                .save_to(&mut self.bytes)
+            self.serialize(document)
                 .map_err(|error| failure(error.to_string()))?;
         } else {
             self.document = Some(document);
@@ -1211,7 +1227,9 @@ mod tests {
         doc.trailer.set("TestFunction", Object::Reference(b));
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).unwrap();
-        let out = super::finalize_generated_pdf(bytes, false, true, &[]).unwrap();
+        let out = super::finalize_generated_pdf(bytes, false, true, &[])
+            .unwrap()
+            .bytes;
         let result = Document::load_mem(&out).unwrap();
         let values = result
             .get_object(holder)
@@ -1331,7 +1349,9 @@ mod tests {
             let mut airbrush = Document::load_mem(&save(&mut text)).unwrap();
             assert!(deduplicate_exponential_functions(&mut airbrush));
             let expected = ink_field::replace_markers(&save(&mut airbrush), &fields).unwrap();
-            let actual = finalize_generated_pdf(bytes, true, true, &fields).unwrap();
+            let actual = finalize_generated_pdf(bytes, true, true, &fields)
+                .unwrap()
+                .bytes;
             assert!(actual == expected, "different PDF bytes for {xref_type:?}");
 
             let result = Document::load_mem(&actual).unwrap();
@@ -1512,7 +1532,9 @@ mod tests {
         let bytes = source.finish().unwrap();
         let allocated = bytes.clone();
         let address = allocated.as_ptr();
-        let unchanged = finalize_generated_pdf(allocated, true, true, &[]).unwrap();
+        let unchanged = finalize_generated_pdf(allocated, true, true, &[])
+            .unwrap()
+            .bytes;
         assert_eq!(unchanged, bytes);
         assert_eq!(unchanged.as_ptr(), address);
 
@@ -1555,7 +1577,9 @@ mod tests {
         let mut split_streams = Vec::new();
         document.save_to(&mut split_streams).unwrap();
 
-        let flattened = finalize_generated_pdf(split_streams, true, false, &[]).unwrap();
+        let flattened = finalize_generated_pdf(split_streams, true, false, &[])
+            .unwrap()
+            .bytes;
         let flattened = Document::load_mem(&flattened).unwrap();
         let page_id = flattened.get_pages()[&1];
         let content = Content::decode(&flattened.get_page_content(page_id).unwrap()).unwrap();
