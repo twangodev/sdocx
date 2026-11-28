@@ -19,21 +19,19 @@ export interface ObjectRenderDiagnostic {
 	[field: string]: unknown;
 }
 
-export interface GeometryRenderDiagnostic {
+export interface SourceObjectDiagnostic {
 	kind: string;
 	object_uuid: string;
 	source_offset?: number | null;
 	[field: string]: unknown;
 }
 
+export type GeometryRenderDiagnostic = SourceObjectDiagnostic;
+
 export type PaintRole = 'Fill' | 'Outline';
 
-export interface PaintRenderDiagnostic {
-	kind: string;
-	object_uuid: string;
-	source_offset?: number | null;
+export interface PaintRenderDiagnostic extends SourceObjectDiagnostic {
 	role: PaintRole;
-	[field: string]: unknown;
 }
 
 export interface BackgroundRenderDiagnostic {
