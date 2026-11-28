@@ -1,4 +1,4 @@
-use crate::binary::Reader;
+use crate::binary::{MetadataEntryBudget, Reader};
 use crate::error::check_limit;
 use crate::{Error, ParseLimits, Result, StoredNote};
 
@@ -160,7 +160,10 @@ impl StoredNote {
                 "note metadata: flexible data is outside the note payload".into(),
             ));
         }
-        let mut decoder = NoteMetadataDecoder { limits, entries: 0 };
+        let mut decoder = NoteMetadataDecoder {
+            limits,
+            entries: MetadataEntryBudget::note(limits),
+        };
         decoder.parse(
             &note_bytes[flexible_offset..payload_end],
             &self.header.field_mask,
@@ -176,7 +179,7 @@ enum NotePenSchema {
 
 struct NoteMetadataDecoder<'a> {
     limits: &'a ParseLimits,
-    entries: usize,
+    entries: MetadataEntryBudget,
 }
 
 impl NoteMetadataDecoder<'_> {
@@ -277,30 +280,6 @@ impl NoteMetadataDecoder<'_> {
         reader.read_utf16_u16_with_limit(field, self.limits.max_text_characters)
     }
 
-    fn reserve_entries(
-        &mut self,
-        reader: &Reader<'_>,
-        count: usize,
-        minimum_size: usize,
-    ) -> Result<()> {
-        let total = self
-            .entries
-            .checked_add(count)
-            .ok_or_else(|| Error::Format("note metadata: entry count overflows".into()))?;
-        check_limit(
-            "note metadata entries",
-            self.limits.max_note_metadata_entries,
-            total,
-        )?;
-        if count > reader.remaining() / minimum_size {
-            return Err(Error::Format(
-                "note metadata: entry count exceeds its bounded payload".into(),
-            ));
-        }
-        self.entries = total;
-        Ok(())
-    }
-
     fn string_table(&mut self, reader: &mut Reader<'_>) -> Result<NoteStringTable> {
         let size = reader.read_u32("string table size")? as usize;
         let mut reader = Reader::new(
@@ -308,7 +287,7 @@ impl NoteMetadataDecoder<'_> {
             "note string table",
         );
         let count = usize::from(reader.read_u16("string count")?);
-        self.reserve_entries(&reader, count, 6)?;
+        self.entries.reserve(&reader, count, 6)?;
         let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
             entries.push(NoteStringId {
@@ -324,7 +303,7 @@ impl NoteMetadataDecoder<'_> {
 
     fn attachments(&mut self, reader: &mut Reader<'_>) -> Result<Vec<NoteAttachment>> {
         let count = usize::from(reader.read_u16("attachment count")?);
-        self.reserve_entries(reader, count, 6)?;
+        self.entries.reserve(reader, count, 6)?;
         let mut attachments = Vec::with_capacity(count);
         for _ in 0..count {
             attachments.push(NoteAttachment {
@@ -337,7 +316,7 @@ impl NoteMetadataDecoder<'_> {
 
     fn voices(&mut self, reader: &mut Reader<'_>) -> Result<Vec<NoteVoice>> {
         let count = reader.read_u32("voice count")? as usize;
-        self.reserve_entries(reader, count, 24)?;
+        self.entries.reserve(reader, count, 24)?;
         let mut voices = Vec::with_capacity(count);
         for _ in 0..count {
             let size = reader.read_u32("voice record size")? as usize;
@@ -350,7 +329,7 @@ impl NoteMetadataDecoder<'_> {
             let play_time = self.string(&mut voice, "voice play time")?;
             let created_time = voice.read_i64("voice creation time")?;
             let event_count = voice.read_u32("voice event count")? as usize;
-            self.reserve_entries(&voice, event_count, 12)?;
+            self.entries.reserve(&voice, event_count, 12)?;
             let mut events = Vec::with_capacity(event_count);
             for _ in 0..event_count {
                 events.push(NoteVoiceEvent {
@@ -465,7 +444,7 @@ mod brushpen_setting11_tests {
         let limits = crate::ParseLimits::default();
         let mut decoder = NoteMetadataDecoder {
             limits: &limits,
-            entries: 0,
+            entries: MetadataEntryBudget::note(&limits),
         };
         let table = decoder
             .string_table(&mut Reader::new(&encoded, "string table"))

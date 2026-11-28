@@ -1,5 +1,53 @@
 use crate::error::{Error, Result, check_limit};
 
+pub(crate) struct MetadataEntryBudget {
+    used: usize,
+    limit: usize,
+    resource: &'static str,
+    context: &'static str,
+}
+
+impl MetadataEntryBudget {
+    pub(crate) fn note(limits: &crate::ParseLimits) -> Self {
+        Self {
+            used: 0,
+            limit: limits.max_note_metadata_entries,
+            resource: "note metadata entries",
+            context: "note metadata",
+        }
+    }
+
+    pub(crate) fn object(limits: &crate::ParseLimits) -> Self {
+        Self {
+            used: 0,
+            limit: limits.max_object_metadata_entries,
+            resource: "object metadata entries",
+            context: "object metadata",
+        }
+    }
+
+    pub(crate) fn reserve(
+        &mut self,
+        reader: &Reader<'_>,
+        count: usize,
+        minimum_size: usize,
+    ) -> Result<()> {
+        let total = self
+            .used
+            .checked_add(count)
+            .ok_or_else(|| Error::Format(format!("{}: entry count overflows", self.context)))?;
+        check_limit(self.resource, self.limit, total)?;
+        if count > reader.remaining() / minimum_size {
+            return Err(Error::Format(format!(
+                "{}: entry count exceeds its bounded payload",
+                self.context
+            )));
+        }
+        self.used = total;
+        Ok(())
+    }
+}
+
 /// Bounds-checked reader for Samsung's little-endian binary records.
 pub(crate) struct Reader<'a> {
     data: &'a [u8],
