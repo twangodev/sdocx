@@ -1,5 +1,8 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[path = "support/svg.rs"]
 mod svg_support;
 
@@ -19,23 +22,7 @@ fn bounds(width: f64, height: f64) -> BoundingBox {
 }
 
 fn text(source: &str) -> RichTextBox {
-    RichTextBox {
-        text_area_type: None,
-        bbox: bounds(300.0, 200.0),
-        rotation_degrees: None,
-        text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(20.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    }
+    text_fixture::plain_text(source, bounds(300.0, 200.0), 20.0)
 }
 
 fn font_size(start: u32, end: u32, interval: u32, size: f32) -> RichTextSpan {

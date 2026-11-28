@@ -1,5 +1,8 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[cfg(feature = "serde")]
 #[path = "support/table_fixture.rs"]
 mod table_fixture;
@@ -65,23 +68,7 @@ fn bounds() -> BoundingBox {
 }
 
 fn text() -> RichTextBox {
-    RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: "A\nB".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    }
+    text_fixture::plain_text("A\nB", BoundingBox::default(), 15.0)
 }
 
 fn malformed(metric: Metric, value: f32) -> RichTextBox {

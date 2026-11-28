@@ -1,5 +1,8 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[path = "support/table_fixture.rs"]
 mod table_fixture;
 
@@ -10,23 +13,7 @@ use sdocx::{
 };
 
 fn text(source: &str) -> RichTextBox {
-    RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(10.0),
-        runs: vec![],
-        spans: vec![],
-        paragraphs: vec![],
-        object_spans: vec![],
-        text_sections: vec![],
-        margins: None,
-        gravity: None,
-    }
+    text_fixture::plain_text(source, BoundingBox::default(), 10.0)
 }
 
 fn document(constraint: ObjectSpanLayoutConstraint, percent: f32) -> Document {

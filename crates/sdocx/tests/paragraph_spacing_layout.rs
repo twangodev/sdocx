@@ -1,5 +1,8 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[path = "support/svg.rs"]
 mod svg_support;
 
@@ -16,23 +19,7 @@ enum Context {
 }
 
 fn text(value: &str) -> RichTextBox {
-    RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: value.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    }
+    text_fixture::plain_text(value, BoundingBox::default(), 15.0)
 }
 
 fn paragraph(kind: RichTextParagraphType, ordinal: u32, payload: Vec<u8>) -> RichTextParagraph {

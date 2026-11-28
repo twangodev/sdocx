@@ -1,3 +1,6 @@
+#[path = "text_fixture.rs"]
+mod text_fixture;
+
 use sdocx::{BoundingBox, Document, DocumentMetadata, NativeShape, Page, PageElement, RichTextBox};
 
 pub(crate) fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
@@ -10,23 +13,7 @@ pub(crate) fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBo
 }
 
 pub(crate) fn text(source: &str) -> RichTextBox {
-    RichTextBox {
-        text_area_type: None,
-        bbox: bounds(71.0, 73.0, 25.0, 60.0),
-        rotation_degrees: None,
-        text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(10.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    }
+    text_fixture::plain_text(source, bounds(71.0, 73.0, 25.0, 60.0), 10.0)
 }
 
 pub(crate) fn shape(kind: u32, content: RichTextBox) -> NativeShape {
