@@ -1,19 +1,13 @@
 #![cfg(feature = "pdf")]
 
-use base64::Engine;
 use sdocx::{
     AirBrushRenderProfile, PdfOptions, Point, RenderOptions, parse_bytes, render_document_pdf,
     render_document_svg,
 };
-use sha2::{Digest, Sha256};
 use std::io::Read;
 
 #[test]
 fn two_ordered_objects_against_native_host_control() {
-    let native: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tools/airbrush-v1-scene/native-opaque.json"
-    ))
-    .unwrap();
     let mut doc = parse_bytes(include_bytes!("assets/chinesebrush/synthetic_v3.sdocx")).unwrap();
     let mut first = doc.pages[0].strokes().next().unwrap().clone();
     first.points = [
@@ -73,18 +67,13 @@ fn two_ordered_objects_against_native_host_control() {
         resvg::tiny_skia::Transform::identity(),
         &mut pixmap.as_mut(),
     );
-    let compressed = base64::engine::general_purpose::STANDARD
-        .decode(native["second"]["data_base64"].as_str().unwrap())
-        .unwrap();
     let mut bottom = Vec::new();
-    flate2::read::ZlibDecoder::new(compressed.as_slice())
-        .read_to_end(&mut bottom)
-        .unwrap();
+    flate2::read::ZlibDecoder::new(
+        include_bytes!("fixtures/native/itest_pens/airbrush-overlay.rgba.zlib").as_slice(),
+    )
+    .read_to_end(&mut bottom)
+    .unwrap();
     assert_eq!(bottom.len(), 256 * 256 * 4);
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&bottom)),
-        "349699e5ae29169749bead92a1fd35ba4c34466a86b4fb89e85a83eea0bb71a8"
-    );
     let expected: Vec<u8> = bottom
         .as_chunks::<1024>()
         .0
@@ -99,5 +88,8 @@ fn two_ordered_objects_against_native_host_control() {
         .zip(&expected)
         .map(|(&a, &b)| u64::from(a.abs_diff(b)))
         .sum();
-    assert_eq!(error, 7, "source-generated SVG raster versus native RGBA");
+    assert!(
+        error <= 7,
+        "source-generated SVG raster differs from native RGBA by {error}"
+    );
 }

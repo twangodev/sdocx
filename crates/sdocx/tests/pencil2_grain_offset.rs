@@ -1,9 +1,9 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
-#[path = "helpers/pencil2_receipt.rs"]
-mod pencil2_receipt;
+#[path = "helpers/pencil2_stroke.rs"]
+mod pencil2_stroke;
 
-use pencil2_receipt::{canvas_context as context, stroke_from_receipt as stroke};
+use pencil2_stroke::{canvas_context as context, stroke};
 use sdocx::{
     InkRasterCanvas, InkRasterContext, InkRasterError, InkRasterInverseScale, InkRasterOrigin,
 };
