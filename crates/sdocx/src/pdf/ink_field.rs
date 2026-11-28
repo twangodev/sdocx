@@ -1129,6 +1129,42 @@ fn legacy_tiles(triangles: &[Triangle], bounds: BoundingBox) -> Result<Vec<Legac
     Ok(result)
 }
 
+enum CalculatorShading {
+    Rgb,
+    Mask,
+    MaskTile([f64; 4]),
+}
+
+impl CalculatorShading {
+    fn add_to(self, document: &mut Document, program: Vec<u8>) -> ObjectId {
+        let (color_space, range) = match self {
+            Self::Rgb => (
+                "DeviceRGB",
+                vec![0.into(), 1.into(), 0.into(), 1.into(), 0.into(), 1.into()],
+            ),
+            Self::Mask | Self::MaskTile(_) => ("DeviceGray", vec![0.into(), 1.into()]),
+        };
+        let unit_domain = || vec![0.into(), 1.into(), 0.into(), 1.into()];
+        let mut function = Dictionary::new();
+        function.set("FunctionType", 4);
+        function.set("Domain", unit_domain());
+        function.set("Range", range);
+        let function = document.add_object(Stream::new(function, program));
+
+        let mut shading = Dictionary::new();
+        shading.set("ShadingType", 1);
+        shading.set("ColorSpace", color_space);
+        if let Self::MaskTile([x0, y0, x1, y1]) = self {
+            shading.set("Domain", vec![x0.into(), x1.into(), y0.into(), y1.into()]);
+            shading.set("BBox", vec![x0.into(), y0.into(), x1.into(), y1.into()]);
+        } else {
+            shading.set("Domain", unit_domain());
+        }
+        shading.set("Function", function);
+        document.add_object(shading)
+    }
+}
+
 /// Emit legacy calculator tiles lazily, preserving the cumulative byte budget
 /// and the original function/shading allocation order.
 fn legacy_mask_resources(
@@ -1147,39 +1183,7 @@ fn legacy_mask_resources(
         if generated_code_bytes > 32 * 1024 * 1024 {
             return Err("native ink field exceeds calculator byte budget".into());
         }
-        let function = document.add_object(Stream::new(
-            Dictionary::from_iter([
-                (b"FunctionType".to_vec(), Object::Integer(4)),
-                (
-                    b"Domain".to_vec(),
-                    Object::Array(vec![0.into(), 1.into(), 0.into(), 1.into()]),
-                ),
-                (b"Range".to_vec(), Object::Array(vec![0.into(), 1.into()])),
-            ]),
-            code,
-        ));
-        let shading = document.add_object(Dictionary::from_iter([
-            (b"ShadingType".to_vec(), Object::Integer(1)),
-            (b"ColorSpace".to_vec(), Object::Name(b"DeviceGray".to_vec())),
-            (
-                b"Domain".to_vec(),
-                Object::Array(vec![
-                    bbox[0].into(),
-                    bbox[2].into(),
-                    bbox[1].into(),
-                    bbox[3].into(),
-                ]),
-            ),
-            (
-                b"BBox".to_vec(),
-                Object::Array(
-                    bbox.iter()
-                        .map(|value| Object::Real(*value as f32))
-                        .collect(),
-                ),
-            ),
-            (b"Function".to_vec(), Object::Reference(function)),
-        ]));
+        let shading = CalculatorShading::MaskTile(*bbox).add_to(document, code);
         shadings.set(format!("S{index}"), Object::Reference(shading));
         operators.push(format!("/S{index} sh"));
     }
@@ -1448,39 +1452,11 @@ fn radial_field_form(
             coverage,
         )?
     };
-    let function_domain = Object::Array(vec![0.into(), 1.into(), 0.into(), 1.into()]);
-    let rgb_function = document.add_object(Stream::new(
-        Dictionary::from_iter([
-            (b"FunctionType".to_vec(), Object::Integer(4)),
-            (b"Domain".to_vec(), function_domain.clone()),
-            (
-                b"Range".to_vec(),
-                Object::Array(vec![
-                    0.into(),
-                    1.into(),
-                    0.into(),
-                    1.into(),
-                    0.into(),
-                    1.into(),
-                ]),
-            ),
-        ]),
-        program.rgb,
-    ));
-    let rgb_shading = document.add_object(Dictionary::from_iter([
-        (b"ShadingType".to_vec(), Object::Integer(1)),
-        (b"ColorSpace".to_vec(), Object::Name(b"DeviceRGB".to_vec())),
-        (b"Domain".to_vec(), function_domain.clone()),
-        (b"Function".to_vec(), Object::Reference(rgb_function)),
-    ]));
+    let rgb_shading = CalculatorShading::Rgb.add_to(document, program.rgb);
     let (mask_resources, mask_content) = match mask_override {
-        RadialMaskOverride::Type4 => {
-            type4_mask_resources(document, function_domain.clone(), program.mask)
-        }
+        RadialMaskOverride::Type4 => type4_mask_resources(document, program.mask),
         #[cfg(test)]
-        RadialMaskOverride::Opaque => {
-            type4_mask_resources(document, function_domain.clone(), b"{ 1 }".to_vec())
-        }
+        RadialMaskOverride::Opaque => type4_mask_resources(document, b"{ 1 }".to_vec()),
         #[cfg(test)]
         RadialMaskOverride::NativeGrayImage(samples) => {
             if samples.len() != 128 * 96 {
@@ -1551,25 +1527,8 @@ pub(super) fn replace_markers(bytes: &[u8], fields: &[PdfInkField<'_>]) -> Resul
     replace_markers_with_policy(bytes, fields, false, &RadialMaskOverride::Type4)
 }
 
-fn type4_mask_resources(
-    document: &mut Document,
-    function_domain: Object,
-    program: Vec<u8>,
-) -> (Dictionary, Vec<u8>) {
-    let mask_function = document.add_object(Stream::new(
-        Dictionary::from_iter([
-            (b"FunctionType".to_vec(), Object::Integer(4)),
-            (b"Domain".to_vec(), function_domain.clone()),
-            (b"Range".to_vec(), Object::Array(vec![0.into(), 1.into()])),
-        ]),
-        program,
-    ));
-    let mask_shading = document.add_object(Dictionary::from_iter([
-        (b"ShadingType".to_vec(), Object::Integer(1)),
-        (b"ColorSpace".to_vec(), Object::Name(b"DeviceGray".to_vec())),
-        (b"Domain".to_vec(), function_domain),
-        (b"Function".to_vec(), Object::Reference(mask_function)),
-    ]));
+fn type4_mask_resources(document: &mut Document, program: Vec<u8>) -> (Dictionary, Vec<u8>) {
+    let mask_shading = CalculatorShading::Mask.add_to(document, program);
     let mut resources = Dictionary::new();
     resources.set(
         "Shading",
