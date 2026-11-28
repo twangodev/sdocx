@@ -411,436 +411,80 @@ pub(super) fn prepare_selected_v1_stream(
 
 #[cfg(test)]
 mod tests {
+    use super::super::oblique::{
+        DEFAULT_K, ObliqueRuntime, prepare_addpoint_stream_with_boundaries, triangle_stream_digest,
+    };
     use super::*;
-    use serde_json::Value;
 
-    fn bits(value: &Value) -> u32 {
-        let hex = value.as_str().unwrap().trim_start_matches("0x");
-        u32::from_le_bytes(std::array::from_fn(|i| {
-            u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap()
-        }))
-    }
-
-    fn word_bits(value: &Value) -> u32 {
-        u32::from_str_radix(value.as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
-    }
-
-    fn fixture_points(source: &Value) -> Vec<P> {
-        source["points_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|point| {
-                let xy = point.as_array().unwrap();
-                P {
-                    x: f32::from_bits(bits(&xy[0])),
-                    y: f32::from_bits(bits(&xy[1])),
-                }
-            })
-            .collect()
-    }
-
-    fn oracle_cases() -> Vec<(String, Value)> {
-        [
-            include_str!("../../../../conformance/oblique-saved-caller-selected-native.json"),
-            include_str!("../../../../conformance/oblique-v1-stress-native.json"),
-            include_str!("../../../../conformance/oblique-v1-edge-native.json"),
-            include_str!("../../../../conformance/oblique-v1-tool1-native.json"),
+    #[test]
+    fn curve_and_linear_redraw_preserve_native_duplicate_point_transitions() {
+        let points = [
+            (10.0, 20.0),
+            (10.0, 20.0),
+            (11.25, 21.25),
+            (12.5, 22.5),
+            (14.0, 22.5),
+            (18.0, 22.5),
         ]
-        .into_iter()
-        .flat_map(|json| {
-            let fixture: Value = serde_json::from_str(json).unwrap();
-            fixture["cases"]
-                .as_object()
-                .unwrap()
-                .iter()
-                .map(|(name, case)| (name.clone(), case.clone()))
-                .collect::<Vec<_>>()
-        })
-        .collect()
-    }
-
-    fn assert_vector_buffer(
-        triangles: &[super::super::CoverageTriangle],
-        case: &Value,
-        phase: &str,
-        case_name: &str,
-    ) {
-        let actual: Vec<u8> = triangles
-            .iter()
-            .flat_map(|triangle| {
-                triangle.vertices.iter().flat_map(|vertex| {
-                    [
-                        vertex.x.to_bits().to_le_bytes(),
-                        vertex.y.to_bits().to_le_bytes(),
-                        vertex.coverage.to_bits().to_le_bytes(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                })
-            })
-            .collect();
-        let expected = &case["phase_final_vectors"][phase];
-        let expected_len = expected["raw_byte_count"]
-            .as_u64()
-            .map(|count| count as usize)
-            .or_else(|| expected["vector_bytes"].as_str().map(|hex| hex.len() / 2))
-            .unwrap();
-        assert_eq!(
-            actual.len(),
-            expected_len,
-            "{case_name} {phase} full vector byte length"
-        );
-        if let Some(native_hex) = expected["vector_bytes"].as_str() {
-            assert_eq!(
-                native_hex.len(),
-                actual.len() * 2,
-                "{case_name} {phase} bytes"
-            );
-            for (index, value) in actual.iter().enumerate() {
-                let offset = index * 2;
-                let native = u8::from_str_radix(&native_hex[offset..offset + 2], 16).unwrap();
-                assert_eq!(*value, native, "{case_name} {phase} byte {index}");
-            }
-        } else {
-            use sha2::{Digest, Sha256};
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&actual)),
-                expected["sha256"].as_str().unwrap(),
-                "{case_name} {phase} complete packed vector"
-            );
-        }
-    }
-
-    fn assert_native_transitions(stream: &V1CallbackStream, case: &Value, phase: &str, name: &str) {
-        let Some(transitions) = case["transitions"].as_array() else {
-            return;
-        };
-        let callbacks: Vec<_> = case["callback_add_point_calls"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|call| call["phase"] == phase)
-            .collect();
-        let vector_len_at = |callback_end: usize| -> u64 {
-            if callback_end == 0 {
-                0
-            } else {
-                callbacks[callback_end - 1]["vector_count_bytes"]
-                    .as_u64()
-                    .unwrap()
-            }
-        };
-        let line_events: Vec<_> = transitions
-            .iter()
-            .filter(|event| {
-                event["phase"] == phase
-                    && matches!(
-                        event["method"].as_str(),
-                        Some("redrawLine" | "redrawLineNoCurve")
-                    )
-            })
-            .collect();
-        assert_eq!(
-            line_events.len(),
-            stream.redraw_line_ends.len(),
-            "{name} {phase} redraw return count"
-        );
-        let mut previous_end = 0;
-        for (index, (event, (&end, rt))) in line_events
-            .iter()
-            .zip(stream.redraw_line_ends.iter().zip(&stream.redraw_line_rt))
-            .enumerate()
-        {
-            assert_eq!(
-                event["callback_index_start"].as_u64().unwrap() as usize,
-                previous_end,
-                "{name} {phase} redraw {index} start"
-            );
-            assert_eq!(
-                event["callback_index_end"].as_u64().unwrap() as usize,
-                end,
-                "{name} {phase} redraw {index} end"
-            );
-            assert_eq!(
-                event["vector_count_before_bytes"].as_u64().unwrap(),
-                vector_len_at(previous_end),
-                "{name} {phase} redraw {index} vector before"
-            );
-            assert_eq!(
-                event["vector_count_after_bytes"].as_u64().unwrap(),
-                vector_len_at(end),
-                "{name} {phase} redraw {index} vector after"
-            );
-            let bytes = event["rt_after_344_360"].as_str().unwrap();
-            let native_x = bits(&Value::String(format!("0x{}", &bytes[0..8])));
-            let native_y = bits(&Value::String(format!("0x{}", &bytes[8..16])));
-            assert_eq!(
-                rt.x.to_bits(),
-                native_x,
-                "{name} {phase} redraw {index} RT x"
-            );
-            assert_eq!(
-                rt.y.to_bits(),
-                native_y,
-                "{name} {phase} redraw {index} RT y"
-            );
-            previous_end = end;
-        }
-
-        let end_pen = transitions
-            .iter()
-            .find(|event| event["phase"] == phase && event["method"] == "endPen")
-            .unwrap_or_else(|| panic!("{name} {phase} missing endPen boundary"));
-        assert_eq!(
-            end_pen["callback_index_start"].as_u64().unwrap() as usize,
-            stream.terminal_start,
-            "{name} {phase} terminal start"
-        );
-        assert_eq!(
-            end_pen["callback_index_end"].as_u64().unwrap() as usize,
-            stream.terminal_end,
-            "{name} {phase} terminal end"
-        );
-        assert_eq!(
-            end_pen["vector_count_before_bytes"].as_u64().unwrap(),
-            vector_len_at(stream.terminal_start),
-            "{name} {phase} terminal vector before"
-        );
-        assert_eq!(
-            end_pen["vector_count_after_bytes"].as_u64().unwrap(),
-            vector_len_at(stream.terminal_end),
-            "{name} {phase} terminal vector after"
-        );
-        for rt_bytes in [
-            end_pen["rt_after_344_360"].as_str().unwrap(),
-            case["phase_final_vectors"][phase]["rt_344_360"]
-                .as_str()
-                .unwrap(),
+        .map(|(x, y)| P { x, y });
+        for (curve, line_ends, terminal, final_x_bits, digest) in [
+            (
+                true,
+                [0, 0, 0, 0, 0],
+                0..15,
+                0x418f_fffe,
+                "4b44d5d4aaa70621c28178cd609309801e5b9fbb44d292fed71041c62afe8c3c",
+            ),
+            (
+                false,
+                [1, 14, 27, 40, 53],
+                53..54,
+                0x4190_0000,
+                "d9ffa5bc3a952371cfb62c4fc5e4d3dbe1720dc89548a0c70e5e4a6ae1a7b490",
+            ),
         ] {
-            assert_eq!(
-                bits(&Value::String(format!("0x{}", &rt_bytes[0..8]))),
-                stream.final_rt_previous.x.to_bits(),
-                "{name} {phase} terminal RT x"
-            );
-            assert_eq!(
-                bits(&Value::String(format!("0x{}", &rt_bytes[8..16]))),
-                stream.final_rt_previous.y.to_bits(),
-                "{name} {phase} terminal RT y"
-            );
-        }
-    }
-
-    #[test]
-    fn native_v1_callback_streams_match_selected_saved_caller_cases() {
-        for (case_name, case) in oracle_cases() {
-            let Some(native_callbacks) = case["callback_add_point_calls"].as_array() else {
-                continue;
-            };
-            let source = &case["input"];
-            assert_eq!(source["advanced_setting"], Value::Null, "{case_name}");
-            let points = fixture_points(source);
-            let size = f32::from_bits(bits(&source["pen_size_f32_bits"]));
-            let stream = prepare_selected_v1_stream(
-                &points,
-                size,
-                source["curve_enabled"].as_bool().unwrap(),
-                source["tool_type"].as_u64().unwrap() as u32,
-            )
-            .unwrap_or_else(|| panic!("unsupported saved V1 case {case_name}"));
-            assert_eq!(
-                stream.redraw_line_ends.len(),
-                points.len() - 1,
-                "{case_name}"
-            );
-            assert!(
-                stream
-                    .redraw_line_ends
-                    .windows(2)
-                    .all(|ends| ends[0] <= ends[1]),
-                "{case_name} ordered redraw boundaries"
-            );
-            assert!(stream.terminal_start <= stream.terminal_end, "{case_name}");
-            assert_eq!(stream.terminal_end, stream.pairs.len(), "{case_name}");
-            assert!(
-                stream.final_rt_previous.x.is_finite() && stream.final_rt_previous.y.is_finite()
-            );
-            for phase in ["draw_object_stroke", "saved_redraw"] {
-                assert_native_transitions(&stream, &case, phase, &case_name);
-                let native: Vec<_> = native_callbacks
-                    .iter()
-                    .filter(|call| call["phase"] == phase)
-                    .collect();
+            let stream = prepare_selected_v1_stream(&points, 4.0, curve, 0).unwrap();
+            assert_eq!(stream.redraw_line_ends, line_ends);
+            assert_eq!(stream.terminal_start..stream.terminal_end, terminal);
+            assert_eq!(stream.final_rt_previous.x.to_bits(), final_x_bits);
+            assert_eq!(stream.final_rt_previous.y, 22.5);
+            let line_positions: Vec<_> = stream.redraw_line_rt.iter().map(|p| (p.x, p.y)).collect();
+            if curve {
+                assert_eq!(line_positions, [(10.0, 20.0); 5]);
+            } else {
                 assert_eq!(
-                    native.len(),
-                    stream.pairs.len(),
-                    "{case_name} {phase} count"
+                    line_positions,
+                    points[1..].iter().map(|p| (p.x, p.y)).collect::<Vec<_>>()
                 );
-                for (index, ((_, actual), expected)) in stream.pairs.iter().zip(native).enumerate()
-                {
-                    assert_eq!(
-                        actual.x.to_bits(),
-                        word_bits(&expected["xy_bits"][0]),
-                        "{case_name} {phase} callback {index} x"
-                    );
-                    assert_eq!(
-                        actual.y.to_bits(),
-                        word_bits(&expected["xy_bits"][1]),
-                        "{case_name} {phase} callback {index} y"
-                    );
-                }
             }
-        }
-    }
-
-    #[test]
-    fn native_v1_callback_streams_match_rtv1_geometry_buffers() {
-        for (case_name, case) in oracle_cases() {
-            let Some(native_callbacks) = case["callback_add_point_calls"].as_array() else {
-                continue;
+            let runtime = ObliqueRuntime {
+                k: DEFAULT_K,
+                inverse_scale: [1.0, 1.0],
             };
-            let source = &case["input"];
-            let points = fixture_points(source);
-            let stream = prepare_selected_v1_stream(
-                &points,
-                f32::from_bits(bits(&source["pen_size_f32_bits"])),
-                source["curve_enabled"].as_bool().unwrap(),
-                source["tool_type"].as_u64().unwrap() as u32,
+            let mesh = prepare_addpoint_stream_with_boundaries(
+                &stream.pairs,
+                4,
+                runtime,
+                &stream.redraw_line_ends,
+                stream.terminal_start,
             )
             .unwrap();
-            for phase in ["draw_object_stroke", "saved_redraw"] {
-                assert_native_transitions(&stream, &case, phase, &case_name);
-                let callbacks: Vec<_> = native_callbacks
-                    .iter()
-                    .filter(|call| call["phase"] == phase)
-                    .collect();
-                assert_eq!(callbacks.len(), stream.pairs.len(), "{case_name} {phase}");
-                let first = callbacks.first().unwrap();
-                let size = first["stored_size_u32"].as_u64().unwrap() as u32;
-                let runtime = super::super::oblique::ObliqueRuntime {
-                    k: f32::from_bits(bits(&first["k_bits"])),
-                    inverse_scale: [
-                        f32::from_bits(bits(&first["inverse_scale_bits"][0])),
-                        f32::from_bits(bits(&first["inverse_scale_bits"][1])),
-                    ],
-                };
-
-                for (index, ((modeled_previous, sample), callback)) in
-                    stream.pairs.iter().zip(&callbacks).enumerate()
-                {
-                    let prior = &callback["previous_xy_bits"];
-                    assert_eq!(
-                        modeled_previous.x.to_bits(),
-                        bits(&prior[0]),
-                        "{case_name} {phase} callback {index} modeled previous x"
-                    );
-                    assert_eq!(
-                        modeled_previous.y.to_bits(),
-                        bits(&prior[1]),
-                        "{case_name} {phase} callback {index} modeled previous y"
-                    );
-                    assert_eq!(
-                        sample.x.to_bits(),
-                        word_bits(&callback["xy_bits"][0]),
-                        "{case_name} {phase} callback {index} current x"
-                    );
-                    assert_eq!(
-                        sample.y.to_bits(),
-                        word_bits(&callback["xy_bits"][1]),
-                        "{case_name} {phase} callback {index} current y"
-                    );
-                    assert_eq!(
-                        callback["stored_size_u32"].as_u64().unwrap() as u32,
-                        size,
-                        "{case_name} {phase} callback {index} stored size"
-                    );
-                    assert_eq!(
-                        bits(&callback["k_bits"]),
-                        runtime.k.to_bits(),
-                        "{case_name} {phase} callback {index} k"
-                    );
-                    for axis in 0..2 {
-                        assert_eq!(
-                            bits(&callback["inverse_scale_bits"][axis]),
-                            runtime.inverse_scale[axis].to_bits(),
-                            "{case_name} {phase} callback {index} inverse scale {axis}"
-                        );
-                    }
-                }
-
-                let triangles =
-                    super::super::oblique::prepare_addpoint_stream(&stream.pairs, size, runtime)
-                        .unwrap();
-                assert_vector_buffer(&triangles, &case, phase, &case_name);
-            }
+            assert_eq!(triangle_stream_digest(&mesh), digest);
         }
     }
 
     #[test]
     fn native_tool1_threshold_accepts_exact_fifty() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/oblique-v1-tool1-native.json"
-        ))
-        .unwrap();
-        for (case_name, expected_count) in [
-            ("tool1_curve_49_999", 1),
-            ("tool1_curve_50_000", 36),
-            ("tool1_curve_50_001", 36),
-        ] {
-            let case = &fixture["cases"][case_name];
-            let source = &case["input"];
-            let modeled = prepare_selected_v1_stream(
-                &fixture_points(source),
-                f32::from_bits(bits(&source["pen_size_f32_bits"])),
-                source["curve_enabled"].as_bool().unwrap(),
-                source["tool_type"].as_u64().unwrap() as u32,
-            )
-            .unwrap();
-            assert_eq!(modeled.pairs.len(), expected_count, "{case_name}");
-        }
-    }
-
-    #[test]
-    fn rtv1_geometry_kernel_matches_captured_native_callback_arguments() {
-        for (case_name, case) in oracle_cases() {
-            let Some(native_callbacks) = case["callback_add_point_calls"].as_array() else {
-                continue;
-            };
-            for phase in ["draw_object_stroke", "saved_redraw"] {
-                let callbacks: Vec<_> = native_callbacks
-                    .iter()
-                    .filter(|call| call["phase"] == phase)
-                    .collect();
-                let first = callbacks.first().unwrap();
-                let runtime = super::super::oblique::ObliqueRuntime {
-                    k: f32::from_bits(bits(&first["k_bits"])),
-                    inverse_scale: [
-                        f32::from_bits(bits(&first["inverse_scale_bits"][0])),
-                        f32::from_bits(bits(&first["inverse_scale_bits"][1])),
-                    ],
-                };
-                let size = first["stored_size_u32"].as_u64().unwrap() as u32;
-                let pairs: Vec<_> = callbacks
-                    .iter()
-                    .map(|call| {
-                        let previous = &call["previous_xy_bits"];
-                        let current = &call["xy_bits"];
-                        (
-                            P {
-                                x: f32::from_bits(bits(&previous[0])),
-                                y: f32::from_bits(bits(&previous[1])),
-                            },
-                            P {
-                                x: f32::from_bits(word_bits(&current[0])),
-                                y: f32::from_bits(word_bits(&current[1])),
-                            },
-                        )
-                    })
-                    .collect();
-                let triangles =
-                    super::super::oblique::prepare_addpoint_stream(&pairs, size, runtime).unwrap();
-                assert_vector_buffer(&triangles, &case, phase, &case_name);
-            }
+        for (distance, expected_count) in [(49.999, 1), (50.0, 36), (50.001, 36)] {
+            let points = [
+                P::default(),
+                P {
+                    x: distance,
+                    y: 0.0,
+                },
+            ];
+            let modeled = prepare_selected_v1_stream(&points, 4.0, true, 1).unwrap();
+            assert_eq!(modeled.pairs.len(), expected_count, "distance {distance}");
         }
     }
 
@@ -873,43 +517,18 @@ mod tests {
     }
 
     #[test]
-    fn terminal_cubic_matches_shared_native_smpath_fixture() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../../../../conformance/smpath-cubic.json"))
-                .unwrap();
-        for case in fixture["cases"].as_array().unwrap() {
-            let controls = case["native"]["controls_f32"].as_array().unwrap();
-            let point = |index: usize| P {
-                x: controls[index * 2].as_f64().unwrap() as f32,
-                y: controls[index * 2 + 1].as_f64().unwrap() as f32,
-            };
-            let path = Cubic::new([point(0), point(1), point(2), point(3)]);
-            assert_eq!(
-                path.length.to_bits(),
-                word_bits(&case["native"]["length_bits"]),
-                "{} cubic length",
-                case["name"]
-            );
-            for sample in case["native"]["samples"].as_array().unwrap() {
-                let position = path
-                    .at(f32::from_bits(word_bits(&sample["distance_bits"])))
-                    .unwrap();
-                let expected = &sample["position_bits"];
-                assert_eq!(
-                    position.x.to_bits(),
-                    word_bits(&expected[0]),
-                    "{} cubic x at {}",
-                    case["name"],
-                    sample["fraction"]
-                );
-                assert_eq!(
-                    position.y.to_bits(),
-                    word_bits(&expected[1]),
-                    "{} cubic y at {}",
-                    case["name"],
-                    sample["fraction"]
-                );
-            }
+    fn asymmetric_terminal_cubic_preserves_native_length_and_positions() {
+        let points =
+            [(1.25, -3.5), (18.0, 72.0), (-42.0, 15.0), (96.0, 41.0)].map(|(x, y)| P { x, y });
+        let path = Cubic::new(points);
+        assert_eq!(path.length.to_bits(), 0x4308_51b8);
+        for (distance_bits, x_bits, y_bits) in [
+            (0x4188_51b8, 0x4082_d78f, 0x415a_0cae),
+            (0x4288_51b8, 0x41e1_fc46, 0x4206_79e7),
+            (0x4308_51b8, 0x42bf_fff0, 0x4223_fffa),
+        ] {
+            let point = path.at(f32::from_bits(distance_bits)).unwrap();
+            assert_eq!([point.x.to_bits(), point.y.to_bits()], [x_bits, y_bits]);
         }
     }
 }

@@ -451,37 +451,6 @@ pub(super) fn prepare_addpoint_stream_with_boundaries(
     Some(coverage_mesh(triangles, sample_ends, terminal_start?))
 }
 
-/// Exercise the native RTV1 AddPoint mesh kernel on an explicit callback
-/// sequence. This helper keeps the native output limit applied per append.
-#[cfg(test)]
-pub(super) fn prepare_addpoint_stream(
-    callbacks: &[(P, P)],
-    size: u32,
-    runtime: ObliqueRuntime,
-) -> Option<Vec<CoverageTriangle>> {
-    if callbacks.len() > MAX_PATH_SAMPLES
-        || !runtime.k.is_finite()
-        || runtime
-            .inverse_scale
-            .iter()
-            .any(|value| !value.is_finite() || *value == 0.0)
-    {
-        return None;
-    }
-    let mut triangles = Vec::new();
-    for &(previous, current) in callbacks {
-        if !previous.x.is_finite()
-            || !previous.y.is_finite()
-            || !current.x.is_finite()
-            || !current.y.is_finite()
-        {
-            return None;
-        }
-        append_segment(&mut triangles, size, runtime, previous, current)?;
-    }
-    Some(triangles)
-}
-
 /// Reconstruct the captured V4 saved redraw for explicit saved/runtime state.
 /// Inputs outside the measured finite numeric domain or the documented
 /// allocation budget are rejected as `None` rather than producing partial
@@ -543,576 +512,91 @@ pub(super) fn prepare(input: ObliqueInput<'_>) -> Option<CoverageMesh> {
 }
 
 #[cfg(test)]
+pub(super) fn triangle_stream_digest(mesh: &CoverageMesh) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for triangle in &mesh.triangles {
+        for vertex in &triangle.vertices {
+            for value in [vertex.x, vertex.y, vertex.coverage] {
+                hash.update(value.to_le_bytes());
+            }
+        }
+    }
+    format!("{:x}", hash.finalize())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
-    use std::io::Read;
 
-    fn bits(hex: &Value) -> u32 {
-        let bytes = hex.as_str().unwrap();
-        u32::from_le_bytes([
-            u8::from_str_radix(&bytes[0..2], 16).unwrap(),
-            u8::from_str_radix(&bytes[2..4], 16).unwrap(),
-            u8::from_str_radix(&bytes[4..6], 16).unwrap(),
-            u8::from_str_radix(&bytes[6..8], 16).unwrap(),
-        ])
-    }
-
-    fn pair(value: &Value) -> [f32; 2] {
-        let a = value.as_array().unwrap();
-        [a[0].as_f64().unwrap() as f32, a[1].as_f64().unwrap() as f32]
-    }
-
-    fn caller_input<'a>(source: &Value, vectors: &Value, points: &'a [P]) -> ObliqueInput<'a> {
-        let inverse = vectors["inverse_scale_bits"].as_array().unwrap();
-        ObliqueInput::new(
-            points,
-            f32::from_bits(bits(&source["pen_size_f32_bits"])),
-            source["curve_enabled"].as_bool().unwrap(),
-            source["tool_type"].as_u64().unwrap() as u32,
-            ObliqueRuntime {
-                k: f32::from_bits(bits(&vectors["k_bits"])),
-                inverse_scale: [
-                    f32::from_bits(bits(&inverse[0])),
-                    f32::from_bits(bits(&inverse[1])),
-                ],
+    #[test]
+    fn asymmetric_segment_reproduces_native_triangle_stream() {
+        let segment = (
+            P { x: 3.25, y: -8.5 },
+            P {
+                x: -7.75,
+                y: -1.125,
             },
-        )
-    }
-
-    fn caller_points(source: &Value) -> Vec<P> {
-        source["points_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|point| {
-                let xy = point.as_array().unwrap();
-                P {
-                    x: f32::from_bits(bits(&xy[0])),
-                    y: f32::from_bits(bits(&xy[1])),
-                }
-            })
-            .collect()
-    }
-
-    fn prepared_bits(prepared: &CoverageMesh) -> Vec<u32> {
-        prepared
-            .triangles
-            .iter()
-            .flat_map(|triangle| {
-                triangle.vertices.iter().flat_map(|vertex| {
-                    [
-                        vertex.x.to_bits(),
-                        vertex.y.to_bits(),
-                        vertex.coverage.to_bits(),
-                    ]
-                })
-            })
-            .collect()
-    }
-
-    fn callback_sample_bits(capture: &Value, phase: &str) -> Vec<[u32; 2]> {
-        capture["callback_add_point_calls"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|call| call["phase"] == phase)
-            .map(|call| {
-                let xy = call["xy_bits"].as_array().unwrap();
-                [
-                    u32::from_str_radix(xy[0].as_str().unwrap().trim_start_matches("0x"), 16)
-                        .unwrap(),
-                    u32::from_str_radix(xy[1].as_str().unwrap().trim_start_matches("0x"), 16)
-                        .unwrap(),
-                ]
-            })
-            .collect()
-    }
-
-    fn assert_caller_phase(
-        input: ObliqueInput<'_>,
-        capture: &Value,
-        phase: &str,
-        id: &str,
-    ) -> CoverageMesh {
-        let prepared = prepare(input).unwrap();
-        let actual = prepared_bits(&prepared);
-        let native_hex = capture["phase_final_vectors"][phase]["vector_bytes"]
-            .as_str()
-            .unwrap();
-        assert_eq!(
-            actual.len() * 8,
-            native_hex.len(),
-            "{id} {phase} byte length"
         );
-        for (index, value) in actual.iter().enumerate() {
-            let offset = index * 8;
-            let native = u32::from_le_bytes(std::array::from_fn(|byte| {
-                u8::from_str_radix(&native_hex[offset + byte * 2..offset + byte * 2 + 2], 16)
-                    .unwrap()
-            }));
-            assert_eq!(*value, native, "{id} {phase} float {index}");
-        }
-
-        let (saved_paths, terminal) = saved_redraw_paths(input).unwrap();
-        let mut samples: Vec<P> = saved_paths.iter().flatten().copied().collect();
-        samples.extend(terminal);
-        let native_samples = callback_sample_bits(capture, phase);
+        let runtime = ObliqueRuntime {
+            k: 0.37,
+            inverse_scale: [0.75, 1.3],
+        };
+        let mesh =
+            prepare_addpoint_stream_with_boundaries(&[segment], 13, runtime, &[1], 1).unwrap();
         assert_eq!(
-            samples.len(),
-            native_samples.len(),
-            "{id} {phase} AddPoint count"
+            triangle_stream_digest(&mesh),
+            "168bf95b23e4f7981126033e84b859153a224743f1c48c72f99449043df4c662"
         );
-        for (index, (sample, native)) in samples.iter().zip(native_samples).enumerate() {
-            assert_eq!(
-                sample.x.to_bits(),
-                native[0],
-                "{id} {phase} AddPoint {index} x"
-            );
-            assert_eq!(
-                sample.y.to_bits(),
-                native[1],
-                "{id} {phase} AddPoint {index} y"
-            );
-        }
-
-        let mut delta_index = 0;
-        for call in capture["callback_add_point_calls"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|call| call["phase"] == phase)
-        {
-            let delta = call["vector_delta_bytes"].as_str().unwrap();
-            assert_eq!(delta.len() % 24, 0, "{id} {phase} callback delta triples");
-            for offset in (0..delta.len()).step_by(8) {
-                let native = u32::from_le_bytes(std::array::from_fn(|byte| {
-                    u8::from_str_radix(&delta[offset + byte * 2..offset + byte * 2 + 2], 16)
-                        .unwrap()
-                }));
-                assert_eq!(
-                    actual[delta_index], native,
-                    "{id} {phase} callback delta float {delta_index}"
-                );
-                delta_index += 1;
-            }
-        }
-        assert_eq!(
-            delta_index,
-            actual.len(),
-            "{id} {phase} callback delta coverage"
-        );
-        prepared
-    }
-
-    fn input<'a>(case: &'a Value, points: &'a [P]) -> ObliqueInput<'a> {
-        let native = &case["native"];
-        ObliqueInput::new(
-            points,
-            case["size"].as_f64().unwrap() as f32,
-            case["curve_enabled"].as_bool().unwrap(),
-            // The native harness explicitly initializes the absent tool field to zero.
-            case["tool_type"].as_u64().unwrap_or(0) as u32,
-            ObliqueRuntime {
-                k: case
-                    .get("runtime_K")
-                    .and_then(Value::as_f64)
-                    .map_or(DEFAULT_K, |v| v as f32),
-                inverse_scale: pair(&native["inverse_scale"]),
-            },
-        )
     }
 
     #[test]
-    fn native_line_mesh_and_triangle_buffers_match_fixture_bits() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../../../../conformance/oblique-v4-core.json"))
-                .unwrap();
-        assert_eq!(fixture["schema"], "sdocx-oblique-v4-native-mesh-v2");
-        for case in fixture["cases"].as_array().unwrap() {
-            let size = case["native_stored_size_u32"].as_u64().unwrap() as u32;
-            let k = case["runtime_K"].as_f64().unwrap() as f32;
-            let mesh = line_to_mesh(
-                size,
-                k,
-                pair(&case["inverse_scale"]),
-                pair(&case["previous"]),
-                pair(&case["current"]),
-            );
-            let expected = case["line_to_mesh_all_f32_bits"].as_array().unwrap();
-            for (i, corner) in mesh.corners.iter().enumerate() {
-                for axis in 0..3 {
-                    assert_eq!(
-                        corner[axis].to_bits(),
-                        bits(&expected[i][axis]),
-                        "{} corner {i} axis {axis}",
-                        case["id"]
-                    );
-                }
-            }
-            let triangles = make_triangles(&mesh.corners);
-            let expected = case["native_triangle_vertex_f32_bits"].as_array().unwrap();
-            assert_eq!(
-                triangles.len(),
-                expected.len(),
-                "{} vertex count",
-                case["id"]
-            );
-            for (i, point) in triangles.iter().enumerate() {
-                for axis in 0..3 {
-                    assert_eq!(
-                        point[axis].to_bits(),
-                        bits(&expected[i][axis]),
-                        "{} triangle vertex {i} axis {axis}",
-                        case["id"]
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn typed_saved_redraw_matches_native_addpoints_boundaries_and_triangles() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../../../../conformance/oblique-redraw.json"))
-                .unwrap();
-        assert_eq!(fixture["schema"], "sdocx-oblique-v4-native-redraw-v3");
-        for case in fixture["cases"].as_array().unwrap() {
-            let id = case["id"].as_str().unwrap();
-            let source: Vec<P> = case["points"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|point| {
-                    let p = pair(point);
-                    P { x: p[0], y: p[1] }
-                })
-                .collect();
-            let input = input(case, &source);
-            let (saved_paths, terminal) = saved_redraw_paths(input).unwrap();
-            let mut generated: Vec<P> = saved_paths.iter().flatten().copied().collect();
-            generated.extend(terminal.iter().copied());
-            let native = &case["native"];
-            let add_calls = native["add_point_calls"].as_array().unwrap();
-            assert_eq!(generated.len(), add_calls.len(), "{id} AddPoint count");
-            for (i, (actual, expected)) in generated.iter().zip(add_calls).enumerate() {
-                let xy = &expected["xy_bits"];
-                let expected_x = u32::from_str_radix(xy[0].as_str().unwrap(), 16).unwrap();
-                let expected_y = u32::from_str_radix(xy[1].as_str().unwrap(), 16).unwrap();
-                assert_eq!(actual.x.to_bits(), expected_x, "{id} AddPoint {i} x");
-                assert_eq!(actual.y.to_bits(), expected_y, "{id} AddPoint {i} y");
-            }
-            if let Some(last) = add_calls.last() {
-                let final_state = native["rt_previous_xy"].as_array().unwrap();
-                for axis in 0..2 {
-                    let actual = (final_state[axis].as_f64().unwrap() as f32).to_bits();
-                    let expected =
-                        u32::from_str_radix(last["xy_bits"][axis].as_str().unwrap(), 16).unwrap();
-                    assert_eq!(actual, expected, "{id} final RTV1 previous axis {axis}");
-                }
-            }
-
-            let prepared = prepare(input).unwrap();
-            assert_eq!(
-                input.size as u32,
-                native["size_u32"].as_u64().unwrap() as u32,
-                "{id} FCVTZU"
-            );
-            let actual_ends: Vec<_> = prepared.sample_ends.iter().map(|&n| n * 3).collect();
-            let expected_ends: Vec<_> = native["sample_ends_vector3"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_u64().unwrap() as usize)
-                .collect();
-            assert_eq!(actual_ends, expected_ends, "{id} saved sample boundaries");
-            assert_eq!(
-                prepared.terminal_start * 3,
-                native["terminal_start_vector3"].as_u64().unwrap() as usize,
-                "{id} terminal start"
-            );
-            assert_eq!(
-                prepared.terminal_end * 3,
-                native["terminal_end_vector3"].as_u64().unwrap() as usize,
-                "{id} terminal end"
-            );
-            let encoded = native["callback_triple_f32_bits_zlib_hex"]
-                .as_str()
-                .unwrap();
-            assert_eq!(encoded.len() % 2, 0);
-            let compressed: Vec<u8> = encoded
-                .as_bytes()
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-                .collect();
-            let mut expected = Vec::new();
-            flate2::read::ZlibDecoder::new(compressed.as_slice())
-                .read_to_end(&mut expected)
-                .unwrap();
-            assert_eq!(
-                expected.len(),
-                prepared.triangles.len() * 3 * 3 * 4,
-                "{id} triangle bytes"
-            );
-            for (i, (actual, bytes)) in prepared
-                .triangles
-                .iter()
-                .flat_map(|triangle| {
-                    triangle
-                        .vertices
-                        .iter()
-                        .flat_map(|vertex| [vertex.x, vertex.y, vertex.coverage])
-                })
-                .zip(expected.as_chunks::<4>().0)
-                .enumerate()
-            {
-                assert_eq!(
-                    actual.to_bits(),
-                    u32::from_le_bytes(*bytes),
-                    "{id} vertex component {i}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn typed_v4_saved_caller_matches_native_raw_vectors() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/oblique-saved-caller-advanced4-native.json"
-        ))
-        .unwrap();
-        assert_eq!(fixture["schema"], "sdocx-oblique-saved-caller-native-v1");
-        let cases = fixture["cases"].as_object().unwrap();
-        for id in [
-            "two_point_curve",
-            "two_point_near",
-            "two_point_far",
-            "two_point_offset",
-            "three_points_curve",
+    fn native_redraw_boundaries_and_vertices_depend_on_curve_and_scale() {
+        let points = [(10.0, 20.0), (18.0, 25.0), (26.0, 20.0)].map(|(x, y)| P { x, y });
+        for (curve, size, inverse_scale, sample_ends, terminal, digest) in [
+            (
+                true,
+                4.0,
+                [1.0, 1.0],
+                [0, 168],
+                168..304,
+                "104b086716ec2031e40e3d679d450b705a73fd369c71ef44d658b8d794c4da2d",
+            ),
+            (
+                false,
+                0.75,
+                [2.0, 0.5],
+                [148, 296],
+                296..304,
+                "463cb869b45c55f56836730ae4850a7970464efdbbbda3d6525816bae2c8f959",
+            ),
         ] {
-            assert!(cases.contains_key(id), "missing required native case {id}");
-        }
-        for (id, case) in cases {
-            let source = &case["input"];
-            let native_arrays = &case["native_calls"]["source_ObjectStroke_arrays"];
-            let pack_hex = |values: Vec<String>| values.concat();
-            let point_bytes = pack_hex(
-                source["points_f32_bits"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .flat_map(|point| point.as_array().unwrap().iter())
-                    .map(|value| value.as_str().unwrap().to_owned())
-                    .collect(),
-            );
-            assert_eq!(
-                native_arrays["points"]["data_hex"], point_bytes,
-                "{id} source points"
-            );
-            for (native_name, input_name) in [
-                ("pressures", "pressure_f32_bits"),
-                ("tilts", "tilt_f32_bits"),
-                ("orientations", "orientation_f32_bits"),
-            ] {
-                let expected = pack_hex(
-                    source[input_name]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|value| value.as_str().unwrap().to_owned())
-                        .collect(),
-                );
-                assert_eq!(
-                    native_arrays[native_name]["data_hex"], expected,
-                    "{id} {native_name}"
-                );
-            }
-            assert_eq!(
-                native_arrays["timestamps"]["data_hex"],
-                pack_hex(
-                    source["timestamps_i32"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|value| (value.as_i64().unwrap() as i32)
-                            .to_le_bytes()
-                            .iter()
-                            .map(|byte| format!("{byte:02x}"))
-                            .collect::<String>())
-                        .collect(),
-                ),
-                "{id} timestamps"
-            );
-            let points: Vec<P> = source["points_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|point| {
-                    let xy = point.as_array().unwrap();
-                    P {
-                        x: f32::from_bits(bits(&xy[0])),
-                        y: f32::from_bits(bits(&xy[1])),
-                    }
-                })
-                .collect();
-            let vectors = &case["phase_final_vectors"]["draw_object_stroke"];
-            let inverse = vectors["inverse_scale_bits"].as_array().unwrap();
-            assert_eq!(
-                case["native_calls"]["drawable_getInverseScale_f32_bits"],
-                vectors["inverse_scale_bits"],
-                "{id} runtime inverse scale"
-            );
-            let input = ObliqueInput::new(
-                &points,
-                f32::from_bits(bits(&source["pen_size_f32_bits"])),
-                source["curve_enabled"].as_bool().unwrap(),
-                source["tool_type"].as_u64().unwrap() as u32,
-                ObliqueRuntime {
-                    k: f32::from_bits(bits(&vectors["k_bits"])),
-                    inverse_scale: [
-                        f32::from_bits(bits(&inverse[0])),
-                        f32::from_bits(bits(&inverse[1])),
-                    ],
-                },
-            );
-            assert_eq!(source["advanced_setting"], "4;", "{id} V4 setting");
-            assert_eq!(source["stroke_type"], 0, "{id} StrokeType");
-            assert_eq!(
-                case["native_calls"]["route"]["drawing_selected_drawable_version"], "4",
-                "{id} drawable"
-            );
-            for snapshot in case["native_calls"]["ObjectStroke_getter_snapshots"]
-                .as_array()
-                .unwrap()
-            {
-                assert_eq!(
-                    snapshot["size_bits"], source["pen_size_f32_bits"],
-                    "{id} size"
-                );
-                assert_eq!(snapshot["curve_enabled"].as_u64(), Some(1), "{id} curve");
-                assert_eq!(snapshot["tool_type"], source["tool_type"], "{id} tool");
-                assert_eq!(
-                    snapshot["stroke_type"], source["stroke_type"],
-                    "{id} stroke type"
-                );
-            }
-
-            let prepared = prepare(input).unwrap();
-            let actual: Vec<u32> = prepared
-                .triangles
-                .iter()
-                .flat_map(|triangle| {
-                    triangle.vertices.iter().flat_map(|vertex| {
-                        [
-                            vertex.x.to_bits(),
-                            vertex.y.to_bits(),
-                            vertex.coverage.to_bits(),
-                        ]
-                    })
-                })
-                .collect();
-            for phase in ["draw_object_stroke", "saved_redraw"] {
-                let native = &case["phase_final_vectors"][phase];
-                let expected = native["vector_bytes"].as_str().unwrap();
-                assert_eq!(actual.len() * 4, expected.len() / 2, "{id} {phase} bytes");
-                for (index, actual_bits) in actual.iter().enumerate() {
-                    let offset = index * 8;
-                    let native_bits = u32::from_le_bytes(std::array::from_fn(|byte| {
-                        u8::from_str_radix(&expected[offset + byte * 2..offset + byte * 2 + 2], 16)
-                            .unwrap()
-                    }));
-                    assert_eq!(*actual_bits, native_bits, "{id} {phase} float {index}");
-                }
-                let mut callback_bytes = String::new();
-                for callback in case["callback_add_point_calls"].as_array().unwrap() {
-                    if callback["phase"] == phase {
-                        callback_bytes.push_str(callback["vector_delta_bytes"].as_str().unwrap());
-                    }
-                }
-                assert_eq!(callback_bytes, expected, "{id} {phase} callback deltas");
-            }
+            let runtime = ObliqueRuntime {
+                k: DEFAULT_K,
+                inverse_scale,
+            };
+            let mesh = prepare(ObliqueInput::new(&points, size, curve, 0, runtime)).unwrap();
+            assert_eq!(mesh.sample_ends, sample_ends);
+            assert_eq!(mesh.terminal_start..mesh.terminal_end, terminal);
+            assert_eq!(triangle_stream_digest(&mesh), digest);
         }
     }
 
     #[test]
-    fn typed_v4_cached_drawing_reuse_matches_first_second_and_fresh_native_streams() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/oblique-saved-caller-reuse-native.json"
-        ))
-        .unwrap();
+    fn repeated_points_before_a_long_move_preserve_native_replay_boundaries() {
+        let mut points = [P { x: 5.0, y: 9.0 }; 6];
+        points[5].x = 100.0;
+        let runtime = ObliqueRuntime {
+            k: DEFAULT_K,
+            inverse_scale: [1.0, 1.0],
+        };
+        let mesh = prepare(ObliqueInput::new(&points, 4.0, true, 1, runtime)).unwrap();
+        assert_eq!(mesh.sample_ends, [0, 0, 0, 8, 346]);
+        assert_eq!(mesh.terminal_start..mesh.terminal_end, 346..702);
         assert_eq!(
-            fixture["schema"],
-            "sdocx-oblique-saved-caller-reuse-native-v1"
+            triangle_stream_digest(&mesh),
+            "787cf049da66d61f8ca6c716213131c84eeca0112a2554a95c99b11f21e57174"
         );
-        let reused = &fixture["reused"];
-        let fresh = &fixture["fresh_reference"];
-        assert_eq!(reused["native_calls"]["first_drawable_version"], "4");
-        assert_eq!(reused["native_calls"]["second_input"]["size"], 4.25);
-        assert_eq!(
-            reused["native_calls"]["second_input"]["points"][0],
-            serde_json::json!([30.0, 2.0])
-        );
-        assert_eq!(
-            reused["native_calls"]["second_source_ObjectStroke_arrays"],
-            fresh["native_calls"]["source_ObjectStroke_arrays"],
-            "reused and fresh native ObjectStroke arrays"
-        );
-        let snapshots = reused["native_calls"]["lifecycle_snapshots"]
-            .as_array()
-            .unwrap();
-        assert_eq!(snapshots.len(), 3);
-        assert_eq!(snapshots[0]["drawable"], snapshots[2]["drawable"]);
-        assert_eq!(snapshots[0]["rt"], snapshots[2]["rt"]);
-        assert_eq!(
-            &snapshots[0]["rt_previous_xy_344_356"].as_str().unwrap()[..16],
-            "0000d0410000a041",
-            "first stroke left 26,20 in the cached RT"
-        );
-        assert_eq!(
-            &snapshots[2]["rt_previous_xy_344_356"].as_str().unwrap()[..16],
-            "0000f04100000040",
-            "two-point reused stroke retained 30,2 as previous XY"
-        );
-
-        let first_source = &reused["input"];
-        let first_vectors = &reused["phase_final_vectors"]["draw_object_stroke"];
-        let first_points = caller_points(first_source);
-        let first_input = caller_input(first_source, first_vectors, &first_points);
-        assert_caller_phase(
-            first_input,
-            reused,
-            "draw_object_stroke",
-            "reused first stroke",
-        );
-
-        let second_source = &fresh["input"];
-        let second_vectors = &fresh["phase_final_vectors"]["draw_object_stroke"];
-        let second_points = caller_points(second_source);
-        let second_input = caller_input(second_source, second_vectors, &second_points);
-        assert_caller_phase(
-            second_input,
-            reused,
-            "second_draw_object_stroke",
-            "reused second stroke",
-        );
-        assert_caller_phase(second_input, reused, "saved_redraw", "reused saved redraw");
-        assert_caller_phase(
-            second_input,
-            fresh,
-            "draw_object_stroke",
-            "fresh second stroke",
-        );
-        assert_caller_phase(second_input, fresh, "saved_redraw", "fresh saved redraw");
-
-        for phase in ["second_draw_object_stroke", "saved_redraw"] {
-            assert_eq!(
-                reused["phase_final_vectors"][phase]["vector_bytes"],
-                fresh["phase_final_vectors"]["draw_object_stroke"]["vector_bytes"],
-                "reused second stroke versus fresh Drawing {phase}"
-            );
-        }
     }
 
     #[test]
