@@ -25,13 +25,23 @@ pub fn page_with_current_layer(
     field_mask: u32,
     properties: &[u8],
 ) -> Vec<u8> {
+    page_with_header(layers, current_layer_index, 1080, field_mask, properties)
+}
+
+pub fn page_with_header(
+    layers: &[Vec<Vec<u8>>],
+    current_layer_index: u16,
+    logical_width: u32,
+    field_mask: u32,
+    properties: &[u8],
+) -> Vec<u8> {
     // One-byte property mask and five-byte field mask deliberately move the
     // fixed page fields away from their old absolute offsets.
     let mut bytes = vec![0; 8];
     bytes.extend_from_slice(&[1, 0, 5]);
     bytes.extend_from_slice(&field_mask.to_le_bytes());
     bytes.push(0);
-    for value in [0_u32, 1080, 1527, 0, 0] {
+    for value in [0_u32, logical_width, 1527, 0, 0] {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
     bytes.extend_from_slice(&4_u16.to_le_bytes());
