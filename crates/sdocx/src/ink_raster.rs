@@ -743,23 +743,42 @@ fn premultiplied([r, g, b, a]: [u8; 4]) -> bool {
     r <= a && g <= a && b <= a
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod pencil_budget_atomic_tests {
     use super::*;
 
     #[test]
     fn rejected_pencil_paint_preserves_pixels_and_counters() {
-        let mut style = serde_json::to_value(crate::StrokeStyle::default()).unwrap();
-        style["pen_size"] = serde_json::json!(2.);
-        style["color_argb"] = serde_json::json!(0xff000000u32);
-        style["size_level"] = serde_json::json!(0);
-        style["stroke_type_raw"] = serde_json::json!(0);
-        style["color_type_raw"] = serde_json::json!(0);
-        let rendering = serde_json::from_value(serde_json::json!({
-            "metadata": null, "pen_name": "com.samsung.android.sdk.pen.pen.preload.Pencil2",
-            "advanced_settings": "14;", "tool_type_raw": 2, "style": style,
-            "properties": {"compressed":true,"stylus_channels":true,"replay_only":false,"eraser":false,"fixed_width":false,"millisecond_timestamps":false,"top_layer_pen":false,"alpha_lock":false,"binary_added":false,"generated":false,"fixed_opacity":false,"rainbow_effect":false,"straighten":false,"reveal_mode":false}
-        })).unwrap();
+        let rendering = crate::StrokeRendering {
+            metadata: None,
+            pen_name: Some("com.samsung.android.sdk.pen.pen.preload.Pencil2".into()),
+            advanced_settings: Some("14;".into()),
+            tool_type_raw: 2,
+            style: crate::StrokeStyle {
+                pen_size: Some(2.0),
+                color_argb: Some(0xff000000),
+                size_level: Some(0),
+                stroke_type_raw: Some(0),
+                color_type_raw: Some(0),
+                ..Default::default()
+            },
+            properties: crate::StrokeProperties {
+                compressed: true,
+                stylus_channels: true,
+                replay_only: false,
+                eraser: false,
+                fixed_width: false,
+                millisecond_timestamps: false,
+                top_layer_pen: false,
+                alpha_lock: false,
+                binary_added: false,
+                generated: false,
+                fixed_opacity: false,
+                rainbow_effect: false,
+                straighten: false,
+                reveal_mode: false,
+            },
+        };
         let stroke = Stroke {
             bbox: Default::default(),
             points: vec![

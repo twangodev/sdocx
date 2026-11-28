@@ -131,7 +131,7 @@ fn reverse_r8_rows(samples: &[u8], width: usize, height: usize) -> Vec<u8> {
     output
 }
 
-fn radial_luminosity_mask(document: &Document) -> &Stream {
+fn radial_color_and_mask_resources(document: &Document) -> (&Dictionary, &Dictionary) {
     let mut fields = document
         .objects
         .values()
@@ -158,7 +158,31 @@ fn radial_luminosity_mask(document: &Document) -> &Stream {
     );
     let group = form.dict.get(b"Group").unwrap().as_dict().unwrap();
     assert_eq!(group.get(b"CS").unwrap().as_name().unwrap(), b"DeviceGray");
-    form
+    (
+        field,
+        form.dict.get(b"Resources").unwrap().as_dict().unwrap(),
+    )
+}
+
+fn shading_program(document: &Document, resources: &Dictionary, name: &[u8]) -> Vec<u8> {
+    let shadings = resources.get(b"Shading").unwrap().as_dict().unwrap();
+    let shading = document.get_dict_in_dict(shadings, name).unwrap();
+    let function_id = shading.get(b"Function").unwrap().as_reference().unwrap();
+    let function = document
+        .get_object(function_id)
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    assert_eq!(
+        function
+            .dict
+            .get(b"FunctionType")
+            .unwrap()
+            .as_i64()
+            .unwrap(),
+        4
+    );
+    function.get_plain_content().unwrap()
 }
 
 #[test]
@@ -239,11 +263,15 @@ fn native_r8_mask_and_quantized_programs_preserve_pdf_transport() {
             let opaque_pdf =
                 replace_markers_with_mask_for_test(&source, &fields, RadialMaskOverride::Opaque)
                     .unwrap();
-            for (bytes, expected_images) in [
-                (&baseline_pdf, 0),
-                (&quantized_pdf, 0),
-                (&native_pdf, 1),
-                (&opaque_pdf, 0),
+            for (bytes, rgb_program, mask_program) in [
+                (&baseline_pdf, &baseline.rgb, Some(baseline.mask.as_slice())),
+                (
+                    &quantized_pdf,
+                    &quantized.rgb,
+                    Some(quantized.mask.as_slice()),
+                ),
+                (&native_pdf, &baseline.rgb, None),
+                (&opaque_pdf, &baseline.rgb, Some(b"{ 1 }".as_slice())),
             ] {
                 let document = Document::load_mem(bytes).unwrap();
                 assert_eq!(document.get_pages().len(), 1);
@@ -259,11 +287,17 @@ fn native_r8_mask_and_quantized_programs_preserve_pdf_transport() {
                             .is_ok_and(|name| name == b"Image")
                     })
                     .collect();
-                assert_eq!(images.len(), expected_images);
-                let mask_form = radial_luminosity_mask(&document);
-                if expected_images == 1 {
-                    let resources = mask_form.dict.get(b"Resources").unwrap().as_dict().unwrap();
-                    let xobjects = resources.get(b"XObject").unwrap().as_dict().unwrap();
+                let (color_resources, mask_resources) = radial_color_and_mask_resources(&document);
+                assert_eq!(
+                    shading_program(&document, color_resources, b"C"),
+                    *rgb_program
+                );
+                if let Some(expected) = mask_program {
+                    assert!(images.is_empty());
+                    assert_eq!(shading_program(&document, mask_resources, b"M"), expected);
+                } else {
+                    assert_eq!(images.len(), 1);
+                    let xobjects = mask_resources.get(b"XObject").unwrap().as_dict().unwrap();
                     let image_id = xobjects.get(b"M").unwrap().as_reference().unwrap();
                     let image = document.get_object(image_id).unwrap().as_stream().unwrap();
                     assert_eq!(image.dict.get(b"Width").unwrap().as_i64().unwrap(), 128);
