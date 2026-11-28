@@ -1,7 +1,7 @@
 #![cfg(feature = "render")]
 
-#[path = "support/svg.rs"]
-mod svg_support;
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
 
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, Page, PageElement, RenderedPage, RichTextBox,
@@ -109,7 +109,7 @@ fn marker(page: &RenderedPage) -> (f64, Vec<f64>, (f64, f64)) {
         .split_whitespace()
         .map(|x| x.parse().unwrap())
         .collect();
-    let position = svg_support::transformed_point(
+    let position = svg_geometry::transformed_point(
         node,
         (xs[0], node.attribute("y").unwrap().parse::<f64>().unwrap()),
     );

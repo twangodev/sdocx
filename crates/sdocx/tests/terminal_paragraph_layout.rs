@@ -3,8 +3,8 @@
 #[path = "support/text_fixture.rs"]
 mod text_fixture;
 
-#[path = "support/svg.rs"]
-mod svg_support;
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
 
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
@@ -115,7 +115,7 @@ fn lines(svg: &str) -> Vec<(String, f64, f64)> {
                     .parse::<f64>()
                     .unwrap()
             };
-            let point = svg_support::transformed_point(first, (coordinate("x"), coordinate("y")));
+            let point = svg_geometry::transformed_point(first, (coordinate("x"), coordinate("y")));
             let size: f64 = first.attribute("font-size").unwrap().parse().unwrap();
             (source, point.1, size)
         })

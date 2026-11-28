@@ -6,9 +6,9 @@ mod text_fixture;
 #[path = "support/table_fixture.rs"]
 mod table_fixture;
 
-#[path = "support/svg.rs"]
-mod svg_support;
-use svg_support::inherited_position;
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+use svg_geometry::inherited_position;
 
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,

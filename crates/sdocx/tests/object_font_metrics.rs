@@ -1,8 +1,8 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
-#[path = "support/svg.rs"]
-mod svg_support;
-use svg_support::{node_or_parent_number, transformed_point};
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+use svg_geometry::{node_or_parent_number, transformed_point};
 
 use base64::Engine;
 use sdocx::{

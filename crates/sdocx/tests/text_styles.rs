@@ -5,8 +5,8 @@
 mod table_fixture;
 
 #[cfg(any(feature = "pdf", feature = "serde"))]
-#[path = "support/svg.rs"]
-mod svg_support;
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
 
 use base64::Engine;
 use sdocx::fonts::{FontBook, fontdb};
@@ -1036,7 +1036,7 @@ fn add_composition_image_asset(document: &mut Document) {
 
 #[cfg(any(feature = "pdf", feature = "serde"))]
 fn svg_style_point(node: roxmltree::Node<'_, '_>) -> [f64; 2] {
-    let (x, y) = svg_support::inherited_position(node);
+    let (x, y) = svg_geometry::inherited_position(node);
     [x, y]
 }
 

@@ -1,7 +1,7 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
-#[path = "support/svg.rs"]
-mod svg_support;
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
 
 #[cfg(feature = "pdf")]
 #[path = "support/pdf_geometry.rs"]
@@ -328,7 +328,7 @@ fn lines(svg: &str) -> Vec<(String, f64, f64)> {
                     .parse::<f64>()
                     .unwrap()
             };
-            let point = svg_support::transformed_point(span, (coordinate("x"), coordinate("y")));
+            let point = svg_geometry::transformed_point(span, (coordinate("x"), coordinate("y")));
             (value, point.0, point.1)
         })
         .collect()

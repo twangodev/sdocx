@@ -3,8 +3,8 @@
 #[path = "support/table_fixture.rs"]
 mod table_fixture;
 
-#[path = "support/svg.rs"]
-mod svg_support;
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
 
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, MediaAsset, ObjectSpanLayoutConstraint,
@@ -220,7 +220,7 @@ fn point(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
             .parse::<f64>()
             .unwrap()
     };
-    svg_support::transformed_point(node, (number("x"), number("y")))
+    svg_geometry::transformed_point(node, (number("x"), number("y")))
 }
 
 fn rectangles(svg: &str, color: &str) -> Vec<[f64; 5]> {

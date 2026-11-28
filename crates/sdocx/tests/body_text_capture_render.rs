@@ -2,8 +2,8 @@
 
 #[path = "support/render_page.rs"]
 mod render_page;
-#[path = "support/svg.rs"]
-mod svg_support;
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
 
 use base64::Engine;
 use render_page::render;
@@ -12,7 +12,7 @@ use sdocx::{
     ObjectType, Page, PageElement, PageObjectContent, RichTextBox, RichTextCodeBlock,
     RichTextObjectContent, RichTextObjectSpan, RichTextSection, RichTextSpan, RichTextSpanType,
 };
-use svg_support::svg_position;
+use svg_geometry::svg_position;
 
 fn family(start: u32, end: u32, value: &str) -> RichTextSpan {
     RichTextSpan {

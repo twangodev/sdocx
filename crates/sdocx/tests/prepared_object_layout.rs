@@ -7,15 +7,15 @@ mod text_fixture;
 #[path = "support/table_fixture.rs"]
 mod table_fixture;
 
-#[path = "support/svg.rs"]
-mod svg_support;
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
 
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, RichTextBox, RichTextCodeBlock, RichTextObjectContent,
     RichTextObjectSpan,
 };
-use svg_support::svg_position;
+use svg_geometry::svg_position;
 
 #[derive(Clone, Copy, Debug)]
 enum Context {

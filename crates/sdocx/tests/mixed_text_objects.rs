@@ -3,9 +3,9 @@
 #[path = "support/table_fixture.rs"]
 mod table_fixture;
 
-#[path = "support/svg.rs"]
-mod svg_support;
-use svg_support::{node_or_parent_number, svg_position};
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+use svg_geometry::{node_or_parent_number, svg_position};
 
 use base64::Engine;
 use sdocx::{

@@ -3,8 +3,8 @@
 #[path = "support/text_fixture.rs"]
 mod text_fixture;
 
-#[path = "support/svg.rs"]
-mod svg_support;
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
 
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
@@ -121,7 +121,7 @@ fn glyph_y(xml: &roxmltree::Document<'_>, value: &str) -> f64 {
         .descendants()
         .find(|node| node.has_tag_name("tspan") && node.text() == Some(value))
         .unwrap_or_else(|| panic!("missing glyph {value}"));
-    svg_support::inherited_position(node).1
+    svg_geometry::inherited_position(node).1
 }
 
 fn positions(context: Context, content: RichTextBox) -> [f64; 2] {

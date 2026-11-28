@@ -3,15 +3,15 @@
 #[path = "support/text_fixture.rs"]
 mod text_fixture;
 
-#[path = "support/svg.rs"]
-mod svg_support;
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
 
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, RichTextBox, RichTextObjectContent, RichTextObjectSpan,
     RichTextTable, RichTextTableCell, RichTextTableRow, TableBorder, TableEdgeStyle,
 };
-use svg_support::svg_position;
+use svg_geometry::svg_position;
 
 fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
     BoundingBox {

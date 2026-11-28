@@ -4,8 +4,8 @@
 #[path = "support/table_fixture.rs"]
 mod table_fixture;
 
-#[path = "support/svg.rs"]
-mod svg_support;
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
 
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, ObjectSpanLayoutConstraint,
@@ -352,7 +352,7 @@ fn lines(svg: &str) -> Vec<(String, f64, f64)> {
                 .and_then(|child| child.attribute("y"))
                 .or_else(|| node.attribute("y"))
                 .unwrap();
-            let point = svg_support::transformed_point(
+            let point = svg_geometry::transformed_point(
                 node,
                 (
                     node.attribute("x").unwrap().parse::<f64>().unwrap(),

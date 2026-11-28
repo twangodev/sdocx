@@ -2,15 +2,15 @@
 
 #[path = "support/render_page.rs"]
 mod render_page;
-#[path = "support/svg.rs"]
-mod svg_support;
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
 
 use render_page::render;
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, Page, PageElement, PageObjectContent, RichTextBox,
     RichTextSection,
 };
-use svg_support::svg_position;
+use svg_geometry::svg_position;
 
 const SOURCE: &str = "AAAAAAAAAAAAAAAA";
 
