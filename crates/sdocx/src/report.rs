@@ -21,6 +21,10 @@ impl ParseWarnings {
         Self(retain.then(ParseReport::default))
     }
 
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub(crate) fn into_report(self) -> ParseReport {
         self.0.unwrap_or_default()
     }

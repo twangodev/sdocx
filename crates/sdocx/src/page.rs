@@ -32,7 +32,10 @@ pub(crate) fn parse_page(
 ) -> Result<(Page, BTreeSet<u32>)> {
     let header = &stored.header;
     let current_layer_index = usize::from(stored.layers.current_layer_index);
-    let mut inventory = PageObjectInventory::default();
+    let mut inventory = PageObjectInventory {
+        stroke_count: 0,
+        unknown_types: report.is_enabled().then(BTreeSet::new),
+    };
     let mut current_layer_object_count = 0;
     for (index, layer) in stored.layers.layers.iter().enumerate() {
         let object_count = inventory.inspect_objects(&layer.objects, data, limits)?;
@@ -68,13 +71,12 @@ pub(crate) fn parse_page(
         progress: WorkProgress::new(observer, ProgressStage::Objects, current_layer_object_count),
     };
     page.objects = decoder.decode_objects(data, &current_layer.objects)?;
-    Ok((page, inventory.unknown_types))
+    Ok((page, inventory.unknown_types.unwrap_or_default()))
 }
 
-#[derive(Default)]
 struct PageObjectInventory {
     stroke_count: usize,
-    unknown_types: BTreeSet<u32>,
+    unknown_types: Option<BTreeSet<u32>>,
 }
 
 impl PageObjectInventory {
@@ -93,7 +95,9 @@ impl PageObjectInventory {
                     self.stroke_count = self.stroke_count.saturating_add(strokes);
                 }
                 ObjectType::Other(raw) => {
-                    self.unknown_types.insert(raw);
+                    if let Some(types) = &mut self.unknown_types {
+                        types.insert(raw);
+                    }
                 }
                 _ => {}
             }
