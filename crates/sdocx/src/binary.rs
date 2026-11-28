@@ -144,6 +144,21 @@ impl<'a> Reader<'a> {
         Ok(bytes)
     }
 
+    pub(crate) fn read_record(
+        &mut self,
+        field: &'static str,
+        size: usize,
+        minimum_size: usize,
+    ) -> Result<Self> {
+        if size < minimum_size {
+            return Err(Error::Format(format!(
+                "{}: {field} size {size} is smaller than {minimum_size}",
+                self.context
+            )));
+        }
+        Ok(Self::new(self.read_bytes(size, field)?, self.context))
+    }
+
     pub(crate) fn skip(&mut self, length: usize, field: &'static str) -> Result<()> {
         self.read_bytes(length, field).map(|_| ())
     }

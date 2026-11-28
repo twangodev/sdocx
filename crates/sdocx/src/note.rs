@@ -517,13 +517,7 @@ fn parse_text_style_spans(
     };
     for _ in 0..span_count {
         let record_size = usize::from(reader.read_u16("style span size")?);
-        if record_size < 16 {
-            return Err(Error::Format(format!(
-                "{context}: style span size {record_size} is smaller than 16"
-            )));
-        }
-        let record_bytes = reader.read_bytes(record_size, "style span")?;
-        let mut record = Reader::new(record_bytes, context);
+        let mut record = reader.read_record("style span", record_size, 16)?;
         let kind = RichTextSpanType::from(record.read_u32("style span type")?);
         let start_utf16 = record.read_u32("style span start")?;
         let end_utf16 = record.read_u32("style span end")?;
@@ -557,13 +551,7 @@ fn parse_text_paragraphs(
     let mut paragraphs = Vec::with_capacity(paragraph_count);
     for _ in 0..paragraph_count {
         let record_size = usize::from(reader.read_u16("paragraph size")?);
-        if record_size < 12 {
-            return Err(Error::Format(format!(
-                "{context}: paragraph size {record_size} is smaller than 12"
-            )));
-        }
-        let record_bytes = reader.read_bytes(record_size, "paragraph")?;
-        let mut record = Reader::new(record_bytes, context);
+        let mut record = reader.read_record("paragraph", record_size, 12)?;
         let kind = RichTextParagraphType::from(record.read_u32("paragraph type")?);
         let start_paragraph = record.read_u32("paragraph start")?;
         let end_paragraph = record.read_u32("paragraph end")?;
@@ -612,13 +600,7 @@ fn parse_object_spans(
     for _ in 0..count {
         let span_size = usize::try_from(reader.read_u32("object span size")?)
             .map_err(|_| Error::Format(format!("{context}: object span size is too large")))?;
-        if span_size < 20 {
-            return Err(Error::Format(format!(
-                "{context}: object span size {span_size} is smaller than 20"
-            )));
-        }
-        let span_bytes = reader.read_bytes(span_size, "object span")?;
-        let mut span = Reader::new(span_bytes, context);
+        let mut span = reader.read_record("object span", span_size, 20)?;
         let object_size = usize::try_from(span.read_u32("object span object size")?)
             .map_err(|_| Error::Format(format!("{context}: embedded object size is too large")))?;
         if object_size > span_size - 20 {
