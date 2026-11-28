@@ -213,8 +213,20 @@ impl Source {
                     let e = archive.by_index(i).map_err(|e| e.to_string())?;
                     entries.push(json!({"index":i,"name":e.name(),"size":e.size(),"compressedSize":e.compressed_size(),"crc32":e.crc32()}));
                 }
-                json!({"entries":entries,"sourceSize":self.zip.source.len(),"zipLength":self.zip.length,
-                    "pages":parsed.stored_pages.iter().enumerate().map(|(i,p)| json!({"index":i,"visibleIndex":layout.pages.iter().position(|p| p.source_page_index == i),"name":p.archive_entry,"id":p.page.header.uuid})).collect::<Vec<_>>()})
+                let pages = parsed.stored_pages.iter().enumerate().map(|(index, stored)| {
+                    json!({
+                        "index": index,
+                        "visibleIndex": layout.pages.iter().position(|page| page.source_page_index == index),
+                        "name": stored.archive_entry,
+                        "id": stored.page.header.uuid,
+                    })
+                });
+                Value::from_iter([
+                    ("entries", Value::Array(entries)),
+                    ("sourceSize", self.zip.source.len().into()),
+                    ("zipLength", self.zip.length.into()),
+                    ("pages", pages.collect()),
+                ])
             }
             "document" => {
                 let metadata =
@@ -286,10 +298,21 @@ impl Source {
                             .layers
                             .get(number(&r, "layer")?)
                             .ok_or("layer out of bounds")?;
-                        json!({"entry":entry,"offset":layer.header_offset,"headerSize":layer.header_size,
-                            "metadataOffset":layer.metadata_offset,"flags":[layer.flags_1,layer.flags_2],"number":layer.number,
-                            "headerExtra":layer.header_extra,"integrity":layer.integrity_trailer,
-                            "metadata":decoded(layer.metadata_with_limits(bytes,&limits)),"objects":nodes(&layer.objects)})
+                        Value::from_iter([
+                            ("entry", entry.into()),
+                            ("offset", layer.header_offset.into()),
+                            ("headerSize", layer.header_size.into()),
+                            ("metadataOffset", layer.metadata_offset.into()),
+                            ("flags", json!([layer.flags_1, layer.flags_2])),
+                            ("number", layer.number.into()),
+                            ("headerExtra", json!(layer.header_extra)),
+                            ("integrity", json!(layer.integrity_trailer)),
+                            (
+                                "metadata",
+                                decoded(layer.metadata_with_limits(bytes, &limits)),
+                            ),
+                            ("objects", nodes(&layer.objects)),
+                        ])
                     }
                     "object" => {
                         let offset = number(&r, "offset")?;
@@ -334,8 +357,19 @@ impl Source {
                         } else {
                             Value::Null
                         };
-                        json!({"entry":entry,"offset":offset,"size":o.payload_size,"declaredSize":o.declared_size,"type":o.object_type,
-                            "integrity":o.integrity_trailer,"base":base,"flexible":flexible,"metadata":metadata,"stroke":stroke,"objects":nodes(&o.children)})
+                        Value::from_iter([
+                            ("entry", entry.into()),
+                            ("offset", offset.into()),
+                            ("size", o.payload_size.into()),
+                            ("declaredSize", o.declared_size.into()),
+                            ("type", json!(o.object_type)),
+                            ("integrity", json!(o.integrity_trailer)),
+                            ("base", base),
+                            ("flexible", flexible),
+                            ("metadata", metadata),
+                            ("stroke", stroke),
+                            ("objects", nodes(&o.children)),
+                        ])
                     }
                     "background" | "replay-svg" => {
                         let replay = r["kind"] == "replay-svg";
@@ -395,7 +429,10 @@ impl Source {
                         }
                         .ok_or("cannot render page")?
                         .svg;
-                        json!({"svg": background,"defaultInk":theme.default_ink()})
+                        Value::from_iter([
+                            ("svg", Value::String(background)),
+                            ("defaultInk", theme.default_ink().into()),
+                        ])
                     }
                     _ => {
                         let strokes = parsed.document.pages[page_index]
@@ -428,7 +465,13 @@ impl Source {
                                 Some(json!({"offset":offset,"bbox":bbox,"type":stored.object_type}))
                             })
                             .collect::<Vec<_>>();
-                        json!({"entry":entry,"width":stored.page.header.width,"height":stored.page.header.height,"strokes":strokes,"objects":objects})
+                        Value::from_iter([
+                            ("entry", entry.into()),
+                            ("width", stored.page.header.width.into()),
+                            ("height", stored.page.header.height.into()),
+                            ("strokes", Value::Array(strokes)),
+                            ("objects", Value::Array(objects)),
+                        ])
                     }
                 }
             }
