@@ -483,15 +483,11 @@ pub(crate) fn prepare_native_stroke(
 #[cfg(test)]
 mod tests {
     use super::{NativeInput, Profile::HostV25, generate, prepare_native_stroke};
+    use crate::ink::float_stream_sha256;
     use crate::{BoundingBox, Point, Stroke, StrokeProperties, StrokeRendering, StrokeStyle};
-    use sha2::{Digest, Sha256};
 
     fn geometry_digest(input: NativeInput<'_>) -> String {
-        let mut digest = Sha256::new();
-        for sample in generate(input).unwrap().into_iter().flatten() {
-            digest.update(sample.to_le_bytes());
-        }
-        format!("{:x}", digest.finalize())
+        float_stream_sha256(generate(input).unwrap().into_iter().flatten())
     }
 
     #[test]

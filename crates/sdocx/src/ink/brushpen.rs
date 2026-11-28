@@ -1229,15 +1229,11 @@ fn sample_object_stroke_wrapper(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
+    use crate::ink::float_stream_sha256;
 
     fn native_geometry(stroke: &crate::Stroke, width: i32, height: i32) -> String {
         let records = sample_brushpen_glv10_host(stroke, width, height).unwrap();
-        let mut hash = Sha256::new();
-        for word in records.into_iter().flatten() {
-            hash.update(word.to_le_bytes());
-        }
-        format!("{:x}", hash.finalize())
+        float_stream_sha256(records.into_iter().flatten())
     }
 
     pub(super) fn serialized_stroke(payload: &[u8]) -> crate::Stroke {

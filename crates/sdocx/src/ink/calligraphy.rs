@@ -1024,10 +1024,10 @@ pub(super) fn repeat_count(path_length: f32, second_argument: f32) -> Option<u32
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ink::float_stream_sha256;
     use crate::{
         BoundingBox, Color, Point, Stroke, StrokeProperties, StrokeRendering, StrokeStyle,
     };
-    use sha2::{Digest, Sha256};
 
     fn native_stroke(pen_size: f32, channels: &[[f32; 5]], timestamps: &[i64]) -> Stroke {
         let argb: u32 = 0x8011_2233;
@@ -1104,13 +1104,10 @@ mod tests {
             .into_iter()
             .zip(expected)
         {
-            let mut hash = Sha256::new();
-            for vertex in vertices {
-                for value in vertex.position.into_iter().chain(vertex.coverage) {
-                    hash.update(value.to_le_bytes());
-                }
-            }
-            assert_eq!(format!("{:x}", hash.finalize()), digest);
+            let words = vertices
+                .iter()
+                .flat_map(|vertex| vertex.position.into_iter().chain(vertex.coverage));
+            assert_eq!(float_stream_sha256(words), digest);
         }
     }
 

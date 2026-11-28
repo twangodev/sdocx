@@ -465,6 +465,7 @@ pub(crate) fn saved_from_stroke(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ink::float_stream_sha256;
     use sha2::{Digest, Sha256};
 
     #[test]
@@ -535,13 +536,7 @@ mod tests {
     }
 
     fn stamp_digest(stamps: &[Stamp]) -> String {
-        let mut hash = Sha256::new();
-        for stamp in stamps {
-            for value in stamp.values {
-                hash.update(value.to_le_bytes());
-            }
-        }
-        format!("{:x}", hash.finalize())
+        float_stream_sha256(stamps.iter().flat_map(|stamp| stamp.values))
     }
 
     #[test]

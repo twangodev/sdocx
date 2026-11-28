@@ -693,6 +693,7 @@ fn validate_bounded_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ink::float_stream_sha256;
     use sha2::{Digest, Sha256};
 
     #[test]
@@ -712,6 +713,13 @@ mod tests {
         let clamped = path.at(next);
         assert_eq!(clamped.x.to_bits(), end.x.to_bits());
         assert_eq!(clamped.y.to_bits(), end.y.to_bits());
+    }
+
+    fn packed_stream_digest(records: &[[f32; 5]]) -> String {
+        let words = records
+            .iter()
+            .map(|&[x, y, z, phase, scalar]| [x, y, z, packed_w(phase, scalar)]);
+        float_stream_sha256(words.flatten())
     }
 
     fn digest_hex(bytes: &[u8]) -> String {
@@ -734,13 +742,7 @@ mod tests {
                 xy, pressure, times, 3.144, 3, width, height, 2, true, 100_000,
             )
             .unwrap();
-            let mut bytes = Vec::with_capacity(records.len() * 16);
-            for [x, y, z, phase, scalar] in records {
-                for value in [x, y, z, packed_w(phase, scalar)] {
-                    bytes.extend_from_slice(&value.to_le_bytes());
-                }
-            }
-            format!("{:x}", Sha256::digest(bytes))
+            packed_stream_digest(&records)
         }
 
         let pressure = [0.3, 0.6, 0.85];
@@ -888,16 +890,8 @@ mod tests {
                 "{name} metadata record {i}"
             );
         }
-        let packed: Vec<u8> = output
-            .iter()
-            .flat_map(|r| {
-                [r[0], r[1], r[2], packed_w(r[3], r[4])]
-                    .into_iter()
-                    .flat_map(f32::to_le_bytes)
-            })
-            .collect();
         assert_eq!(
-            digest_hex(&packed),
+            packed_stream_digest(&output),
             output_sha,
             "{name} complete packed stream"
         );
@@ -1810,14 +1804,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(records.sample_ends.last(), Some(&36));
-        let bytes: Vec<_> = records
-            .records
-            .iter()
-            .flat_map(|&[x, y, z, phase, scalar]| [x, y, z, packed_w(phase, scalar)])
-            .flat_map(f32::to_le_bytes)
-            .collect();
         assert_eq!(
-            digest_hex(&bytes),
+            packed_stream_digest(&records.records),
             "cb075d8b0f9d374090003b40b7ef39bab965f5874adc170c00f5ce9936cf2b99"
         );
     }

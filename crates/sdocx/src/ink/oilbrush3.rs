@@ -380,7 +380,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
+    use crate::ink::float_stream_sha256;
 
     const NATIVE_ANGLES: &[(u32, u32, u32)] = &[
         (0x00000000, 0x3f7fffff, 0x00000000),
@@ -456,12 +456,7 @@ mod tests {
     }
 
     fn mesh_digest(records: &[[f32; 28]]) -> String {
-        let bytes: Vec<_> = records
-            .iter()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        format!("{:x}", Sha256::digest(bytes))
+        float_stream_sha256(records.iter().flatten().copied())
     }
 
     const BASE_STREAM: &str = "8862a946e50f1df2a4a74e940f58d3e03f839875e104d9cdeeba6efdd486870c";
