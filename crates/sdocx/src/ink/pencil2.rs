@@ -767,6 +767,9 @@ mod tests {
 mod frame_tests;
 
 #[cfg(test)]
+mod raster_edge_tests;
+
+#[cfg(test)]
 mod device_profile_tests;
 
 pub(crate) mod device_raster;
