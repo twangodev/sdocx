@@ -2281,6 +2281,16 @@ fn mutated_geometry_reports_invalid_paths_and_bounds_without_changing_source() {
             false,
             GeometryDiagnosticKind::InvalidPath,
         ),
+        (
+            native_path(&[(1, &[f64::MAX, 0.0]), (99, &[])]),
+            false,
+            GeometryDiagnosticKind::UnrepresentablePath,
+        ),
+        (
+            [native_path(&[(1, &[f64::MAX, 0.0])]), vec![0xff]].concat(),
+            false,
+            GeometryDiagnosticKind::InvalidPath,
+        ),
         (vec![], true, GeometryDiagnosticKind::InvalidGeometry),
     ] {
         let mut document = parsed.document.clone();

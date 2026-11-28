@@ -7,6 +7,7 @@ use super::{
     gradient,
 };
 use crate::Color;
+use crate::shape::native_path::{SavedModelPath, command_fits_f32, normalize_model_path};
 
 // Both shape and line writers serialize the drawing path in page coordinates,
 // including rotation. Reject an unsupported path as a whole, never draw a prefix.
@@ -38,47 +39,27 @@ fn native_svg_commands(
             .then_some(values)
     }
 
-    let mut prepared = Vec::new();
+    let mut data = Data::new();
     let mut contour_start = None;
     let mut after_close = false;
     for command in commands {
-        match command {
-            NativePathCommand::Move(point) => {
-                contour_start = Some(point);
-                after_close = false;
-                prepared.push(NativePathCommand::Move(point));
-            }
-            NativePathCommand::Close => {
-                if contour_start.is_some() && !after_close {
-                    prepared.push(NativePathCommand::Close);
-                    after_close = true;
-                }
-            }
-            draw @ (NativePathCommand::Line(_)
-            | NativePathCommand::Quadratic(_)
-            | NativePathCommand::Cubic(_)) => {
-                if after_close {
-                    prepared.push(NativePathCommand::Move(
-                        contour_start.expect("closed contour"),
-                    ));
-                    after_close = false;
-                } else if contour_start.is_none() {
-                    contour_start = Some([0.0, 0.0]);
-                    prepared.push(NativePathCommand::Move([0.0, 0.0]));
-                }
-                prepared.push(draw);
-            }
-            primitive @ (NativePathCommand::Arc(_) | NativePathCommand::Oval(_)) => {
-                prepared.push(primitive);
-            }
+        if matches!(
+            command,
+            NativePathCommand::Line(_)
+                | NativePathCommand::Quadratic(_)
+                | NativePathCommand::Cubic(_)
+        ) && (after_close || contour_start.is_none())
+        {
+            let [x, y] = *contour_start.get_or_insert([0.0, 0.0]);
+            data = data.move_to((x, y));
+            after_close = false;
         }
-    }
-    let mut data = Data::new();
-    for command in prepared {
         data = match command {
             NativePathCommand::Move(point) => {
                 let [x, y] =
                     coordinates(point).ok_or(GeometryDiagnosticKind::UnrepresentablePath)?;
+                contour_start = Some([x, y]);
+                after_close = false;
                 data.move_to((x, y))
             }
             NativePathCommand::Line(point) => {
@@ -96,7 +77,11 @@ fn native_svg_commands(
                     .ok_or(GeometryDiagnosticKind::UnrepresentablePath)?;
                 data.cubic_curve_to((x1, y1, x2, y2, x, y))
             }
-            NativePathCommand::Close => data.close(),
+            NativePathCommand::Close if contour_start.is_some() && !after_close => {
+                after_close = true;
+                data.close()
+            }
+            NativePathCommand::Close => continue,
             NativePathCommand::Arc(_) | NativePathCommand::Oval(_) => {
                 return Err(GeometryDiagnosticKind::UnsupportedPath);
             }
@@ -110,6 +95,7 @@ fn native_svg_commands(
 // path exactly; unsupported styles and nonmatching geometry use the fallback.
 fn matching_rotated_arc_sector(
     shape: &crate::NativeShape,
+    source: &SavedModelPath,
     commands: &[crate::shape::NativePathCommand],
     bounds: [f32; 4],
 ) -> Option<Data> {
@@ -120,16 +106,8 @@ fn matching_rotated_arc_sector(
     let [l, t, r, b] = bounds;
     let cx = (l + r) * 0.5;
     let cy = (t + b) * 0.5;
-    let mut base = crate::shape::native_path::normalize_model_path(
-        &shape.path_data,
-        bounds.map(f64::from),
-        0.,
-        false,
-        false,
-        true,
-    )
-    .ok()??
-    .commands;
+    let mut base =
+        normalize_model_path(source, bounds.map(f64::from), 0., false, false, true)?.commands;
     crate::shape::native_path::rotate_model_commands(&mut base, bounds, -shape.rotation_degrees);
     let angle = |p: [f64; 2]| {
         let x = p[0] as f32 - cx;
@@ -199,6 +177,7 @@ fn matching_rotated_arc_sector(
 
 fn matching_arc_sector(
     shape: &crate::NativeShape,
+    source: &SavedModelPath,
     commands: &[crate::shape::NativePathCommand],
     rotated_arc_sector_approximation: bool,
 ) -> Option<Data> {
@@ -252,7 +231,7 @@ fn matching_arc_sector(
         if !rotated_arc_sector_approximation {
             return None;
         }
-        return matching_rotated_arc_sector(shape, commands, bounds);
+        return matching_rotated_arc_sector(shape, source, commands, bounds);
     }
     let mut angles = [0.0_f32; 2];
     for (angle, point) in angles.iter_mut().zip(&shape.control_points) {
@@ -319,13 +298,24 @@ fn prepare_shape_geometry(
     rotated_arc_sector_approximation: bool,
 ) -> Result<PreparedShapeGeometry, GeometryDiagnosticKind> {
     if !shape.path_data.is_empty() {
-        let (consumed, _) = crate::shape::visit_path(&shape.path_data, |_| {})
-            .map_err(|_| GeometryDiagnosticKind::InvalidPath)?;
+        let mut coordinates_fit = true;
+        let (consumed, _) = crate::shape::visit_path(&shape.path_data, |command| {
+            coordinates_fit = coordinates_fit && command_fits_f32(&command);
+        })
+        .map_err(|_| GeometryDiagnosticKind::InvalidPath)?;
         if consumed != shape.path_data.len() {
             return Err(GeometryDiagnosticKind::InvalidPath);
         }
-        let normalized = crate::shape::native_path::normalize_model_path(
-            &shape.path_data,
+        if !coordinates_fit {
+            return Err(GeometryDiagnosticKind::UnrepresentablePath);
+        }
+        if !shape.rotation_degrees.is_finite() {
+            return Err(GeometryDiagnosticKind::UnsupportedPath);
+        }
+        let source = SavedModelPath::read(&shape.path_data)
+            .map_err(|_| GeometryDiagnosticKind::InvalidPath)?;
+        let normalized = normalize_model_path(
+            &source,
             [
                 shape.geometry_bbox.x_min,
                 shape.geometry_bbox.y_min,
@@ -337,37 +327,14 @@ fn prepare_shape_geometry(
             shape.vertical_flip,
             true,
         )
-        .map_err(|_| GeometryDiagnosticKind::InvalidPath)?;
-        let Some(normalized) = normalized else {
-            let mut narrowed_finite = true;
-            crate::shape::visit_path(&shape.path_data, |command| {
-                use crate::shape::NativePathCommand;
-                let values: Vec<f64> = match command {
-                    NativePathCommand::Move([x, y]) | NativePathCommand::Line([x, y]) => {
-                        vec![x, y]
-                    }
-                    NativePathCommand::Quadratic([[x1, y1], [x, y]]) => vec![x1, y1, x, y],
-                    NativePathCommand::Cubic([[x1, y1], [x2, y2], [x, y]]) => {
-                        vec![x1, y1, x2, y2, x, y]
-                    }
-                    NativePathCommand::Arc(values) => values.to_vec(),
-                    NativePathCommand::Oval(values) => values.to_vec(),
-                    NativePathCommand::Close => Vec::new(),
-                };
-                narrowed_finite &= values.iter().all(|value| (*value as f32).is_finite());
-            })
-            .map_err(|_| GeometryDiagnosticKind::InvalidPath)?;
-            return Err(if narrowed_finite {
-                GeometryDiagnosticKind::UnsupportedPath
-            } else {
-                GeometryDiagnosticKind::UnrepresentablePath
-            });
-        };
+        .ok_or(GeometryDiagnosticKind::UnsupportedPath)?;
         let sector_fill = matching_arc_sector(
             shape,
+            &source,
             &normalized.commands,
             rotated_arc_sector_approximation,
         );
+        drop(source);
         return Ok(PreparedShapeGeometry::SavedPath {
             outline: native_svg_commands(normalized.commands)?,
             sector_fill,

@@ -213,7 +213,7 @@ pub(crate) fn decode_shape(data: &[u8], limits: &ParseLimits) -> Result<Decoded<
     let has_custom_path = !path_data.is_empty();
     let supported_path = has_custom_path
         && native_path::normalize_model_path(
-            &path_data,
+            &native_path::SavedModelPath::read(&path_data)?,
             [
                 geometry_bbox.x_min,
                 geometry_bbox.y_min,
@@ -224,7 +224,7 @@ pub(crate) fn decode_shape(data: &[u8], limits: &ParseLimits) -> Result<Decoded<
             horizontal_flip,
             vertical_flip,
             true,
-        )?
+        )
         .is_some();
     if has_custom_path && !supported_path {
         unsupported.push("unsupported native path commands or trailing data");
