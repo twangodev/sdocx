@@ -824,7 +824,7 @@ mod pencil_budget_atomic_tests {
     }
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod fountain_snapshot_budget_tests {
     use super::*;
     use crate::ink::fountain_v14::test_stroke_v14;
@@ -1001,7 +1001,7 @@ mod fountain_snapshot_budget_tests {
     }
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod oilbrush3_opaque_rejection_tests {
     use super::*;
 
