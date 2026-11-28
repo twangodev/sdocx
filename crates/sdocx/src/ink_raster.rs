@@ -6,6 +6,7 @@ pub use crate::ink::pencil2::offset_candidate::{
 use crate::ink::{colored_pencil, pencil2, pencil2::device_raster, watercolor};
 use crate::{RenderedPage, Stroke};
 use base64::Engine as _;
+use std::borrow::Cow;
 
 pub use crate::ink::fountain_v14::raster::{FountainV14Prepared, FountainV14Scene};
 mod fountain_page;
@@ -680,20 +681,18 @@ impl InkRasterCanvas {
 
     /// Encode straight-alpha PNG for display at the destination's intrinsic size.
     pub fn to_png(&self) -> Result<Vec<u8>, InkRasterError> {
-        let rgba: Vec<_> = self
-            .pixels
-            .iter()
-            .flat_map(|&[r, g, b, a]| {
-                let straight = |v: u8| {
-                    if a == 0 {
-                        0
-                    } else {
-                        ((u32::from(v) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8
-                    }
-                };
-                [straight(r), straight(g), straight(b), a]
-            })
-            .collect();
+        let needs_unpremultiplication = |&[r, g, b, a]: &[u8; 4]| a != 255 && [r, g, b] != [0; 3];
+        let rgba = if self.pixels.iter().any(needs_unpremultiplication) {
+            Cow::Owned(
+                self.pixels
+                    .iter()
+                    .copied()
+                    .flat_map(straight_rgba8)
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            Cow::Borrowed(self.pixels.as_flattened())
+        };
         encode_rgba8_png(self.context.width, self.context.height, &rgba)
             .map_err(|_| InkRasterError::Encoding)
     }
@@ -724,6 +723,17 @@ impl InkRasterCanvas {
         );
         Ok(RenderedPage::new(source_page_index, width, height, svg))
     }
+}
+
+fn straight_rgba8([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+    let straight = |v: u8| {
+        if a == 0 {
+            0
+        } else {
+            ((u32::from(v) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8
+        }
+    };
+    [straight(r), straight(g), straight(b), a]
 }
 
 fn premultiplied([r, g, b, a]: [u8; 4]) -> bool {
