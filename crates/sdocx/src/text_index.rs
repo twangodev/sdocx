@@ -1,7 +1,7 @@
 use std::ops::Range;
 
-#[cfg(all(test, feature = "serde"))]
-mod fixture_tests;
+#[cfg(test)]
+mod owner_tests;
 
 pub(crate) struct TextIndex<'a> {
     text: &'a str,

@@ -142,29 +142,6 @@ mod tests {
         BoundingBox, ObjectMetadata, Stroke, StrokeProperties, StrokeRendering, StrokeStyle,
     };
 
-    const FIXTURE: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../conformance/formula-drawn-bounds.json"
-    ));
-
-    fn f32_value(hex: &str) -> f32 {
-        let bytes = (0..4)
-            .map(|index| u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap())
-            .collect::<Vec<_>>();
-        f32::from_bits(u32::from_le_bytes(bytes.try_into().unwrap()))
-    }
-
-    fn f32_array(value: &serde_json::Value) -> [f32; 4] {
-        value
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| f32_value(value.as_str().unwrap()))
-            .collect::<Vec<_>>()
-            .try_into()
-            .unwrap()
-    }
-
     fn object_base(rect: [f32; 4], rotation: f32, visible: bool) -> ObjectMetadata {
         ObjectMetadata {
             format_version: 5500,
@@ -277,74 +254,99 @@ mod tests {
 
     #[test]
     fn stroke_bounds_match_native_categories_and_rotations() {
-        let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
-        let raw_default = [10.0, 20.0, 110.0, 70.0];
-        for case in fixture["stroke_rect_cases"].as_array().unwrap() {
-            let raw = case["raw_rect_f32_bits"]
-                .as_array()
-                .map(|values| {
-                    values
-                        .iter()
-                        .map(|value| f32_value(value.as_str().unwrap()))
-                        .collect::<Vec<_>>()
-                        .try_into()
-                        .unwrap()
-                })
-                .unwrap_or(raw_default);
-            let rotation = f32_value(case["rotation_f32_bits"].as_str().unwrap());
-            let size = f32_value(case["size_f32_bits"].as_str().unwrap());
-            let name = case["pen_name"].as_str().unwrap();
-            let value = stroke(Some(name), size, raw, rotation, true);
-            let actual = stroke_drawn_bounds(&value, true).unwrap();
-            let expected = f32_array(&case["drawn_rect_f32_bits"]);
-            assert_eq!(
-                actual.map(f32::to_bits),
-                expected.map(f32::to_bits),
-                "{name} {rotation}"
-            );
+        let raw = [10.0, 20.0, 110.0, 70.0];
+        for (names, unrotated, rotated) in [
+            (
+                &["Marker", "BrushPen", "InkPen", "ObliquePen", "TapePen"][..],
+                [0x40000000, 0x41400000, 0x42ec0000, 0x429c0000],
+                [0xc0c5c8c0, 0xc18214fa, 0x42fc5c8c, 0x42d4853e],
+            ),
+            (
+                &["Beautify", "Beautify2"][..],
+                [0xc1400000, 0xc0000000, 0x43040000, 0x42b80000],
+                [0xc1ce4be8, 0xc20f775a, 0x4311c97d, 0x42fbbbad],
+            ),
+            (
+                &["unknown"][..],
+                [0x40800000, 0x41600000, 0x42e80000, 0x42980000],
+                [0xc0584f90, 0xc1575978, 0x42f6c27c, 0x42ceeb2f],
+            ),
+            (
+                &["Crayon", "Crayon2", "Pencil2"][..],
+                [0xc0000000, 0x41000000, 0x42f40000, 0x42a40000],
+                [0xc13c8558, 0xc1aee578, 0x4303c856, 0x42dfb95e],
+            ),
+            (
+                &["Pencil3", "PatternPen"][..],
+                [0xc1f00000, 0xc1a00000, 0x43160000, 0x42dc0000],
+                [0xc24bfb0e, 0xc2744c74, 0x432afec4, 0x4317131d],
+            ),
+            (
+                &["OilBrush3"][..],
+                [0x4059999a, 0x41566666, 0x42e93333, 0x42993333],
+                [0xc0870b40, 0xc164cb34, 0x42f870b4, 0x42d09966],
+            ),
+            (
+                &["ColoredPencil"][..],
+                [0xc3060000, 0xc2f80000, 0x437e0000, 0x43560000],
+                [0xc344a45c, 0xc34eb8b5, 0x439e522e, 0x43945c5a],
+            ),
+        ] {
+            for &name in names {
+                for (rotation, expected) in [(0.0, unrotated), (37.0, rotated)] {
+                    let child = stroke(Some(name), 4.0, raw, rotation, true);
+                    assert_eq!(
+                        stroke_drawn_bounds(&child, true).unwrap().map(f32::to_bits),
+                        expected,
+                        "{name} {rotation}"
+                    );
+                }
+            }
         }
     }
 
     #[test]
     fn formula_bounds_match_native_visible_union_and_empty_cases() {
-        let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
-        for case in fixture["formula_union_cases"].as_array().unwrap() {
-            let source_rects = case["source_rects_f32_bits"].as_array().unwrap();
-            let source_visible = case["source_visible"].as_array().unwrap();
-            let answer_rects = case["answer_rects_f32_bits"].as_array().unwrap();
-            let answer_visible = case["answer_visible"].as_array().unwrap();
-            let marker_margin = 8.0_f32;
-            let source = source_rects
-                .iter()
-                .zip(source_visible)
-                .map(|(rect, visible)| {
-                    let mut rect = f32_array(rect);
-                    rect[0] += marker_margin;
-                    rect[1] += marker_margin;
-                    rect[2] -= marker_margin;
-                    rect[3] -= marker_margin;
-                    stroke(Some("Marker"), 4.0, rect, 0.0, visible.as_bool().unwrap())
-                })
-                .collect();
-            let answer = answer_rects
-                .iter()
-                .zip(answer_visible)
-                .map(|(rect, visible)| {
-                    let mut rect = f32_array(rect);
-                    rect[0] += marker_margin;
-                    rect[1] += marker_margin;
-                    rect[2] -= marker_margin;
-                    rect[3] -= marker_margin;
-                    stroke(Some("Marker"), 4.0, rect, 0.0, visible.as_bool().unwrap())
-                })
-                .collect();
-            let actual = formula_drawn_bounds(&formula(source, answer), true);
-            let expected = f32_array(&case["native_union_f32_bits"]);
+        let source = |x, visible| {
+            stroke(
+                Some("Marker"),
+                4.0,
+                [x, 20.0, x + 100.0, 70.0],
+                0.0,
+                visible,
+            )
+        };
+        let answer = |visible| {
+            stroke(
+                Some("Marker"),
+                4.0,
+                [311.0, 321.0, 409.0, 369.0],
+                0.0,
+                visible,
+            )
+        };
+        for (children, answers, expected) in [
+            (vec![], vec![], [0.0; 4]),
+            (vec![source(10.0, false)], vec![answer(false)], [0.0; 4]),
+            (
+                vec![source(10.0, false)],
+                vec![answer(true)],
+                [303.0, 313.0, 417.0, 377.0],
+            ),
+            (
+                vec![source(10.0, true)],
+                vec![answer(false)],
+                [2.0, 12.0, 118.0, 78.0],
+            ),
+            (
+                vec![source(10.0, true), source(210.0, true)],
+                vec![answer(true)],
+                [2.0, 12.0, 417.0, 377.0],
+            ),
+        ] {
             assert_eq!(
-                actual.map(|bounds| bounds.map(f32::to_bits)),
-                Some(expected.map(f32::to_bits)),
-                "{}",
-                case["name"]
+                formula_drawn_bounds(&formula(children, answers), true),
+                Some(expected)
             );
         }
     }

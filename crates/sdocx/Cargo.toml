@@ -57,27 +57,3 @@ svgtypes = "0.16.1"
 resvg = "0.47.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
-
-[[example]]
-name = "ink_geometry"
-required-features = ["render", "serde"]
-
-[[example]]
-name = "saved_ink_inputs"
-required-features = ["serde"]
-
-[[example]]
-name = "crayon2_host_export"
-required-features = ["pdf"]
-
-[[example]]
-name = "fountain_v14_scale_probe"
-required-features = ["pdf", "serde"]
-
-[[example]]
-name = "montblanc_pdf_reuse_mixed_probe"
-required-features = ["pdf", "serde"]
-
-[[example]]
-name = "crayon2_varied_public_probe"
-required-features = ["pdf", "serde"]

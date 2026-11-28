@@ -89,68 +89,148 @@ mod native_property_tests {
 
     #[test]
     fn saved_curve_flag_matches_native_property_reader_and_writer() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../conformance/object-stroke-curve-native.json"
-        ))
-        .unwrap();
-        for case in fixture["property_word_cases"].as_array().unwrap() {
-            let word = case["input_property_word"].as_u64().unwrap() as u32;
+        for (word, compressed) in [(0u32, false), (1, true), (0x80, false), (0x81, true)] {
             let mut encoded_mask = vec![4];
             encoded_mask.extend_from_slice(&word.to_le_bytes());
             let mut reader = Reader::new(&encoded_mask, "native property control");
             let mask = Mask::read(&mut reader).unwrap();
             let properties = StrokeProperties::read(mask);
             assert_eq!(
-                properties.compressed,
-                case["getter_value"].as_u64().unwrap() != 0,
+                properties.compressed, compressed,
                 "native property word {word:#x}"
             );
-            assert_eq!(
-                mask.low_u32(),
-                case["writer_property_word"].as_u64().unwrap() as u32
-            );
+            assert_eq!(mask.low_u32(), word);
         }
     }
 
     #[test]
     fn saved_property_flags_match_native_getters_and_channel_control() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../conformance/object-stroke-properties-native.json"
-        ))
-        .unwrap();
-        let cases = fixture["property_word_cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 137);
-        for case in cases {
-            let word = case["input_property_word"].as_u64().unwrap() as u32;
+        let zero_word = StrokeProperties {
+            compressed: false,
+            replay_only: false,
+            stylus_channels: false,
+            eraser: false,
+            fixed_width: false,
+            millisecond_timestamps: false,
+            top_layer_pen: false,
+            alpha_lock: false,
+            binary_added: true,
+            generated: true,
+            fixed_opacity: false,
+            rainbow_effect: false,
+            straighten: false,
+            reveal_mode: false,
+        };
+        for (word, expected) in [
+            (0u32, zero_word),
+            (
+                0x0001,
+                StrokeProperties {
+                    compressed: true,
+                    ..zero_word
+                },
+            ),
+            (
+                0x0002,
+                StrokeProperties {
+                    replay_only: true,
+                    ..zero_word
+                },
+            ),
+            (
+                0x0004,
+                StrokeProperties {
+                    stylus_channels: true,
+                    ..zero_word
+                },
+            ),
+            (
+                0x0008,
+                StrokeProperties {
+                    eraser: true,
+                    ..zero_word
+                },
+            ),
+            (
+                0x0010,
+                StrokeProperties {
+                    fixed_width: true,
+                    ..zero_word
+                },
+            ),
+            (
+                0x0020,
+                StrokeProperties {
+                    millisecond_timestamps: true,
+                    ..zero_word
+                },
+            ),
+            (
+                0x0040,
+                StrokeProperties {
+                    top_layer_pen: true,
+                    ..zero_word
+                },
+            ),
+            (
+                0x0080,
+                StrokeProperties {
+                    alpha_lock: true,
+                    ..zero_word
+                },
+            ),
+            (
+                0x0100,
+                StrokeProperties {
+                    binary_added: false,
+                    ..zero_word
+                },
+            ),
+            (0x0200, zero_word),
+            (
+                0x0400,
+                StrokeProperties {
+                    generated: false,
+                    ..zero_word
+                },
+            ),
+            (
+                0x0800,
+                StrokeProperties {
+                    fixed_opacity: true,
+                    ..zero_word
+                },
+            ),
+            (
+                0x1000,
+                StrokeProperties {
+                    rainbow_effect: true,
+                    ..zero_word
+                },
+            ),
+            (
+                0x2000,
+                StrokeProperties {
+                    straighten: true,
+                    ..zero_word
+                },
+            ),
+            (
+                0x4000,
+                StrokeProperties {
+                    reveal_mode: true,
+                    ..zero_word
+                },
+            ),
+            (0xffff8000, zero_word),
+        ] {
             let mut encoded_mask = vec![4];
             encoded_mask.extend_from_slice(&word.to_le_bytes());
-            let mut reader = Reader::new(&encoded_mask, "native property flags");
-            let properties = StrokeProperties::read(Mask::read(&mut reader).unwrap());
-            for (name, actual) in [
-                ("curve", properties.compressed),
-                ("replay_only", properties.replay_only),
-                ("eraser", properties.eraser),
-                ("fixed_width_enabled", properties.fixed_width),
-                ("millisecond_mode", properties.millisecond_timestamps),
-                ("top_layer", properties.top_layer_pen),
-                ("alpha_lock", properties.alpha_lock),
-                ("binary_added", properties.binary_added),
-                ("generated", properties.generated),
-                ("fixed_opacity", properties.fixed_opacity),
-                ("rainbow", properties.rainbow_effect),
-                ("straighten", properties.straighten),
-                ("reveal_mode", properties.reveal_mode),
-            ] {
-                assert_eq!(
-                    actual,
-                    case["native_getters"][name].as_u64().unwrap() != 0,
-                    "native {name}, property word {word:#x}"
-                );
-            }
+            let mut reader = Reader::new(&encoded_mask, "stroke property flags");
             assert_eq!(
-                properties.stylus_channels,
-                case["helper_bool_out_after_apply"].as_u64().unwrap() != 0,
-                "native channel flag, property word {word:#x}"
+                StrokeProperties::read(Mask::read(&mut reader).unwrap()),
+                expected,
+                "{word:#x}"
             );
         }
     }

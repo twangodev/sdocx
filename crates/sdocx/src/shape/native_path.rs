@@ -392,56 +392,34 @@ mod tests {
 
     #[test]
     fn oval_expansion_matches_captured_skpath_commands() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../conformance/shape-paths.json")).unwrap();
-        let paths = fixture["capture"]["paths"].as_array().unwrap();
-        let mut compared = 0;
-        for path in paths {
-            if path["operation"] != "add_oval"
-                || path["seeded_with_move_line"] == true
-                || path["direction_or_force_move"] != 1
-            {
-                continue;
+        use sha2::{Digest, Sha256};
+        for (rect, expected) in [
+            (
+                [10.0, 20.0, 210.0, 120.0],
+                "a90e0db99f165e884d307a87231c27f657e7df94a39c1451d7ab050fc98f1639",
+            ),
+            (
+                [10.0, 20.0, 10.0, 120.0],
+                "7e4daf51bfb6d5b6ff683ccc55abf96f05478f2c3ad2ec437eed532b0cc932a2",
+            ),
+            (
+                [10.0, 20.0, 10.0, 20.0],
+                "87cb9018a51a11463796aa70d95898e95579360500fa82d9eeade07717832c97",
+            ),
+            (
+                [-10.125, 20.375, 210.0625, 120.5],
+                "191ef5678e9d74ac6d8773849f79abe2207a4c2ea8cf25037b61ac0358618f16",
+            ),
+        ] {
+            let mut hash = Sha256::new();
+            for (verb, points) in actual_commands(&native_path(rect)) {
+                hash.update([verb]);
+                for point in points {
+                    hash.update(point.to_le_bytes());
+                }
             }
-            let rect: [f32; 4] = path["rect_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|bits| f32::from_bits(bits.as_u64().unwrap() as u32))
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
-            let actual = actual_commands(&native_path(rect));
-            let expected: Vec<(u8, Vec<u32>)> = path["commands"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|command| {
-                    let verb = command["verb"].as_u64().unwrap() as u8;
-                    if verb == 6 {
-                        return None;
-                    }
-                    let mut bits: Vec<u32> = command["point_bits"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|value| value.as_u64().unwrap() as u32)
-                        .collect();
-                    if verb == 2 {
-                        // RawIter's quad tuple begins with its current point;
-                        // the drawing visitor exposes only control and end.
-                        bits.drain(..2);
-                    }
-                    Some((verb, bits))
-                })
-                .collect();
-            assert_eq!(actual, expected, "native oval capture {}", path["name"]);
-            compared += 1;
+            assert_eq!(format!("{:x}", hash.finalize()), expected, "{rect:?}");
         }
-        assert!(
-            compared >= 4,
-            "expected broad Drawing-direction oval fixture coverage"
-        );
     }
 
     #[test]

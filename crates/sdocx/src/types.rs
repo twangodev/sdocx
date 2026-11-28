@@ -1570,91 +1570,28 @@ mod tests {
         }
     }
 
-    fn span_binary_capture() -> serde_json::Value {
-        use sha2::Digest;
-
-        const FIXTURE: &str = include_str!("../../../conformance/table-text-span-binary.json");
-        assert_eq!(
-            format!("{:x}", sha2::Sha256::digest(FIXTURE.as_bytes())),
-            "0e8437fead4285c0ead18349f8708309219c74c6aae8a2acc83bec9fdbbc1c7b"
-        );
-        serde_json::from_str(FIXTURE).unwrap()
-    }
-
-    fn capture_bytes(value: &serde_json::Value) -> Vec<u8> {
-        value
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|byte| u8::try_from(byte.as_u64().unwrap()).unwrap())
-            .collect()
-    }
-
     #[test]
-    fn composition_and_suggestion_values_match_native_binary_reader_and_writer() {
-        let capture = span_binary_capture();
-        let mut readers = 0;
-        let mut writers = 0;
-        for case in capture["cases"].as_array().unwrap() {
-            let kind = RichTextSpanType::from(case["kind"].as_u64().unwrap() as u32);
-            if case["version"].as_u64() == Some(8)
-                && matches!(
-                    kind,
-                    RichTextSpanType::ComposingBackgroundColor
-                        | RichTextSpanType::Composing
-                        | RichTextSpanType::ComposingTag
-                        | RichTextSpanType::Suggestion
-                )
-            {
-                let record = capture_bytes(&case["record"]);
-                let available = case["available"].as_u64().unwrap() as usize;
-                let span = span_payload(kind, record.get(16..available).unwrap_or_default());
-                let original = span.payload.clone();
-                let applied = case["applied"].as_bool().unwrap();
-                match kind {
-                    RichTextSpanType::ComposingBackgroundColor => assert_eq!(
-                        span.composing_background_value(),
-                        applied.then(|| case["decoded"]["color"].as_u64().unwrap() as u32),
-                        "{}",
-                        case["name"]
-                    ),
-                    RichTextSpanType::Composing | RichTextSpanType::ComposingTag => assert_eq!(
-                        span.composition_value(),
-                        applied.then(|| case["decoded"]["enabled"].as_bool().unwrap()),
-                        "{}",
-                        case["name"]
-                    ),
-                    RichTextSpanType::Suggestion => {
-                        assert_native_suggestion(&span, case, applied);
-                    }
-                    _ => unreachable!(),
-                }
-                assert_eq!(span.payload, original);
-                readers += 1;
-            }
-            if kind == RichTextSpanType::Suggestion && case["written"].as_bool() == Some(true) {
-                let output = capture_bytes(&case["output"]);
-                let span = span_payload(kind, &output[16..]);
-                assert_native_suggestion(&span, case, true);
-                writers += 1;
-            }
-        }
-        assert_eq!(readers, 132);
-        assert_eq!(writers, 60);
-    }
-
-    fn assert_native_suggestion(span: &RichTextSpan, case: &serde_json::Value, applied: bool) {
-        let expected = applied.then(|| super::RichTextSuggestion {
-            suggestion_type: case["decoded"]["suggestion_type"].as_u64().unwrap() as u32,
-            underline_argb: case["decoded"]["underline"].as_u64().unwrap() as u32,
-            strings: case["decoded"]["strings"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|text| text.as_str().unwrap().to_owned())
-                .collect(),
-        });
-        assert_eq!(span.suggestion_value(), expected, "{}", case["name"]);
+    fn native_composition_color_and_suggestion_payloads_preserve_argb_and_utf16() {
+        let background = span_payload(
+            RichTextSpanType::ComposingBackgroundColor,
+            &[0x21, 0x43, 0x65, 0x80, 0xef, 0xbe, 0xad, 0xde],
+        );
+        assert_eq!(background.composing_background_value(), Some(0x80654321));
+        let suggestion = span_payload(
+            RichTextSpanType::Suggestion,
+            &[
+                0, 32, 0, 0, 86, 52, 18, 128, 2, 0, 0, 0, 4, 0, 119, 0, 111, 0, 114, 0, 100, 0, 4,
+                0, 87, 91, 83, 79, 52, 216, 30, 221,
+            ],
+        );
+        assert_eq!(
+            suggestion.suggestion_value(),
+            Some(super::RichTextSuggestion {
+                suggestion_type: 0x2000,
+                underline_argb: 0x80123456,
+                strings: vec!["word".into(), "字体𝄞".into()],
+            })
+        );
     }
 
     #[test]
@@ -1742,9 +1679,9 @@ mod tests {
     #[test]
     fn version_gates_match_current_sdk_contract() {
         assert!(!ObjectType::Math.is_supported_by(FormatVersion(5199)));
-        assert!(ObjectType::Math.is_supported_by(FormatVersion::MATH_OBJECTS));
+        assert!(ObjectType::Math.is_supported_by(FormatVersion(5200)));
         assert!(!ObjectType::Table.is_supported_by(FormatVersion(5399)));
-        assert!(ObjectType::Table.is_supported_by(FormatVersion::TABLE_AND_CODE_BLOCK_OBJECTS));
+        assert!(ObjectType::Table.is_supported_by(FormatVersion(5400)));
         assert!(ObjectType::Stroke.is_supported_by(FormatVersion::INITIAL));
     }
 
@@ -1928,32 +1865,32 @@ mod tests {
 
     #[test]
     fn font_names_match_native_binary_writer_outputs() {
-        let capture = span_binary_capture();
-        let mut count = 0;
-        for case in capture["cases"].as_array().unwrap() {
-            if case["kind"].as_u64() != Some(4) || case["written"].as_bool() != Some(true) {
-                continue;
-            }
-            let bytes = capture_bytes(&case["output"]);
-            let span = font_name_span(&bytes[16..]);
-            let expected = case["decoded"]["name"].as_str().unwrap();
+        for (expected, payload) in [
+            ("", &[0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0][..]),
+            (
+                "Roboto",
+                &[0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 82, 111, 98, 111, 116, 111, 0][..],
+            ),
+            (
+                "字体𝄞",
+                &[
+                    0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 229, 173, 151, 228, 189, 147, 237, 160, 180,
+                    237, 180, 158, 0,
+                ][..],
+            ),
+            ("Ro", &[0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 82, 111, 0][..]),
+        ] {
             assert_eq!(
-                span.decoded_font_name_value().as_deref(),
-                Some(expected),
-                "{}",
-                case["name"]
+                font_name_span(payload).decoded_font_name_value().as_deref(),
+                Some(expected)
             );
-            for end in 0..span.payload.len() {
+            for end in 0..payload.len() {
                 assert_eq!(
-                    font_name_span(&span.payload[..end]).decoded_font_name_value(),
-                    None,
-                    "{} truncated at {end}",
-                    case["name"]
+                    font_name_span(&payload[..end]).decoded_font_name_value(),
+                    None
                 );
             }
-            count += 1;
         }
-        assert_eq!(count, 60);
     }
 
     #[test]

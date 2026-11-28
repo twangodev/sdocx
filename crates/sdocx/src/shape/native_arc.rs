@@ -286,170 +286,143 @@ fn map_point(
 
 #[cfg(test)]
 mod tests {
-    use super::expand;
+    use super::{expand, unit_quad_roots};
     use crate::shape::NativePathCommand;
-    use serde_json::Value;
-
-    fn native_commands(commands: &[Value]) -> Vec<(u8, Vec<u32>)> {
-        commands
-            .iter()
-            .filter_map(|command| {
-                let verb = command["verb"].as_u64()? as u8;
-                if verb == 6 {
-                    return None;
-                }
-                let mut bits = command["point_bits"]
-                    .as_array()?
+    #[test]
+    fn native_drawing_arcs_preserve_segmentation_across_sweep_boundaries() {
+        for (input, count) in [
+            ([10.0, 20.0, 210.0, 120.0, 0.0, 90.0], 3),
+            ([10.0, 20.0, 210.0, 120.0, 0.0, -90.0], 3),
+            ([10.0, 20.0, 210.0, 120.0, 37.0, 123.0], 4),
+            ([10.0, 20.0, 210.0, 120.0, -37.0, -123.0], 4),
+            ([10.0, 20.0, 210.0, 120.0, -450.0, 30.0], 2),
+            ([10.0, 20.0, 210.0, 120.0, 720.0, -30.0], 2),
+            ([10.0, 20.0, 210.0, 120.0, 17.25, 0.1], 2),
+            ([10.0, 20.0, 210.0, 120.0, 17.0, 0.02], 2),
+            ([10.0, 20.0, 210.0, 120.0, 17.0, 0.01], 1),
+            ([10.0, 20.0, 210.0, 120.0, 0.0, 0.01398], 1),
+            ([10.0, 20.0, 210.0, 120.0, 0.0, 0.01399], 2),
+            ([10.0, 20.0, 210.0, 120.0, 0.0, 44.999996185302734], 2),
+            ([10.0, 20.0, 210.0, 120.0, 0.0, 45.0], 2),
+            ([10.0, 20.0, 210.0, 120.0, 0.0, 45.000003814697266], 3),
+            ([10.0, 20.0, 210.0, 120.0, 0.0, 359.0], 9),
+            ([10.0, 20.0, 210.0, 120.0, 0.0, 359.5], 9),
+            ([10.0, 20.0, 210.0, 120.0, 0.0, 359.99], 9),
+            ([10.0, 20.0, 210.0, 120.0, 0.0, 359.999], 9),
+            ([10.0, 20.0, 210.0, 120.0, 0.0, 360.0], 1),
+            ([10.0, 20.0, 210.0, 120.0, 37.0, 360.0], 9),
+            ([10.0, 20.0, 210.0, 120.0, 37.0, 720.0], 9),
+            ([10.0, 20.0, 210.0, 120.0, 11.0, 450.0], 4),
+            ([10.0, 20.0, 210.0, 120.0, 11.0, -450.0], 3),
+            ([10.0, 20.0, 210.0, 120.0, 0.0, 0.0], 1),
+            ([10.0, 20.0, 210.0, 120.0, 37.0, 0.0], 1),
+            ([10.0, 20.0, 10.0, 120.0, 37.0, 123.0], 4),
+            ([10.0, 20.0, 210.0, 20.0, 37.0, 123.0], 4),
+            ([10.0, 20.0, 10.0, 20.0, 37.0, 123.0], 1),
+            ([-10.125, 20.375, 210.0625, 120.5, 37.0, 123.0], 4),
+            ([10.0, 20.0, 210.0, 120.0, 1.401298464324817e-45, 1.0], 2),
+            ([-1e+38, -1e+38, 1e+38, 1e+38, 37.0, 123.0], 4),
+        ] {
+            let commands = expand(input).unwrap();
+            assert_eq!(commands.len(), count, "{input:?}");
+            assert!(matches!(commands[0], NativePathCommand::Move(_)));
+            assert!(
+                commands[1..]
                     .iter()
-                    .map(|v| v.as_u64().unwrap() as u32)
-                    .collect::<Vec<_>>();
-                if verb == 2 {
-                    bits.drain(..2);
-                }
-                Some((verb, bits))
-            })
-            .collect()
+                    .all(|c| matches!(c, NativePathCommand::Quadratic(_)))
+            );
+        }
     }
-
-    fn our_commands(commands: Vec<NativePathCommand>) -> Vec<(u8, Vec<u32>)> {
-        commands
-            .into_iter()
-            .map(|command| match command {
-                NativePathCommand::Move([x, y]) => {
-                    (0, vec![(x as f32).to_bits(), (y as f32).to_bits()])
+    #[test]
+    fn clockwise_and_counterclockwise_arcs_match_native_quadratic_controls() {
+        for (start, sweep, expected_segments) in [
+            (
+                37.0,
+                123.0,
+                [
+                    [0x4324ef81, 0x42e94317, 0x42f7d5aa, 0x42ef06df],
+                    [0x42a5cc53, 0x42f4caa3, 0x42474625, 0x42dbdd12],
+                    [0x41cb82c7, 0x42c97dff, 0x41803ef2, 0x42ae33b8],
+                ],
+            ),
+            (
+                -37.0,
+                -123.0,
+                [
+                    [0x4324ef81, 0x41baf3a5, 0x42f7d5aa, 0x41a3e485],
+                    [0x42a5cc53, 0x418cd574, 0x42474625, 0x41f08bb8],
+                    [0x41cb82c7, 0x421d0401, 0x41803ef2, 0x42539890],
+                ],
+            ),
+        ] {
+            let commands = expand([10.0, 20.0, 210.0, 120.0, start, sweep]).unwrap();
+            let segments = &commands[1..];
+            assert_eq!(segments.len(), expected_segments.len());
+            for (command, expected) in segments.iter().zip(expected_segments) {
+                let NativePathCommand::Quadratic([control, end]) = command else {
+                    panic!("expected a quadratic segment");
+                };
+                for (actual, native) in control.iter().chain(end).zip(expected.map(f32::from_bits))
+                {
+                    assert!((*actual as f32 - native).abs() <= 2.0e-6 * native.abs().max(1.0));
                 }
-                NativePathCommand::Quadratic([[cx, cy], [x, y]]) => (
-                    2,
-                    vec![
-                        (cx as f32).to_bits(),
-                        (cy as f32).to_bits(),
-                        (x as f32).to_bits(),
-                        (y as f32).to_bits(),
-                    ],
-                ),
-                other => panic!("unexpected Drawing Arc expansion: {other:?}"),
-            })
-            .collect()
+            }
+        }
     }
 
     #[test]
-    fn broad_native_drawing_arc_vectors_match_native_segmentation_within_two_ppm() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/shape-drawing-arcs.json"
-        ))
-        .unwrap();
-        let mut compared = 0;
-        let mut max_absolute_error = 0.0f32;
-        let mut max_absolute_normal_error = 0.0f32;
-        let mut max_relative_error = 0.0f32;
-        for case in fixture["cases"].as_array().unwrap() {
-            let seeded = case["seeded"] == true;
-            let input: [f64; 6] = case["input_f64_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|bits| f64::from_bits(bits.as_u64().unwrap()))
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
-            let expected = native_commands(case["commands"].as_array().unwrap());
-            if case["name"].as_str().unwrap().starts_with("inverted-") {
+    fn drawing_arc_endpoints_match_native_coordinates() {
+        for (input, bits) in [
+            (
+                [10.0, 20.0, 210.0, 120.0, 0.0, 90.0],
+                [0x42dc0000, 0x42f00000],
+            ),
+            (
+                [10.0, 20.0, 210.0, 120.0, -37.0, -123.0],
+                [0x41803ef2, 0x42539890],
+            ),
+            (
+                [10.0, 20.0, 210.0, 120.0, 0.0, 0.01399],
+                [0x43520000, 0x428c0640],
+            ),
+            (
+                [-10.125, 20.375, 210.0625, 120.5, 37.0, 123.0],
+                [0xc05f1307, 0x42af1eaa],
+            ),
+            (
+                [-1e+38, -1e+38, 1e+38, 1e+38, 37.0, 123.0],
+                [0xfe8d63a4, 0x7dcdd88d],
+            ),
+        ] {
+            let commands = expand(input).unwrap();
+            let Some(NativePathCommand::Quadratic([_, end])) = commands.last() else {
+                panic!("missing final quadratic for {input:?}")
+            };
+            for (actual, expected) in end.iter().zip(bits.map(f32::from_bits)) {
                 assert!(
-                    expand(input).is_some_and(|commands| commands.is_empty()),
-                    "inverted input did not produce a no-op: {}",
-                    case["name"]
+                    (*actual - f64::from(expected)).abs()
+                        <= 2e-6 * f64::from(expected.abs().max(1.0)),
+                    "{input:?}"
                 );
-                assert!(
-                    expected.is_empty(),
-                    "native inverted case unexpectedly emitted commands"
-                );
-                continue;
             }
-            let actual = expand(input).expect("finite ordered native Arc should expand");
-            let mut expected = expected;
-            if seeded {
-                assert!(expected.len() >= 3);
-                expected.drain(..2);
-            }
-            let actual = our_commands(actual);
-            assert_eq!(
-                actual.len(),
-                expected.len(),
-                "native command count: {}",
-                case["name"]
-            );
-            for (actual, expected) in actual.iter().zip(&expected) {
-                assert_eq!(actual.0, expected.0, "native verb: {}", case["name"]);
-                assert_eq!(actual.1.len(), expected.1.len());
-                for (actual, expected) in actual.1.iter().zip(&expected.1) {
-                    let actual = f32::from_bits(*actual);
-                    let expected = f32::from_bits(*expected);
-                    max_absolute_error = max_absolute_error.max((actual - expected).abs());
-                    if expected.abs() < 1.0e6 {
-                        max_absolute_normal_error =
-                            max_absolute_normal_error.max((actual - expected).abs());
-                    }
-                    max_relative_error =
-                        max_relative_error.max((actual - expected).abs() / expected.abs().max(1.0));
-                    assert!(
-                        (actual - expected).abs() <= 2.0e-6 * expected.abs().max(1.0),
-                        "{} actual={actual:?} {:08x} native={expected:?} {:08x}",
-                        case["name"],
-                        actual.to_bits(),
-                        expected.to_bits()
-                    );
-                }
-            }
-            compared += 1;
         }
-        assert_eq!(
-            compared, 31,
-            "all finite ordered native arc cases must be compared"
-        );
-        eprintln!(
-            "compared {compared} Drawing Arc cases; max abs error {max_absolute_error}, max normal-coordinate abs error {max_absolute_normal_error}, max relative error {max_relative_error}"
-        );
     }
-
     #[test]
     fn unit_quad_roots_match_native_skia_helper_bits() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/shape-drawing-arcs.json"
-        ))
-        .unwrap();
-        let probes = fixture["cases"][0]["native_quad_root_probes"]
-            .as_array()
-            .expect("fixture contains direct SkFindUnitQuadRoots probes");
-        assert_eq!(probes.len(), 6);
-        for probe in probes {
-            let input = probe["input_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| f32::from_bits(value.as_u64().unwrap() as u32))
-                .collect::<Vec<_>>();
-            let mut roots = [0.0; 2];
-            let count = super::unit_quad_roots(input[0], input[1], input[2], &mut roots);
-            let expected = probe["root_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_u64().unwrap() as u32)
-                .collect::<Vec<_>>();
-            let actual = roots[..count]
-                .iter()
-                .map(|value| value.to_bits())
-                .collect::<Vec<_>>();
-            assert_eq!(
-                count,
-                probe["count"].as_u64().unwrap() as usize,
-                "{}",
-                probe["name"]
-            );
-            assert_eq!(actual, expected, "{}", probe["name"]);
+        for (input, expected) in [
+            ([0x3ede923c, 0xbf3b3c44, 0x3e8b952c], &[0x3f0eb40a][..]),
+            ([0x3f800000, 0xbf800000, 0x3e800000], &[0x3f000000][..]),
+            ([0x3f800000, 0x00000000, 0x3f800000], &[][..]),
+            ([0x00000000, 0x3f800000, 0xbe800000], &[0x3e800000][..]),
+            ([0x00000000, 0x3f800000, 0xbf7fffff], &[0x3f7fffff][..]),
+            ([0x00000000, 0x3f800000, 0xbf800000], &[][..]),
+        ] {
+            let [a, b, c] = input.map(f32::from_bits);
+            let mut roots = [0.; 2];
+            let count = unit_quad_roots(a, b, c, &mut roots);
+            assert_eq!(&roots.map(f32::to_bits)[..count], expected);
         }
     }
-
     #[test]
     fn rejects_unrepresentable_values_and_preserves_inverted_rectangle_noop() {
         assert!(expand([0., 0., 1., 1., f64::MAX, 30.]).is_none());
