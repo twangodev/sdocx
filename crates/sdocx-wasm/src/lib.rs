@@ -5,7 +5,7 @@ mod progress;
 mod render_output;
 mod source_summary;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
+use source_summary::{AssetDigests, DocumentMetadataSummary};
 use std::cell::{RefCell, RefMut};
 use wasm_bindgen::prelude::*;
 
@@ -399,37 +399,7 @@ struct Inspection<'a> {
 #[derive(Serialize)]
 struct InspectionDocument<'a> {
     pages: &'a [sdocx::Page],
-    metadata: InspectionMetadata<'a>,
-}
-
-#[derive(Serialize)]
-struct InspectionMetadata<'a> {
-    format_version: Option<sdocx::FormatVersion>,
-    created_ms: Option<i64>,
-    modified_ms: Option<i64>,
-    background_color: Option<sdocx::Color>,
-    dark_mode_compatibility: Option<bool>,
-    page_dimensions: Option<(u32, u32)>,
-    default_page_dimensions: Option<(u32, u32)>,
-    page_mode: Option<u16>,
-    orientation: Option<i32>,
-    flow_dimensions: Option<(u32, u32)>,
-    flow_page_padding: Option<(u32, u32)>,
-    page_ids: &'a [String],
-    media_assets: Vec<MediaAssetSummary<'a>>,
-    media_manifest: Option<source_summary::MediaManifestSummary<'a>>,
-    archive_resources: Vec<source_summary::ArchiveResourceSummary<'a>>,
-    note_text: &'a Option<sdocx::RichTextBox>,
-    note_title: &'a Option<sdocx::RichTextBox>,
-}
-
-#[derive(Serialize)]
-struct MediaAssetSummary<'a> {
-    name: &'a str,
-    archive_id: Option<u32>,
-    mime_type: &'a str,
-    byte_length: usize,
-    sha256: String,
+    metadata: DocumentMetadataSummary<'a>,
 }
 
 fn inspection_data<'a>(
@@ -437,43 +407,10 @@ fn inspection_data<'a>(
     layout: &'a sdocx::LayoutDocument,
 ) -> Inspection<'a> {
     let document = &parsed.document;
-    let metadata = &document.metadata;
-    let media_assets = metadata
-        .media_assets
-        .iter()
-        .map(|asset| {
-            let digest = Sha256::digest(&asset.data);
-            MediaAssetSummary {
-                name: &asset.name,
-                archive_id: asset.archive_id,
-                mime_type: &asset.mime_type,
-                byte_length: asset.data.len(),
-                sha256: format!("{digest:x}"),
-            }
-        })
-        .collect::<Vec<_>>();
     Inspection {
         document: InspectionDocument {
             pages: &document.pages,
-            metadata: InspectionMetadata {
-                format_version: metadata.format_version,
-                created_ms: metadata.created_ms,
-                modified_ms: metadata.modified_ms,
-                background_color: metadata.background_color,
-                dark_mode_compatibility: metadata.dark_mode_compatibility,
-                page_dimensions: metadata.page_dimensions,
-                default_page_dimensions: metadata.default_page_dimensions,
-                page_mode: metadata.page_mode,
-                orientation: metadata.orientation,
-                flow_dimensions: metadata.flow_dimensions,
-                flow_page_padding: metadata.flow_page_padding,
-                page_ids: &metadata.page_ids,
-                media_assets,
-                media_manifest: metadata.media_manifest.as_ref().map(Into::into),
-                archive_resources: source_summary::archive_resources(metadata),
-                note_text: &metadata.note_text,
-                note_title: &metadata.note_title,
-            },
+            metadata: DocumentMetadataSummary::new(&document.metadata, AssetDigests::Include),
         },
         layout,
         stored_page_count: parsed.stored_pages.len(),

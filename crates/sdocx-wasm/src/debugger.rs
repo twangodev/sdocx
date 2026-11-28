@@ -1,4 +1,6 @@
-use crate::source_summary::{self, MediaManifestSummary, PageManifestSummary};
+use crate::source_summary::{
+    AssetDigests, DocumentMetadataSummary, MediaManifestSummary, PageManifestSummary,
+};
 use sdocx::{LayoutDocument, ObjectType, ParsedDocument, StoredObject};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -212,15 +214,8 @@ impl Source {
                     "pages":parsed.stored_pages.iter().enumerate().map(|(i,p)| json!({"index":i,"visibleIndex":layout.pages.iter().position(|p| p.source_page_index == i),"name":p.archive_entry,"id":p.page.header.uuid})).collect::<Vec<_>>()})
             }
             "document" => {
-                let m = &parsed.document.metadata;
-                let metadata = json!({"format_version":m.format_version,"created_ms":m.created_ms,"modified_ms":m.modified_ms,
-                    "background_color":m.background_color,"dark_mode_compatibility":m.dark_mode_compatibility,
-                    "default_page_dimensions":m.default_page_dimensions,"page_mode":m.page_mode,"orientation":m.orientation,
-                    "page_dimensions":m.page_dimensions,"flow_dimensions":m.flow_dimensions,"flow_page_padding":m.flow_page_padding,
-                    "page_ids":m.page_ids,"note_text":m.note_text,"note_title":m.note_title,
-                    "media_manifest":m.media_manifest.as_ref().map(MediaManifestSummary::from),
-                    "archive_resources":source_summary::archive_resources(m),
-                    "media_assets":m.media_assets.iter().map(|a| json!({"name":a.name,"archive_id":a.archive_id,"mime_type":a.mime_type,"byte_length":a.data.len()})).collect::<Vec<_>>()});
+                let metadata =
+                    DocumentMetadataSummary::new(&parsed.document.metadata, AssetDigests::Omit);
                 json!({"metadata":metadata,"note":parsed.note,"endTag":parsed.end_tag,"endTagSource":parsed.end_tag_source,
                 "manifest":parsed.page_manifest.as_ref().map(PageManifestSummary::from),"integrity":parsed.integrity,"diagnostics":parsed.report})
             }

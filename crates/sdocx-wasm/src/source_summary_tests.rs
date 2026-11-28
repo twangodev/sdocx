@@ -214,4 +214,18 @@ fn source_inspection_rejects_stale_image_links_and_keeps_legacy_defaults() {
     );
     assert_eq!(metadata["media_assets"].as_array().unwrap().len(), 1);
     assert_no_source_bytes(metadata);
+
+    let mut debugger = crate::debugger::Source::new(&bytes).unwrap();
+    let debug: Value = serde_json::from_str(
+        &debugger
+            .request(&parsed, &layout, r#"{"kind":"document"}"#)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        debug["metadata"]["media_assets"],
+        json!([{
+            "name": "media/right.png", "archive_id": 7, "mime_type": "image/png", "byte_length": 3
+        }])
+    );
 }

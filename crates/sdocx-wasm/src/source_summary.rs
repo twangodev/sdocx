@@ -1,4 +1,78 @@
 use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+pub(crate) enum AssetDigests {
+    Include,
+    Omit,
+}
+
+#[derive(Serialize)]
+pub(crate) struct DocumentMetadataSummary<'a> {
+    format_version: Option<sdocx::FormatVersion>,
+    created_ms: Option<i64>,
+    modified_ms: Option<i64>,
+    background_color: Option<sdocx::Color>,
+    dark_mode_compatibility: Option<bool>,
+    page_dimensions: Option<(u32, u32)>,
+    default_page_dimensions: Option<(u32, u32)>,
+    page_mode: Option<u16>,
+    orientation: Option<i32>,
+    flow_dimensions: Option<(u32, u32)>,
+    flow_page_padding: Option<(u32, u32)>,
+    page_ids: &'a [String],
+    media_assets: Vec<MediaAssetSummary<'a>>,
+    media_manifest: Option<MediaManifestSummary<'a>>,
+    archive_resources: Vec<ArchiveResourceSummary<'a>>,
+    note_text: &'a Option<sdocx::RichTextBox>,
+    note_title: &'a Option<sdocx::RichTextBox>,
+}
+
+#[derive(Serialize)]
+struct MediaAssetSummary<'a> {
+    name: &'a str,
+    archive_id: Option<u32>,
+    mime_type: &'a str,
+    byte_length: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+}
+
+impl<'a> DocumentMetadataSummary<'a> {
+    pub(crate) fn new(metadata: &'a sdocx::DocumentMetadata, digests: AssetDigests) -> Self {
+        Self {
+            format_version: metadata.format_version,
+            created_ms: metadata.created_ms,
+            modified_ms: metadata.modified_ms,
+            background_color: metadata.background_color,
+            dark_mode_compatibility: metadata.dark_mode_compatibility,
+            page_dimensions: metadata.page_dimensions,
+            default_page_dimensions: metadata.default_page_dimensions,
+            page_mode: metadata.page_mode,
+            orientation: metadata.orientation,
+            flow_dimensions: metadata.flow_dimensions,
+            flow_page_padding: metadata.flow_page_padding,
+            page_ids: &metadata.page_ids,
+            media_assets: metadata
+                .media_assets
+                .iter()
+                .map(|asset| MediaAssetSummary {
+                    name: &asset.name,
+                    archive_id: asset.archive_id,
+                    mime_type: &asset.mime_type,
+                    byte_length: asset.data.len(),
+                    sha256: match digests {
+                        AssetDigests::Include => Some(format!("{:x}", Sha256::digest(&asset.data))),
+                        AssetDigests::Omit => None,
+                    },
+                })
+                .collect(),
+            media_manifest: metadata.media_manifest.as_ref().map(Into::into),
+            archive_resources: archive_resources(metadata),
+            note_text: &metadata.note_text,
+            note_title: &metadata.note_title,
+        }
+    }
+}
 
 #[derive(Serialize)]
 pub(crate) struct MediaManifestSummary<'a> {
@@ -42,7 +116,7 @@ impl<'a> From<&'a sdocx::MediaManifest> for MediaManifestSummary<'a> {
 }
 
 #[derive(Serialize)]
-pub(crate) struct ArchiveResourceSummary<'a> {
+struct ArchiveResourceSummary<'a> {
     resource_index: usize,
     name: &'a str,
     archive_id: Option<u32>,
@@ -59,9 +133,7 @@ enum ResourceKind {
     Opaque,
 }
 
-pub(crate) fn archive_resources(
-    metadata: &sdocx::DocumentMetadata,
-) -> Vec<ArchiveResourceSummary<'_>> {
+fn archive_resources(metadata: &sdocx::DocumentMetadata) -> Vec<ArchiveResourceSummary<'_>> {
     metadata
         .archive_resources
         .iter()
