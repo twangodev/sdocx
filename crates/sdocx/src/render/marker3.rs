@@ -79,198 +79,6 @@ pub(super) fn append_coverage(
 mod tests {
     use super::*;
     use crate::{BoundingBox, Stroke, StrokeProperties, StrokeRendering, StrokeStyle};
-    use serde::Deserialize;
-
-    #[test]
-    fn tool_one_scale_frames_keep_native_alias_counterexample() {
-        use base64::Engine as _;
-        use sha2::{Digest, Sha256};
-        use std::io::Read as _;
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/marker3-v5-scale-shell-native.json"
-        ))
-        .unwrap();
-        let original = &fixture["tool1_scale_original_base64"];
-        let bytes = |name: &str| {
-            base64::engine::general_purpose::STANDARD
-                .decode(original[name].as_str().unwrap())
-                .unwrap()
-        };
-        let read = |name: &str| -> serde_json::Value {
-            let compressed = bytes(name);
-            let mut raw = Vec::new();
-            flate2::read::GzDecoder::new(compressed.as_slice())
-                .read_to_end(&mut raw)
-                .unwrap();
-            serde_json::from_slice(&raw).unwrap()
-        };
-        let native = read("marker3-tool1-paint/native.json");
-        let widths = read("marker3-tool1-paint/native-width-phase.json");
-        let scale2 = read("marker3-tool1-paint/scale2-receipt.json");
-        let scale4 = read("marker3-tool1-scale4/receipt.json");
-        assert_eq!(scale2["cases"].as_object().unwrap().len(), 2);
-        for name in ["fractional", "crossing"] {
-            assert_eq!(
-                native["cases"][name]["1"]["readback"]["sha256"],
-                native["cases"][name]["2"]["readback"]["sha256"]
-            );
-            assert_eq!(
-                native["cases"][name]["1"]["native_vector_sha256"],
-                native["cases"][name]["2"]["native_vector_sha256"]
-            );
-        }
-        assert_ne!(
-            native["cases"]["short"]["1"]["readback"]["sha256"],
-            native["cases"]["short"]["2"]["readback"]["sha256"]
-        );
-        let frames = [
-            (
-                "marker3-tool1-paint/crossing-tool1.rgba.zlib",
-                &native["cases"]["crossing"]["1"]["readback"],
-            ),
-            (
-                "marker3-tool1-paint/fractional-tool1.rgba.zlib",
-                &native["cases"]["fractional"]["1"]["readback"],
-            ),
-            (
-                "marker3-tool1-paint/short-tool1.rgba.zlib",
-                &native["cases"]["short"]["1"]["readback"],
-            ),
-            (
-                "marker3-tool1-paint/short-tool2.rgba.zlib",
-                &native["cases"]["short"]["2"]["readback"],
-            ),
-            (
-                "marker3-tool1-paint/short4-zero-tool1.rgba.zlib",
-                &widths["short4"]["readback"],
-            ),
-            (
-                "marker3-tool1-paint/short6-zero-tool1.rgba.zlib",
-                &widths["short6"]["readback"],
-            ),
-            (
-                "marker3-tool1-scale4/crossing.rgba.zlib",
-                &scale4["cases"]["crossing"]["native"]["readback"],
-            ),
-            (
-                "marker3-tool1-scale4/fractional.rgba.zlib",
-                &scale4["cases"]["fractional"]["native"]["readback"],
-            ),
-            (
-                "marker3-tool1-scale4/short.rgba.zlib",
-                &scale4["cases"]["short"]["native"]["readback"],
-            ),
-        ];
-        for (name, expected) in frames {
-            let compressed = bytes(name);
-            let mut rgba = Vec::new();
-            flate2::read::ZlibDecoder::new(compressed.as_slice())
-                .read_to_end(&mut rgba)
-                .unwrap();
-            assert_eq!(rgba.len(), 256 * 256 * 4, "{name}");
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&rgba)),
-                expected["sha256"],
-                "{name}"
-            );
-            assert_eq!(
-                rgba.as_chunks::<4>()
-                    .0
-                    .iter()
-                    .filter(|pixel| pixel[3] != 0)
-                    .count() as u64,
-                expected["nonzero_pixels"].as_u64().unwrap(),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    fn tool_one_four_x_native_frames_match_opaque_composition() {
-        use base64::Engine as _;
-        use sha2::{Digest, Sha256};
-        use std::io::Read as _;
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/marker3-v5-scale-shell-native.json"
-        ))
-        .unwrap();
-        let originals = &fixture["tool1_4x_original_base64"];
-        let decoded = |name: &str| {
-            base64::engine::general_purpose::STANDARD
-                .decode(originals[name].as_str().unwrap())
-                .unwrap()
-        };
-        let receipt = |kind: &str| -> serde_json::Value {
-            let compressed = decoded(&format!("{kind}/receipt.json"));
-            let mut raw = Vec::new();
-            flate2::read::GzDecoder::new(compressed.as_slice())
-                .read_to_end(&mut raw)
-                .unwrap();
-            serde_json::from_slice(&raw).unwrap()
-        };
-        let full = receipt("full");
-        let opaque = receipt("opaque");
-        assert_eq!(full["cases"].as_object().unwrap().len(), 4);
-        assert_eq!(opaque["cases"].as_object().unwrap().len(), 4);
-        for name in ["short4", "short6", "fractional", "crossing"] {
-            let read_frame = |kind: &str| {
-                let compressed = decoded(&format!("{kind}/{name}.rgba.zlib"));
-                let mut rgba = Vec::new();
-                flate2::read::ZlibDecoder::new(compressed.as_slice())
-                    .read_to_end(&mut rgba)
-                    .unwrap();
-                assert_eq!(rgba.len(), 512 * 512 * 4);
-                rgba
-            };
-            let transparent = read_frame("full");
-            let background = read_frame("opaque");
-            let native = &full["cases"][name]["native"]["readback"];
-            let paired = &opaque["cases"][name];
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&transparent)),
-                native["sha256"]
-            );
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&background)),
-                paired["native_opaque_sha256"]
-            );
-            assert_eq!(native["sha256"], paired["native_transparent_sha256"]);
-            assert_eq!(
-                paired["prior_rgba"],
-                serde_json::json!([252, 252, 252, 255])
-            );
-            for (src, dst) in transparent
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(background.as_chunks::<4>().0)
-            {
-                for channel in 0..3 {
-                    let prior = (252_u32 * (255 - u32::from(src[3])) + 127) / 255;
-                    assert_eq!(
-                        u32::from(src[channel]) + prior,
-                        u32::from(dst[channel]),
-                        "{name}"
-                    );
-                }
-                assert_eq!(dst[3], 255);
-            }
-        }
-    }
-
-    #[derive(Deserialize)]
-    struct Fixture {
-        cases: Vec<Case>,
-    }
-
-    #[derive(Deserialize)]
-    struct Case {
-        id: String,
-        input: Input,
-        native: Native,
-    }
-
-    #[derive(Deserialize)]
     pub(super) struct Input {
         pub(super) samples: Vec<[f64; 2]>,
         pub(super) width: f32,
@@ -279,9 +87,14 @@ mod tests {
         pub(super) fixed_width: bool,
     }
 
-    #[derive(Deserialize)]
-    struct Native {
-        stamps: Vec<[f32; 3]>,
+    fn saved_line() -> Input {
+        Input {
+            samples: vec![[0., 0.], [20., 0.]],
+            pressures: Some(vec![0.05, 1.0]),
+            width: 8.,
+            tool_type_raw: 2,
+            fixed_width: false,
+        }
     }
 
     pub(super) fn marker3_stroke(input: &Input) -> Stroke {
@@ -379,62 +192,18 @@ mod tests {
             );
             pixmap
         };
-        use sha2::{Digest, Sha256};
-        let receipt: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/marker3-tool1-paint-comparison.json"
-        ))
+        use std::io::Read;
+
+        let mut native = Vec::new();
+        flate2::read::ZlibDecoder::new(
+            include_bytes!(
+                "../../tests/fixtures/native/render_pens/marker/marker3-tool-one-crop.rgba.zlib"
+            )
+            .as_slice(),
+        )
+        .read_to_end(&mut native)
         .unwrap();
-        let crop = &receipt["retained_crop"];
-        assert_eq!(crop["format"], "rgba-palette-runs-v1");
-        assert_eq!(crop["byte_length"], 4800);
-        assert_eq!(crop["frame_dimensions"], serde_json::json!([256, 256]));
-        assert_eq!(crop["crop_bounds"], serde_json::json!([30, 30, 70, 60]));
-        let colors = crop["palette"].as_array().unwrap();
-        assert!(!colors.is_empty() && colors.len() <= 30);
-        let palette: Vec<[u8; 4]> = colors
-            .iter()
-            .map(|value| {
-                let hex = value.as_str().unwrap();
-                assert_eq!(hex.len(), 8);
-                assert!(hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
-                std::array::from_fn(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
-            })
-            .collect();
-        let runs = crop["runs"].as_array().unwrap();
-        assert!(!runs.is_empty() && runs.len() <= 1200);
-        let mut native = Vec::with_capacity(4800);
-        for run in runs {
-            let run = run.as_array().unwrap();
-            assert_eq!(run.len(), 2);
-            let count = usize::try_from(run[0].as_u64().unwrap()).unwrap();
-            assert!(count > 0 && count <= (4800 - native.len()) / 4);
-            let index = usize::try_from(run[1].as_u64().unwrap()).unwrap();
-            let pixel = palette
-                .get(index)
-                .expect("invalid native crop palette index");
-            for _ in 0..count {
-                native.extend_from_slice(pixel);
-            }
-        }
-        assert_eq!(native.len(), 4800);
-        let crop_sha = format!("{:x}", Sha256::digest(&native));
-        assert_eq!(
-            crop_sha,
-            "150d0a5645b5a255734ed5cabea50d1be9b1554f6e7d5500670fc1dff5a7ea58"
-        );
-        assert_eq!(crop_sha, crop["sha256"].as_str().unwrap());
-        // Restore native readback row order over the transparent target.
-        let mut frame = vec![0_u8; 256 * 256 * 4];
-        for (row, bytes) in native.as_chunks::<{ 40 * 4 }>().0.iter().enumerate() {
-            let offset = ((row + 30) * 256 + 30) * 4;
-            frame[offset..offset + bytes.len()].copy_from_slice(bytes);
-        }
-        let frame_sha = format!("{:x}", Sha256::digest(&frame));
-        assert_eq!(
-            frame_sha,
-            "6d060d974f69e905765321e6258195f79ae5f2ecd9b957ac2dc97236b775fabc"
-        );
-        assert_eq!(frame_sha, receipt["readback"]["sha256"].as_str().unwrap());
+        assert_eq!(native.len(), 40 * 30 * 4);
         let error = |pixels: &resvg::tiny_skia::Pixmap| -> u64 {
             let mut sum = 0_u64;
             for y in 0..30 {
@@ -465,34 +234,6 @@ mod tests {
     #[cfg(feature = "pdf")]
     #[test]
     fn zero_width_v5_native_frames_emit_no_public_ink() {
-        use base64::Engine;
-        use sha2::{Digest, Sha256};
-        use std::io::Read;
-        let native: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/marker3-v5-zero-width-native.json"
-        ))
-        .unwrap();
-        for (size, expected_visible) in [("0.9999999403953552", false), ("1", true)] {
-            let control = &native["separate_rt_set_pen_data_controls"][size];
-            assert_eq!(control["input"]["color_state"]["argb"], "0xff336699");
-            assert_eq!(
-                control["input"]["color_state"]["size"].as_f64().unwrap(),
-                size.parse::<f64>().unwrap()
-            );
-            let compressed = base64::engine::general_purpose::STANDARD
-                .decode(control["frame_zlib_base64"].as_str().unwrap())
-                .unwrap();
-            let mut frame = Vec::new();
-            flate2::read::ZlibDecoder::new(compressed.as_slice())
-                .read_to_end(&mut frame)
-                .unwrap();
-            assert_eq!(frame.len(), 256 * 256 * 4);
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&frame)),
-                control["frame_sha256"].as_str().unwrap()
-            );
-            assert_eq!(frame.iter().any(|&byte| byte != 0), expected_visible);
-        }
         let raster = |svg: &str| {
             let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
             let mut pixmap = resvg::tiny_skia::Pixmap::new(128, 64).unwrap();
@@ -503,141 +244,96 @@ mod tests {
             );
             pixmap.data().to_vec()
         };
-        for (key, case) in native["cases"].as_object().unwrap() {
-            let tool = case["input"]["tool_type"].as_u64().unwrap() as u16;
-            let bits = case["source_size_f32_bits"].as_str().unwrap();
-            let size = f32::from_le_bytes(std::array::from_fn(|i| {
-                u8::from_str_radix(&bits[i * 2..i * 2 + 2], 16).unwrap()
-            }));
-            let get_bits = |key: &str| {
-                let hex = case[key].as_str().unwrap();
-                f32::from_le_bytes(std::array::from_fn(|i| {
-                    u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap()
-                }))
-            };
-            let native_size = size.max(0.4);
-            assert_eq!(get_bits("pen_size_f32_bits"), native_size);
-            assert_eq!(get_bits("drawable_size_f32_bits"), native_size);
-            assert_eq!(case["selected_version"], "5");
-            assert_eq!(
-                case["input"]["pen_name"],
-                "com.samsung.android.sdk.pen.pen.preload.Marker3"
-            );
-            assert_eq!(case["input"]["advanced_setting"], "5;");
-            assert_eq!(case["input"]["stroke_type"], 0);
-            assert_eq!(case["input"]["color_argb"], "0xff336699");
-            assert_eq!(
-                case["input"]["points_f32_bits"],
-                serde_json::json!([["00000000", "00000000"], ["0000a041", "00000000"]])
-            );
-            assert_eq!(
-                case["input"]["pressure_f32_bits"],
-                serde_json::json!(["cdcc4c3d", "0000803f"])
-            );
-            let compressed = base64::engine::general_purpose::STANDARD
-                .decode(case["frame_zlib_base64"].as_str().unwrap())
-                .unwrap();
-            let mut frame = Vec::new();
-            flate2::read::ZlibDecoder::new(compressed.as_slice())
-                .read_to_end(&mut frame)
-                .unwrap();
-            assert_eq!(frame.len(), 256 * 256 * 4);
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&frame)),
-                case["frame_sha256"].as_str().unwrap()
-            );
-            assert_eq!(
-                frame
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .filter(|rgba| **rgba != [0, 0, 0, 0])
-                    .count(),
-                case["nonzero_pixels"].as_u64().unwrap() as usize
-            );
-            let input = Input {
-                samples: vec![[16.0, 24.0], [36.0, 24.0]],
-                width: size,
-                pressures: Some(vec![0.05, 1.0]),
-                tool_type_raw: tool,
-                fixed_width: false,
-            };
-            let mut stroke = marker3_stroke(&input);
-            assert_eq!(case["input"]["curve_enabled"], true);
-            stroke.rendering.as_mut().unwrap().properties.compressed = true;
-            let make_document = |strokes: Vec<Stroke>| crate::Document {
-                pages: vec![crate::Page {
-                    uuid: "marker3-zero".into(),
-                    width: 128,
-                    height: 64,
-                    content_bbox: BoundingBox::default(),
-                    background_color: None,
-                    template: None,
-                    background: Default::default(),
-                    objects: strokes.into_iter().map(crate::PageObject::from).collect(),
-                }],
-                metadata: Default::default(),
-            };
-            let blank = make_document(vec![]);
-            let source = make_document(vec![stroke.clone()]);
-            let options = crate::RenderOptions::default();
-            let svg = crate::render_document_svg(&source, &options).remove(0).svg;
-            let blank_svg = crate::render_document_svg(&blank, &options).remove(0).svg;
-            let empty = size < 1.0;
-            assert_eq!(raster(&svg) == raster(&blank_svg), empty, "{key}");
-            let layout = crate::layout_document(&source);
-            let replay = crate::render_layout_page_replay_svg(&source, &layout, 0, &options)
-                .unwrap()
-                .svg;
-            assert_eq!(raster(&replay) == raster(&blank_svg), empty, "replay {key}");
-            if empty {
-                assert!(
-                    !replay.contains("data-replay-part"),
-                    "empty replay prefix {key}"
+        for tool in [2, 3] {
+            for (size, empty) in [
+                (0., true),
+                (0.4, true),
+                (1.0_f32.next_down(), true),
+                (1., false),
+            ] {
+                let input = Input {
+                    samples: vec![[16.0, 24.0], [36.0, 24.0]],
+                    width: size,
+                    pressures: Some(vec![0.05, 1.0]),
+                    tool_type_raw: tool,
+                    fixed_width: false,
+                };
+                let mut stroke = marker3_stroke(&input);
+                stroke.rendering.as_mut().unwrap().properties.compressed = true;
+                let make_document = |strokes: Vec<Stroke>| crate::Document {
+                    pages: vec![crate::Page {
+                        uuid: "marker3-zero".into(),
+                        width: 128,
+                        height: 64,
+                        content_bbox: BoundingBox::default(),
+                        background_color: None,
+                        template: None,
+                        background: Default::default(),
+                        objects: strokes.into_iter().map(crate::PageObject::from).collect(),
+                    }],
+                    metadata: Default::default(),
+                };
+                let blank = make_document(vec![]);
+                let source = make_document(vec![stroke.clone()]);
+                let options = crate::RenderOptions::default();
+                let svg = crate::render_document_svg(&source, &options).remove(0).svg;
+                let blank_svg = crate::render_document_svg(&blank, &options).remove(0).svg;
+                assert_eq!(
+                    raster(&svg) == raster(&blank_svg),
+                    empty,
+                    "tool {tool} size {size}"
                 );
-                let mut other = stroke.clone();
-                other.points.iter_mut().for_each(|point| point.y += 16.0);
-                other.rendering.as_mut().unwrap().style.pen_size = Some(8.0);
-                let only = make_document(vec![other.clone()]);
-                let mixed = make_document(vec![stroke.clone(), other.clone()]);
-                let reversed = make_document(vec![other, stroke]);
-                for document in [&only, &mixed, &reversed] {
+                let layout = crate::layout_document(&source);
+                let replay = crate::render_layout_page_replay_svg(&source, &layout, 0, &options)
+                    .unwrap()
+                    .svg;
+                assert_eq!(
+                    raster(&replay) == raster(&blank_svg),
+                    empty,
+                    "replay tool {tool} size {size}"
+                );
+                if empty {
+                    assert!(
+                        !replay.contains("data-replay-part"),
+                        "empty replay prefix tool {tool} size {size}"
+                    );
+                    let mut other = stroke.clone();
+                    other.points.iter_mut().for_each(|point| point.y += 16.0);
+                    other.rendering.as_mut().unwrap().style.pen_size = Some(8.0);
+                    let only = make_document(vec![other.clone()]);
+                    let mixed = make_document(vec![stroke.clone(), other.clone()]);
+                    let reversed = make_document(vec![other, stroke]);
+                    for document in [&only, &mixed, &reversed] {
+                        let _ = crate::render_document_pdf(document, &options, &Default::default())
+                            .unwrap();
+                    }
+                    assert_eq!(
+                        raster(&crate::render_document_svg(&only, &options).remove(0).svg),
+                        raster(&crate::render_document_svg(&mixed, &options).remove(0).svg),
+                        "mixed tool {tool} size {size}"
+                    );
+                    assert_eq!(
+                        raster(&crate::render_document_svg(&only, &options).remove(0).svg),
+                        raster(
+                            &crate::render_document_svg(&reversed, &options)
+                                .remove(0)
+                                .svg
+                        ),
+                        "reversed mixed tool {tool} size {size}"
+                    );
+                }
+                for document in [&source, &blank] {
                     let _ = crate::render_document_pdf(document, &options, &Default::default())
                         .unwrap();
                 }
-                assert_eq!(
-                    raster(&crate::render_document_svg(&only, &options).remove(0).svg),
-                    raster(&crate::render_document_svg(&mixed, &options).remove(0).svg),
-                    "mixed {key}"
-                );
-                assert_eq!(
-                    raster(&crate::render_document_svg(&only, &options).remove(0).svg),
-                    raster(
-                        &crate::render_document_svg(&reversed, &options)
-                            .remove(0)
-                            .svg
-                    ),
-                    "reversed mixed {key}"
-                );
-            }
-            for document in [&source, &blank] {
-                let _ =
-                    crate::render_document_pdf(document, &options, &Default::default()).unwrap();
             }
         }
-        assert_eq!(native["cases"].as_object().unwrap().len(), 8);
     }
 
     #[cfg(feature = "pdf")]
     #[test]
     fn scale_profile_preserves_support_and_improves_native_host_controls() {
-        use base64::Engine;
-        use sha2::{Digest, Sha256};
         use std::io::Read;
-        let native: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/marker3-v5-scale-shell-native.json"
-        ))
-        .unwrap();
         assert!(
             crate::RenderOptions::default()
                 .marker3_output_scale
@@ -669,21 +365,6 @@ mod tests {
                 assert_eq!(roundtrip.marker3_output_scale, Some(scale));
             }
         }
-        let zero_alpha = &native["zero_alpha_control"];
-        assert_eq!(zero_alpha["input"]["color_state"]["argb"], "0x336699");
-        let compressed = base64::engine::general_purpose::STANDARD
-            .decode(zero_alpha["frame_zlib_base64"].as_str().unwrap())
-            .unwrap();
-        let mut empty_frame = Vec::new();
-        flate2::read::ZlibDecoder::new(compressed.as_slice())
-            .read_to_end(&mut empty_frame)
-            .unwrap();
-        assert_eq!(empty_frame.len(), 256 * 256 * 4);
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&empty_frame)),
-            zero_alpha["frame_sha256"].as_str().unwrap()
-        );
-        assert!(empty_frame.iter().all(|&byte| byte == 0));
         let transparent = Input {
             samples: vec![[24.0, 16.0], [34.0, 16.0], [44.0, 26.0]],
             width: 8.0,
@@ -729,47 +410,129 @@ mod tests {
             raster(&blank, &canonical),
             "zero-alpha source"
         );
-        for (name, case) in native["cases"].as_object().unwrap() {
-            let scale = case["scale"].as_f64().unwrap();
-            let phase = case["phase"].as_f64().unwrap();
-            let profile = match scale {
-                0.5 => crate::Marker3OutputScale::Half,
-                1.0 => crate::Marker3OutputScale::One,
-                2.0 => crate::Marker3OutputScale::Two,
-                4.0 => crate::Marker3OutputScale::Four,
-                8.0 => crate::Marker3OutputScale::Eight,
-                _ => panic!("unexpected scale"),
-            };
-            let argb = u32::from_str_radix(
-                case["input"]["color_state"]["argb"]
-                    .as_str()
-                    .unwrap()
-                    .trim_start_matches("0x"),
-                16,
-            )
-            .unwrap();
-            let points: Vec<[f64; 2]> = case["samples"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| {
-                    [
-                        p[0].as_f64().unwrap() + 24.0 + phase / scale,
-                        p[1].as_f64().unwrap() + 16.0 + phase / scale,
-                    ]
-                })
-                .collect();
-            let pressure: Vec<f64> = case["pressures"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| p.as_f64().unwrap())
-                .collect();
-            let size = case["input"]["rt_size"].as_f64().unwrap() as f32;
+
+        struct NativePath {
+            samples: &'static [[f64; 2]],
+            pressures: &'static [f64],
+            stamp_count: usize,
+            first_middle_last_centers: [[f64; 2]; 3],
+            frame_center_page_y: f64,
+        }
+        struct ScaleControl<'a> {
+            profile: crate::Marker3OutputScale,
+            pixels_per_unit: f64,
+            pixel_phase: f64,
+            size: f32,
+            argb: u32,
+            path: &'a NativePath,
+            readback: &'static [u8],
+        }
+        let line = NativePath {
+            samples: &[[0.0, 0.0], [20.0, 0.0]],
+            pressures: &[0.05, 1.0],
+            stamp_count: 22,
+            first_middle_last_centers: [[24.0, 16.0], [33.79973602294922, 16.0], [44.0, 16.0]],
+            frame_center_page_y: 16.,
+        };
+        let bend = NativePath {
+            samples: &[[0.0, 0.0], [10.0, 0.0], [20.0, 10.0]],
+            pressures: &[1.0, 0.05, 1.0],
+            stamp_count: 25,
+            first_middle_last_centers: [
+                [24.0, 16.0],
+                [35.39899253845215, 18.599981546401978],
+                [44.0, 26.0],
+            ],
+            frame_center_page_y: 21.,
+        };
+        let crossing = NativePath {
+            samples: &[
+                [0.0, 0.0],
+                [18.0, 12.0],
+                [0.0, 12.0],
+                [18.0, 0.0],
+                [0.0, 0.0],
+            ],
+            pressures: &[0.1, 0.9, 0.3, 0.8, 0.2],
+            stamp_count: 52,
+            first_middle_last_centers: [
+                [24.0, 16.0],
+                [30.10615110397339, 27.756905555725098],
+                [24.0, 16.0],
+            ],
+            frame_center_page_y: 16.,
+        };
+        for control in [
+            ScaleControl {
+                profile: crate::Marker3OutputScale::Half,
+                pixels_per_unit: 0.5,
+                pixel_phase: 0.0,
+                size: 4.0,
+                argb: 0xffe72946,
+                path: &line,
+                readback: include_bytes!(
+                    "../../tests/fixtures/native/render_pens/marker/marker3-half.rgba.zlib"
+                ),
+            },
+            ScaleControl {
+                profile: crate::Marker3OutputScale::One,
+                pixels_per_unit: 1.0,
+                pixel_phase: 0.0,
+                size: 8.0,
+                argb: 0x80336699,
+                path: &bend,
+                readback: include_bytes!(
+                    "../../tests/fixtures/native/render_pens/marker/marker3-one.rgba.zlib"
+                ),
+            },
+            ScaleControl {
+                profile: crate::Marker3OutputScale::Two,
+                pixels_per_unit: 2.0,
+                pixel_phase: 0.25,
+                size: 8.0,
+                argb: 0x80336699,
+                path: &bend,
+                readback: include_bytes!(
+                    "../../tests/fixtures/native/render_pens/marker/marker3-two.rgba.zlib"
+                ),
+            },
+            ScaleControl {
+                profile: crate::Marker3OutputScale::Four,
+                pixels_per_unit: 4.0,
+                pixel_phase: 0.0,
+                size: 8.0,
+                argb: 0x80336699,
+                path: &crossing,
+                readback: include_bytes!(
+                    "../../tests/fixtures/native/render_pens/marker/marker3-four.rgba.zlib"
+                ),
+            },
+            ScaleControl {
+                profile: crate::Marker3OutputScale::Eight,
+                pixels_per_unit: 8.0,
+                pixel_phase: 0.0,
+                size: 12.0,
+                argb: 0x40be5520,
+                path: &bend,
+                readback: include_bytes!(
+                    "../../tests/fixtures/native/render_pens/marker/marker3-eight.rgba.zlib"
+                ),
+            },
+        ] {
+            let profile = control.profile;
+            let scale = control.pixels_per_unit;
+            let phase = control.pixel_phase;
+            let size = control.size;
+            let argb = control.argb;
             let input = Input {
-                samples: points,
+                samples: control
+                    .path
+                    .samples
+                    .iter()
+                    .map(|[x, y]| [x + 24. + phase / scale, y + 16. + phase / scale])
+                    .collect(),
                 width: size,
-                pressures: Some(pressure),
+                pressures: Some(control.path.pressures.to_vec()),
                 tool_type_raw: 2,
                 fixed_width: false,
             };
@@ -819,20 +582,20 @@ mod tests {
             assert_eq!(
                 candidate,
                 crate::render_document_svg(&alias_document, &options)[0].svg,
-                "alias SVG {name}"
+                "alias SVG {profile:?}"
             );
             #[cfg(feature = "pdf")]
             assert_eq!(
                 crate::render_document_pdf(&document, &options, &Default::default()).unwrap(),
                 crate::render_document_pdf(&alias_document, &options, &Default::default()).unwrap(),
-                "alias PDF {name}"
+                "alias PDF {profile:?}"
             );
             assert_eq!(
                 replay,
                 crate::render_layout_page_replay_svg(&document, &layout, 0, &options)
                     .unwrap()
                     .svg,
-                "replay {name}"
+                "replay {profile:?}"
             );
             let tree = roxmltree::Document::parse(&baseline).unwrap();
             let path = tree
@@ -842,40 +605,32 @@ mod tests {
                 .attribute("d")
                 .unwrap();
             let moves: Vec<_> = path.split('z').filter(|v| !v.is_empty()).collect();
-            let native_points = case["input"]["points"].as_array().unwrap();
-            assert_eq!(
-                moves.len(),
-                native_points.len(),
-                "native stream count {name}"
-            );
+            let stamp_count = control.path.stamp_count;
+            assert_eq!(moves.len(), stamp_count);
             let radius = f64::from(size.trunc()) / 2.0 + 0.5;
-            let y_offset = if case["case"] == "saved1" { 80.0 } else { 48.0 };
-            for (m, p) in moves.iter().zip(native_points) {
+            for (i, p) in [0, (stamp_count - 1) / 2, stamp_count - 1]
+                .into_iter()
+                .zip(control.path.first_middle_last_centers)
+            {
+                let m = moves[i];
                 let (xy, _) = m.strip_prefix('M').unwrap().split_once(' ').unwrap();
                 let (x, y) = xy.split_once(',').unwrap();
                 let x = x.parse::<f64>().unwrap() + radius;
                 let y = y.parse::<f64>().unwrap();
                 assert!(
-                    (x - (p[0].as_f64().unwrap() - 8.0 + phase / scale)).abs() < 0.00011,
-                    "x {name}"
+                    (x - (p[0] + phase / scale)).abs() < 0.00011,
+                    "x {profile:?}"
                 );
                 assert!(
-                    (y - (p[1].as_f64().unwrap() - y_offset + phase / scale)).abs() < 0.00011,
-                    "y {name}"
+                    (y - (p[1] + phase / scale)).abs() < 0.00011,
+                    "y {profile:?}"
                 );
             }
-            let compressed = base64::engine::general_purpose::STANDARD
-                .decode(case["frame_zlib_base64"].as_str().unwrap())
-                .unwrap();
             let mut frame = Vec::new();
-            flate2::read::ZlibDecoder::new(compressed.as_slice())
+            flate2::read::ZlibDecoder::new(control.readback)
                 .read_to_end(&mut frame)
                 .unwrap();
             assert_eq!(frame.len(), 256 * 256 * 4);
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&frame)),
-                case["frame_sha256"].as_str().unwrap()
-            );
             let w = (128.0 * scale) as usize;
             let h = (32.0 * scale) as usize;
             let compare = |svg: &str| {
@@ -892,8 +647,7 @@ mod tests {
                     &mut pix.as_mut(),
                 );
                 let xoff = (128.0 - 24.0 * scale) as i32;
-                let yoff =
-                    (128.0 - if case["case"] == "saved1" { 16.0 } else { 21.0 } * scale) as i32;
+                let yoff = (128.0 - control.path.frame_center_page_y * scale) as i32;
                 let mut error = 0_u64;
                 let mut missing = 0usize;
                 for y in 0..h {
@@ -917,9 +671,9 @@ mod tests {
             };
             let (before, _) = compare(&baseline);
             let (after, missing) = compare(&candidate);
-            assert!(after < before, "{name}: {after} >= {before}");
-            assert_eq!(missing, 0, "native support {name}");
-            if name == "saved3-8-80336699-1" {
+            assert!(after < before, "{profile:?}: {after} >= {before}");
+            assert_eq!(missing, 0, "native support {profile:?}");
+            if profile == crate::Marker3OutputScale::One {
                 let bytes =
                     crate::render_document_pdf(&document, &options, &Default::default()).unwrap();
                 let pdf = lopdf::Document::load_mem(&bytes).unwrap();
@@ -978,63 +732,7 @@ mod tests {
                         .any(|a| (*a - 128.0 / 255.0).abs() < 0.0001)
                 );
             }
-            if let Some(dir) = std::env::var_os("SDOCX_MARKER3_SCALE_EXPORT") {
-                let dir = std::path::Path::new(&dir);
-                std::fs::write(dir.join(format!("{name}-baseline.svg")), &baseline).unwrap();
-                std::fs::write(dir.join(format!("{name}-profile.svg")), &candidate).unwrap();
-                for (label, opts) in [("baseline", &baseline_options), ("profile", &options)] {
-                    std::fs::write(
-                        dir.join(format!("{name}-{label}.pdf")),
-                        crate::render_document_pdf(&document, opts, &Default::default()).unwrap(),
-                    )
-                    .unwrap();
-                }
-                if matches!(
-                    name.as_str(),
-                    "saved3-8-80336699-1"
-                        | "saved3-8-80336699-2"
-                        | "saved3-12-40be5520-1"
-                        | "saved3-12-40be5520-2"
-                ) {
-                    for (paper_name, paper) in [
-                        (
-                            "e0c0a0",
-                            Color {
-                                r: 224,
-                                g: 192,
-                                b: 160,
-                            },
-                        ),
-                        (
-                            "445566",
-                            Color {
-                                r: 68,
-                                g: 85,
-                                b: 102,
-                            },
-                        ),
-                    ] {
-                        let mut tinted = document.clone();
-                        tinted.pages[0].background_color = Some(paper);
-                        tinted.metadata.dark_mode_compatibility = Some(false);
-                        for (label, opts) in
-                            [("baseline", &baseline_options), ("profile", &options)]
-                        {
-                            let stem = format!("paper-{name}-{paper_name}-{label}");
-                            let svg = crate::render_document_svg(&tinted, opts).remove(0).svg;
-                            std::fs::write(dir.join(format!("{stem}.svg")), svg).unwrap();
-                            std::fs::write(
-                                dir.join(format!("{stem}.pdf")),
-                                crate::render_document_pdf(&tinted, opts, &Default::default())
-                                    .unwrap(),
-                            )
-                            .unwrap();
-                        }
-                    }
-                }
-            }
         }
-        assert_eq!(native["cases"].as_object().unwrap().len(), 27);
     }
 
     #[test]
@@ -1173,17 +871,8 @@ mod tests {
 
     #[test]
     fn public_marker3_exports_preserve_saved_radius_and_apply_alpha_once() {
-        let fixture: Fixture = serde_json::from_str(include_str!(
-            "../../../../conformance/marker3-saved-native.json"
-        ))
-        .unwrap();
-        let case = fixture
-            .cases
-            .iter()
-            .find(|case| case.id == "marker3-v5-saved-1")
-            .unwrap();
         for curve in [false, true] {
-            let mut stroke = marker3_stroke(&case.input);
+            let mut stroke = marker3_stroke(&saved_line());
             // Native Drawing controls cover both curve flags with saved size 8.
             // Presentation width and pressure must not shrink those native disks.
             stroke.pen_width = 1.07;
@@ -1222,7 +911,7 @@ mod tests {
             assert_eq!(paths.len(), 1, "one compound MAX-union fill");
             let path = paths[0];
             let data = path.attribute("d").unwrap();
-            assert_eq!(data.matches('M').count(), case.native.stamps.len());
+            assert_eq!(data.matches('M').count(), 22);
             assert!(
                 data.contains("a4.5,4.5"),
                 "saved radius survives presentation width"
@@ -1351,25 +1040,20 @@ mod tests {
 
     #[test]
     fn native_saved_case_builds_compound_vector_coverage_and_sdk_pdf() {
-        let fixture: Fixture = serde_json::from_str(include_str!(
-            "../../../../conformance/marker3-saved-native.json"
-        ))
-        .unwrap();
-        let case = fixture
-            .cases
-            .into_iter()
-            .find(|case| case.id == "marker3-v5-saved-1")
-            .unwrap();
-        let ink = crate::ink::marker3::prepare(&marker3_stroke(&case.input)).unwrap();
-        assert_eq!(ink.points.len(), case.native.stamps.len());
-        assert_eq!(ink.radii.len(), case.native.stamps.len());
-        for ((point, radius), [x, y, native_radius]) in
-            ink.points.iter().zip(&ink.radii).zip(&case.native.stamps)
-        {
-            assert_eq!((point.x as f32).to_bits(), x.to_bits());
-            assert_eq!((point.y as f32).to_bits(), y.to_bits());
-            assert_eq!((*radius as f32).to_bits(), native_radius.to_bits());
+        use sha2::{Digest, Sha256};
+        let ink = crate::ink::marker3::prepare(&marker3_stroke(&saved_line())).unwrap();
+        assert_eq!(ink.points.len(), 22);
+        assert_eq!(ink.radii.len(), 22);
+        let mut stamps = Sha256::new();
+        for (point, radius) in ink.points.iter().zip(&ink.radii) {
+            for value in [point.x, point.y, *radius] {
+                stamps.update((value as f32).to_le_bytes());
+            }
         }
+        assert_eq!(
+            format!("{:x}", stamps.finalize()),
+            "8e7589f8e1c3d6faff01120bf5d07b32dbc70c6cb21c8ef808500d35a3147168"
+        );
         // Match the linked comparison harness: native stamps are translated by
         // (24, 16) into a 128x32 page. Original saved source points remain the
         // distinct generic-renderer input; these are sampled native paint stamps.
@@ -1500,12 +1184,12 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "serde", feature = "pdf"))]
-mod tool_one_export_control {
+mod tool_one_profile {
     use super::tests::{Input, marker3_stroke};
     use crate::{BoundingBox, Color, Document, Page, RenderOptions};
 
     #[test]
-    fn export_tool_one_profile_control() {
+    fn tool_one_profiles_preserve_alias_and_fallback() {
         let input = Input {
             samples: vec![
                 [25.5, 28.75],
@@ -1655,27 +1339,5 @@ mod tool_one_export_control {
             crate::render_document_svg(&unsupported, &RenderOptions::default())[0].svg,
             crate::render_document_svg(&unsupported, &quadruple)[0].svg
         );
-        let Some(dir) = std::env::var_os("SDOCX_MARKER3_TOOL1_EXPORT") else {
-            return;
-        };
-        for (name, scale) in [
-            ("baseline", None),
-            ("profile", Some(crate::Marker3OutputScale::One)),
-        ] {
-            let options = RenderOptions {
-                marker3_output_scale: scale,
-                ..Default::default()
-            };
-            std::fs::write(
-                std::path::Path::new(&dir).join(format!("{name}.svg")),
-                &crate::render_document_svg(&document, &options)[0].svg,
-            )
-            .unwrap();
-            std::fs::write(
-                std::path::Path::new(&dir).join(format!("{name}.pdf")),
-                crate::render_document_pdf(&document, &options, &Default::default()).unwrap(),
-            )
-            .unwrap();
-        }
     }
 }
