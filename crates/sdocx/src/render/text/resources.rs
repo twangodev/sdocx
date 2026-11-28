@@ -628,9 +628,9 @@ impl<'a> TextRenderer<'a> {
         self.diagnostics.published_text.borrow().scoped()
     }
 
-    pub fn report_text_issues(&self, issues: &[SourceTextDiagnostic]) {
+    pub fn report_text_issues(&self, issues: impl IntoIterator<Item = SourceTextDiagnostic>) {
         for issue in issues {
-            self.record_owned(issue.clone());
+            self.record_owned(issue);
         }
     }
 
@@ -657,9 +657,12 @@ impl<'a> TextRenderer<'a> {
         }
     }
 
-    pub fn report_owned_object_issues(&self, issues: &[SourceObjectDiagnostic]) {
+    pub fn report_owned_object_issues(
+        &self,
+        issues: impl IntoIterator<Item = SourceObjectDiagnostic>,
+    ) {
         for issue in issues {
-            self.record_object_issue(issue.clone());
+            self.record_object_issue(issue);
         }
     }
 
@@ -937,7 +940,7 @@ mod tests {
                 },
             ]
         );
-        renderer.report_text_issues(&scoped);
+        renderer.report_text_issues(scoped.iter().cloned());
         assert_eq!(renderer.scoped_diagnostics(), scoped);
     }
 
@@ -974,8 +977,8 @@ mod tests {
             (0x4e00..0x4e00 + COUNT as u32).collect::<Vec<_>>()
         );
         let page = self::renderer(&fonts);
-        page.report_text_issues(&scoped[COUNT - 2..]);
-        page.report_text_issues(&scoped[COUNT - 2..]);
+        page.report_text_issues(scoped[COUNT - 2..].iter().cloned());
+        page.report_text_issues(scoped[COUNT - 2..].iter().cloned());
         assert_eq!(page.scoped_diagnostics(), scoped[COUNT - 2..]);
     }
 
@@ -1085,8 +1088,8 @@ mod tests {
         assert_eq!(owned[1].owner, Some(SourceOwner::Text(8..12)));
 
         let second_page = renderer(&fonts);
-        second_page.report_text_issues(&owned[1..]);
-        second_page.report_text_issues(&owned[1..]);
+        second_page.report_text_issues(owned[1..].iter().cloned());
+        second_page.report_text_issues(owned[1..].iter().cloned());
         assert_eq!(second_page.diagnostics()[0].codepoints, [0x1f600]);
         assert_eq!(second_page.scoped_diagnostics(), owned[1..]);
         assert_eq!(planner.scoped_diagnostics(), owned);
@@ -1164,8 +1167,8 @@ mod tests {
             TextDiagnosticKind::UnsupportedCorrectionStyle
         );
         let page = renderer(&fonts);
-        page.report_text_issues(&owned[4..5]);
-        page.report_text_issues(&owned[4..5]);
+        page.report_text_issues(owned[4..5].iter().cloned());
+        page.report_text_issues(owned[4..5].iter().cloned());
         assert_eq!(page.scoped_diagnostics(), owned[4..5]);
         assert_eq!(page.diagnostics()[0].codepoints, [0x43]);
     }
@@ -1352,7 +1355,7 @@ mod tests {
         assert_eq!(owned[1].owner, Some(SourceOwner::Object(20..21)));
 
         let second_page = renderer(&fonts);
-        second_page.report_owned_object_issues(&owned[1..]);
+        second_page.report_owned_object_issues(owned[1..].iter().cloned());
         assert_eq!(second_page.scoped_object_diagnostics(), owned[1..]);
         assert_eq!(second_page.object_diagnostics(), [issue]);
     }

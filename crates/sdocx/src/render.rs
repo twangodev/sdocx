@@ -9,7 +9,7 @@ use crate::{
 };
 use crate::{PageObject, PageObjectContent, composition::RenderPass};
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, LazyCell};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -744,20 +744,20 @@ impl PreparedBodyText {
             .as_ref()
             .ok()
             .and_then(|pages| pages.lines(self.source_page_index));
-        let sources = VisibleTextSources::new(
-            &styled,
-            &plan.layout,
-            self.viewport,
-            context.theme,
-            native_lines,
-        );
+        let sources = LazyCell::new(|| {
+            VisibleTextSources::new(
+                &styled,
+                &plan.layout,
+                self.viewport,
+                context.theme,
+                native_lines,
+            )
+        });
         renderer.report_owned_object_issues(
-            &plan
-                .object_issues
+            plan.object_issues
                 .iter()
                 .filter(|issue| sources.contains(issue.owner.as_ref(), false))
-                .cloned()
-                .collect::<Vec<_>>(),
+                .cloned(),
         );
         let clip = svg.definition::<Clip>();
         svg.push(
@@ -798,17 +798,11 @@ impl PreparedBodyText {
                 },
             );
         });
-        renderer.report_text_issues(
-            &plan
-                .text_issues
-                .iter()
-                .filter_map(|issue| {
-                    is_preparation_issue(&issue.diagnostic)
-                        .then(|| sources.project_issue(&styled, issue))
-                        .flatten()
-                })
-                .collect::<Vec<_>>(),
-        );
+        renderer.report_text_issues(plan.text_issues.iter().filter_map(|issue| {
+            is_preparation_issue(&issue.diagnostic)
+                .then(|| sources.project_issue(&styled, issue))
+                .flatten()
+        }));
     }
 }
 
@@ -1995,8 +1989,9 @@ fn render_text_frame(
     let styled = StyledText::new(text_box, TextContext::Flow, renderer.settings);
     let planner = renderer.planning_scope();
     let layout = text::layout_text(&styled, frame, theme, &planner);
-    let sources =
-        viewport.map(|viewport| VisibleTextSources::new(&styled, &layout, viewport, theme, None));
+    let sources = LazyCell::new(|| {
+        viewport.map(|viewport| VisibleTextSources::new(&styled, &layout, viewport, theme, None))
+    });
     paint_text_layout_in_viewport(
         svg,
         &styled,
@@ -2007,32 +2002,22 @@ fn render_text_frame(
         viewport,
     );
     renderer.report_text_issues(
-        &planner
+        planner
             .scoped_diagnostics()
             .into_iter()
-            .filter_map(|issue| {
-                is_preparation_issue(&issue.diagnostic)
-                    .then(|| {
-                        sources.as_ref().map_or_else(
-                            || Some(issue.clone()),
-                            |sources| sources.project_issue(&styled, &issue),
-                        )
-                    })
-                    .flatten()
-            })
-            .collect::<Vec<_>>(),
+            .filter(|issue| is_preparation_issue(&issue.diagnostic))
+            .filter_map(|issue| match sources.as_ref() {
+                Some(sources) => sources.project_issue(&styled, &issue),
+                None => Some(issue),
+            }),
     );
-    renderer.report_owned_object_issues(
-        &planner
-            .scoped_object_diagnostics()
-            .into_iter()
-            .filter(|issue| {
-                sources
-                    .as_ref()
-                    .is_none_or(|sources| sources.contains(issue.owner.as_ref(), false))
-            })
-            .collect::<Vec<_>>(),
-    );
+    renderer.report_owned_object_issues(planner.scoped_object_diagnostics().into_iter().filter(
+        |issue| {
+            sources
+                .as_ref()
+                .is_none_or(|sources| sources.contains(issue.owner.as_ref(), false))
+        },
+    ));
     layout.height()
 }
 

@@ -463,11 +463,10 @@ fn render_embedded_object(
 
 fn report_drawing_layout_issues(renderer: &TextRenderer<'_>, drawing: &TextRenderer<'_>) {
     renderer.report_text_issues(
-        &drawing
+        drawing
             .scoped_diagnostics()
             .into_iter()
-            .filter(|issue| is_preparation_issue(&issue.diagnostic))
-            .collect::<Vec<_>>(),
+            .filter(|issue| is_preparation_issue(&issue.diagnostic)),
     );
-    renderer.report_owned_object_issues(&drawing.scoped_object_diagnostics());
+    renderer.report_owned_object_issues(drawing.scoped_object_diagnostics());
 }
