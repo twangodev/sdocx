@@ -636,7 +636,7 @@ pub(super) fn render(
         return false;
     }
     let size = size.trunc();
-    let color = theme.foreground(stroke.color.or(Some(super::argb_rgb(argb))));
+    let color = theme.stroke_foreground(stroke, argb);
     let Some(rgb) = color
         .strip_prefix('#')
         .and_then(|s| u32::from_str_radix(s, 16).ok())

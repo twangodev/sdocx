@@ -2335,10 +2335,6 @@ fn magicpen_v1_contours(
     Some(())
 }
 
-fn magicpen_source_color(stroke: &Stroke, argb: u32) -> Option<Color> {
-    stroke.color.or(Some(argb_rgb(argb)))
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StrokeDispatch {
     Handled,
@@ -2529,50 +2525,38 @@ fn render_stroke(
         }
     };
 
-    let inkpen2_profile = policy.options.inkpen2_profile;
-    let inkpen2_v1_output_scale = policy.options.inkpen2_v1_output_scale;
-    let chinesebrush_profile = policy.options.chinesebrush_profile;
-    let chinesebrush_fwidth_output_profile = policy.options.chinesebrush_fwidth_output_profile;
-    let defaultpen_output_scale = policy.options.defaultpen_output_scale;
-    let magicpen_output_scale = policy.options.magicpen_output_scale;
-    let magicpen_host_minimum_dot_grid = policy.options.magicpen_host_minimum_dot_grid;
-    let old_pencil_svg_profile = policy.options.old_pencil_svg_profile;
-    let pencil3_profile = policy.options.pencil3_profile;
-    let legacy_marker_centerline_profile = policy.options.legacy_marker_centerline_profile;
-    let marker4_v7_finger_output_scale = policy.options.marker4_v7_finger_output_scale;
-    let marker4_v7_remaining_stamps = &budgets.marker4_v7_remaining_stamps;
-    let old_pencil_remaining_stamps = &budgets.old_pencil_remaining_stamps;
-    let old_pencil_remaining_points = &budgets.old_pencil_remaining_points;
-
-    if try_render_fountain_profile(svg, stroke, theme, replay_index, slice, policy.options)
+    let options = policy.options;
+    if try_render_fountain_profile(svg, stroke, theme, replay_index, slice, options)
         == StrokeDispatch::Handled
     {
         return;
     }
-    if let Some(profile) = chinesebrush_profile
-        && (chinesebrush_fwidth_output_profile.is_none_or(|output| {
-            output.pixels_per_page_unit.is_finite() && output.pixels_per_page_unit > 0.0
-        }))
+    if let Some(profile) = options.chinesebrush_profile
+        && (options
+            .chinesebrush_fwidth_output_profile
+            .is_none_or(|output| {
+                output.pixels_per_page_unit.is_finite() && output.pixels_per_page_unit > 0.0
+            }))
         && let Some(ink) =
-            chinesebrush::prepare(stroke, profile, chinesebrush_fwidth_output_profile)
+            chinesebrush::prepare(stroke, profile, options.chinesebrush_fwidth_output_profile)
     {
         chinesebrush::render(svg, &ink, replay_index);
         return;
     }
-    if old_pencil_svg_profile
+    if options.old_pencil_svg_profile
         && full_page
         && viewport == [1920, 1080]
         && old_pencil::render(
             svg,
             stroke,
             theme,
-            old_pencil_remaining_stamps,
-            old_pencil_remaining_points,
+            &budgets.old_pencil_remaining_stamps,
+            &budgets.old_pencil_remaining_points,
         )
     {
         return;
     }
-    if let Some(profile) = pencil3_profile
+    if let Some(profile) = options.pencil3_profile
         && let Some(ink) = prepare_pencil3_v3(stroke, profile, theme, viewport)
     {
         let context = pencil3_paint_context(profile);
@@ -2584,7 +2568,7 @@ fn render_stroke(
             return;
         }
     }
-    if let Some(profile) = policy.options.airbrush_profile
+    if let Some(profile) = options.airbrush_profile
         && airbrush::try_render(svg, stroke, theme, viewport, profile, replay_index)
     {
         return;
@@ -2616,13 +2600,13 @@ fn render_stroke(
         return;
     }
     if replay_index.is_none()
-        && let Some(scale) = inkpen2_v1_output_scale
-        && let Some(ink) = prepare_inkpen2_v1(stroke, inkpen2_profile, theme, scale)
+        && let Some(scale) = options.inkpen2_v1_output_scale
+        && let Some(ink) = prepare_inkpen2_v1(stroke, options.inkpen2_profile, theme, scale)
     {
         render_inkpen2_v9(svg, &ink, None);
         return;
     }
-    if let Some(ink) = prepare_inkpen2_v9(stroke, inkpen2_profile, theme) {
+    if let Some(ink) = prepare_inkpen2_v9(stroke, options.inkpen2_profile, theme) {
         render_inkpen2_v9(svg, &ink, replay_index);
         return;
     }
@@ -2631,16 +2615,17 @@ fn render_stroke(
         && let Some(path) = magicpen_v1_vector_path(
             &ink,
             replay_index.is_some(),
-            magicpen_output_scale
+            options
+                .magicpen_output_scale
                 .filter(|scale| matches!(scale, 1 | 2 | 4))
                 .filter(|_| full_page)
                 .unwrap_or(1),
         )
     {
-        let color = theme.foreground(magicpen_source_color(stroke, ink.argb));
+        let color = theme.stroke_foreground(stroke, ink.argb);
         let opacity = f64::from((ink.argb >> 24) as u8) / 255.0;
-        if magicpen_host_minimum_dot_grid
-            && magicpen_output_scale == Some(1)
+        if options.magicpen_host_minimum_dot_grid
+            && options.magicpen_output_scale == Some(1)
             && full_page
             && let Some(cell) = magicpen_minimum_dot_cell(&ink.records, viewport)
         {
@@ -2668,10 +2653,9 @@ fn render_stroke(
         return;
     }
     if viewport.iter().all(|dimension| *dimension > 0)
-        && let Some((path, argb)) =
-            page_inkpen_vector_path(stroke, policy.options, replay_index.is_some())
+        && let Some((path, argb)) = page_inkpen_vector_path(stroke, options, replay_index.is_some())
     {
-        let color = theme.foreground(stroke.color.or(Some(argb_rgb(argb))));
+        let color = theme.stroke_foreground(stroke, argb);
         let opacity = f64::from((argb >> 24) as u8) / 255.0;
         svg.with_replay_stroke(replay_index, |svg, _| {
             let path = path.fill(Paint::from_hex(&color));
@@ -2691,13 +2675,13 @@ fn render_stroke(
         crate::ink::calligraphy::CalligraphyAdmission::NotCalligraphy
         | crate::ink::calligraphy::CalligraphyAdmission::Unsupported(_) => {}
     }
-    let mut paint = if let Some(scale) = policy.options.fountain_v16_output_scale() {
+    let mut paint = if let Some(scale) = options.fountain_v16_output_scale() {
         prepare_context_stroke_with_fountain_v16_scale(stroke, theme, scale)
     } else {
         prepare_context_stroke_with_theme(stroke, theme)
     };
     if full_page
-        && let Some(profile) = defaultpen_output_scale
+        && let Some(profile) = options.defaultpen_output_scale
         && paint.ordered_disk_replay.is_some()
         && let Some(radii) = paint.dot_radii.as_mut()
     {
@@ -2727,9 +2711,11 @@ fn render_stroke(
         return;
     }
     if full_page
-        && matches!(marker4_v7_finger_output_scale, Some(1 | 2 | 4))
-        && let Some(ink) =
-            crate::ink::marker4::prepare_v7_finger_bounded(stroke, marker4_v7_remaining_stamps)
+        && matches!(options.marker4_v7_finger_output_scale, Some(1 | 2 | 4))
+        && let Some(ink) = crate::ink::marker4::prepare_v7_finger_bounded(
+            stroke,
+            &budgets.marker4_v7_remaining_stamps,
+        )
     {
         paint.replace_geometry(crate::ink::PreparedGeometry::RectangularStamps {
             points: ink.points,
@@ -2739,7 +2725,7 @@ fn render_stroke(
         paint.opacity = ink.opacity;
     }
     if replay_index.is_none()
-        && let Some(profile) = legacy_marker_centerline_profile
+        && let Some(profile) = options.legacy_marker_centerline_profile
         && let Some(points) = crate::ink::legacy_marker_mesh::prepare(
             stroke,
             [profile.screen_width, profile.screen_height],
@@ -2755,12 +2741,12 @@ fn render_stroke(
         }) {
             paint.width = f64::from(size.clamp(0.4, 800.0).trunc());
             paint.opacity = f64::from(argb >> 24) / 255.0;
-            paint.color = theme.foreground(stroke.color.or(Some(argb_rgb(argb))));
+            paint.color = theme.stroke_foreground(stroke, argb);
         }
     }
     if paint.profile == Some("FountainPen")
         && paint.dot_directions.is_some()
-        && let Some(profile) = policy.options.fountain_v14_output_scale_profile
+        && let Some(profile) = options.fountain_v14_output_scale_profile
         && fountain::valid_v14_scale(profile.pixels_per_page_unit)
     {
         crate::ink::apply_fountain_v14_output_scale(
@@ -2995,8 +2981,7 @@ pub fn prepare_stroke_for_page(stroke: &Stroke, dark_mode: bool) -> crate::Prepa
     if let Some(ink) = crate::ink::prepare_magicpen_v1_source(stroke)
         && magicpen_v1_contours(&ink, 1, &mut BoundedContours::measure()).is_some()
     {
-        let color =
-            RenderTheme::for_canvas(dark_mode).foreground(magicpen_source_color(stroke, ink.argb));
+        let color = RenderTheme::for_canvas(dark_mode).stroke_foreground(stroke, ink.argb);
         let mut sample_ends = ink.sample_ends;
         if let Some(last) = sample_ends.last_mut() {
             *last = ink.points.len();
@@ -3270,7 +3255,7 @@ pub fn prepare_stroke_for_page_with_theme<'a>(
             theme.is_dark(),
             crate::ink::InkRenderContext::CanonicalPage,
         );
-        let color = theme.foreground(stroke.color.or(Some(argb_rgb(page.ink.argb))));
+        let color = theme.stroke_foreground(stroke, page.ink.argb);
         page.apply_to_prepared(&mut prepared, color);
         return prepared;
     }
