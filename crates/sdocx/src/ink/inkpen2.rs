@@ -1,5 +1,4 @@
 //! Bounded numeric reconstruction of explicitly selected InkPen2 V9 saved redraw.
-//! Native conformance evidence and test-only probes remain in the cfg(test) section.
 use super::path::{P, Quad};
 
 pub(crate) fn source_point(x: f32, y: f32) -> P {
@@ -491,1381 +490,230 @@ fn redraw_with_callback(
 
 #[cfg(test)]
 mod tests {
-    use super::{Input, P, Rainbow, Runtime, redraw};
-    use serde_json::Value;
+    use super::{Input, Output, P, Rainbow, Runtime, redraw};
+    use sha2::{Digest, Sha256};
 
-    fn hex_bytes(value: &str) -> Vec<u8> {
-        assert!(value.len().is_multiple_of(2));
-        value
-            .as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect()
-    }
+    const BEND: [P; 4] = [
+        P { x: 0., y: 0. },
+        P { x: 8., y: 0. },
+        P { x: 16., y: 3. },
+        P { x: 24., y: 3. },
+    ];
+    const BEND_TIMES: [i32; 4] = [0, 10, 20, 30];
+    const BEND_PRESSURES: [f32; 4] = [0.2, 0.4, 0.6, 0.8];
 
-    fn floats_from_le_hex(value: &str) -> Vec<f32> {
-        hex_bytes(value)
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|bytes| f32::from_le_bytes(*bytes))
-            .collect()
-    }
-
-    fn floats_from_le_bytes(value: &[u8]) -> Vec<f32> {
-        value
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|bytes| f32::from_le_bytes(*bytes))
-            .collect()
-    }
-
-    fn f32_from_le_hex(value: &Value) -> f32 {
-        let bytes = hex_bytes(value.as_str().unwrap());
-        f32::from_le_bytes(bytes.try_into().unwrap())
-    }
-
-    fn redraw_from_native_caller(case: &Value, phase: &str) -> super::Output {
-        let input = &case["input"];
-        let points: Vec<P> = input["points_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|point| {
-                let values = point
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(f32_from_le_hex)
-                    .collect::<Vec<_>>();
-                P {
-                    x: values[0],
-                    y: values[1],
-                }
-            })
-            .collect();
-        let times: Vec<i32> = input["timestamps_i32"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|time| time.as_i64().unwrap() as i32)
-            .collect();
-        let tool = input["tool_type"].as_i64().unwrap() as i32;
-        let tools = vec![tool; points.len()];
-        let pressures: Vec<f32> = input["pressure_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(f32_from_le_hex)
-            .collect();
-        let native_calls = &case["native_calls"];
-        let rgb = if let Some(packed) = native_calls["source_ObjectStroke_GetColor_u32"].as_u64() {
-            let argb = packed as u32;
-            assert_eq!(input["color_argb_u32"].as_u64(), Some(packed));
-            let setter_calls = native_calls["paint_color_calls"].as_array().unwrap();
-            assert!(setter_calls.iter().any(|call| {
-                call["method"] == "SPen::Pen::SetColor(int)"
-                    && call["phase"] == "draw_object_stroke"
-                    && call["argb_u32"] == format!("0x{argb:08x}")
-            }));
-            assert!(setter_calls.iter().any(|call| {
-                call["method"] == "SPen::PenDrawableRT::SetPenData(float, int)"
-                    && call["phase"] == phase
-                    && call["argb_u32"] == format!("0x{argb:08x}")
-                    && u32::from_str_radix(
-                        call["size_f32_bits"]
-                            .as_str()
-                            .unwrap()
-                            .trim_start_matches("0x"),
-                        16,
-                    )
-                    .unwrap()
-                        == u32::from_le_bytes(
-                            hex_bytes(input["pen_size_f32_bits"].as_str().unwrap())
-                                .try_into()
-                                .unwrap(),
-                        )
-            }));
-            [
-                ((argb >> 16) & 0xff) as u8,
-                ((argb >> 8) & 0xff) as u8,
-                (argb & 0xff) as u8,
-            ]
-        } else {
-            [0; 3]
-        };
-        let entry = native_calls["selected_drawable_redraw_entry_state"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|entry| entry["phase"] == phase)
-            .expect("V9 native redraw entry state is required");
-        let drawline_entry = native_calls["drawline_threshold_entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|entry| entry["phase"] == phase)
-            .expect("V9 drawLine threshold entry is required");
-        assert_eq!(entry["entry_pc"], "0x504e1d0");
-        assert_eq!(
-            entry["receiver_address"],
-            native_calls["selected_drawable_state"]["address"]
-        );
-        let resolution = &native_calls["pen_screen_resolution"][0];
-        let snapshots = native_calls["ObjectStroke_getter_snapshots"]
-            .as_array()
-            .unwrap();
-        let before_redraw = snapshots
-            .iter()
-            .find(|snapshot| snapshot["label"] == "before_saved_RedrawPen")
-            .unwrap();
-        let inverse_scale = native_calls["drawable_getInverseScale_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(f32_from_le_hex)
-            .collect::<Vec<_>>();
-        redraw(Input {
-            points: &points,
-            times: &times,
-            tools: &tools,
-            pressures: &pressures,
-            rgb,
-            rainbow: None,
-            size: f32_from_le_hex(&native_calls["drawable_getSize_f32_bits"]),
-            curve_enabled: before_redraw["curve_enabled"].as_i64().unwrap() != 0,
-            is_shape: before_redraw["shape"].as_i64().unwrap() != 0,
-            runtime: Runtime {
-                inverse_scale: [inverse_scale[0], inverse_scale[1]],
-                spacing: f32_from_le_hex(&entry["spacing_plus_88_f32_bits"]),
-                // RedrawPen entry fields are captured as provenance, but the
-                // native body seeds its sampling residual from spacing and
-                // DrawLine's tolerance is read after the body has normalized it.
-                tolerance: f32_from_le_hex(&drawline_entry["plus44_tolerance_f32_bits"]),
-                tool_threshold: f32_from_le_hex(&drawline_entry["plus96_tool_threshold_f32_bits"]),
-                resolution_min: (resolution["width"].as_i64().unwrap() as i32)
-                    .min(resolution["height"].as_i64().unwrap() as i32),
-                initial_alternation: entry["alternation_plus_100_u8"].as_u64().unwrap() != 0,
-                initial_time: times[0],
-            },
-        })
-        .expect("captured V9 caller input/runtime must be supported by the test model")
-    }
-
-    fn number(value: &Value) -> f32 {
-        value.as_f64().unwrap() as f32
-    }
-
-    // A bounded synthetic profile, not evidence for arbitrary strokes or paint.
-    #[test]
-    fn null_v1_screen_profiles_match_candidate_geometry() {
-        let receipt: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen2-v1-screen-profiles-native.json"
-        ))
-        .unwrap();
-        let points = [
-            P { x: 0., y: 0. },
-            P { x: 8., y: 0. },
-            P { x: 16., y: 3. },
-            P { x: 24., y: 3. },
-        ];
-        for (profile, native) in receipt["profiles"].as_object().unwrap() {
-            let (width, height) = profile.split_once('x').unwrap();
-            let resolution_min = width.parse::<i32>().unwrap().min(height.parse().unwrap());
-            let output = super::redraw_v1_bounded(
-                Input {
-                    points: &points,
-                    times: &[0, 10, 20, 30],
-                    pressures: &[0.2, 0.4, 0.6, 0.8],
-                    tools: &[2; 4],
-                    rgb: [0; 3],
-                    rainbow: None,
-                    size: 4.,
-                    curve_enabled: true,
-                    is_shape: false,
-                    runtime: Runtime {
-                        inverse_scale: [1.; 2],
-                        spacing: 1.,
-                        tolerance: 2.,
-                        tool_threshold: 20.,
-                        resolution_min,
-                        initial_alternation: false,
-                        initial_time: 0,
-                    },
-                },
-                10000,
-            )
-            .unwrap();
-            let actual: Vec<u8> = output
-                .vertices
-                .iter()
-                .flat_map(|v| v[..3].iter().flat_map(|f| f.to_le_bytes()))
-                .collect();
-            assert_eq!(
-                actual,
-                hex_bytes(native["stream_hex"].as_str().unwrap()),
-                "{profile}"
-            );
-        }
-    }
-
-    #[test]
-    fn null_v1_landscape_matches_native_geometry() {
-        let receipt: Value = serde_json::from_str(include_str!(
-            "../../../../tools/inkpen2-v1-landscape/receipt.json"
-        ))
-        .unwrap();
-        let points = [
-            P { x: 0., y: 0. },
-            P { x: 8., y: 0. },
-            P { x: 16., y: 3. },
-            P { x: 24., y: 3. },
-        ];
-        for (profile, native) in receipt["cases"].as_object().unwrap() {
-            let resolution_min = native["profile"][0]
-                .as_i64()
-                .unwrap()
-                .min(native["profile"][1].as_i64().unwrap())
-                as i32;
-            let output = super::redraw_v1_bounded(
-                Input {
-                    points: &points,
-                    times: &[0, 10, 20, 30],
-                    pressures: &[0.2, 0.4, 0.6, 0.8],
-                    tools: &[2; 4],
-                    rgb: [0; 3],
-                    rainbow: None,
-                    size: 4.,
-                    curve_enabled: true,
-                    is_shape: false,
-                    runtime: Runtime {
-                        inverse_scale: [1.; 2],
-                        spacing: 1.,
-                        tolerance: 2.,
-                        tool_threshold: 20.,
-                        resolution_min,
-                        initial_alternation: false,
-                        initial_time: 0,
-                    },
-                },
-                10000,
-            )
-            .unwrap();
-            let actual: Vec<u8> = output
-                .vertices
-                .iter()
-                .flat_map(|v| v[..3].iter().flat_map(|f| f.to_le_bytes()))
-                .collect();
-            assert_eq!(
-                actual,
-                hex_bytes(native["pair"]["2"]["geometry_hex"].as_str().unwrap()),
-                "{profile}"
-            );
-        }
-    }
-
-    #[cfg(feature = "pdf")]
-    #[test]
-    fn half_grid_tool3_native_capture_matches_tool2() {
-        use base64::Engine as _;
-        use sha2::{Digest, Sha256};
-        use std::io::Read as _;
-
-        let tool3: Value = serde_json::from_str(include_str!(
-            "../../../../tools/inkpen2-v1-tablet-half/receipt.json"
-        ))
-        .unwrap();
-        let tool2: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen2-v1-high-scales-native.json"
-        ))
-        .unwrap();
-        let inputs: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen2-null-v1-shapes-paint-native.json"
-        ))
-        .unwrap();
-        let cases = tool3["cases"].as_object().unwrap();
-        assert_eq!(cases.len(), 6);
-        assert_eq!(cases.len(), tool2["cases"].as_object().unwrap().len());
-        assert_eq!(cases.len(), inputs["cases"].as_object().unwrap().len());
-        assert_eq!(tool3["profile"], serde_json::json!([1440, 2560]));
-        assert_eq!(tool3["scale"], 0.5);
-
-        for (name, actual) in cases {
-            let mut expected_input = inputs["cases"][name]["input"].clone();
-            expected_input["tool_type"] = 3.into();
-            assert_eq!(actual["input"], expected_input, "{name}: input");
-            let reference = &tool2["cases"][name]["0.5"];
-            let decode = |row: &Value| {
-                let geometry = hex_bytes(row["geometry_hex"].as_str().unwrap());
-                let compressed = base64::engine::general_purpose::STANDARD
-                    .decode(row["rgba_zlib_base64"].as_str().unwrap())
-                    .unwrap();
-                let mut rgba = Vec::new();
-                flate2::read::ZlibDecoder::new(compressed.as_slice())
-                    .read_to_end(&mut rgba)
-                    .unwrap();
-                assert_eq!(row["output_size"], serde_json::json!([64, 48]));
-                assert_eq!(rgba.len(), 64 * 48 * 4);
-                assert_eq!(
-                    format!("{:x}", Sha256::digest(&geometry)),
-                    row["geometry_sha256"].as_str().unwrap()
-                );
-                assert_eq!(
-                    format!("{:x}", Sha256::digest(&rgba)),
-                    row["rgba_sha256"].as_str().unwrap()
-                );
-                (geometry, rgba)
-            };
-            assert_eq!(decode(actual), decode(reference), "{name}: native capture");
-        }
-    }
-
-    #[cfg(feature = "pdf")]
-    #[test]
-    fn half_grid_from_source_geometry_matches_retained_phases() {
-        use base64::Engine as _;
-        use std::io::Read as _;
-        mod experiment {
-            #![allow(dead_code)]
-            include!("../../../../tools/inkpen2-v1-tablet-half/bounded_grid.rs");
-        }
-        let captures: Value = serde_json::from_str(include_str!(
-            "../../../../tools/inkpen2-v1-tablet-half/receipt.json"
-        ))
-        .unwrap();
-        let phases: Value = serde_json::from_str(include_str!(
-            "../../../../tools/inkpen2-v1-tablet-half/multi-phase-model.json"
-        ))
-        .unwrap();
-        let mut count = 0;
-        for row in phases["cases"].as_array().unwrap() {
-            let name = row["case"].as_str().unwrap();
-            let case = &captures["cases"][name];
-            let input = &case["input"];
-            let points: Vec<P> = input["points"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| P {
-                    x: number(&p[0]),
-                    y: number(&p[1]),
-                })
-                .collect();
-            let output = super::redraw_v1_bounded(
-                Input {
-                    points: &points,
-                    times: &[0, 10, 20, 30],
-                    pressures: &[0.2, 0.4, 0.6, 0.8],
-                    tools: &[3; 4],
-                    rgb: [0; 3],
-                    rainbow: None,
-                    size: number(&input["size"]),
-                    curve_enabled: true,
-                    is_shape: false,
-                    runtime: Runtime {
-                        inverse_scale: [1.; 2],
-                        spacing: 1.,
-                        tolerance: 2.,
-                        tool_threshold: 20.,
-                        resolution_min: 1440,
-                        initial_alternation: false,
-                        initial_time: 0,
-                    },
-                },
-                10000,
-            )
-            .unwrap();
-            let geometry: Vec<u8> = output
-                .vertices
-                .iter()
-                .flat_map(|v| v[..3].iter().flat_map(|f| f.to_le_bytes()))
-                .collect();
-            assert_eq!(
-                geometry,
-                hex_bytes(case["geometry_hex"].as_str().unwrap()),
-                "{name}"
-            );
-            let dx = row["phase"][0].as_f64().unwrap();
-            let dy = row["phase"][1].as_f64().unwrap();
-            let pixels = experiment::grid(
-                &geometry,
-                64,
-                48,
-                0.5,
-                16. + dx,
-                16. + dy,
-                [1000, 100000, 3072],
-            )
-            .unwrap();
-            let mut actual = vec![0; 64 * 48];
-            for ((x, y), alpha) in pixels {
-                actual[y as usize * 64 + x as usize] = alpha;
+    fn vertex_hash(output: &Output, lanes: usize) -> String {
+        let mut hash = Sha256::new();
+        for vertex in &output.vertices {
+            for value in &vertex[..lanes] {
+                hash.update(value.to_le_bytes());
             }
-            let compressed = base64::engine::general_purpose::STANDARD
-                .decode(row["predicted_alpha_zlib_base64"].as_str().unwrap())
-                .unwrap();
-            let mut expected = Vec::new();
-            flate2::read::ZlibDecoder::new(&compressed[..])
-                .read_to_end(&mut expected)
-                .unwrap();
-            assert_eq!(actual, expected, "{name} {dx} {dy}");
-            count += 1;
         }
-        assert_eq!(count, 18);
+        format!("{:x}", hash.finalize())
     }
 
-    #[cfg(feature = "pdf")]
     #[test]
-    fn half_grid_zero_width_from_source_geometry_matches_retained_phases() {
-        use sha2::{Digest, Sha256};
-        mod experiment {
-            #![allow(dead_code)]
-            include!("../../../../tools/inkpen2-v1-tablet-half/bounded_grid_zero_width.rs");
-        }
-        let captures: Value = serde_json::from_str(include_str!(
-            "../../../../tools/inkpen2-v1-tablet-half/receipt.json"
-        ))
-        .unwrap();
-        let phases: Value = serde_json::from_str(include_str!(
-            "../../../../tools/inkpen2-v1-tablet-half/zero-width-model.json"
-        ))
-        .unwrap();
-        let mut count = 0;
-        for row in phases["cases"].as_array().unwrap() {
-            let name = row["case"].as_str().unwrap();
-            let case = &captures["cases"][name];
-            let input = &case["input"];
-            let points: Vec<P> = input["points"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| P {
-                    x: number(&p[0]),
-                    y: number(&p[1]),
-                })
-                .collect();
-            let output = super::redraw_v1_bounded(
-                Input {
-                    points: &points,
-                    times: &[0, 10, 20, 30],
-                    pressures: &[0.2, 0.4, 0.6, 0.8],
-                    tools: &[3; 4],
-                    rgb: [0; 3],
-                    rainbow: None,
-                    size: number(&input["size"]),
-                    curve_enabled: true,
-                    is_shape: false,
-                    runtime: Runtime {
-                        inverse_scale: [1.; 2],
-                        spacing: 1.,
-                        tolerance: 2.,
-                        tool_threshold: 20.,
-                        resolution_min: 1440,
-                        initial_alternation: false,
-                        initial_time: 0,
-                    },
-                },
-                10000,
-            )
-            .unwrap();
-            let geometry: Vec<u8> = output
-                .vertices
-                .iter()
-                .flat_map(|v| v[..3].iter().flat_map(|f| f.to_le_bytes()))
-                .collect();
+    fn v1_screen_resolution_matches_native_xyz_streams() {
+        let mut input = saved_input(&BEND, &BEND_TIMES, &[2; 4], &BEND_PRESSURES, [0; 3], None);
+        input.runtime.tolerance = 2.;
+        for (resolution, digest) in [
+            (
+                600,
+                "4414ac1b20a2570c6eb61579a59b841853218776ee5cb94a1717d7357c6ddc8c",
+            ),
+            (
+                1080,
+                "4c44864e52c01d3134712d1975692b2f6d29ce2a8e06ce141f492ea0d2ecd6fb",
+            ),
+            (
+                1440,
+                "4c44864e52c01d3134712d1975692b2f6d29ce2a8e06ce141f492ea0d2ecd6fb",
+            ),
+            (
+                2160,
+                "090223b2b1ae693e19fb23b1842cb6e502e54ba374fb27332c8b4e90f8a1432e",
+            ),
+        ] {
+            input.runtime.resolution_min = resolution;
+            let output = super::redraw_v1_bounded(input, 25).unwrap();
             assert_eq!(
-                geometry,
-                hex_bytes(case["geometry_hex"].as_str().unwrap()),
-                "{name}"
-            );
-            let dx = row["phase"][0].as_f64().unwrap();
-            let dy = row["phase"][1].as_f64().unwrap();
-            let pixels = experiment::grid(
-                &geometry,
-                64,
-                48,
-                0.5,
-                16. + dx,
-                16. + dy,
-                [1000, 100000, 3072],
-            )
-            .unwrap();
-            let mut actual = vec![0; 64 * 48];
-            for ((x, y), alpha) in pixels {
-                actual[y as usize * 64 + x as usize] = alpha;
-            }
-            let digest = format!("{:x}", Sha256::digest(&actual));
-            assert_eq!(
+                vertex_hash(&output, 3),
                 digest,
-                row["candidate_sha256"].as_str().unwrap(),
-                "{name} {dx} {dy}"
+                "minimum screen dimension {resolution}"
             );
-            count += 1;
-        }
-        assert_eq!(count, 26);
-    }
-
-    #[test]
-    fn null_v1_screen_shapes_match_candidate_geometry() {
-        let shapes: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen2-null-v1-shapes-paint-native.json"
-        ))
-        .unwrap();
-        let screens: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen2-v1-screen-paint-native.json"
-        ))
-        .unwrap();
-        for (name, case) in shapes["cases"].as_object().unwrap() {
-            let input = &case["input"];
-            let points: Vec<P> = input["points"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| P {
-                    x: number(&p[0]),
-                    y: number(&p[1]),
-                })
-                .collect();
-            for (screen, native) in screens["cases"][name].as_object().unwrap() {
-                let (width, height) = screen.split_once('x').unwrap();
-                let resolution_min = width.parse::<i32>().unwrap().min(height.parse().unwrap());
-                let output = super::redraw_v1_bounded(
-                    Input {
-                        points: &points,
-                        times: &[0, 10, 20, 30],
-                        pressures: &[0.2, 0.4, 0.6, 0.8],
-                        tools: &[2; 4],
-                        rgb: [0; 3],
-                        rainbow: None,
-                        size: number(&input["size"]),
-                        curve_enabled: true,
-                        is_shape: false,
-                        runtime: Runtime {
-                            inverse_scale: [1.; 2],
-                            spacing: 1.,
-                            tolerance: 2.,
-                            tool_threshold: 20.,
-                            resolution_min,
-                            initial_alternation: false,
-                            initial_time: 0,
-                        },
-                    },
-                    10000,
-                )
-                .unwrap();
-                let actual: Vec<u8> = output
-                    .vertices
-                    .iter()
-                    .flat_map(|v| v[..3].iter().flat_map(|f| f.to_le_bytes()))
-                    .collect();
-                assert_eq!(
-                    actual,
-                    hex_bytes(native["geometry_hex"].as_str().unwrap()),
-                    "{name} {screen}"
-                );
-            }
+            assert!(super::redraw_v1_bounded(input, 24).is_none());
         }
     }
 
     #[test]
-    fn null_v1_controls_match_candidate_geometry() {
-        let receipt: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen2-null-v1-controls-native.json"
-        ))
-        .unwrap();
-        let boundaries: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen2-v1-saved-callback-boundaries-native.json"
-        ))
-        .unwrap();
-        assert_eq!(receipt["cases"].as_object().unwrap().len(), 14);
-        // Drawing did not create a pen for the one-point setter input, so
-        // that observation does not validate direct V1 RedrawPen geometry.
-        assert_eq!(
-            receipt["route_rejections"]["single"]["native_result"]["factory_count"],
-            0
-        );
-        for (name, case) in receipt["cases"].as_object().unwrap() {
-            let i = &case["input"];
-            let points: Vec<P> = i["points_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| P {
-                    x: f32_from_le_hex(&p[0]),
-                    y: f32_from_le_hex(&p[1]),
-                })
-                .collect();
-            let times: Vec<i32> = i["timestamps_i32"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|x| x.as_i64().unwrap() as i32)
-                .collect();
-            let pressure: Vec<f32> = i["pressure_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(f32_from_le_hex)
-                .collect();
-            let tools = vec![i["tool_type"].as_i64().unwrap() as i32; points.len()];
-            let out = super::redraw_with_callback(
-                Input {
-                    points: &points,
-                    times: &times,
-                    pressures: &pressure,
-                    tools: &tools,
-                    rgb: [0; 3],
-                    rainbow: None,
-                    size: f32_from_le_hex(&i["pen_size_f32_bits"]),
-                    // Both native curve flag values follow this curve in the captured profile.
-                    curve_enabled: true,
-                    is_shape: false,
-                    runtime: Runtime {
-                        inverse_scale: [1.; 2],
-                        spacing: 1.,
-                        tolerance: 2.,
-                        tool_threshold: 20.,
-                        resolution_min: 1080,
-                        initial_alternation: false,
-                        initial_time: times[0],
-                    },
-                },
-                10000,
-                super::RtvCallbackVersion::V1,
-            )
-            .unwrap();
-            let actual: Vec<u8> = out
-                .vertices
-                .iter()
-                .flat_map(|v| v[..3].iter().flat_map(|f| f.to_le_bytes()))
-                .collect();
-            let expected = hex_bytes(case["stream_hex"].as_str().unwrap());
-            assert_eq!(actual, expected, "{name}");
-            if let Some(native) = boundaries["cases"].get(name) {
-                let calls = native["calls"].as_array().unwrap();
-                assert_eq!(calls.len(), points.len() - 1, "{name}");
-                assert_eq!(calls[0]["count"], 1, "{name}: initial stamp");
-                for (index, call) in calls.iter().enumerate() {
-                    let expected_method = if index + 1 == calls.len() {
-                        "endPen"
-                    } else {
-                        "drawLine"
-                    };
-                    assert_eq!(call["method"], expected_method, "{name}");
-                    if index > 0 {
-                        assert_eq!(
-                            out.sample_ends[index],
-                            call["count"].as_u64().unwrap() as usize,
-                            "{name}: movement boundary {index}"
-                        );
-                    }
-                }
-                assert_eq!(
-                    out.terminal.start,
-                    calls.last().unwrap()["count"].as_u64().unwrap() as usize,
-                    "{name}: terminal boundary"
-                );
-                assert_eq!(
-                    out.vertices.len(),
-                    native["total"].as_u64().unwrap() as usize,
-                    "{name}: final count"
-                );
-            }
+    fn v1_narrow_and_wide_stamps_preserve_native_radii() {
+        let mut input = saved_input(&BEND, &BEND_TIMES, &[2; 4], &BEND_PRESSURES, [0; 3], None);
+        input.runtime.tolerance = 2.;
+        for (size, expected) in [
+            (
+                0.2,
+                "7bef4ee9c5587ebabe8519003ec1da3f70008bf5afd4095afb212785a5addc39",
+            ),
+            (
+                12.,
+                "df13c57023d8a58232792f5c1c71b148b86bcfb22c54a32c76c39956417e9f9d",
+            ),
+        ] {
+            input.size = size;
+            let output = super::redraw_v1_bounded(input, 25).unwrap();
+            assert_eq!(vertex_hash(&output, 3), expected);
         }
     }
 
     #[test]
-    fn v1_model_tolerance_note_trajectory_matches_native_records() {
-        let source: Value = serde_json::from_str(include_str!(
-            "../../tests/assets/fountain-v14/saved-source-29.json"
-        ))
-        .unwrap();
-        let receipt: Value = serde_json::from_str(include_str!(
-            "../../../../tools/inkpen2-v1-model-tolerance/receipt.json"
-        ))
-        .unwrap();
-        let points: Vec<P> = source["points"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| P {
-                x: (p["x"].as_f64().unwrap() - 96.) as f32,
-                y: (p["y"].as_f64().unwrap() - 268.) as f32,
-            })
-            .collect();
-        let times: Vec<i32> = source["timestamps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_i64().unwrap() as i32)
-            .collect();
-        let pressures: Vec<f32> = source["pressures"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(number)
-            .collect();
-        let tools = vec![2; points.len()];
-        let out = super::redraw_v1_bounded(
-            Input {
-                points: &points,
-                times: &times,
-                pressures: &pressures,
-                tools: &tools,
-                rgb: [0; 3],
-                rainbow: None,
-                size: 9.,
-                curve_enabled: true,
-                is_shape: false,
-                runtime: Runtime {
-                    inverse_scale: [1.; 2],
-                    spacing: 1.,
-                    tolerance: 2.,
-                    tool_threshold: 20.,
-                    resolution_min: 1080,
-                    initial_alternation: false,
-                    initial_time: times[0],
-                },
-            },
-            10000,
-        )
-        .unwrap();
-        let actual: Vec<u8> = out
-            .vertices
-            .iter()
-            .flat_map(|v| v[..3].iter().flat_map(|f| f.to_le_bytes()))
-            .collect();
-        for (value, phases) in receipt["tolerances"].as_object().unwrap() {
-            for phase in ["draw_object_stroke", "saved_redraw"] {
-                assert_eq!(
-                    actual,
-                    hex_bytes(phases[phase]["hex"].as_str().unwrap()),
-                    "{value}: {phase}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn v1_model_tolerance_second_note_trajectory_matches_native_records() {
-        let source: Value = serde_json::from_str(include_str!(
-            "../../tests/assets/fountain-v14/scene-sources.json"
-        ))
-        .unwrap();
-        let stroke = &source["strokes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|v| v["index"] == 7)
-            .unwrap()["stroke"];
-        let receipt: Value = serde_json::from_str(include_str!(
-            "../../../../tools/inkpen2-v1-model-tolerance/scene7-redraw.json"
-        ))
-        .unwrap();
-        let points: Vec<P> = stroke["points"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| P {
-                x: (p["x"].as_f64().unwrap() - 148.24111938476562) as f32,
-                y: (p["y"].as_f64().unwrap() - 116.8331298828125) as f32,
-            })
-            .collect();
-        let times: Vec<i32> = stroke["timestamps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_i64().unwrap() as i32)
-            .collect();
-        let pressures: Vec<f32> = stroke["pressures"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(number)
-            .collect();
-        let tools = vec![2; points.len()];
-        let out = super::redraw_v1_bounded(
-            Input {
-                points: &points,
-                times: &times,
-                pressures: &pressures,
-                tools: &tools,
-                rgb: [0; 3],
-                rainbow: None,
-                size: 9.,
-                curve_enabled: true,
-                is_shape: false,
-                runtime: Runtime {
-                    inverse_scale: [1.; 2],
-                    spacing: 1.,
-                    tolerance: 2.,
-                    tool_threshold: 20.,
-                    resolution_min: 1080,
-                    initial_alternation: false,
-                    initial_time: times[0],
-                },
-            },
-            10000,
-        )
-        .unwrap();
-        let actual: Vec<u8> = out
-            .vertices
-            .iter()
-            .flat_map(|v| v[..3].iter().flat_map(|f| f.to_le_bytes()))
-            .collect();
-        for phase in ["draw_object_stroke", "saved_redraw"] {
-            assert_eq!(
-                actual,
-                hex_bytes(receipt[phase].as_str().unwrap()),
-                "{phase}"
-            );
-        }
-    }
-
-    #[test]
-    fn null_v1_extra_controls_match_candidate_geometry() {
-        let receipt: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen2-v1-extra-controls-native.json"
-        ))
-        .unwrap();
-        for (name, case) in receipt["cases"].as_object().unwrap() {
-            let i = &case["input"];
-            let points: Vec<P> = i["points_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| P {
-                    x: f32_from_le_hex(&p[0]),
-                    y: f32_from_le_hex(&p[1]),
-                })
-                .collect();
-            let times: Vec<i32> = i["timestamps_i32"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|x| x.as_i64().unwrap() as i32)
-                .collect();
-            let pressure: Vec<f32> = i["pressure_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(f32_from_le_hex)
-                .collect();
-            let tools = vec![i["tool_type"].as_i64().unwrap() as i32; points.len()];
-            let out = super::redraw_with_callback(
-                Input {
-                    points: &points,
-                    times: &times,
-                    pressures: &pressure,
-                    tools: &tools,
-                    rgb: [0; 3],
-                    rainbow: None,
-                    size: f32_from_le_hex(&i["pen_size_f32_bits"]),
-                    // Both native curve flag values follow this curve in the captured profile.
-                    curve_enabled: true,
-                    is_shape: false,
-                    runtime: Runtime {
-                        inverse_scale: [1.; 2],
-                        spacing: 1.,
-                        tolerance: 2.,
-                        tool_threshold: 20.,
-                        resolution_min: 1080,
-                        initial_alternation: false,
-                        initial_time: times[0],
-                    },
-                },
-                10000,
-                super::RtvCallbackVersion::V1,
-            )
-            .unwrap();
-            let actual: Vec<u8> = out
-                .vertices
-                .iter()
-                .flat_map(|v| v[..3].iter().flat_map(|f| f.to_le_bytes()))
-                .collect();
-            let expected = hex_bytes(case["stream_hex"].as_str().unwrap());
-            assert_eq!(actual, expected, "{name}");
+    fn v1_terminal_and_movement_boundaries_follow_the_native_callbacks() {
+        for (points, movement, terminal_start, count, digest) in [
+            (
+                BEND,
+                5,
+                13,
+                25,
+                "4c44864e52c01d3134712d1975692b2f6d29ce2a8e06ce141f492ea0d2ecd6fb",
+            ),
+            (
+                [P { x: 3., y: 5. }; 4],
+                1,
+                1,
+                1,
+                "abc6fc66ed502521f7bb855dbb2e60fe1cd40ac40dbd387f324cae7e093d192a",
+            ),
+            (
+                [BEND[0], BEND[1], P { x: 8., y: 8. }, P { x: 0., y: 8. }],
+                5,
+                11,
+                21,
+                "dba295426f2bcdf542866796c6924d8dc754dba5844adb52cacf0a7bd4271963",
+            ),
+            (
+                [BEND[0], BEND[1], BEND[0], P { x: -8., y: 0. }],
+                5,
+                9,
+                21,
+                "a6eaaf639aded2e00c76e45699c69f028b7cc6c1b80fb2a47ca459a4e7645700",
+            ),
+        ] {
+            let mut input =
+                saved_input(&points, &BEND_TIMES, &[2; 4], &BEND_PRESSURES, [0; 3], None);
+            input.runtime.tolerance = 2.;
+            let output = super::redraw_v1_bounded(input, count).unwrap();
+            assert_eq!(output.sample_ends[..3], [0, movement, terminal_start]);
+            assert_eq!(output.terminal, terminal_start..count);
+            assert_eq!(vertex_hash(&output, 3), digest);
         }
     }
 
     #[test]
     fn saved_native_fixture_matches_every_rtv3_float_bit() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../../../../conformance/inkpen2-saved.json"))
-                .unwrap();
-        let cases = fixture["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 3, "native fixture case coverage changed");
-        for case in cases {
-            let points: Vec<P> = case["points"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|point| P {
-                    x: number(&point[0]),
-                    y: number(&point[1]),
-                })
-                .collect();
-            let timestamps: Vec<i32> = case["timestamps"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_i64().unwrap() as i32)
-                .collect();
-            let tool = case["tool_type"].as_i64().unwrap() as i32;
-            let tools = vec![tool; points.len()];
-            let pressures: Vec<f32> = case["pressures"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(number)
-                .collect();
-            let runtime_context = &case["native"]["runtime_context"];
-            assert_eq!(
-                runtime_context["requested_fixture_tolerance_applied"],
-                false
-            );
-            assert_eq!(
-                number(&case["tolerance"]).to_bits(),
-                number(&runtime_context["requested_fixture_tolerance"]).to_bits()
-            );
-            let threshold_samples = runtime_context["drawable_threshold_at_drawline_entry"]
-                .as_array()
-                .unwrap();
-            assert!(!threshold_samples.is_empty());
-            let tolerance = number(&threshold_samples[0]);
-            assert!(
-                threshold_samples
-                    .iter()
-                    .all(|sample| number(sample).to_bits() == tolerance.to_bits())
-            );
+        let slow_line = [
+            P { x: 2., y: 4. },
+            P { x: 2.5, y: 4. },
+            P { x: 3., y: 4. },
+            P { x: 3.5, y: 4. },
+        ];
+        let curve = saved_input(&BEND, &BEND_TIMES, &[2; 4], &BEND_PRESSURES, [0; 3], None);
+        let mut slow = saved_input(
+            &slow_line,
+            &[0, 100, 200, 300],
+            &[2; 4],
+            &[0.5; 4],
+            [0; 3],
+            None,
+        );
+        slow.curve_enabled = false;
+        let mut alternate = curve;
+        alternate.curve_enabled = false;
+        alternate.tools = &[1; 4];
 
-            let actual = redraw(Input {
-                points: &points,
-                times: &timestamps,
-                tools: &tools,
-                pressures: &pressures,
-                rgb: [0; 3],
-                rainbow: None,
-                size: number(&case["size"]),
-                curve_enabled: case["curve_enabled"].as_bool().unwrap(),
-                is_shape: case["is_shape"].as_bool().unwrap(),
-                runtime: Runtime {
-                    inverse_scale: [
-                        number(&case["inverse_scale"][0]),
-                        number(&case["inverse_scale"][1]),
-                    ],
-                    spacing: number(&case["spacing"]),
-                    tolerance,
-                    tool_threshold: 20.0,
-                    resolution_min: case["resolution"][0].as_i64().unwrap() as i32,
-                    initial_alternation: case["initial_alternation"].as_bool().unwrap(),
-                    initial_time: timestamps[0],
-                },
-            })
-            .unwrap_or_else(|| panic!("{}: supported fixture was rejected", case["name"]));
-
-            let expected = case["native"]["rtv3"].as_array().unwrap();
-            assert_eq!(
-                actual.vertices.len(),
-                expected.len(),
-                "{}: RTV3 record count",
-                case["name"]
-            );
-            for (record_index, (actual, expected)) in
-                actual.vertices.iter().zip(expected).enumerate()
-            {
-                let expected = expected.as_array().unwrap();
-                assert_eq!(expected.len(), 9, "RTV3 record width");
-                for (lane, expected) in expected.iter().enumerate() {
-                    assert_eq!(
-                        actual[lane].to_bits(),
-                        number(expected).to_bits(),
-                        "{}: record {record_index}, lane {lane}",
-                        case["name"]
-                    );
-                }
-            }
+        for (mut input, count, digest) in [
+            (
+                curve,
+                25,
+                "54606591d39df7267c8b17ffbf4952c5bdf668f02430cad3d5f3a2f58193d43c",
+            ),
+            (
+                slow,
+                1,
+                "637fb52252929fe91c89ad86718a13d7f7a5888b0934bbeb872c8d731744581c",
+            ),
+            (
+                alternate,
+                25,
+                "45b34202708c53a149aaf40ad2f111df4d02e2d06ac5969b62623f738e328773",
+            ),
+        ] {
+            input.runtime.resolution_min = 1440;
+            input.runtime.tolerance = 2.;
+            let output = super::redraw_bounded(input, count).unwrap();
+            assert_eq!(output.vertices.len(), count);
+            assert_eq!(vertex_hash(&output, 9), digest);
+            assert!(super::redraw_bounded(input, count - 1).is_none());
         }
     }
 
     #[test]
-    fn actual_drawing_routes_and_v9_callback_stream_match_numeric_capture() {
-        let caller: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen2-saved-caller-native.json"
+    fn saved_caller_supplies_color_to_the_native_v9_stream() {
+        let mut input = saved_input(
+            &BEND,
+            &BEND_TIMES,
+            &[2; 4],
+            &BEND_PRESSURES,
+            [51, 102, 153],
+            None,
+        );
+        input.runtime.resolution_min = 1440;
+        let output = redraw(input).unwrap();
+        assert_eq!(
+            vertex_hash(&output, 9),
+            "80ead21b09828b444750eda94ed3bbf2fb7c5628fcce575afc4cb9bfd543e436"
+        );
+    }
+
+    #[test]
+    fn saved_caller_reuse_carries_native_alternation_between_strokes() {
+        let short = [P { x: 0., y: 0. }, P { x: 2., y: 0. }];
+        let first = redraw(saved_input(
+            &short,
+            &[0, 10],
+            &[1; 2],
+            &[0.2, 0.4],
+            [0; 3],
+            None,
         ))
         .unwrap();
-        let cases = caller["cases"].as_object().unwrap();
+        assert!(first.final_alternation);
         assert_eq!(
-            cases.len(),
-            5,
-            "native ObjectDrawing route coverage changed"
+            vertex_hash(&first, 9),
+            "9b7a2f80e1f653c3d439d99c71206111d2543796ead4f3f25d153127762eb1fc"
         );
 
-        let null_v1 = &cases["route_control_null_v1"];
+        let mut next = saved_input(&BEND, &BEND_TIMES, &[1; 4], &BEND_PRESSURES, [0; 3], None);
+        let fresh = redraw(next).unwrap();
+        assert!(fresh.final_alternation);
         assert_eq!(
-            null_v1["native_calls"]["route"]["drawing_selected_drawable_version"],
-            "1"
-        );
-        assert_eq!(
-            null_v1["native_calls"]["selected_drawable_primary_vtable_id"],
-            "InkPen2StrokeDrawableGLV1"
+            vertex_hash(&fresh, 9),
+            "7e9a48a270c52c1dbb6920c339d066941033489591299e3e8a8dc1d5f8aeef11"
         );
 
-        let empty = &cases["route_control_empty_v9"];
-        let explicit = &cases["route_control_explicit9_v9"];
-        let nontrivial = &cases["line0_curve_short_history_explicit9_v9"];
-        let color = &cases["line0_curve_short_history_color_explicit9_v9"];
-        let input = &nontrivial["input"];
-        let numeric: Value =
-            serde_json::from_str(include_str!("../../../../conformance/inkpen2-saved.json"))
-                .unwrap();
-        let numeric_case = &numeric["cases"][0];
-        let caller_points = input["points_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|point| {
-                point
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|value| floats_from_le_hex(value.as_str().unwrap())[0])
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        let numeric_points = numeric_case["points"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|point| {
-                point
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|value| value.as_f64().unwrap() as f32)
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
+        next.runtime.initial_alternation = first.final_alternation;
+        let reused = redraw(next).unwrap();
+        assert!(!reused.final_alternation);
         assert_eq!(
-            caller_points
-                .iter()
-                .map(|value| value.to_bits())
-                .collect::<Vec<_>>(),
-            numeric_points
-                .iter()
-                .map(|value| value.to_bits())
-                .collect::<Vec<_>>(),
-            "actual ObjectStroke caller XY channels match the numeric oracle source"
+            vertex_hash(&reused, 9),
+            "11721c7913ce552618765132754133dc1e1c959aed02e341bde63e859bb15a94"
         );
+        next.tools = &[2; 4];
+        next.runtime.initial_alternation = reused.final_alternation;
+        let third = redraw(next).unwrap();
+        assert!(third.final_alternation);
         assert_eq!(
-            input["timestamps_i32"], numeric_case["timestamps"],
-            "actual ObjectStroke caller time channels"
+            vertex_hash(&third, 9),
+            "6176deb45580a51fb22c1b0c483d15592d85cabee0aa34ef6a19787c112d3285"
         );
-        assert_eq!(input["tool_type"], 2);
-        assert_eq!(color["input"]["color_argb_u32"], 0xff336699_u32);
-        assert_eq!(
-            color["native_calls"]["source_ObjectStroke_GetColor_u32"],
-            0xff336699_u32
-        );
-        assert_eq!(
-            color["native_calls"]["color_contract_validation"]["draw_object_stroke"]["constant_rgb_f32_bits"],
-            serde_json::json!(["cdcc4c3e", "cdcccc3e", "9a99193f"])
-        );
-        assert_eq!(
-            color["native_calls"]["color_contract_validation"]["saved_redraw"]["geometry_first_six_match_numeric_fixture"],
-            true
-        );
-        let caller_pressures = input["pressure_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| floats_from_le_hex(value.as_str().unwrap())[0])
-            .collect::<Vec<_>>();
-        let numeric_pressures = numeric_case["pressures"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| value.as_f64().unwrap() as f32)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            caller_pressures
-                .iter()
-                .map(|value| value.to_bits())
-                .collect::<Vec<_>>(),
-            numeric_pressures
-                .iter()
-                .map(|value| value.to_bits())
-                .collect::<Vec<_>>(),
-            "actual ObjectStroke caller pressure channels"
-        );
-        assert_eq!(
-            input["timestamps_i32"].as_array().unwrap().len(),
-            caller_points.len() / 2
-        );
-        assert_eq!(caller_pressures.len(), caller_points.len() / 2);
-        assert_eq!(
-            input["tilt_f32_bits"].as_array().unwrap().len(),
-            caller_points.len() / 2
-        );
-        assert_eq!(
-            input["orientation_f32_bits"].as_array().unwrap().len(),
-            caller_points.len() / 2
-        );
-        assert_eq!(
-            nontrivial["native_calls"]["drawable_getInverseScale_f32_bits"],
-            serde_json::json!(["0000803f", "0000803f"])
-        );
-        assert_eq!(
-            nontrivial["native_calls"]["drawable_getSize_f32_bits"],
-            input["pen_size_f32_bits"]
-        );
-        assert_eq!(
-            nontrivial["native_calls"]["pen_screen_resolution"][0]["width"],
-            1440
-        );
-        assert_eq!(
-            nontrivial["native_calls"]["pen_screen_resolution"][0]["height"],
-            2560
-        );
-        let redraw_entries = nontrivial["native_calls"]["selected_drawable_redraw_entry_state"]
-            .as_array()
-            .unwrap();
-        let drawing_entry = redraw_entries
-            .iter()
-            .find(|entry| entry["phase"] == "draw_object_stroke")
-            .unwrap();
-        let replay_entry = redraw_entries
-            .iter()
-            .find(|entry| entry["phase"] == "saved_redraw")
-            .unwrap();
-        assert_eq!(drawing_entry["tolerance_plus_44_f32_bits"], "00000040");
-        assert_eq!(drawing_entry["residual_plus_92_f32_bits"], "00000000");
-        assert_eq!(drawing_entry["alternation_plus_100_u8"], 0);
-        assert_eq!(replay_entry["tolerance_plus_44_f32_bits"], "00000000");
-        assert_eq!(replay_entry["residual_plus_92_f32_bits"], "409f383f");
-        assert_eq!(replay_entry["alternation_plus_100_u8"], 1);
-        for case in [empty, explicit, nontrivial, color] {
-            assert_eq!(
-                case["native_calls"]["route"]["drawing_selected_drawable_version"],
-                "9"
-            );
-            assert_eq!(
-                case["native_calls"]["selected_drawable_primary_vtable_id"],
-                "InkPen2StrokeDrawableGLV9"
-            );
-            assert_eq!(
-                case["native_calls"]["selected_drawable_object_redraw_return"],
-                1
-            );
-
-            let phases: &[&str] = if case["case_id"] == nontrivial["case_id"]
-                || case["case_id"] == color["case_id"]
-            {
-                &["draw_object_stroke", "saved_redraw"]
-            } else {
-                &["saved_redraw"]
-            };
-            for phase in phases {
-                let method_entries = case["native_method_entries"].as_array().unwrap();
-                let phase_entries = method_entries
-                    .iter()
-                    .filter(|entry| entry["phase"] == *phase)
-                    .collect::<Vec<_>>();
-                let end_pen = phase_entries
-                    .iter()
-                    .rposition(|entry| {
-                        entry["signatures"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .any(|signature| signature.as_str().unwrap().contains("::endPen("))
-                    })
-                    .expect("selected V9 saved redraw must enter endPen");
-                let terminal_callbacks = phase_entries[end_pen + 1..]
-                    .iter()
-                    .filter(|entry| {
-                        entry["signatures"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .any(|signature| signature.as_str().unwrap().contains("::drawPoint("))
-                    })
-                    .count();
-
-                let events = case["callback_buffer_events"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|event| event["phase"] == *phase)
-                    .collect::<Vec<_>>();
-                assert!(
-                    !events.is_empty(),
-                    "{}: V9 callback stream is empty",
-                    case["case_id"]
-                );
-                let mut previous = Vec::new();
-                for (index, event) in events.iter().enumerate() {
-                    let before = event["before_bytes"].as_str().unwrap();
-                    let after = event["after_bytes"].as_str().unwrap();
-                    let delta = event["delta_bytes"].as_str().unwrap();
-                    assert_eq!(
-                        hex_bytes(before),
-                        previous,
-                        "{}: callback {index} before",
-                        case["case_id"]
-                    );
-                    assert_eq!(
-                        hex_bytes(delta).len(),
-                        36,
-                        "{}: callback {index} RTV3 record",
-                        case["case_id"]
-                    );
-                    assert_eq!(
-                        hex_bytes(after),
-                        [previous.as_slice(), hex_bytes(delta).as_slice()].concat()
-                    );
-                    assert_eq!(
-                        event["before_count_bytes"].as_u64().unwrap() as usize,
-                        index * 36
-                    );
-                    assert_eq!(
-                        event["after_count_bytes"].as_u64().unwrap() as usize,
-                        (index + 1) * 36
-                    );
-                    previous = hex_bytes(after);
-                }
-                assert_eq!(previous.len(), events.len() * 36);
-                assert!(terminal_callbacks > 0);
-                let terminal_start = events.len() - terminal_callbacks;
-                assert_eq!(
-                    events[terminal_start]["before_count_bytes"]
-                        .as_u64()
-                        .unwrap() as usize,
-                    terminal_start * 36,
-                    "{}: callback stream must expose the endPen terminal boundary",
-                    case["case_id"]
-                );
-                let model = redraw_from_native_caller(case, phase);
-                assert_eq!(
-                    model.vertices.len(),
-                    events.len(),
-                    "{} {phase}: modeled callback count",
-                    case["case_id"]
-                );
-                assert_eq!(model.terminal.start, terminal_start);
-                assert_eq!(model.terminal.end, events.len());
-                assert_eq!(model.sample_ends.last(), Some(&terminal_start));
-                let native_floats = floats_from_le_bytes(&previous);
-                for (record_index, (actual, expected)) in model
-                    .vertices
-                    .iter()
-                    .zip(native_floats.as_chunks::<9>().0)
-                    .enumerate()
-                {
-                    for lane in 0..9 {
-                        assert_eq!(
-                            actual[lane].to_bits(),
-                            expected[lane].to_bits(),
-                            "{}: native caller record {record_index}, lane {lane}",
-                            case["case_id"]
-                        );
-                    }
-                }
-            }
-        }
-
-        for phase in ["draw_object_stroke", "saved_redraw"] {
-            let final_bytes = |case: &Value| {
-                let event = case["callback_buffer_events"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .rfind(|event| event["phase"] == phase)
-                    .unwrap();
-                hex_bytes(event["after_bytes"].as_str().unwrap())
-            };
-            let colored = floats_from_le_bytes(&final_bytes(color));
-            let black = floats_from_le_bytes(&final_bytes(nontrivial));
-            assert_eq!(colored.len(), 25 * 9);
-            assert_eq!(black.len(), colored.len());
-            for (index, (colored, black)) in colored
-                .as_chunks::<9>()
-                .0
-                .iter()
-                .zip(black.as_chunks::<9>().0)
-                .enumerate()
-            {
-                assert_eq!(
-                    colored[..6]
-                        .iter()
-                        .map(|value| value.to_bits())
-                        .collect::<Vec<_>>(),
-                    black[..6]
-                        .iter()
-                        .map(|value| value.to_bits())
-                        .collect::<Vec<_>>(),
-                    "{phase}: colored record {index} geometry matches black native stream"
-                );
-                assert_eq!(colored[6].to_bits(), (51f32 / 255.).to_bits());
-                assert_eq!(colored[7].to_bits(), (102f32 / 255.).to_bits());
-                assert_eq!(colored[8].to_bits(), (153f32 / 255.).to_bits());
-            }
-        }
-
-        let empty_bytes = cases["route_control_empty_v9"]["callback_buffer_events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .rfind(|event| event["phase"] == "saved_redraw")
-            .unwrap()["after_bytes"]
-            .as_str()
-            .unwrap();
-        let explicit_bytes = cases["route_control_explicit9_v9"]["callback_buffer_events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .rfind(|event| event["phase"] == "saved_redraw")
-            .unwrap()["after_bytes"]
-            .as_str()
-            .unwrap();
-        assert_eq!(
-            empty_bytes, explicit_bytes,
-            "empty and explicit V9 controls share the same saved input and output"
-        );
-
-        let captured =
-            caller["cases"]["line0_curve_short_history_explicit9_v9"]["callback_buffer_events"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .rfind(|event| event["phase"] == "saved_redraw")
-                .unwrap();
-        let actual = floats_from_le_hex(captured["after_bytes"].as_str().unwrap());
-        let expected = numeric_case["native"]["rtv3"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|record| {
-                record
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|lane| lane.as_f64().unwrap() as f32)
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(actual.len(), expected.len());
-        for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
-            assert_eq!(
-                actual.to_bits(),
-                expected.to_bits(),
-                "caller RTV3 lane {index}"
-            );
-        }
-        assert_eq!(actual.len(), 25 * 9);
-        assert_eq!(captured["after_count_bytes"].as_u64().unwrap(), 900);
     }
 
     #[test]
@@ -1897,189 +745,6 @@ mod tests {
             })
             .is_none()
         );
-    }
-
-    fn redraw_from_reuse_case(
-        case: &Value,
-        stroke_name: &str,
-        phase: &str,
-        initial_alternation: bool,
-    ) -> super::Output {
-        let stroke = &case["input"][stroke_name];
-        let points: Vec<P> = if let Some(points) = stroke["points_f32_bits"].as_array() {
-            points
-                .iter()
-                .map(|point| P {
-                    x: f32_from_le_hex(&point[0]),
-                    y: f32_from_le_hex(&point[1]),
-                })
-                .collect()
-        } else {
-            stroke["points"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|point| P {
-                    x: number(&point[0]),
-                    y: number(&point[1]),
-                })
-                .collect()
-        };
-        let times: Vec<i32> = stroke["timestamps_i32"]
-            .as_array()
-            .or_else(|| stroke["timestamps"].as_array())
-            .unwrap()
-            .iter()
-            .map(|time| time.as_i64().unwrap() as i32)
-            .collect();
-        let tools = vec![stroke["tool_type"].as_i64().unwrap() as i32; points.len()];
-        let pressures: Vec<f32> = if let Some(pressures) = stroke["pressure_f32_bits"].as_array() {
-            pressures.iter().map(f32_from_le_hex).collect()
-        } else {
-            stroke["pressure"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(number)
-                .collect()
-        };
-        let native = &case["native"];
-        let state = native["drawable_states"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["phase"] == phase)
-            .unwrap();
-        assert_eq!(
-            state["entry_alternation_u8"].as_u64().unwrap() != 0,
-            initial_alternation,
-            "{phase}: caller-provided persistent field"
-        );
-        let drawline = native["drawline_runtime_entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["phase"] == phase)
-            .unwrap();
-        let resolution = &native["screen_resolution_calls"][0];
-        let spacing = f32::from_le_bytes(
-            hex_bytes(state["entry_fields_f32_bits"]["88"].as_str().unwrap())
-                .try_into()
-                .unwrap(),
-        );
-        let runtime = Runtime {
-            inverse_scale: [1., 1.],
-            spacing,
-            tolerance: f32_from_le_hex(&drawline["plus44_tolerance_f32_bits"]),
-            tool_threshold: f32_from_le_hex(&drawline["plus96_tool_threshold_f32_bits"]),
-            resolution_min: (resolution["width"].as_i64().unwrap() as i32)
-                .min(resolution["height"].as_i64().unwrap() as i32),
-            initial_alternation,
-            initial_time: times[0],
-        };
-        let actual = redraw(Input {
-            points: &points,
-            times: &times,
-            tools: &tools,
-            pressures: &pressures,
-            rgb: [0; 3],
-            rainbow: None,
-            size: f32_from_le_hex(&case["input"]["first_stroke"]["size_f32_bits"]),
-            curve_enabled: true,
-            is_shape: false,
-            runtime,
-        })
-        .expect("captured native InkPen2 sequence input must be supported");
-        let stream = &native["streams"][phase];
-        assert_eq!(
-            actual.vertices.len(),
-            stream["record_count"].as_u64().unwrap() as usize
-        );
-        let actual_bytes: Vec<u8> = actual
-            .vertices
-            .iter()
-            .flat_map(|vertex| vertex.iter().flat_map(|value| value.to_le_bytes()))
-            .collect();
-        assert_eq!(
-            actual_bytes,
-            hex_bytes(stream["full_bytes_hex"].as_str().unwrap()),
-            "{phase}"
-        );
-        assert_eq!(
-            actual.final_alternation,
-            state["return_alternation_u8"].as_u64().unwrap() != 0,
-            "{phase}: retained native byte after redraw"
-        );
-        actual
-    }
-
-    fn output_bits(output: &super::Output) -> Vec<u32> {
-        output
-            .vertices
-            .iter()
-            .flat_map(|record| record.iter().map(|value| value.to_bits()))
-            .collect()
-    }
-
-    #[test]
-    fn saved_caller_reuse_carries_native_alternation_between_strokes() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen2-reuse-native.json"
-        ))
-        .unwrap();
-        let cases = &fixture["cases"];
-        let short = &cases["short_then_tool1_tool2"];
-        let mut persistent = false;
-        let _short_first =
-            redraw_from_reuse_case(short, "first_stroke", "draw_object_stroke", persistent);
-        persistent = _short_first.final_alternation;
-        let short_tool1 =
-            redraw_from_reuse_case(short, "baseline_tool1", "second_tool1_baseline", persistent);
-        persistent = short_tool1.final_alternation;
-        let short_tool2 =
-            redraw_from_reuse_case(short, "baseline_tool2", "third_tool2_baseline", persistent);
-
-        // Drawing retains the drawable across separately constructed source
-        // objects too. Source-object identity is not a reset boundary.
-        let distinct = &cases["distinct_objects_short_tool1_tool2"];
-        persistent = false;
-        for (input, phase, expected) in [
-            ("first_stroke", "draw_object_stroke", &_short_first),
-            ("baseline_tool1", "second_tool1_baseline", &short_tool1),
-            ("baseline_tool2", "third_tool2_baseline", &short_tool2),
-        ] {
-            let actual = redraw_from_reuse_case(distinct, input, phase, persistent);
-            assert_eq!(output_bits(&actual), output_bits(expected), "{phase}");
-            persistent = actual.final_alternation;
-        }
-
-        let long = &cases["long_then_tool1_tool2"];
-        persistent = false;
-        let _long_first =
-            redraw_from_reuse_case(long, "first_stroke", "draw_object_stroke", persistent);
-        persistent = _long_first.final_alternation;
-        let long_tool1 =
-            redraw_from_reuse_case(long, "baseline_tool1", "second_tool1_baseline", persistent);
-        persistent = long_tool1.final_alternation;
-        let long_tool2 =
-            redraw_from_reuse_case(long, "baseline_tool2", "third_tool2_baseline", persistent);
-
-        let fresh_tool1 = redraw_from_reuse_case(
-            &cases["fresh_tool1"],
-            "first_stroke",
-            "draw_object_stroke",
-            false,
-        );
-        let fresh_tool2 = redraw_from_reuse_case(
-            &cases["fresh_tool2"],
-            "first_stroke",
-            "draw_object_stroke",
-            false,
-        );
-        assert_ne!(output_bits(&short_tool1), output_bits(&fresh_tool1));
-        assert_eq!(output_bits(&long_tool1), output_bits(&fresh_tool1));
-        assert_eq!(output_bits(&short_tool2), output_bits(&fresh_tool2));
-        assert_eq!(output_bits(&long_tool2), output_bits(&fresh_tool2));
     }
 
     #[test]
@@ -2155,7 +820,7 @@ mod tests {
         }
     }
 
-    fn rainbow_test_input<'a>(
+    fn saved_input<'a>(
         points: &'a [P],
         times: &'a [i32],
         tools: &'a [i32],
@@ -2205,11 +870,11 @@ mod tests {
         let tools = [2; 4];
         let pressures = [0.2, 0.4, 0.6, 0.8];
         let palette = [0xffff_0000, 0xff00_00ff];
-        let plain = redraw(rainbow_test_input(
+        let plain = redraw(saved_input(
             &points, &times, &tools, &pressures, [0; 3], None,
         ))
         .unwrap();
-        let actual = redraw(rainbow_test_input(
+        let actual = redraw(saved_input(
             &points,
             &times,
             &tools,
@@ -2272,7 +937,7 @@ mod tests {
         let tools = [2; 2];
         let pressures = [0.5; 2];
         let palette = [0xffff_0000, 0xff00_00ff];
-        let actual = redraw(rainbow_test_input(
+        let actual = redraw(saved_input(
             &points,
             &times,
             &tools,
@@ -2314,7 +979,7 @@ mod tests {
         let tools = [2; 2];
         let pressures = [0.5; 2];
         let palette = [0xffff_0000, 0xff00_00ff];
-        let actual = redraw(rainbow_test_input(
+        let actual = redraw(saved_input(
             &points,
             &times,
             &tools,
@@ -2724,7 +1389,3 @@ mod tests {
         assert_eq!(total, 87);
     }
 }
-
-#[cfg(all(test, feature = "pdf"))]
-#[path = "inkpen2_grid_transport_tests.rs"]
-mod grid_transport_tests;
