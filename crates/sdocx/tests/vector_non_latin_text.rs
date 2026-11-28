@@ -6,7 +6,6 @@ mod text_fixture;
 #[path = "support/svg_fonts.rs"]
 mod svg_fonts;
 
-use resvg::usvg;
 use sdocx::fonts::FontBook;
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, Page, PageElement, RenderedPage, RichTextBox,
@@ -110,42 +109,18 @@ struct Glyph {
     y: f64,
 }
 
-fn collect_glyphs(group: &usvg::Group, output: &mut Vec<Glyph>) {
-    for node in group.children() {
-        match node {
-            usvg::Node::Group(group) => collect_glyphs(group, output),
-            usvg::Node::Text(text) => {
-                for span in text.layouted() {
-                    for glyph in &span.positioned_glyphs {
-                        let position = glyph.transform();
-                        output.push(Glyph {
-                            id: glyph.id.0,
-                            source: glyph.text.clone(),
-                            x: f64::from(position.tx),
-                            y: f64::from(position.ty),
-                        });
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 fn glyphs(page: &RenderedPage) -> Vec<Glyph> {
-    let database = FontBook::default().database();
-    let tree = usvg::Tree::from_str(
-        &page.svg,
-        &usvg::Options {
-            font_resolver: svg_fonts::font_resolver(&database),
-            fontdb: database,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let mut result = Vec::new();
-    collect_glyphs(tree.root(), &mut result);
-    result
+    let mut glyphs = Vec::new();
+    svg_fonts::for_each_glyph(&page.svg, &FontBook::default(), |_, glyph| {
+        let position = glyph.transform();
+        glyphs.push(Glyph {
+            id: glyph.id.0,
+            source: glyph.text.clone(),
+            x: f64::from(position.tx),
+            y: f64::from(position.ty),
+        });
+    });
+    glyphs
 }
 
 fn close(actual: f64, expected: f64) {

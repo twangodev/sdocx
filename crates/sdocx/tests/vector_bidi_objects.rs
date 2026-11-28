@@ -11,7 +11,7 @@ mod text_fixture;
 mod svg_fonts;
 
 use base64::Engine;
-use resvg::usvg;
+use sdocx::fonts::FontBook;
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, MediaAsset, ObjectDiagnosticKind,
     ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType, Page, PageElement, PlacedImage,
@@ -167,38 +167,17 @@ struct Glyph {
     y: f64,
 }
 
-fn collect_glyphs(group: &usvg::Group, glyphs: &mut Vec<Glyph>) {
-    for node in group.children() {
-        match node {
-            usvg::Node::Group(group) => collect_glyphs(group, glyphs),
-            usvg::Node::Text(text) => {
-                for layout in text.layouted() {
-                    for glyph in &layout.positioned_glyphs {
-                        let transform = text.abs_transform().pre_concat(glyph.transform());
-                        glyphs.push(Glyph {
-                            text: glyph.text.clone(),
-                            x: f64::from(transform.tx),
-                            y: f64::from(transform.ty),
-                        });
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 fn glyphs(page: &RenderedPage) -> Vec<Glyph> {
-    let database = sdocx::fonts::FontBook::default().database();
-    let options = usvg::Options {
-        font_resolver: svg_fonts::font_resolver(&database),
-        fontdb: database,
-        ..Default::default()
-    };
-    let tree = usvg::Tree::from_str(&page.svg, &options).unwrap();
-    let mut output = Vec::new();
-    collect_glyphs(tree.root(), &mut output);
-    output
+    let mut glyphs = Vec::new();
+    svg_fonts::for_each_glyph(&page.svg, &FontBook::default(), |text, glyph| {
+        let transform = text.abs_transform().pre_concat(glyph.transform());
+        glyphs.push(Glyph {
+            text: glyph.text.clone(),
+            x: f64::from(transform.tx),
+            y: f64::from(transform.ty),
+        });
+    });
+    glyphs
 }
 
 fn glyph<'a>(glyphs: &'a [Glyph], character: &str) -> &'a Glyph {
