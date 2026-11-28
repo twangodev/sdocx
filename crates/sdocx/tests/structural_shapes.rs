@@ -1,3 +1,7 @@
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
 #[cfg(feature = "render")]
 #[path = "support/svg.rs"]
 mod svg_support;
@@ -426,14 +430,7 @@ fn positive_fractional_shape_extent_survives_vector_pdf_conversion() {
     assert!(operations.iter().any(|operation| {
         operation.operator == "w" && operation.operands[0].as_float().unwrap() > 0.0
     }));
-    assert!(!pdf.objects.values().any(|object| {
-        object.as_stream().is_ok_and(|stream| {
-            stream
-                .dict
-                .get(b"Subtype")
-                .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-        })
-    }));
+    assert!(!pdf_objects::has_image_stream(&pdf));
 }
 
 #[test]
@@ -1180,14 +1177,7 @@ fn dashed_outlines_remain_pdf_path_operations_without_new_images() {
         [28.0, 10.5, 3.5, 10.5, 3.5, 10.5]
     );
     assert_eq!(dashes.operands[1].as_float().unwrap(), 1.0);
-    assert!(
-        !pdf.objects
-            .values()
-            .any(|object| object.as_stream().is_ok_and(|stream| stream
-                .dict
-                .get(b"Subtype")
-                .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))))
-    );
+    assert!(!pdf_objects::has_image_stream(&pdf));
 }
 
 #[cfg(feature = "render")]
@@ -1507,15 +1497,7 @@ mod arrow_transport_tests {
             );
             assert!(operations.iter().any(|operation| operation.operator == "f"));
             assert!(operations.iter().any(|operation| operation.operator == "S"));
-            assert!(
-                !pdf.objects
-                    .values()
-                    .any(|object| object
-                        .as_stream()
-                        .is_ok_and(|stream| stream.dict.get(b"Subtype").is_ok_and(|value| value
-                            .as_name()
-                            .is_ok_and(|name| name == b"Image"))))
-            );
+            assert!(!pdf_objects::has_image_stream(&pdf));
         }
     }
 

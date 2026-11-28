@@ -1,5 +1,8 @@
 #![cfg(feature = "pdf")]
 
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
 use std::sync::Arc;
 
 use sdocx::{
@@ -188,14 +191,7 @@ fn pages_keep_order_dimensions_vectors_and_selectable_embedded_text() {
             .as_dict()
             .is_ok_and(|dict| dict.has(b"FontFile2") || dict.has(b"FontFile3"))
     }));
-    assert!(
-        !pdf.objects
-            .values()
-            .any(|object| object.as_stream().is_ok_and(|stream| stream
-                .dict
-                .get(b"Subtype")
-                .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))))
-    );
+    assert!(!pdf_objects::has_image_stream(&pdf));
     let content = pdf.get_page_content(ids[&1]).unwrap();
     let operations = lopdf::content::Content::decode(&content)
         .unwrap()
@@ -223,14 +219,7 @@ fn scale_controls_physical_size_and_embedded_images_survive() {
         .unwrap();
     assert_eq!(bounds[2].as_float().unwrap(), 100.0);
     assert_eq!(bounds[3].as_float().unwrap(), 50.0);
-    assert!(
-        pdf.objects
-            .values()
-            .any(|object| object.as_stream().is_ok_and(|stream| stream
-                .dict
-                .get(b"Subtype")
-                .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))))
-    );
+    assert!(pdf_objects::has_image_stream(&pdf));
 }
 
 #[test]
@@ -359,14 +348,7 @@ fn document_export_uses_visible_layout_and_color_options() {
             pdf.extract_text(&[1]).unwrap().replace('\n', "").trim(),
             "AV"
         );
-        assert!(
-            !pdf.objects
-                .values()
-                .any(|object| object.as_stream().is_ok_and(|stream| stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|kind| kind.as_name().is_ok_and(|name| name == b"Image"))))
-        );
+        assert!(!pdf_objects::has_image_stream(&pdf));
         let operations = lopdf::content::Content::decode(&pdf.get_page_content(page_id).unwrap())
             .unwrap()
             .operations;
@@ -770,15 +752,7 @@ fn native_png_jpeg_and_webp_keep_images_and_vector_backgrounds() {
         let bytes =
             sdocx::render_document_pdf(&document, &Default::default(), &no_fonts()).unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        assert!(
-            pdf.objects
-                .values()
-                .any(|object| object.as_stream().is_ok_and(|stream| stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image")))),
-            "{mime}: missing image"
-        );
+        assert!(pdf_objects::has_image_stream(&pdf), "{mime}: missing image");
         let page_id = pdf.get_pages()[&2];
         let content =
             lopdf::content::Content::decode(&pdf.get_page_content(page_id).unwrap()).unwrap();

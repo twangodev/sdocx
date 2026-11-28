@@ -1,5 +1,9 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
 #[path = "support/svg_geometry.rs"]
 mod svg_geometry;
 
@@ -656,14 +660,7 @@ fn regenerated_table_text_stays_selectable_and_vector_in_pdf() {
             pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
             "ABCD"
         );
-        assert!(pdf.objects.values().all(|object| {
-            object.as_stream().map_or(true, |stream| {
-                !stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-            })
-        }));
+        assert!(!pdf_objects::has_image_stream(&pdf));
     }
 }
 
@@ -856,16 +853,7 @@ fn paginated_table_paints_only_visible_cell_fonts_and_diagnostics() {
                     pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
                     expected_source
                 );
-                assert!(
-                    !pdf.objects
-                        .values()
-                        .any(|object| object.as_stream().is_ok_and(|stream| stream
-                            .dict
-                            .get(b"Subtype")
-                            .is_ok_and(|value| value
-                                .as_name()
-                                .is_ok_and(|name| name == b"Image"))))
-                );
+                assert!(!pdf_objects::has_image_stream(&pdf));
             }
         }
     }
@@ -970,16 +958,7 @@ fn paginated_merged_owners_match_unmerged_projection_with_same_saved_bounds() {
                             .collect::<String>(),
                         expected
                     );
-                    assert!(
-                        !pdf.objects
-                            .values()
-                            .any(|object| object.as_stream().is_ok_and(|stream| stream
-                                .dict
-                                .get(b"Subtype")
-                                .is_ok_and(|value| value
-                                    .as_name()
-                                    .is_ok_and(|name| name == b"Image"))))
-                    );
+                    assert!(!pdf_objects::has_image_stream(&pdf));
                 }
             }
         }

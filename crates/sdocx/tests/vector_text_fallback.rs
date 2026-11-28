@@ -1,5 +1,9 @@
 #![cfg(feature = "render")]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
 #[path = "support/text_fixture.rs"]
 mod text_fixture;
 
@@ -251,13 +255,6 @@ fn coverage_fallback_preserves_selectable_vector_text_in_pdf() {
             .unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
         assert_eq!(pdf.extract_text(&[1]).unwrap().replace('\n', ""), source);
-        assert!(!pdf.objects.values().any(|object| {
-            object.as_stream().is_ok_and(|stream| {
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-            })
-        }));
+        assert!(!pdf_objects::has_image_stream(&pdf));
     }
 }

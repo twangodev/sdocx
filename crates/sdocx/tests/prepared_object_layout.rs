@@ -1,5 +1,9 @@
 #![cfg(feature = "render")]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
 #[path = "support/text_fixture.rs"]
 mod text_fixture;
 
@@ -594,13 +598,6 @@ fn remeasured_code_and_following_text_stay_selectable_in_vector_pdf() {
             pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
             "ABC"
         );
-        assert!(
-            !pdf.objects
-                .values()
-                .any(|object| object.as_stream().is_ok_and(|stream| stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))))
-        );
+        assert!(!pdf_objects::has_image_stream(&pdf));
     }
 }

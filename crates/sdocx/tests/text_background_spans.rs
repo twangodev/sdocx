@@ -1,5 +1,9 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
 #[path = "support/table_fixture.rs"]
 mod table_fixture;
 
@@ -749,15 +753,7 @@ fn styled_background_pdf_keeps_selectable_vector_text_in_every_context() {
                 pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
                 "ABC"
             );
-            assert!(
-                !pdf.objects
-                    .values()
-                    .any(|object| object
-                        .as_stream()
-                        .is_ok_and(|stream| stream.dict.get(b"Subtype").is_ok_and(|value| value
-                            .as_name()
-                            .is_ok_and(|name| name == b"Image"))))
-            );
+            assert!(!pdf_objects::has_image_stream(&pdf));
             assert!(pdf.objects.values().any(|object| {
                 object
                     .as_dict()

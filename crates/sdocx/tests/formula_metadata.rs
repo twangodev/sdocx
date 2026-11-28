@@ -1,3 +1,7 @@
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
 mod support;
 
 #[cfg(feature = "render")]
@@ -437,14 +441,7 @@ fn absent_formula_image_renders_source_and_answer_lists_in_native_order() {
             "Formula ink was not exported as PDF vector paths: {:?}",
             content.operations
         );
-        assert!(!pdf.objects.values().any(|object| {
-            object.as_stream().is_ok_and(|stream| {
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-            })
-        }));
+        assert!(!pdf_objects::has_image_stream(&pdf));
     }
 }
 
@@ -576,14 +573,7 @@ fn bound_formula_media_suppresses_fallback_ink_and_keeps_unsupported_diagnostic(
         let bytes =
             sdocx::render_document_pdf(&parsed.document, &Default::default(), &options).unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        assert!(!pdf.objects.values().any(|object| {
-            object.as_stream().is_ok_and(|stream| {
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-            })
-        }));
+        assert!(!pdf_objects::has_image_stream(&pdf));
     }
 }
 
@@ -646,14 +636,7 @@ fn decoded_formula_png_uses_native_drawn_origin_and_saved_result_rect() {
         let bytes =
             sdocx::render_document_pdf(&parsed.document, &Default::default(), &options).unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        assert!(pdf.objects.values().any(|object| {
-            object.as_stream().is_ok_and(|stream| {
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-            })
-        }));
+        assert!(pdf_objects::has_image_stream(&pdf));
     }
 }
 
@@ -685,14 +668,7 @@ fn corrupt_bound_formula_png_falls_back_to_both_ink_lists() {
         let bytes =
             sdocx::render_document_pdf(&parsed.document, &Default::default(), &options).unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        assert!(!pdf.objects.values().any(|object| {
-            object.as_stream().is_ok_and(|stream| {
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-            })
-        }));
+        assert!(!pdf_objects::has_image_stream(&pdf));
     }
 }
 

@@ -1,5 +1,9 @@
 #![cfg(feature = "render")]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
 #[cfg(feature = "serde")]
 #[path = "support/table_fixture.rs"]
 mod table_fixture;
@@ -3254,17 +3258,7 @@ fn mixed_styles_remain_selectable_vector_text_with_bundled_roboto() {
                     .is_ok_and(|dict| dict.has(b"FontFile2") || dict.has(b"FontFile3"))),
                 "{context:?}"
             );
-            assert!(
-                !pdf.objects
-                    .values()
-                    .any(|object| object.as_stream().is_ok_and(|stream| {
-                        stream
-                            .dict
-                            .get(b"Subtype")
-                            .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-                    })),
-                "{context:?}"
-            );
+            assert!(!pdf_objects::has_image_stream(&pdf), "{context:?}");
         }
     }
 }

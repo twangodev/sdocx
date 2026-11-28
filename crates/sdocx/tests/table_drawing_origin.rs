@@ -1,5 +1,9 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
 #[path = "support/text_fixture.rs"]
 mod text_fixture;
 
@@ -321,16 +325,7 @@ fn normal_artwork_retains_saved_rectangles_and_model_border_segments() {
                         pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
                         "ABEnd"
                     );
-                    assert!(
-                        !pdf.objects
-                            .values()
-                            .any(|object| object.as_stream().is_ok_and(|stream| stream
-                                .dict
-                                .get(b"Subtype")
-                                .is_ok_and(|value| value
-                                    .as_name()
-                                    .is_ok_and(|name| name == b"Image"))))
-                    );
+                    assert!(!pdf_objects::has_image_stream(&pdf));
                 }
             }
             assert_eq!(serde_json::to_value(&doc).unwrap(), source);
@@ -561,14 +556,7 @@ fn rounded_table_pdf_keeps_selectable_text_and_embedded_vector_fonts() {
             pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
             "ABEnd"
         );
-        assert!(
-            !pdf.objects
-                .values()
-                .any(|object| object.as_stream().is_ok_and(|stream| stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))))
-        );
+        assert!(!pdf_objects::has_image_stream(&pdf));
         assert!(pdf.objects.values().any(|object| {
             object
                 .as_dict()

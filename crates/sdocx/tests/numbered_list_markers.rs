@@ -1,5 +1,9 @@
 #![cfg(feature = "render")]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
 #[path = "support/list_marker.rs"]
 mod list_marker;
 
@@ -490,13 +494,6 @@ fn numbered_exports_keep_marker_and_body_selectable_without_raster_objects() {
             pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
             format!("{marker}item")
         );
-        assert!(
-            !pdf.objects
-                .values()
-                .any(|object| object.as_stream().is_ok_and(|stream| stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|subtype| subtype.as_name().is_ok_and(|name| name == b"Image"))))
-        );
+        assert!(!pdf_objects::has_image_stream(&pdf));
     }
 }
