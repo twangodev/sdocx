@@ -3,6 +3,7 @@ import type {
 	ColorMode,
 	ConverterEvent,
 	ConverterProgress,
+	ConverterRequest,
 	ConverterRequestPayload,
 	ConverterResponseMap,
 	DocumentSummary,
@@ -46,41 +47,36 @@ export class ConverterClient implements ConverterClientPort {
 
 	async load(bytes: ArrayBuffer, generation: number): Promise<DocumentSummary> {
 		this.generation = generation;
-		return this.request({ type: 'load', generation, bytes }, [bytes]);
+		return this.request({ type: 'load', bytes }, [bytes]);
 	}
 
 	async debug(request: DebugRequest): Promise<unknown> {
-		return this.request({ type: 'debug', generation: this.generation, request });
+		return this.request({ type: 'debug', request });
 	}
 
 	async inspect(): Promise<unknown> {
-		return this.request({ type: 'inspect', generation: this.generation });
+		return this.request({ type: 'inspect' });
 	}
 
 	async renderPage(pageIndex: number, colorMode: ColorMode, onProgress?: ProgressListener): Promise<SvgRenderResult> {
-		return this.request({
-			type: 'renderPage',
-			generation: this.generation,
-			pageIndex,
-			colorMode
-		}, [], onProgress);
+		return this.request({ type: 'renderPage', pageIndex, colorMode }, [], onProgress);
 	}
 
 	async exportPdf(pageIndices: number[], colorMode: ColorMode, onProgress?: ProgressListener): Promise<PdfRenderResult> {
-		return this.request({ type: 'exportPdf', generation: this.generation, pageIndices, colorMode }, [], onProgress);
+		return this.request({ type: 'exportPdf', pageIndices, colorMode }, [], onProgress);
 	}
 
 	async resolvePages(selection: string): Promise<number[]> {
-		return this.request({ type: 'resolvePages', generation: this.generation, selection });
+		return this.request({ type: 'resolvePages', selection });
 	}
 
 	async exportJson(): Promise<string> {
-		return this.request({ type: 'exportJson', generation: this.generation });
+		return this.request({ type: 'exportJson' });
 	}
 
 	async dispose(generation: number): Promise<void> {
 		this.generation = generation;
-		await this.request({ type: 'dispose', generation });
+		await this.request({ type: 'dispose' });
 	}
 
 	cancel(): void {
@@ -139,7 +135,7 @@ export class ConverterClient implements ConverterClientPort {
 				onProgress
 			});
 			try {
-				worker.postMessage({ ...request, id }, transfer);
+				worker.postMessage({ ...request, id, generation: this.generation } satisfies ConverterRequest, transfer);
 			} catch (cause) {
 				this.pending.delete(id);
 				reject(cause);

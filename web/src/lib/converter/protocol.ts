@@ -68,15 +68,17 @@ export interface DocumentSummary {
 	inspection: unknown;
 }
 
-export type ConverterRequest =
-	| { id: number; generation: number; type: 'load'; bytes: ArrayBuffer }
-	| { id: number; generation: number; type: 'inspect' }
-	| { id: number; generation: number; type: 'debug'; request: DebugRequest }
-	| { id: number; generation: number; type: 'renderPage'; pageIndex: number; colorMode: ColorMode }
-	| { id: number; generation: number; type: 'exportPdf'; pageIndices: number[]; colorMode: ColorMode }
-	| { id: number; generation: number; type: 'resolvePages'; selection: string }
-	| { id: number; generation: number; type: 'exportJson' }
-	| { id: number; generation: number; type: 'dispose' };
+export type ConverterRequestPayload =
+	| { type: 'load'; bytes: ArrayBuffer }
+	| { type: 'inspect' }
+	| { type: 'debug'; request: DebugRequest }
+	| { type: 'renderPage'; pageIndex: number; colorMode: ColorMode }
+	| { type: 'exportPdf'; pageIndices: number[]; colorMode: ColorMode }
+	| { type: 'resolvePages'; selection: string }
+	| { type: 'exportJson' }
+	| { type: 'dispose' };
+
+export type ConverterRequest = ConverterRequestPayload & { id: number; generation: number };
 
 export interface ConverterResponseMap {
 	load: DocumentSummary;
@@ -90,8 +92,6 @@ export interface ConverterResponseMap {
 }
 
 export type ConverterOperation = ConverterRequest['type'];
-export type ConverterRequestPayload<Operation extends ConverterOperation = ConverterOperation> =
-	Operation extends ConverterOperation ? Omit<Extract<ConverterRequest, { type: Operation }>, 'id'> : never;
 
 export type ConverterResult<Operation extends ConverterOperation = ConverterOperation> =
 	| { id: number; type: 'result'; value: ConverterResponseMap[Operation] }
