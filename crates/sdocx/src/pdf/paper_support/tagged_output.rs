@@ -47,6 +47,58 @@ pub(super) struct TaggedPage<'a> {
     pub(super) output_key: i64,
 }
 
+impl TaggedPage<'_> {
+    fn check_parent_slot(&self, mcid: i64, source_element: Option<ObjectId>) -> Result<(), String> {
+        let index = usize::try_from(mcid).map_err(|_| "negative MCID")?;
+        let parent = self.parent_slots.get(index).ok_or_else(|| {
+            format!(
+                "ParentTree key {} has no slot for MCID {mcid}",
+                self.source_key
+            )
+        })?;
+        if matches!(deref(&self.source_pdf.doc, parent)?, Object::Null) {
+            return Err(format!("ParentTree slot for MCID {mcid} is null"));
+        }
+        if let Some(expected) = source_element {
+            let actual = parent
+                .as_reference()
+                .map_err(|e| format!("ParentTree MCID {mcid} parent is not indirect: {e}"))?;
+            if actual != expected {
+                return Err(format!(
+                    "ParentTree MCID {mcid} points to a different StructElem"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn owns_marked_content(
+        &self,
+        explicit: Option<&Object>,
+        inherited_page: Option<ObjectId>,
+        mcid: i64,
+        element_id: Option<ObjectId>,
+    ) -> Result<bool, String> {
+        let page = if let Some(page) = explicit {
+            Some(
+                page.as_reference()
+                    .map_err(|e| format!("structure Pg is not indirect: {e}"))?,
+            )
+        } else {
+            inherited_page
+        };
+        if let Some(page) = page {
+            if page != self.source_page_id {
+                return Ok(false);
+            }
+        } else if element_id.is_none() {
+            return Err("MCID without inherited Pg has no indirect owning StructElem".into());
+        }
+        self.check_parent_slot(mcid, element_id)?;
+        Ok(true)
+    }
+}
+
 /// Output structure tree state. Each output page occurrence gets independent
 /// structure elements and a fresh ParentTree key, including duplicate pages.
 pub(super) struct TaggedOutput {
@@ -355,62 +407,6 @@ fn structure_kids(doc: &Document, object: &Object) -> Result<Vec<Object>, String
     Ok(vec![object.clone()])
 }
 
-fn check_page_parent_slot(
-    doc: &Document,
-    state: &TagCloneState<'_>,
-    mcid: i64,
-    source_element: Option<ObjectId>,
-) -> Result<(), String> {
-    let index = usize::try_from(mcid).map_err(|_| "negative MCID")?;
-    let parent = state.page.parent_slots.get(index).ok_or_else(|| {
-        format!(
-            "ParentTree key {} has no slot for MCID {mcid}",
-            state.page.source_key
-        )
-    })?;
-    if matches!(deref(doc, parent)?, Object::Null) {
-        return Err(format!("ParentTree slot for MCID {mcid} is null"));
-    }
-    if let Some(expected) = source_element {
-        let actual = parent
-            .as_reference()
-            .map_err(|e| format!("ParentTree MCID {mcid} parent is not indirect: {e}"))?;
-        if actual != expected {
-            return Err(format!(
-                "ParentTree MCID {mcid} points to a different StructElem"
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn page_matches(
-    doc: &Document,
-    explicit: Option<&Object>,
-    inherited_page: Option<ObjectId>,
-    state: &TagCloneState<'_>,
-    mcid: i64,
-    element_id: Option<ObjectId>,
-) -> Result<bool, String> {
-    let page = if let Some(page) = explicit {
-        Some(
-            page.as_reference()
-                .map_err(|e| format!("structure Pg is not indirect: {e}"))?,
-        )
-    } else {
-        inherited_page
-    };
-    if let Some(page) = page {
-        if page != state.page.source_page_id {
-            return Ok(false);
-        }
-    } else if element_id.is_none() {
-        return Err("MCID without inherited Pg has no indirect owning StructElem".into());
-    }
-    check_page_parent_slot(doc, state, mcid, element_id)?;
-    Ok(true)
-}
-
 fn clone_structure_item(
     target: &mut Document,
     item: Object,
@@ -425,33 +421,13 @@ fn clone_structure_item(
     }
     let source = &state.page.source_pdf.doc;
     match item {
-        Object::Integer(mcid) => {
-            if !page_matches(
-                source,
-                None,
-                inherited_page,
-                state,
-                mcid,
-                source_parent_element,
-            )? {
-                return Ok(None);
-            }
-            if !state.seen_mcids.insert(mcid) {
-                return Err(format!("duplicate MCID {mcid} in selected overlay page"));
-            }
-            let entry = parent_slot_mut(&mut state.output_parent_array, mcid)?;
-            *entry = Object::Reference(parent_target_id);
-            if let Some(form_id) = state.form_id {
-                let mut mcr = Dictionary::new();
-                mcr.set("Type", "MCR");
-                mcr.set("Pg", state.output_page_id);
-                mcr.set("Stm", form_id);
-                mcr.set("MCID", mcid);
-                Ok(Some(Object::Dictionary(mcr)))
-            } else {
-                Ok(Some(Object::Integer(mcid)))
-            }
-        }
+        Object::Integer(mcid) => state.clone_marked_content(
+            mcid,
+            None,
+            parent_target_id,
+            source_parent_element,
+            inherited_page,
+        ),
         Object::Array(items) => {
             let mut copied = Vec::new();
             for child in items {
@@ -526,13 +502,20 @@ fn clone_structure_dictionary(
         .and_then(Object::as_name)
         .is_ok_and(|name| name == b"MCR")
     {
-        return clone_mcr(
-            source,
-            dict,
+        if dict.has(b"Stm") {
+            return Err("nested tagged Form content (/MCR /Stm) is not yet supported".into());
+        }
+        let mcid = dict
+            .get(b"MCID")
+            .map_err(|e| e.to_string())?
+            .as_i64()
+            .map_err(|e| e.to_string())?;
+        return state.clone_marked_content(
+            mcid,
+            Some(&dict),
             parent_target_id,
             source_parent_element,
             inherited_page,
-            state,
         );
     }
     if dict
@@ -613,45 +596,40 @@ fn clone_structure_dictionary(
     Ok(Some(Object::Reference(target_id)))
 }
 
-fn clone_mcr(
-    source: &Document,
-    dict: Dictionary,
-    parent_target_id: ObjectId,
-    source_parent_element: Option<ObjectId>,
-    inherited_page: Option<ObjectId>,
-    state: &mut TagCloneState<'_>,
-) -> Result<Option<Object>, String> {
-    if dict.has(b"Stm") {
-        return Err("nested tagged Form content (/MCR /Stm) is not yet supported".into());
+impl TagCloneState<'_> {
+    fn clone_marked_content(
+        &mut self,
+        mcid: i64,
+        source_mcr: Option<&Dictionary>,
+        parent_target_id: ObjectId,
+        source_parent_element: Option<ObjectId>,
+        inherited_page: Option<ObjectId>,
+    ) -> Result<Option<Object>, String> {
+        if !self.page.owns_marked_content(
+            source_mcr.and_then(|dict| dict.get(b"Pg").ok()),
+            inherited_page,
+            mcid,
+            source_parent_element,
+        )? {
+            return Ok(None);
+        }
+        if !self.seen_mcids.insert(mcid) {
+            return Err(format!("duplicate MCID {mcid} in selected overlay page"));
+        }
+        let entry = parent_slot_mut(&mut self.output_parent_array, mcid)?;
+        *entry = Object::Reference(parent_target_id);
+        if source_mcr.is_none() && self.form_id.is_none() {
+            return Ok(Some(Object::Integer(mcid)));
+        }
+        let mut mcr = Dictionary::new();
+        mcr.set("Type", "MCR");
+        mcr.set("Pg", self.output_page_id);
+        if let Some(form_id) = self.form_id {
+            mcr.set("Stm", form_id);
+        }
+        mcr.set("MCID", mcid);
+        Ok(Some(Object::Dictionary(mcr)))
     }
-    let mcid = dict
-        .get(b"MCID")
-        .map_err(|e| e.to_string())?
-        .as_i64()
-        .map_err(|e| e.to_string())?;
-    if !page_matches(
-        source,
-        dict.get(b"Pg").ok(),
-        inherited_page,
-        state,
-        mcid,
-        source_parent_element,
-    )? {
-        return Ok(None);
-    }
-    if !state.seen_mcids.insert(mcid) {
-        return Err(format!("duplicate MCID {mcid} in selected overlay page"));
-    }
-    let entry = parent_slot_mut(&mut state.output_parent_array, mcid)?;
-    *entry = Object::Reference(parent_target_id);
-    let mut mcr = Dictionary::new();
-    mcr.set("Type", "MCR");
-    mcr.set("Pg", state.output_page_id);
-    if let Some(form_id) = state.form_id {
-        mcr.set("Stm", form_id);
-    }
-    mcr.set("MCID", mcid);
-    Ok(Some(Object::Dictionary(mcr)))
 }
 
 fn parent_slot_mut(array: &mut Vec<Object>, mcid: i64) -> Result<&mut Object, String> {
