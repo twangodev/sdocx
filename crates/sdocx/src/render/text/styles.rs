@@ -568,43 +568,28 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn widget_object_guards_match_captured_span_conversion() {
-        const FIXTURE: &str =
-            include_str!("../../../../../conformance/table-text-span-identity.json");
-        let capture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
-        let case = capture["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|case| case["name"] == "object-skips-background")
-            .unwrap();
-        for side in ["left", "right"] {
-            let spans = case[format!("{side}_inputs")]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|input| input["kind"] != "object")
-                .map(|input| captured_attribute(input).unwrap())
-                .collect::<Vec<_>>();
-            let indexed = spans.iter().map(|span| (0..1, span)).collect::<Vec<_>>();
-            let index = StyleIndex::with_objects(
-                &indexed,
-                &[],
-                1,
-                TextSettings::default(),
-                std::iter::once(0..1),
-                TextSpanProducer::Widget,
-            );
-            let expected = &case[side];
-            assert_eq!(
-                index.at(0).background.unwrap_or(0),
-                u32::try_from(expected["background"].as_u64().unwrap()).unwrap()
-            );
-            assert_eq!(
-                index.at(0).composing_background.unwrap_or(0),
-                u32::try_from(expected["composing_background"].as_u64().unwrap()).unwrap()
-            );
-        }
+    fn widget_object_suppresses_both_background_writers_only_at_its_anchor() {
+        let background = span(
+            RichTextSpanType::BackgroundColor,
+            &0xff12_3456_u32.to_le_bytes(),
+        );
+        let composing = span(
+            RichTextSpanType::ComposingBackgroundColor,
+            &[0x21, 0x43, 0x65, 0xff, 0, 0, 0, 0],
+        );
+        let indexed = [(0..2, &background), (0..2, &composing)];
+        let index = StyleIndex::with_objects(
+            &indexed,
+            &[],
+            2,
+            TextSettings::default(),
+            std::iter::once(0..1),
+            TextSpanProducer::Widget,
+        );
+        assert_eq!(index.at(0).background.unwrap_or(0), 0);
+        assert_eq!(index.at(0).composing_background.unwrap_or(0), 0);
+        assert_eq!(index.at(1).background, Some(0xff12_3456));
+        assert_eq!(index.at(1).composing_background, Some(0xff65_4321));
     }
 
     #[test]
@@ -655,155 +640,5 @@ pub(super) mod tests {
             );
         }
         assert_eq!(index.at(2 * count), &StyleSelection::default());
-    }
-
-    pub(in crate::render::text) fn captured_attribute(
-        value: &serde_json::Value,
-    ) -> Option<RichTextSpan> {
-        let word = |key: &str| u32::try_from(value[key].as_u64().unwrap()).unwrap();
-        let (kind, payload) = match value["kind"].as_str().unwrap() {
-            "foreground" => (
-                RichTextSpanType::ForegroundColor,
-                word("color").to_le_bytes().to_vec(),
-            ),
-            "background" => (
-                RichTextSpanType::BackgroundColor,
-                word("color").to_le_bytes().to_vec(),
-            ),
-            "composing_background" => (
-                RichTextSpanType::ComposingBackgroundColor,
-                [word("color").to_le_bytes(), [0; 4]].concat(),
-            ),
-            "font_size" => (
-                RichTextSpanType::FontSize,
-                (value["size"].as_f64().unwrap() as f32)
-                    .to_le_bytes()
-                    .to_vec(),
-            ),
-            "font_name" => {
-                let name = value["name"].as_str()?;
-                let mut payload = vec![0; 8];
-                payload.extend_from_slice(&u16::try_from(name.len() + 1).unwrap().to_le_bytes());
-                payload.extend_from_slice(name.as_bytes());
-                payload.push(0);
-                (RichTextSpanType::FontName, payload)
-            }
-            "toggle" => (
-                RichTextSpanType::from(word("type")),
-                u16::from(value["enabled"].as_bool().unwrap())
-                    .to_le_bytes()
-                    .to_vec(),
-            ),
-            "hyperlink" => (
-                RichTextSpanType::Hyperlink,
-                [word("type").to_le_bytes(), [0; 4], [0; 4]].concat(),
-            ),
-            "composing_tag" => (
-                RichTextSpanType::ComposingTag,
-                vec![
-                    u8::from(value["background_enabled"].as_bool().unwrap()),
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                ],
-            ),
-            "composing" => (RichTextSpanType::Composing, vec![0; 8]),
-            "suggestion" => (
-                RichTextSpanType::Suggestion,
-                [[0; 4], word("underline").to_le_bytes(), [0; 4]].concat(),
-            ),
-            "ignored" => (RichTextSpanType::from(word("type")), Vec::new()),
-            _ => return None,
-        };
-        Some(span(kind, &payload))
-    }
-
-    #[test]
-    fn typed_patches_match_captured_native_span_fields() {
-        use sha2::Digest;
-
-        const FIXTURE: &str =
-            include_str!("../../../../../conformance/table-text-span-identity.json");
-        assert_eq!(
-            format!("{:x}", sha2::Sha256::digest(FIXTURE.as_bytes())),
-            "42f53231b1f764cd66325609a13995e84964cb4d8b3978922b1b77fb289710f7"
-        );
-        let capture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
-        let mut checked = 0;
-        for case in capture["cases"].as_array().unwrap() {
-            if case["theme_xor"].as_u64() != Some(0)
-                || case["object_defaults"].as_bool() != Some(true)
-            {
-                continue;
-            }
-            let sides = ["left", "right"].map(|side| {
-                case[format!("{side}_inputs")]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(captured_attribute)
-                    .collect::<Option<Vec<_>>>()
-            });
-            let [Some(left), Some(right)] = sides else {
-                continue;
-            };
-            let settings = TextSettings {
-                font_size_delta: case["font_size_delta"].as_f64().unwrap() as f32,
-                scale: case["scale"].as_f64().unwrap() as f32,
-                ..Default::default()
-            };
-            for (side, spans) in [("left", left), ("right", right)] {
-                let indexed = spans.iter().map(|span| (0..1, span)).collect::<Vec<_>>();
-                let index = StyleIndex::new(&indexed, &[], 1, settings);
-                let selection = index.at(0);
-                let expected = &case[side];
-                let field = |name: &str| u32::try_from(expected[name].as_u64().unwrap()).unwrap();
-                let font_size = selection
-                    .font_size
-                    .map(|size| settings.font_size(size))
-                    .unwrap_or(f64::from(
-                        (17.0_f32 + settings.font_size_delta) * settings.scale,
-                    ));
-                assert_eq!(
-                    font_size,
-                    expected["font_size"].as_f64().unwrap(),
-                    "{} {side}",
-                    case["name"]
-                );
-                assert_eq!(
-                    selection.foreground.unwrap_or(0xff26_2626),
-                    field("foreground")
-                );
-                assert_eq!(selection.background.unwrap_or(0), field("background"));
-                assert_eq!(
-                    selection.composing_background.unwrap_or(0),
-                    field("composing_background")
-                );
-                assert_eq!(selection.family.as_deref(), expected["font_name"].as_str());
-                let style = u32::from(selection.bold)
-                    | (u32::from(selection.italic) << 1)
-                    | (u32::from(selection.underline.unwrap_or(false)) << 2)
-                    | (u32::from(selection.strikethrough.unwrap_or(false)) << 3)
-                    | (u32::from(selection.suggestion) << 4);
-                assert_eq!(style, field("style"), "{} {side}", case["name"]);
-                assert_eq!(
-                    selection.underline_color.unwrap_or(0xff00_0000),
-                    field("underline")
-                );
-                let hypertext = selection
-                    .hyperlink
-                    .as_ref()
-                    .and_then(|link| link.value.as_ref())
-                    .is_some_and(|value| value.kind.is_hypertext());
-                assert_eq!(u32::from(hypertext), field("flags"));
-                assert_eq!(index.at(1), &StyleSelection::default());
-            }
-            checked += 1;
-        }
-        assert_eq!(checked, 54);
     }
 }

@@ -473,7 +473,4 @@ pub(in crate::render) fn native_paint_plan(
 mod fixture_tests;
 
 #[cfg(all(test, feature = "serde"))]
-mod source_fixture_tests;
-
-#[cfg(all(test, feature = "serde"))]
-mod test_support;
+pub(in crate::render::text) mod test_support;

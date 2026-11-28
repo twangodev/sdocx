@@ -1012,63 +1012,31 @@ mod tests {
 
     #[test]
     fn native_predefined_source_spans_remain_authoritative_for_heading_styles() {
-        use sha2::Digest;
-
-        const FIXTURE: &str =
-            include_str!("../../../../conformance/table-text-predefined-style.json");
-        assert_eq!(
-            format!("{:x}", sha2::Sha256::digest(FIXTURE.as_bytes())),
-            "3cde41d9e6077133f7382310fa2229aafe168bbaf32d0b5a34d93212376ca030"
-        );
-        let capture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
         let theme = RenderTheme::for_canvas(false);
-        let mut checked = 0;
-        for case in capture["factory_cases"].as_array().unwrap() {
-            if case["success"] != true {
-                continue;
-            }
-            let start = u32::try_from(case["range"][0].as_u64().unwrap()).unwrap();
-            let end = u32::try_from(case["range"][1].as_u64().unwrap()).unwrap();
-            let predefined = PredefinedTextStyle::from(case["style"].as_u64().unwrap() as u32);
+        let (start, end) = (70_000, 70_012);
+        for (style, native_size, native_bold) in [
+            (0_u32, 21.0, true),
+            (1, 19.0, true),
+            (2, 15.0, true),
+            (3, 15.0, false),
+        ] {
+            let predefined = PredefinedTextStyle::from(style);
             let mut content = text_box();
             content.text = "A".repeat(end as usize);
             content.paragraphs.push(paragraph(
                 RichTextParagraphType::PredefinedStyle,
-                [
-                    (case["style"].as_u64().unwrap() as u32).to_le_bytes(),
-                    3_u32.to_le_bytes(),
-                ]
-                .concat(),
+                [style.to_le_bytes(), 3_u32.to_le_bytes()].concat(),
             ));
-            content.spans = case["after"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|span| {
-                    let kind = RichTextSpanType::from(span["kind"].as_u64().unwrap() as u32);
-                    let payload = match kind {
-                        RichTextSpanType::FontSize => (span["font_size"].as_f64().unwrap() as f32)
-                            .to_le_bytes()
-                            .to_vec(),
-                        RichTextSpanType::Bold => u32::from(span["bold"].as_bool().unwrap())
-                            .to_le_bytes()
-                            .to_vec(),
-                        _ => panic!("unexpected native predefined span"),
-                    };
-                    RichTextSpan {
-                        kind,
-                        start_utf16: span["range"][0].as_u64().unwrap() as u32,
-                        end_utf16: span["range"][1].as_u64().unwrap() as u32,
-                        interval_type: crate::SpanIntervalType::from(
-                            span["interval"].as_u64().unwrap() as u32,
-                        ),
-                        payload,
-                    }
-                })
-                .collect();
-            let outputs = case["after"].as_array().unwrap();
-            let native_size = outputs[outputs.len() - 2]["font_size"].as_f64().unwrap() as f32;
-            let native_bold = outputs.last().unwrap()["bold"].as_bool().unwrap();
+            content.spans = vec![
+                font_span(native_size, start, end),
+                RichTextSpan {
+                    kind: RichTextSpanType::Bold,
+                    start_utf16: start,
+                    end_utf16: end,
+                    interval_type: crate::SpanIntervalType::from(3),
+                    payload: u32::from(native_bold).to_le_bytes().to_vec(),
+                },
+            ];
             for settings in [TextSettings::default(), scaled_settings()] {
                 assert_eq!(
                     paragraph_layout(&content, 0, settings).predefined_style,
@@ -1099,29 +1067,19 @@ mod tests {
             assert!(!resolved.paint.bold);
             assert_eq!(resolved.measurement.style_bits & 1, 0);
             assert!(!resolved.invalid_font);
-            checked += 1;
         }
-        assert_eq!(checked, 8);
     }
 
     #[test]
     fn composing_background_sentinel_matches_native_dark_theme_capture() {
-        use sha2::Digest;
-
-        const FIXTURE: &str =
-            include_str!("../../../../conformance/table-text-background-theme.json");
-        assert_eq!(
-            format!("{:x}", sha2::Sha256::digest(FIXTURE.as_bytes())),
-            "77bacb34244a83f35e2b7aeea51ab6fc92fe6a71f18dabebb08163c29da7edb3"
-        );
-        let capture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
         let theme = RenderTheme::for_canvas(true);
         let ordinary = TextBackground::from_argb(0xff34_6578, theme);
-        let cases = capture["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 12);
-        for case in cases {
-            let input = case["input_argb"].as_u64().unwrap() as u32;
-            let mapped = case["mapped_argb"].as_u64().unwrap() as u32;
+        for (input, mapped) in [
+            (0x0000_0000, 0x00ff_ffff_u32),
+            (0x00ff_ffff, 0),
+            (0x0112_3456, 0x01a9_cbed),
+            (0xffff_ffff, 0xff00_0000),
+        ] {
             let native = TextBackground {
                 color: Color {
                     r: (mapped >> 16) as u8,

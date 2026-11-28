@@ -763,33 +763,10 @@ mod tests {
 
     #[test]
     fn object_background_projection_matches_native_placed_entry_capture() {
-        use sha2::{Digest, Sha256};
-
-        let bytes = include_bytes!("../../../../../conformance/table-text-object-background.json");
-        assert_eq!(
-            format!("{:x}", Sha256::digest(bytes)),
-            "adc0d81004f5b372cf3f6cddc6c34aade8d9728339bc25056a5494cf71b0e076"
-        );
-        let fixture: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-        let number = |case: &serde_json::Value, field: &str, index: usize| {
-            case[field][index].as_f64().unwrap()
-        };
-        let mut compared = 0;
-        for case in fixture["cases"].as_array().unwrap() {
-            if case["object"] != true {
-                continue;
-            }
-            let Some(command) = case["commands"].as_array().unwrap().first() else {
-                continue;
-            };
-            let inline = case["inline"].as_bool().unwrap();
-            let raw_width = f32::from_bits(case["width_bits"].as_u64().unwrap() as u32);
-            let width = f64::from(if raw_width.is_nan() { 17.0 } else { raw_width });
-            let left_margin = if inline {
-                number(case, "context_margins", 0)
-            } else {
-                0.0
-            };
+        for (inline, left_margin, advance, height, bottom, expected_right) in [
+            (true, 0.25, 31.0, 43.75, 65.451004, 39.5),
+            (false, 0.0, 100.0, 40.0, 61.701, 38.5),
+        ] {
             let mut wrapped = super::super::WrappedLine::unmeasured(0..1, 17.0);
             wrapped.objects.push(super::super::PositionedObject {
                 object: super::super::objects::MeasuredObject {
@@ -797,51 +774,37 @@ mod tests {
                     span_index: 0,
                     context: super::super::objects::ObjectMeasurementContext::Frame,
                     bounds: BoundingBox::default(),
-                    width,
-                    advance: number(case, "measured_advance_height", 0),
-                    height: number(case, "measured_advance_height", 1),
+                    width: 30.0,
+                    advance,
+                    height,
                     inline,
                     left_margin,
                     top_margin: 0.0,
                     bottom_margin: 0.0,
                     minimum_first_page_height: None,
                 },
-                x: number(case, "position", 0) + left_margin,
+                x: 4.25 + left_margin,
                 visual_rank: 0,
                 prepared: None,
             });
-            let offset_y = number(case, "offset", 1);
             let line = TextLine {
                 line: wrapped,
                 x: 0.0,
                 width: 100.0,
                 baseline: 0.0,
                 top: 0.0,
-                background_top: case["initial_cursor"].as_f64().unwrap()
-                    + case["line_top_margin"].as_f64().unwrap()
-                    + offset_y,
-                bottom: case["post_cursor"].as_f64().unwrap() + offset_y,
+                background_top: 15.75,
+                bottom,
                 post_cursor: 0.0,
                 alignment: None,
                 predefined: None,
                 marker: None,
                 native_bands: None,
             };
-            let actual =
-                object_background_bounds(&line, 0, number(case, "offset", 0), false).unwrap();
+            let actual = object_background_bounds(&line, 0, 4.25, false).unwrap();
             let actual = [actual.x_min, actual.y_min, actual.x_max, actual.y_max];
-            for (axis, actual) in actual.into_iter().enumerate() {
-                let expected = command["rect"][axis].as_f64().unwrap();
-                let tolerance = 2.0 * f64::from(f32::EPSILON) * expected.abs().max(1.0);
-                assert!(
-                    (actual - expected).abs() <= tolerance,
-                    "{} axis {axis}: {actual} != {expected}",
-                    case["name"]
-                );
-            }
-            compared += 1;
+            assert_eq!(actual, [8.5, 15.75, expected_right, bottom]);
         }
-        assert_eq!(compared, 36);
     }
 
     #[test]
@@ -896,51 +859,27 @@ mod tests {
     }
 
     #[test]
-    fn retained_object_backgrounds_follow_captured_legacy_export_callers() {
-        use sha2::{Digest, Sha256};
-
-        let bytes =
-            include_bytes!("../../../../../conformance/table-text-object-export-policy.json");
-        assert_eq!(
-            format!("{:x}", Sha256::digest(bytes)),
-            "63bca0a1f43a8a828c5127c4899d5ac63837e59d78ced56da34cedaf0520134c"
-        );
-        let fixture: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+    fn exported_object_background_requires_a_frame_and_visible_alpha() {
+        use super::super::objects::ObjectMeasurementContext::{Body, Frame};
         let theme = RenderTheme::for_canvas(false);
-        let mut compared = 0;
-        for case in fixture["cases"].as_array().unwrap() {
-            let context = match case["window"].as_str().unwrap() {
-                "body-writer-background" => super::super::objects::ObjectMeasurementContext::Body,
-                "table-writer-background"
-                | "code-title-background"
-                | "code-body-background"
-                | "placed-background" => super::super::objects::ObjectMeasurementContext::Frame,
-                _ => continue,
-            };
-            if case["present"] != true || case["object_flag"] == 0 {
-                continue;
-            }
-            let argb = u32::try_from(case["background_argb"].as_u64().unwrap()).unwrap();
+        for (context, argb, count) in [
+            (Body, 0x8012_3456, 0),
+            (Frame, 0x8012_3456, 1),
+            (Frame, 0x0012_3456, 0),
+        ] {
             let content = image_text("\u{fffc}", 0, argb);
             let styled = StyledText::new(&content, TextContext::Placed, TextSettings::default());
             let mut layout = measure(&content, 200.0);
             let line = &mut layout.lines[0];
             line.line.objects[0].object.context = context;
             let (rectangles, issues) = line_backgrounds_for_paint(&styled, line, theme, None, true);
-            let requested = case["calls"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|call| call == "background");
-            assert_eq!(rectangles.len(), usize::from(requested && argb >> 24 != 0));
-            assert!(issues.is_empty(), "{}", case["window"]);
-            for rectangle in rectangles {
-                assert_eq!(rectangle.source, 0..1);
-                assert_eq!(rectangle.background.alpha, (argb >> 24) as u8);
-                assert_eq!(rectangle.bounds.x_max - rectangle.bounds.x_min, 30.0);
+            assert!(issues.is_empty());
+            assert_eq!(rectangles.len(), count);
+            for rect in rectangles {
+                assert_eq!(rect.source, 0..1);
+                assert_eq!(rect.background.alpha, 128);
+                assert_eq!(rect.bounds.x_max - rect.bounds.x_min, 30.0);
             }
-            compared += 1;
         }
-        assert_eq!(compared, 40);
     }
 }

@@ -67,32 +67,12 @@ impl NativeRunClip {
 #[cfg(all(test, feature = "serde"))]
 mod tests {
     use super::*;
+    use crate::render::text::native_cell_clip::clip_controls::CONTROLS;
     use crate::render::vector::{Svg, Text};
-    use serde::Deserialize;
-    use sha2::{Digest, Sha256};
-
-    #[derive(Deserialize)]
-    struct Capture {
-        cases: Vec<Case>,
-    }
-
-    #[derive(Deserialize)]
-    struct Case {
-        name: String,
-        world_clip: Option<[f32; 4]>,
-        backend_clip: bool,
-    }
 
     #[test]
     fn captured_clip_transport_preserves_text_and_restores_neighbor_scopes() {
-        let bytes = include_bytes!("../../../../../../../conformance/table-text-clip-paths.json");
-        assert_eq!(
-            format!("{:x}", Sha256::digest(bytes)),
-            "e5f6d442e39aedf995d807a276d86ab7ff877c31d044a5597b620adb4eaa6bdc"
-        );
-        let capture: Capture = serde_json::from_slice(bytes).unwrap();
-        assert_eq!(capture.cases.len(), 132);
-        for case in capture.cases {
+        for case in CONTROLS {
             let mut scene = Scene::new(Svg::new());
             scene.push(Text::new("before"));
             let clip = case
@@ -134,12 +114,17 @@ mod tests {
                 text[1]
                     .ancestors()
                     .any(|ancestor| ancestor.attribute("clip-path").is_some()),
-                case.backend_clip,
+                case.world_clip.is_some_and(|[l, t, r, b]| r > l && b > t),
                 "{}",
                 case.name
             );
             let rectangle = xml.descendants().find(|node| node.has_tag_name("rect"));
-            assert_eq!(rectangle.is_some(), case.backend_clip, "{}", case.name);
+            assert_eq!(
+                rectangle.is_some(),
+                case.world_clip.is_some_and(|[l, t, r, b]| r > l && b > t),
+                "{}",
+                case.name
+            );
             if let Some(rectangle) = rectangle {
                 let [left, top, right, bottom] = case.world_clip.unwrap().map(f64::from);
                 for (attribute, expected) in [

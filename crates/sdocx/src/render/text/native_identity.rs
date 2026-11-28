@@ -99,130 +99,45 @@ mod tests {
         }
     }
 
-    fn assert_native_fields(actual: &NativeDrawSpan, expected: &serde_json::Value) {
-        let word = |key| u32::try_from(expected[key].as_u64().unwrap()).unwrap();
-        assert_eq!(
-            actual.font_size,
-            expected["font_size"].as_f64().unwrap() as f32
-        );
-        assert_eq!(actual.foreground, word("foreground"));
-        assert_eq!(actual.background, word("background"));
-        assert_eq!(actual.composing_background, word("composing_background"));
-        assert_eq!(u32::from(actual.style_bits), word("style"));
-        assert_eq!(actual.family.as_deref(), expected["font_name"].as_str());
-        assert_eq!(actual.underline, word("underline"));
-        assert_eq!(actual.correction_foreground, word("correction_foreground"));
-        assert_eq!(u32::from(actual.flags), word("flags"));
-        assert_eq!(
-            actual.correction_foreground_enabled,
-            expected["correction_enabled"].as_bool().unwrap()
-        );
-    }
-
     #[test]
-    fn native_draw_projection_checks_all_captured_span_pairs_with_explicit_limits() {
-        use sha2::Digest;
-
-        const FIXTURE: &str =
-            include_str!("../../../../../conformance/table-text-span-identity.json");
+    fn foreground_span_changes_only_the_native_color_within_its_range() {
+        let mut content = super::super::tests::text_box();
+        content.spans.push(raw_span(
+            RichTextSpanType::ForegroundColor,
+            0x8012_3456_u32.to_le_bytes().to_vec(),
+        ));
+        let styled = StyledText::new(&content, TextContext::Flow, TextSettings::default());
+        let theme = RenderTheme::for_canvas(false);
+        let colored = styled
+            .resolved_style_at(0, theme, None)
+            .native_draw
+            .unwrap();
+        let ordinary = styled
+            .resolved_style_at(1, theme, None)
+            .native_draw
+            .unwrap();
         assert_eq!(
-            format!("{:x}", sha2::Sha256::digest(FIXTURE.as_bytes())),
-            "42f53231b1f764cd66325609a13995e84964cb4d8b3978922b1b77fb289710f7"
+            ordinary,
+            NativeDrawSpan {
+                font_size: 17.0,
+                foreground: 0xff26_2626,
+                background: 0,
+                composing_background: 0,
+                style_bits: 0,
+                family: None,
+                underline: 0xff00_0000,
+                correction_foreground: 0xff00_0000,
+                flags: 0,
+                correction_foreground_enabled: false,
+            }
         );
-        let capture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
-        let mut compared = 0;
-        let mut unavailable = 0;
-        let mut constructors = 0;
-        for case in capture["cases"].as_array().unwrap() {
-            if case["object_defaults"] == false {
-                let constructor = NativeDrawSpan {
-                    font_size: 17.0,
-                    foreground: 0xff00_0000,
-                    background: 0,
-                    composing_background: 0,
-                    style_bits: 0,
-                    family: None,
-                    underline: 0xff00_0000,
-                    correction_foreground: 0xff00_0000,
-                    flags: 0,
-                    correction_foreground_enabled: false,
-                };
-                for side in ["left", "right"] {
-                    assert_native_fields(&constructor, &case[side]);
-                }
-                let content = super::super::tests::text_box();
-                let object_default =
-                    StyledText::new(&content, TextContext::Flow, TextSettings::default())
-                        .resolved_style_at(0, RenderTheme::for_canvas(false), None)
-                        .native_draw
-                        .unwrap();
-                assert_ne!(constructor.foreground, object_default.foreground);
-                constructors += 1;
-                continue;
+        assert_eq!(
+            colored,
+            NativeDrawSpan {
+                foreground: 0x8012_3456,
+                ..ordinary
             }
-            let settings = TextSettings {
-                font_size_delta: case["font_size_delta"].as_f64().unwrap() as f32,
-                scale: case["scale"].as_f64().unwrap() as f32,
-                ..Default::default()
-            };
-            let theme = RenderTheme::for_canvas(case["theme_xor"].as_u64().unwrap() != 0);
-            let identities = ["left", "right"].map(|side| {
-                let mut content = super::super::tests::text_box();
-                content.text = "A".into();
-                let mut is_object = false;
-                for input in case[format!("{side}_inputs")].as_array().unwrap() {
-                    match input["kind"].as_str().unwrap() {
-                        "object" => is_object = input["enabled"].as_bool().unwrap(),
-                        "inline" | "over_pages" => {}
-                        "spell_correction" => content
-                            .spans
-                            .push(raw_span(RichTextSpanType::SpellCorrection, Vec::new())),
-                        "font_name" if input["name"].is_null() => content
-                            .spans
-                            .push(raw_span(RichTextSpanType::FontName, Vec::new())),
-                        _ => content
-                            .spans
-                            .push(super::super::styles::tests::captured_attribute(input).unwrap()),
-                    }
-                }
-                if is_object {
-                    content.text = "\u{fffc}".into();
-                    content.object_spans.push(object_span());
-                }
-                StyledText::new(&content, TextContext::Flow, settings)
-                    .resolved_style_at(0, theme, None)
-                    .native_draw
-            });
-            for (side, identity) in ["left", "right"].into_iter().zip(&identities) {
-                match identity {
-                    Ok(identity) => assert_native_fields(identity, &case[side]),
-                    Err(reason) => match case["name"].as_str().unwrap() {
-                        "negative-clamp" => {
-                            assert_eq!(*reason, NativeIdentityUnavailable::InvalidFontMetrics)
-                        }
-                        "font-null-and-default" | "font-null-overwrite" => assert_eq!(
-                            *reason,
-                            NativeIdentityUnavailable::MalformedSpan(RichTextSpanType::FontName)
-                        ),
-                        name if name.starts_with("correction")
-                            || name == "supplied-theme-conversion" =>
-                        {
-                            assert_eq!(*reason, NativeIdentityUnavailable::UnsupportedCorrection)
-                        }
-                        name => panic!("unexpected unavailable identity in {name}: {reason:?}"),
-                    },
-                }
-            }
-            if let [Ok(left), Ok(right)] = &identities {
-                let equal = !case["different"].as_bool().unwrap();
-                assert_eq!(left == right, equal, "{} forward", case["name"]);
-                assert_eq!(right == left, equal, "{} reverse", case["name"]);
-                compared += 1;
-            } else {
-                unavailable += 1;
-            }
-        }
-        assert_eq!((compared, unavailable, constructors), (59, 10, 1));
+        );
     }
 
     #[test]

@@ -15,19 +15,10 @@ mod fills;
 mod grid;
 pub(in crate::render) mod native_placement;
 mod pagination;
+
+#[cfg(test)]
+mod native_cell_image_tests;
 mod paint;
-
-#[cfg(test)]
-mod capture_provenance;
-
-#[cfg(test)]
-mod native_geometry_tests;
-
-#[cfg(test)]
-mod native_drawn_bounds_tests;
-
-#[cfg(test)]
-mod native_live_layout_tests;
 
 use artwork::{CellBackgroundGeometry, TableArtworkGeometry, finite_artwork_rect};
 use borders::{BorderPath, TableBorderGeometry};

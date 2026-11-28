@@ -8,8 +8,6 @@ pub use entry_geometry::{PaintEntryError, PaintEntryGeometry, PaintEntryGlyph, P
 
 #[cfg(test)]
 mod fixture_tests;
-#[cfg(test)]
-pub(super) use fixture_tests::captured_layout_glyph;
 
 const MAX_UTF16_ENTRIES: usize = 250_000;
 const MAX_GLYPHS: usize = 1_000_000;

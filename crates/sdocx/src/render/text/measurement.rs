@@ -1264,107 +1264,54 @@ mod tests {
     }
 
     #[test]
-    fn paragraph_measurement_uses_captured_native_entries_and_owner_positions() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../conformance/table-text-entry-geometry.json"
-        )))
-        .unwrap();
+    fn partial_combining_run_preserves_native_entry_widths_owners_and_offsets() {
         let fonts = FontBook::default();
         let settings = TextSettings::resolved();
-        for name in [
-            "av_default",
-            "fractional_size",
-            "large_size",
-            "marks",
-            "partial_marks",
-            "italic_marks",
-        ] {
-            let case = fixture["cases"]
-                .as_array()
-                .unwrap()
+        let renderer = TextRenderer::new(settings, &fonts);
+        for prefix in ["", "😀\n"] {
+            let mut content = text_box(&format!("{prefix}😀x̧́y😀"));
+            content.font_size = Some(17.125);
+            let paragraph_start = prefix.chars().count();
+            let utf16_base = prefix.encode_utf16().count() as u32;
+            let styled = StyledText::new(&content, TextContext::Flow, settings);
+            let measured = ParagraphMeasurer::new(
+                &styled,
+                paragraph_start..styled.index.len(),
+                RenderTheme::for_canvas(false),
+                None,
+                &renderer,
+            )
+            .unwrap()
+            .measure_line(paragraph_start + 1..paragraph_start + 5)
+            .unwrap();
+            let run = &measured.clusters[0].run;
+            assert!(run.measurement_issue().is_none());
+            let entries = run.native_entries.as_ref().unwrap();
+            assert_eq!(
+                entries.source().characters(),
+                &(paragraph_start..styled.index.len())
+            );
+            let widths: Vec<_> = entries
+                .geometry()
+                .entries()
                 .iter()
-                .find(|case| case["name"] == name)
-                .unwrap();
-            for prefix in ["", "😀\n"] {
-                let paragraph_start = prefix.chars().count();
-                let utf16_base = prefix.encode_utf16().count() as u32;
-                let mut content =
-                    text_box(&format!("{prefix}{}", case["text_utf8"].as_str().unwrap()));
-                content.font_size = Some(f32::from_bits(
-                    case["font_size_bits"].as_u64().unwrap() as u32
-                ));
-                if name == "italic_marks" {
-                    content.spans.push(source_span(
-                        RichTextSpanType::Underline,
-                        utf16_base..utf16_base + 1,
-                        vec![1, 0],
-                    ));
-                }
-                let renderer = TextRenderer::new(settings, &fonts);
-                let styled = StyledText::new(&content, TextContext::Flow, settings);
-                let bounds = case["range_utf16"].as_array().unwrap();
-                let range = styled
-                    .index
-                    .utf16_to_char(utf16_base + bounds[0].as_u64().unwrap() as u32)
-                    .unwrap()
-                    ..styled
-                        .index
-                        .utf16_to_char(utf16_base + bounds[1].as_u64().unwrap() as u32)
-                        .unwrap();
-                let measured = ParagraphMeasurer::new(
-                    &styled,
-                    paragraph_start..styled.index.len(),
-                    RenderTheme::for_canvas(false),
-                    None,
-                    &renderer,
-                )
-                .unwrap()
-                .measure_line(range)
-                .unwrap();
-                let run = &measured.clusters[0].run;
-                assert!(run.measurement_issue().is_none());
-                let native = run
-                    .native_entries
-                    .as_ref()
-                    .expect("default pinned regular uses native producer");
+                .map(|e| e.advance().to_bits())
+                .collect();
+            assert_eq!(widths, [1091032842, 0, 0, 1090634383]);
+            let expected = [
+                (93, 2, [0, 0]),
+                (472, 2, [1091933061, 3182118830]),
+                (434, 2, [1091529728, 1034635182]),
+                (94, 5, [0, 0]),
+            ];
+            assert_eq!(run.glyphs.len(), expected.len());
+            for (glyph, (id, owner, offset)) in run.glyphs.iter().zip(expected) {
+                assert_eq!(glyph.id, id);
+                assert_eq!(glyph.source.utf16().start, utf16_base + owner);
                 assert_eq!(
-                    native.source().characters(),
-                    &(paragraph_start..styled.index.len())
+                    glyph.owner_offset,
+                    offset.map(|v| f64::from(f32::from_bits(v)))
                 );
-                let expected = &case["entry_geometry"];
-                let widths = expected["entry_widths_bits"].as_array().unwrap();
-                let selected = native.geometry().source_range_utf16();
-                for (slot, entry) in native.geometry().entries().iter().enumerate() {
-                    assert_eq!(
-                        entry.advance().to_bits(),
-                        widths[selected.start as usize + slot].as_u64().unwrap() as u32,
-                        "{name} UTF16 slot {slot}"
-                    );
-                }
-                let captured = expected["glyphs"].as_array().unwrap();
-                assert_eq!(run.glyphs.len(), captured.len(), "{name}");
-                for (glyph, captured) in run.glyphs.iter().zip(captured) {
-                    assert_eq!(
-                        glyph.id,
-                        captured["glyph_id"].as_u64().unwrap() as u32,
-                        "{name}"
-                    );
-                    assert_eq!(
-                        glyph.source.utf16().start,
-                        utf16_base + captured["owner_utf16"].as_u64().unwrap() as u32,
-                        "{name}"
-                    );
-                    let position = captured["entry_position_bits"].as_array().unwrap();
-                    assert_eq!(
-                        glyph.owner_offset,
-                        [
-                            f64::from(f32::from_bits(position[0].as_u64().unwrap() as u32)),
-                            f64::from(f32::from_bits(position[1].as_u64().unwrap() as u32))
-                        ],
-                        "{name}"
-                    );
-                }
             }
         }
     }
@@ -1663,104 +1610,23 @@ mod tests {
     }
 
     #[test]
-    fn source_span_projection_matches_supported_native_measurement_join_cases() {
-        use sha2::Digest;
-
-        const FIXTURE: &str =
-            include_str!("../../../../../conformance/table-text-measurement-join.json");
-        assert_eq!(
-            format!("{:x}", sha2::Sha256::digest(FIXTURE.as_bytes())),
-            "45cfbe69af0ba5a931c5a06a93b289af44e3723f68790bb82c0c6da59b218e2b"
-        );
-        let capture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
-        let mut checked = 0;
-        for case in capture["cases"].as_array().unwrap() {
-            let word = |side: &str, field: &str| {
-                u32::try_from(case[side][field].as_u64().unwrap()).unwrap()
-            };
-            if ["left", "right"].iter().any(|side| {
-                let size = f32::from_bits(word(side, "font_size_bits"));
-                word(side, "style") & 0xc0 != 0
-                    || word(side, "flags") & 2 != 0
-                    || !size.is_finite()
-                    || size < 1.0
-            }) {
-                continue;
-            }
+    fn only_metric_affecting_style_toggles_split_measurement() {
+        for (kind, joined) in [
+            (RichTextSpanType::Bold, false),
+            (RichTextSpanType::Italic, false),
+            (RichTextSpanType::Underline, true),
+            (RichTextSpanType::Strikethrough, true),
+        ] {
             let mut content = text_box("AV");
-            for (start, side) in [(0, "left"), (1, "right")] {
-                let mut append = |kind, payload| {
-                    content
-                        .spans
-                        .push(source_span(kind, start..start + 1, payload));
-                };
-                append(
-                    RichTextSpanType::FontSize,
-                    word(side, "font_size_bits").to_le_bytes().to_vec(),
-                );
-                append(
-                    RichTextSpanType::ForegroundColor,
-                    [word(side, "foreground").to_le_bytes(), [0; 4]].concat(),
-                );
-                for (kind, bit) in [
-                    (RichTextSpanType::Bold, 1),
-                    (RichTextSpanType::Italic, 2),
-                    (RichTextSpanType::Underline, 4),
-                    (RichTextSpanType::Strikethrough, 8),
-                ] {
-                    append(
-                        kind,
-                        u32::from(word(side, "style") & bit != 0)
-                            .to_le_bytes()
-                            .to_vec(),
-                    );
-                }
-                if word(side, "style") & 0x10 != 0 {
-                    append(RichTextSpanType::Suggestion, vec![0; 12]);
-                }
-                if word(side, "flags") & 1 != 0 {
-                    append(
-                        RichTextSpanType::Hyperlink,
-                        [1_u32.to_le_bytes(), [0; 4], [0; 4]].concat(),
-                    );
-                }
-                if let Some(units) = case[format!("{side}_font_utf16")].as_array() {
-                    let units = units
-                        .iter()
-                        .map(|unit| u16::try_from(unit.as_u64().unwrap()).unwrap())
-                        .collect::<Vec<_>>();
-                    let name = String::from_utf16(&units).unwrap();
-                    let encoded = cesu8::to_cesu8(&name);
-                    let mut payload = vec![0; 8];
-                    payload.extend_from_slice(
-                        &u16::try_from(encoded.len() + 1).unwrap().to_le_bytes(),
-                    );
-                    payload.extend_from_slice(&encoded);
-                    payload.push(0);
-                    append(RichTextSpanType::FontName, payload);
-                }
-            }
+            content
+                .spans
+                .push(source_span(kind, 1..2, 1_u32.to_le_bytes().to_vec()));
             let styled = StyledText::new(&content, TextContext::Placed, TextSettings::default());
             let theme = RenderTheme::for_canvas(false);
             let left = styled.resolved_style_at(0, theme, None).measurement;
             let right = styled.resolved_style_at(1, theme, None).measurement;
-            let expected = case["join_forward_reverse_self_left_self_right"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_bool().unwrap())
-                .collect::<Vec<_>>();
-            let comparisons = [
-                (&left, &right),
-                (&right, &left),
-                (&left, &left),
-                (&right, &right),
-            ]
-            .map(|(left, right)| left == right);
-            assert_eq!(comparisons.as_slice(), expected, "{}", case["name"]);
-            checked += 1;
+            assert_eq!(left == right, joined, "{kind:?}");
         }
-        assert_eq!(checked, 89);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use super::*;
 use crate::fonts::FontBook;
+use crate::render::text::native_cell_clip::clip_controls::CONTROLS;
 use krilla::Document;
 use krilla::geom::Size;
 use krilla::page::PageSettings;
@@ -7,24 +8,6 @@ use krilla::paint::FillRule;
 use krilla::tagging::TagTree;
 use lopdf::content::Content;
 use rustybuzz::ttf_parser;
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
-
-#[derive(Deserialize)]
-struct Capture {
-    page_height: f32,
-    rotation: f32,
-    cases: Vec<Case>,
-}
-
-#[derive(Deserialize)]
-struct Case {
-    name: String,
-    world_clip: Option<[f32; 4]>,
-    pdf_scale: f32,
-    backend_clip: bool,
-    path_point_bits: Vec<[u32; 2]>,
-}
 
 fn clip_path([left, top, right, bottom]: [f32; 4]) -> Path {
     let mut builder = PathBuilder::new();
@@ -111,29 +94,21 @@ fn bounds(points: &[[f64; 2]]) -> [f64; 4] {
 
 #[test]
 fn supplied_native_text_clips_survive_vector_pdf_transport() {
-    let bytes = include_bytes!("../../../../../conformance/table-text-clip-paths.json");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
-        "e5f6d442e39aedf995d807a276d86ab7ff877c31d044a5597b620adb4eaa6bdc"
-    );
-    let capture: Capture = serde_json::from_slice(bytes).unwrap();
-    assert_eq!(capture.cases.len(), 132);
-    assert_eq!(capture.rotation, 0.0);
-    assert_eq!(capture.page_height, 800.0);
+    let page_height = 800.0_f32;
     let native_coordinate_tolerance =
-        f64::from(f32::from_bits(capture.page_height.to_bits() + 2) - capture.page_height);
+        f64::from(f32::from_bits(page_height.to_bits() + 2) - page_height);
     let face = FontBook::default().resolve("Roboto", false, false).unwrap();
     let mut document = Document::new();
     let mut painter = NativePdfPainter::default();
     let mut tags = Vec::new();
-    for case in &capture.cases {
+    for case in CONTROLS {
         let mut page = document.start_page_with(PageSettings::new(
-            Size::from_wh(600.0, capture.page_height).unwrap(),
+            Size::from_wh(600.0, page_height).unwrap(),
         ));
         let mut surface = page.surface();
         surface.push_transform(&Transform::from_scale(case.pdf_scale, case.pdf_scale));
         let parent_transform = surface.ctm();
-        if case.backend_clip {
+        if case.pdf_bounds.is_some() {
             surface.push_clip_path(&clip_path(case.world_clip.unwrap()), &FillRule::NonZero);
         }
         tags.push(
@@ -143,7 +118,7 @@ fn supplied_native_text_clips_survive_vector_pdf_transport() {
                 .into(),
         );
         assert_eq!(surface.ctm(), parent_transform);
-        if case.backend_clip {
+        if case.pdf_bounds.is_some() {
             surface.pop();
         }
         assert_eq!(surface.ctm(), parent_transform);
@@ -173,9 +148,8 @@ fn supplied_native_text_clips_survive_vector_pdf_transport() {
         })
     }));
     let pages = pdf.get_pages();
-    assert_eq!(pages.len(), capture.cases.len());
-    let mut clip_count = 0;
-    for ((page_number, page_id), case) in pages.into_iter().zip(&capture.cases) {
+    assert_eq!(pages.len(), CONTROLS.len());
+    for ((page_number, page_id), case) in pages.into_iter().zip(CONTROLS) {
         let operations = Content::decode(&pdf.get_page_content(page_id).unwrap())
             .unwrap()
             .operations;
@@ -244,7 +218,12 @@ fn supplied_native_text_clips_survive_vector_pdf_transport() {
             }
         }
         assert!(stack.is_empty(), "{}", case.name);
-        assert_eq!(text_clips, [case.backend_clip, false], "{}", case.name);
+        assert_eq!(
+            text_clips,
+            [case.pdf_bounds.is_some(), false],
+            "{}",
+            case.name
+        );
         assert_eq!(logical_text.first().unwrap(), b"A", "{}", case.name);
         assert_eq!(logical_text.last().unwrap(), b"B", "{}", case.name);
         assert_eq!(
@@ -256,14 +235,9 @@ fn supplied_native_text_clips_survive_vector_pdf_transport() {
             "{}",
             case.name
         );
-        if case.backend_clip {
+        if case.pdf_bounds.is_some() {
             assert_eq!(clips.len(), 1, "{}", case.name);
-            let native_points = case
-                .path_point_bits
-                .iter()
-                .map(|point| point.map(|bits| f64::from(f32::from_bits(bits))))
-                .collect::<Vec<_>>();
-            let expected = bounds(&native_points);
+            let expected = case.pdf_bounds.unwrap();
             for (actual, expected) in clips[0].into_iter().zip(expected) {
                 let error = (actual - expected).abs();
                 assert!(
@@ -272,11 +246,8 @@ fn supplied_native_text_clips_survive_vector_pdf_transport() {
                     case.name
                 );
             }
-            clip_count += 1;
         } else {
             assert!(clips.is_empty(), "{}", case.name);
-            assert!(case.path_point_bits.is_empty(), "{}", case.name);
         }
     }
-    assert_eq!(clip_count, 69);
 }

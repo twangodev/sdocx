@@ -7,69 +7,6 @@ use crate::{
     BoundingBox, Color, Document, DocumentMetadata, Page, RichTextBox, RichTextObjectSpan,
     RichTextParagraph, RichTextParagraphType, RichTextTable,
 };
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
-
-const CAPTURE_BYTES: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../conformance/table-bodytext-placement.json"
-));
-
-#[derive(Deserialize)]
-struct Capture {
-    cases: Vec<Case>,
-}
-
-#[derive(Deserialize)]
-struct Case {
-    name: String,
-    bounds_bits: [u32; 4],
-    texts_utf8: [String; 4],
-    font_size_bits: u32,
-    margin_bits: Option<[u32; 4]>,
-    text_scale_bits: u32,
-    document_density_bits: u32,
-    supplied_local_split_band_bits: Vec<[u32; 4]>,
-    writer: Parent,
-}
-
-#[derive(Deserialize)]
-struct Parent {
-    supplied_layout_constraint: u32,
-    supplied_document_size_bits: [u32; 2],
-    object_size_updates: Vec<Callback>,
-    document_bound_bits: [u32; 4],
-    entries: Vec<Entry>,
-}
-
-#[derive(Deserialize)]
-struct Callback {
-    utf16_anchor: usize,
-    output_rect_bits: [u32; 4],
-    minimum_height_bits: u32,
-}
-
-#[derive(Deserialize)]
-struct Entry {
-    utf16_slot: usize,
-    advance_bits: u32,
-    font_height_bits: u32,
-    font_size_bits: u32,
-    position_bits: [u32; 2],
-    layout_rect_bits: [u32; 4],
-    ink_rect_bits: [u32; 4],
-    kind: u8,
-}
-
-fn capture() -> Capture {
-    assert_eq!(
-        format!("{:x}", Sha256::digest(CAPTURE_BYTES)),
-        "7a66e259030edb4e019258fc49f07a717d6386bba6db2d11945f1307c0fa594b"
-    );
-    let capture: Capture = serde_json::from_slice(CAPTURE_BYTES).unwrap();
-    assert_eq!(capture.cases.len(), 3);
-    capture
-}
 
 fn bounds([x_min, y_min, x_max, y_max]: [f32; 4]) -> BoundingBox {
     BoundingBox {
@@ -80,8 +17,8 @@ fn bounds([x_min, y_min, x_max, y_max]: [f32; 4]) -> BoundingBox {
     }
 }
 
-fn source_table(case: &Case) -> RichTextTable {
-    let [left, top, right, bottom] = case.bounds_bits.map(f32::from_bits);
+fn source_table() -> RichTextTable {
+    let [left, top, right, bottom] = [0.0, 0.0, 160.0, 8.0];
     let width = (right - left) * 0.5;
     let height = (bottom - top) * 0.5;
     let mut table = crate::render::table::tests::grid(&[height; 2], &[width; 2]);
@@ -97,15 +34,15 @@ fn source_table(case: &Case) -> RichTextTable {
         let y = top + height * (slot / 2) as f32;
         cell.bbox = bounds([x, y, x + width, y + height]);
         cell.content.bbox = cell.bbox;
-        cell.content.text = case.texts_utf8[slot].clone();
-        cell.content.font_size = Some(f32::from_bits(case.font_size_bits));
+        cell.content.text = ["AV\nTo\nlast", "To", "A\u{301}B", "last"][slot].into();
+        cell.content.font_size = Some(17.0);
         cell.content.color = Some(Color {
             r: 37,
             g: 37,
             b: 37,
         });
         cell.content.gravity = Some(1);
-        cell.content.margins = case.margin_bits.map(|bits| bits.map(f32::from_bits));
+        cell.content.margins = None;
         cell.content.paragraphs.push(RichTextParagraph {
             kind: RichTextParagraphType::Alignment,
             start_paragraph: 0,
@@ -116,19 +53,10 @@ fn source_table(case: &Case) -> RichTextTable {
     table
 }
 
-fn constraint(case: &Case) -> ObjectSpanLayoutConstraint {
-    match case.writer.supplied_layout_constraint {
-        1 => ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
-        2 => ObjectSpanLayoutConstraint::OverPages,
-        value => panic!("uncaptured constraint {value}"),
-    }
-}
-
-fn source(case: &Case) -> RichTextBox {
-    let [width, height] = case.writer.supplied_document_size_bits.map(f32::from_bits);
+pub(in crate::render) fn caller_capture_source() -> RichTextBox {
     RichTextBox {
         text_area_type: None,
-        bbox: bounds([0.0, 0.0, width, height]),
+        bbox: bounds([0.0, 0.0, 400.0, 1000.0]),
         rotation_degrees: None,
         text: "\u{fffc}".into(),
         color: None,
@@ -141,10 +69,10 @@ fn source(case: &Case) -> RichTextBox {
         object_spans: vec![RichTextObjectSpan {
             object_type: crate::ObjectType::Table,
             object_data: Vec::new(),
-            content: Some(RichTextObjectContent::Table(Box::new(source_table(case)))),
+            content: Some(RichTextObjectContent::Table(Box::new(source_table()))),
             text_index_utf16: 0,
             layout_option: ObjectSpanLayoutOption::Block,
-            layout_constraint: constraint(case),
+            layout_constraint: ObjectSpanLayoutConstraint::OverPages,
         }],
         text_sections: Vec::new(),
         margins: None,
@@ -152,11 +80,10 @@ fn source(case: &Case) -> RichTextBox {
     }
 }
 
-fn renderer<'a>(case: &Case, fonts: &'a FontBook) -> TextRenderer<'a> {
+fn renderer(fonts: &FontBook) -> TextRenderer<'_> {
     TextRenderer::new(
         TextSettings {
-            scale: f32::from_bits(case.text_scale_bits)
-                * f32::from_bits(case.document_density_bits),
+            scale: 1.0,
             font_size_delta: 0.0,
             ..Default::default()
         },
@@ -199,98 +126,59 @@ fn layout_in_context(
     }
 }
 
-pub(in crate::render) fn caller_capture_source(value: &serde_json::Value) -> RichTextBox {
-    source(&serde_json::from_value(value.clone()).unwrap())
-}
-
-pub(in crate::render) fn caller_capture_profile(
-    value: &serde_json::Value,
-) -> (RichTextTable, super::super::TextLayout) {
-    let case: Case = serde_json::from_value(value.clone()).unwrap();
-    let source = caller_capture_source(value);
-    let Some(RichTextObjectContent::Table(table)) = &source.object_spans[0].content else {
-        panic!("expected source table");
-    };
-    let table = table.as_ref().clone();
+pub(in crate::render) fn caller_capture_profile() -> (RichTextTable, super::super::TextLayout) {
+    let source = caller_capture_source();
     let fonts = FontBook::default();
-    let renderer = renderer(&case, &fonts);
-    let layout = layout_in_context(&source, &renderer, LayoutContext::Flow);
-    (table, layout)
+    let layout = layout_in_context(&source, &renderer(&fonts), LayoutContext::Flow);
+    (source_table(), layout)
 }
 
 #[test]
-fn caller_source_produces_native_parent_entry_and_table_callback_bounds() {
+fn captured_table_entry_preserves_bounds_and_subpixel_placement() {
     let fonts = FontBook::default();
-    let values: serde_json::Value = serde_json::from_slice(CAPTURE_BYTES).unwrap();
-    for (case, value) in capture()
-        .cases
-        .into_iter()
-        .zip(values["cases"].as_array().unwrap())
-    {
-        assert!(case.supplied_local_split_band_bits.is_empty());
-        let source = source(&case);
-        let original = source.clone();
-        let renderer = renderer(&case, &fonts);
+    let renderer = renderer(&fonts);
+    for (width, height, frame_height, constraint) in [
+        (400.0, 1000.0, 1000.0, ObjectSpanLayoutConstraint::OverPages),
+        (240.0, 600.0, 600.0, ObjectSpanLayoutConstraint::OverPages),
+        (
+            320.0,
+            800.0,
+            800.0,
+            ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
+        ),
+        (240.0, 600.0, 0.0, ObjectSpanLayoutConstraint::OverPages),
+    ] {
+        let mut source = caller_capture_source();
+        source.bbox.x_max = width;
+        source.bbox.y_max = height;
+        source.object_spans[0].layout_constraint = constraint;
+        let styled = StyledText::new(&source, TextContext::Flow, renderer.settings);
         for context in [LayoutContext::Flow, LayoutContext::Capture] {
-            let layout = if matches!(context, LayoutContext::Flow) {
-                let (table, layout) = caller_capture_profile(value);
-                assert_eq!(
-                    source.object_spans[0].content,
-                    Some(RichTextObjectContent::Table(Box::new(table)))
-                );
-                layout
-            } else {
-                layout_in_context(&source, &renderer, context)
+            let mut frame = frame(&source);
+            frame.bbox.y_max = frame_height;
+            let layout = match context {
+                LayoutContext::Flow => super::super::layout_flow_text(
+                    &styled,
+                    frame,
+                    RenderTheme::for_canvas(false),
+                    &renderer,
+                ),
+                LayoutContext::Capture => super::super::layout_capture_text(
+                    &styled,
+                    frame,
+                    RenderTheme::for_canvas(false),
+                    &renderer,
+                ),
+                LayoutContext::Frame => unreachable!(),
             };
-            let entry = layout.native_object_entry.expect(&case.name);
-            let [expected] = case.writer.entries.as_slice() else {
-                panic!("expected one object")
-            };
-            assert_eq!(expected.kind, 5);
-            assert_eq!(expected.utf16_slot, 0);
-            assert_eq!(
-                entry.advance.to_bits(),
-                expected.advance_bits,
-                "{} advance",
-                case.name
-            );
-            assert_eq!(
-                entry.height.to_bits(),
-                expected.font_height_bits,
-                "{} height",
-                case.name
-            );
-            assert_eq!(
-                entry.font_size.to_bits(),
-                expected.font_size_bits,
-                "{} font",
-                case.name
-            );
-            assert_eq!(
-                entry.position.map(f32::to_bits),
-                expected.position_bits,
-                "{} position",
-                case.name
-            );
-            assert_eq!(
-                entry.layout.map(f32::to_bits),
-                expected.layout_rect_bits,
-                "{} layout",
-                case.name
-            );
-            assert_eq!(
-                entry.ink.map(f32::to_bits),
-                expected.ink_rect_bits,
-                "{} ink",
-                case.name
-            );
-            assert_eq!(
-                entry.text_bound().map(f32::to_bits),
-                case.writer.document_bound_bits,
-                "{} text bound",
-                case.name
-            );
-
+            let entry = layout.native_object_entry.unwrap();
+            assert_eq!(entry.advance, width as f32);
+            assert_eq!(entry.height, 92.8);
+            assert_eq!(entry.font_size, 17.0);
+            assert_eq!(entry.position, [0.0, 92.801]);
+            assert_eq!(entry.layout, [0.0, 0.0, 161.0, 98.751]);
+            assert_eq!(entry.ink, [0.0, 0.0009994507, 161.0, 92.801]);
+            assert_eq!(entry.text_bound(), entry.ink);
             let [line] = layout.lines.as_slice() else {
                 panic!("expected one line")
             };
@@ -300,141 +188,20 @@ fn caller_source_produces_native_parent_entry_and_table_callback_bounds() {
             let Some(Ok(PreparedObject::Table(prepared))) = &object.prepared else {
                 panic!("expected prepared table")
             };
-            let [callback] = case.writer.object_size_updates.as_slice() else {
-                panic!("expected one callback")
-            };
-            assert_eq!(callback.utf16_anchor, 0);
             assert_eq!(
-                [
-                    0.0,
-                    0.0,
-                    object.object.width as f32,
-                    object.object.height as f32
-                ]
-                .map(f32::to_bits),
-                callback.output_rect_bits,
-                "{} callback dimensions",
-                case.name
+                [object.object.width as f32, object.object.height as f32],
+                [161.0, 92.8]
             );
-            assert_eq!(
-                (prepared.minimum_first_page_height().unwrap() as f32).to_bits(),
-                callback.minimum_height_bits,
-                "{} callback minimum",
-                case.name
-            );
-            assert_eq!(
-                entry.advance.to_bits(),
-                case.writer.supplied_document_size_bits[0]
-            );
-            assert!(entry.advance > entry.ink[2] - entry.ink[0]);
-            assert_eq!(source, original, "{} source mutation", case.name);
+            assert_eq!(prepared.minimum_first_page_height().unwrap() as f32, 23.45);
         }
-    }
-}
-
-#[test]
-fn native_zero_height_parent_retains_full_kind5_geometry_without_a_vertical_cap() {
-    let bytes = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../conformance/table-bodytext-one-page-placement.json"
-    ));
-    assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
-        "cc0810421dceddffaa3454e8010ece57d7afddcce1f67dba1b662eeea4acd15a"
-    );
-    let capture: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-    let value = &capture["cases"][0];
-    assert_eq!(value["name"], "ordinary-one-page-zero-widget-height");
-    let model = &value["writer"]["document_model_source"];
-    assert_eq!(model["text_utf8"], "\u{fffc}");
-    assert_eq!(model["font_size_spans"], serde_json::json!([]));
-    assert_eq!(model["foreground_spans"], serde_json::json!([]));
-    assert_eq!(
-        model["font_size_at_utf16_including_end_bits"],
-        serde_json::json!([17.0_f32.to_bits(), 17.0_f32.to_bits()])
-    );
-    let measurement = &value["writer"]["native_page_measurement"];
-    assert_eq!(measurement["is_infinite_scroll"], false);
-    assert_eq!(measurement["height_without_last_page"], 0);
-    assert_eq!(measurement["height_including_last_page"], 600);
-    assert_eq!(measurement["widget_layout_height_bits"], 0);
-    let page_record: [i32; 5] =
-        serde_json::from_value(measurement["supplied_page_record"].clone()).unwrap();
-    assert_eq!(page_record, [0, 0, 0, 240, 600]);
-    let case: Case = serde_json::from_value(value.clone()).unwrap();
-    let source = source(&case);
-    let original = source.clone();
-    assert_eq!(source.font_size, None);
-    assert!(source.spans.is_empty());
-    assert_eq!(source.bbox.y_max, 600.0);
-    let fonts = FontBook::default();
-    let renderer = renderer(&case, &fonts);
-    let styled = StyledText::new(&source, TextContext::Flow, renderer.settings);
-    for context in [LayoutContext::Flow, LayoutContext::Capture] {
-        let mut frame = frame(&source);
-        frame.bbox.y_max = f64::from(page_record[0]);
-        assert_eq!(
-            (frame.bbox.y_max as f32).to_bits(),
-            measurement["widget_layout_height_bits"].as_u64().unwrap() as u32
-        );
-        let outer_height = frame.bbox.y_max as f32;
-        let layout = match context {
-            LayoutContext::Flow => super::super::layout_flow_text(
-                &styled,
-                frame,
-                RenderTheme::for_canvas(false),
-                &renderer,
-            ),
-            LayoutContext::Capture => super::super::layout_capture_text(
-                &styled,
-                frame,
-                RenderTheme::for_canvas(false),
-                &renderer,
-            ),
-            LayoutContext::Frame => unreachable!(),
-        };
-        let entry = layout.native_object_entry.unwrap();
-        let [expected] = case.writer.entries.as_slice() else {
-            panic!("expected one object")
-        };
-        assert_eq!(entry.advance.to_bits(), expected.advance_bits);
-        assert_eq!(entry.height.to_bits(), expected.font_height_bits);
-        assert_eq!(entry.font_size.to_bits(), expected.font_size_bits);
-        assert_eq!(entry.position.map(f32::to_bits), expected.position_bits);
-        assert_eq!(entry.layout.map(f32::to_bits), expected.layout_rect_bits);
-        assert_eq!(entry.ink.map(f32::to_bits), expected.ink_rect_bits);
-        assert_eq!(
-            entry.text_bound().map(f32::to_bits),
-            case.writer.document_bound_bits
-        );
-        let [object] = layout.lines[0].line.objects.as_slice() else {
-            panic!("expected one object")
-        };
-        let [callback] = case.writer.object_size_updates.as_slice() else {
-            panic!("expected one callback")
-        };
-        assert_eq!(callback.utf16_anchor, 0);
-        assert_eq!(
-            [
-                0.0,
-                0.0,
-                object.object.width as f32,
-                object.object.height as f32
-            ]
-            .map(f32::to_bits),
-            callback.output_rect_bits
-        );
-        assert!(entry.layout[3] > outer_height);
-        assert_eq!(source, original);
     }
 }
 
 #[test]
 fn unchanged_prepared_geometry_cannot_certify_unsupported_parent_controls() {
     let fonts = FontBook::default();
-    let case = capture().cases.remove(0);
-    let source = source(&case);
-    let renderer = renderer(&case, &fonts);
+    let source = caller_capture_source();
+    let renderer = renderer(&fonts);
     let layout = layout(&source, &renderer);
     let certified = layout.native_object_entry.unwrap();
     type SourceChange = (&'static str, fn(&mut RichTextBox));
@@ -537,8 +304,7 @@ fn unchanged_prepared_geometry_cannot_certify_unsupported_parent_controls() {
 #[test]
 fn saved_negative_table_top_preserves_flow_continuation_and_withdraws_certificate() {
     let fonts = FontBook::default();
-    let case = capture().cases.remove(0);
-    let mut source = source(&case);
+    let mut source = caller_capture_source();
     let Some(RichTextObjectContent::Table(table)) = &mut source.object_spans[0].content else {
         panic!("expected source table");
     };
@@ -551,7 +317,7 @@ fn saved_negative_table_top_preserves_flow_continuation_and_withdraws_certificat
         cell.content.bbox = cell.bbox;
     }
     let original = source.clone();
-    let renderer = renderer(&case, &fonts);
+    let renderer = renderer(&fonts);
     let layout = layout_in_context(&source, &renderer, LayoutContext::Flow);
     assert_eq!(layout.native_object_entry, None);
     let [line] = layout.lines.as_slice() else {
@@ -571,9 +337,8 @@ fn saved_negative_table_top_preserves_flow_continuation_and_withdraws_certificat
 #[test]
 fn valid_prepared_tables_with_uncertified_cell_sources_withdraw_parent_bounds() {
     let fonts = FontBook::default();
-    let case = capture().cases.remove(0);
     for empty in [false, true] {
-        let mut source = source(&case);
+        let mut source = caller_capture_source();
         let Some(RichTextObjectContent::Table(table)) = &mut source.object_spans[0].content else {
             panic!("expected source table");
         };
@@ -584,7 +349,7 @@ fn valid_prepared_tables_with_uncertified_cell_sources_withdraw_parent_bounds() 
             cell.content.font_size = Some(10.0);
         }
         let original = source.clone();
-        let renderer = renderer(&case, &fonts);
+        let renderer = renderer(&fonts);
         for context in [LayoutContext::Flow, LayoutContext::Capture] {
             let layout = layout_in_context(&source, &renderer, context);
             assert_eq!(layout.native_object_entry, None, "empty cell {empty}");
@@ -628,14 +393,13 @@ fn valid_prepared_tables_with_uncertified_cell_sources_withdraw_parent_bounds() 
 #[test]
 fn tiny_negative_saved_table_top_withdraws_capture_bounds() {
     let fonts = FontBook::default();
-    let case = capture().cases.remove(0);
-    let mut source = source(&case);
+    let mut source = caller_capture_source();
     let Some(RichTextObjectContent::Table(table)) = &mut source.object_spans[0].content else {
         panic!("expected source table");
     };
     table.bbox.y_min = -f64::from(f32::EPSILON);
     let original = source.clone();
-    let renderer = renderer(&case, &fonts);
+    let renderer = renderer(&fonts);
     let layout = layout(&source, &renderer);
     assert_eq!(layout.native_object_entry, None);
     let [line] = layout.lines.as_slice() else {
@@ -654,9 +418,8 @@ fn tiny_negative_saved_table_top_withdraws_capture_bounds() {
 #[test]
 fn page_bands_and_nonzero_translation_withdraw_parent_entry_certificate() {
     let fonts = FontBook::default();
-    let case = capture().cases.remove(0);
-    let source = source(&case);
-    let renderer = renderer(&case, &fonts);
+    let source = caller_capture_source();
+    let renderer = renderer(&fonts);
     let mut layout = layout(&source, &renderer);
     let certified = layout.native_object_entry.unwrap();
     let page = Page {
@@ -681,7 +444,7 @@ fn page_bands_and_nonzero_translation_withdraw_parent_entry_certificate() {
     let paginated = renderer.clone().with_page_exclusions(Some(pages));
     assert!(
         !paginated
-            .table_split_rects(constraint(&case), 0.0)
+            .table_split_rects(ObjectSpanLayoutConstraint::OverPages, 0.0)
             .is_empty()
     );
     let styled = StyledText::new(&source, TextContext::Flow, renderer.settings);

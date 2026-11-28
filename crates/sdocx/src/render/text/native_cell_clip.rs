@@ -73,9 +73,9 @@ impl NativeCellTextClipContext {
     }
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 #[path = "native_cell_clip/fixture_tests.rs"]
-mod fixture_tests;
+pub(in crate::render::text) mod clip_controls;
 
 #[cfg(test)]
 mod tests {

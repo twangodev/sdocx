@@ -2,39 +2,16 @@ use crate::BoundingBox;
 use crate::render::text::NativeObjectEntryBounds;
 use crate::render::text::native_cell_clip::{NativeCellClipError, NativeCellTextClipContext};
 
-#[cfg(all(test, feature = "serde"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::render) enum NativeCellTextClipProvenance {
-    SavedSource,
-    ActualDocumentPlacement,
-    Unknown,
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(in crate::render) enum NativeCellTextPlacement {
     Unknown,
-    #[cfg(all(test, feature = "serde"))]
-    SavedSource(NativeCellTextClipTransport),
     ActualDocumentPlacement(NativeCellTextClipTransport),
 }
 
 impl NativeCellTextPlacement {
-    #[cfg(all(test, feature = "serde"))]
-    pub fn provenance(self) -> NativeCellTextClipProvenance {
-        match self {
-            Self::Unknown => NativeCellTextClipProvenance::Unknown,
-            Self::SavedSource(_) => NativeCellTextClipProvenance::SavedSource,
-            Self::ActualDocumentPlacement(_) => {
-                NativeCellTextClipProvenance::ActualDocumentPlacement
-            }
-        }
-    }
-
     pub fn transport(self) -> Option<NativeCellTextClipTransport> {
         match self {
             Self::Unknown => None,
-            #[cfg(all(test, feature = "serde"))]
-            Self::SavedSource(transport) => Some(transport),
             Self::ActualDocumentPlacement(transport) => Some(transport),
         }
     }
@@ -157,19 +134,6 @@ impl NativeTableModelState {
     #[cfg(test)]
     pub fn content_rect(self) -> [f32; 4] {
         self.content_rect
-    }
-
-    #[cfg(all(test, feature = "serde"))]
-    pub fn apply_document_placement(
-        self,
-        placement: NativeDocumentTablePlacement,
-    ) -> Result<Self, NativeCellClipError> {
-        Ok(self
-            .set_rect(
-                placement.parent_rect().f32_edges(),
-                NativeTableContentFit::default(),
-            )?
-            .model)
     }
 
     pub fn set_rect(
@@ -373,11 +337,6 @@ impl NativeTableTextWriterWindow {
         })
     }
 
-    #[cfg(all(test, feature = "serde"))]
-    pub fn rounded_measured_world(self) -> [f32; 4] {
-        self.rounded_measured_world
-    }
-
     pub fn cell_origin(
         self,
         local_frame: [f32; 4],
@@ -429,17 +388,6 @@ impl NativeCellModelState {
 
     pub fn content_rect(self) -> [f32; 4] {
         self.content_rect
-    }
-
-    #[cfg(all(test, feature = "serde"))]
-    pub fn saved_text(
-        self,
-        caller_origin: NativeCellTextWriterOrigin,
-        output_translation: [f64; 2],
-    ) -> Result<NativeCellTextPlacement, NativeCellClipError> {
-        Ok(NativeCellTextPlacement::SavedSource(
-            NativeCellTextClipTransport::new(self, caller_origin, output_translation)?,
-        ))
     }
 
     pub fn apply_feedback(
