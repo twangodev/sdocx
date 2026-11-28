@@ -1133,159 +1133,149 @@ fn saved_v2_tool1_native_motion_exports() {
     unsupported.rendering.as_mut().unwrap().advanced_settings = Some("2;".into());
     let alias_sampled = crate::ink::airbrush::saved_v2_from_stroke(&unsupported).unwrap();
     assert_eq!(alias_sampled.rows, sampled.rows);
-    for (index, size, color, tool, expected) in [
-        (
-            0,
-            8.75,
-            2152001041,
-            1,
-            "b7576be41dd930c056b6eda16348cd76ea45ca9dd244f00ca5acbbf26699cfab",
-        ),
-        (
-            1,
-            2.25,
-            4292813397,
-            1,
-            "1f30ac46288754eb71291d6dec80f4a78c6574adb9f0dad4b1f1616f1293c49e",
-        ),
-        (
-            0,
-            8.75,
-            2152001041,
-            3,
-            "b7576be41dd930c056b6eda16348cd76ea45ca9dd244f00ca5acbbf26699cfab",
-        ),
-        (
-            1,
-            2.25,
-            4292813397,
-            3,
-            "1f30ac46288754eb71291d6dec80f4a78c6574adb9f0dad4b1f1616f1293c49e",
-        ),
-        (
-            2,
-            3.144,
-            4282690286,
-            3,
-            "3eb0ebce121bce0970f53914f36705b6361e43f3166a4ade442fbbcb21e01a2a",
-        ),
-    ] {
-        let mut probe = stroke.clone();
-        probe.points = (0..5)
-            .map(|i| {
-                if index == 0 {
-                    Point {
-                        x: 128.453125 + i as f64 * 4.0,
-                        y: 128.515625 + (i % 2) as f64 * 7.0,
-                    }
-                } else if index == 1 {
-                    Point {
-                        x: 128.453125 - i as f64 * 2.5,
-                        y: 128.515625 - i as f64 * 1.25,
-                    }
-                } else {
-                    Point {
-                        x: 128.453125 + i as f64 * 3.0,
-                        y: 128.515625 + (i * i) as f64 * 0.5,
-                    }
-                }
-            })
-            .collect();
-        let rendering = probe.rendering.as_mut().unwrap();
-        rendering.style.pen_size = Some(size);
-        rendering.style.color_argb = Some(color);
-        rendering.tool_type_raw = tool;
-        if index == 2 {
-            rendering.advanced_settings = Some("2;".into());
-        }
-        let output = crate::ink::airbrush::saved_v2_from_stroke(&probe).unwrap();
-        let bytes: Vec<u8> = output
-            .rows
-            .iter()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        assert_eq!(sha256_hex(&bytes), expected);
+    struct MotionCase {
+        points: [Point; 5],
+        tools: &'static [u16],
+        size: f32,
+        argb: u32,
+        advanced_setting: &'static str,
+        stream_digest: &'static str,
         #[cfg(feature = "pdf")]
-        {
-            let mut probe_document = public_airbrush_v2_document();
-            *probe_document.pages[0].strokes_mut().next().unwrap() = probe;
-            let probe_layout = layout_document(&probe_document);
-            let options = RenderOptions {
-                airbrush_profile: Some(render::AirBrushRenderProfile::SavedV2),
-                ..RenderOptions::default()
-            };
-            let request =
-                render::PageSceneRequest::sliced(&probe_layout.pages[0], 0, 256, false).unwrap();
-            let mut cache = render::DocumentTextCache::default();
-            let scene = cache
-                .render_layout_page_scene_requests(
-                    &probe_document,
-                    &[request],
-                    &options,
-                    &render::fonts::FontBook::default(),
-                    &mut |_| {},
-                )
-                .remove(0);
-            if tool == 3 {
-                let mut reference = probe_document.clone();
-                reference.pages[0]
-                    .strokes_mut()
-                    .next()
-                    .unwrap()
-                    .rendering
-                    .as_mut()
-                    .unwrap()
-                    .tool_type_raw = 1;
-                let reference_layout = layout_document(&reference);
-                let reference_request =
-                    render::PageSceneRequest::sliced(&reference_layout.pages[0], 0, 256, false)
+        frame_digest: Option<&'static str>,
+    }
+    let zigzag = MotionCase {
+        points: std::array::from_fn(|i| Point {
+            x: 128.453125 + i as f64 * 4.0,
+            y: 128.515625 + (i % 2) as f64 * 7.0,
+        }),
+        tools: &[1, 3],
+        size: 8.75,
+        argb: 0x8044_ee11,
+        advanced_setting: "",
+        stream_digest: "b7576be41dd930c056b6eda16348cd76ea45ca9dd244f00ca5acbbf26699cfab",
+        #[cfg(feature = "pdf")]
+        frame_digest: Some("e89820f1c715d7e1e9c6dfa197d44427eeb74a1b9b58fa0af951f84c0d6a9a6e"),
+    };
+    let descending_line = MotionCase {
+        points: std::array::from_fn(|i| Point {
+            x: 128.453125 - i as f64 * 2.5,
+            y: 128.515625 - i as f64 * 1.25,
+        }),
+        tools: &[1, 3],
+        size: 2.25,
+        argb: 0xffdf_2255,
+        advanced_setting: "",
+        stream_digest: "1f30ac46288754eb71291d6dec80f4a78c6574adb9f0dad4b1f1616f1293c49e",
+        #[cfg(feature = "pdf")]
+        frame_digest: Some("6422d11f110bffce7d88ca08594a8676a69a929de2fd0523b27c825c077e2761"),
+    };
+    let explicit_v2_curve = MotionCase {
+        points: std::array::from_fn(|i| Point {
+            x: 128.453125 + i as f64 * 3.0,
+            y: 128.515625 + (i * i) as f64 * 0.5,
+        }),
+        tools: &[3],
+        size: 3.144,
+        argb: 0xff44_aaee,
+        advanced_setting: "2;",
+        stream_digest: "3eb0ebce121bce0970f53914f36705b6361e43f3166a4ade442fbbcb21e01a2a",
+        #[cfg(feature = "pdf")]
+        frame_digest: None,
+    };
+    for case in [zigzag, descending_line, explicit_v2_curve] {
+        for &tool in case.tools {
+            let mut probe = stroke.clone();
+            probe.points = case.points.to_vec();
+            let rendering = probe.rendering.as_mut().unwrap();
+            rendering.style.pen_size = Some(case.size);
+            rendering.style.color_argb = Some(case.argb);
+            rendering.tool_type_raw = tool;
+            rendering.advanced_settings = Some(case.advanced_setting.to_owned());
+            let output = crate::ink::airbrush::saved_v2_from_stroke(&probe).unwrap();
+            let bytes: Vec<u8> = output
+                .rows
+                .iter()
+                .flatten()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            assert_eq!(sha256_hex(&bytes), case.stream_digest);
+            #[cfg(feature = "pdf")]
+            {
+                let mut probe_document = public_airbrush_v2_document();
+                *probe_document.pages[0].strokes_mut().next().unwrap() = probe;
+                let probe_layout = layout_document(&probe_document);
+                let options = RenderOptions {
+                    airbrush_profile: Some(render::AirBrushRenderProfile::SavedV2),
+                    ..RenderOptions::default()
+                };
+                let request =
+                    render::PageSceneRequest::sliced(&probe_layout.pages[0], 0, 256, false)
                         .unwrap();
-                let reference_scene = cache
+                let mut cache = render::DocumentTextCache::default();
+                let scene = cache
                     .render_layout_page_scene_requests(
-                        &reference,
-                        &[reference_request],
+                        &probe_document,
+                        &[request],
                         &options,
                         &render::fonts::FontBook::default(),
                         &mut |_| {},
                     )
                     .remove(0);
-                assert_eq!(scene.page.svg, reference_scene.page.svg);
-                let pdf = |value| {
-                    crate::pdf::render_scenes_pdf_with_progress(
-                        std::slice::from_ref(value),
-                        &crate::PdfOptions::default(),
-                        &mut |_| {},
-                    )
-                    .unwrap()
-                };
-                assert_eq!(pdf(&scene), pdf(&reference_scene));
-            }
-            let tree =
-                resvg::usvg::Tree::from_str(&scene.page.svg, &resvg::usvg::Options::default())
-                    .unwrap();
-            let mut pixmap = resvg::tiny_skia::Pixmap::new(256, 256).unwrap();
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut pixmap.as_mut(),
-            );
-            let bottom_up = pixmap
-                .data()
-                .as_chunks::<{ 256 * 4 }>()
-                .0
-                .iter()
-                .rev()
-                .flatten()
-                .copied()
-                .collect::<Vec<_>>();
-            if let Some(expected) = [
-                "e89820f1c715d7e1e9c6dfa197d44427eeb74a1b9b58fa0af951f84c0d6a9a6e",
-                "6422d11f110bffce7d88ca08594a8676a69a929de2fd0523b27c825c077e2761",
-            ]
-            .get(index)
-            {
-                assert_eq!(sha256_hex(&bottom_up), *expected);
+                if tool == 3 {
+                    let mut reference = probe_document.clone();
+                    reference.pages[0]
+                        .strokes_mut()
+                        .next()
+                        .unwrap()
+                        .rendering
+                        .as_mut()
+                        .unwrap()
+                        .tool_type_raw = 1;
+                    let reference_layout = layout_document(&reference);
+                    let reference_request =
+                        render::PageSceneRequest::sliced(&reference_layout.pages[0], 0, 256, false)
+                            .unwrap();
+                    let reference_scene = cache
+                        .render_layout_page_scene_requests(
+                            &reference,
+                            &[reference_request],
+                            &options,
+                            &render::fonts::FontBook::default(),
+                            &mut |_| {},
+                        )
+                        .remove(0);
+                    assert_eq!(scene.page.svg, reference_scene.page.svg);
+                    let pdf = |value| {
+                        crate::pdf::render_scenes_pdf_with_progress(
+                            std::slice::from_ref(value),
+                            &crate::PdfOptions::default(),
+                            &mut |_| {},
+                        )
+                        .unwrap()
+                    };
+                    assert_eq!(pdf(&scene), pdf(&reference_scene));
+                }
+                let tree =
+                    resvg::usvg::Tree::from_str(&scene.page.svg, &resvg::usvg::Options::default())
+                        .unwrap();
+                let mut pixmap = resvg::tiny_skia::Pixmap::new(256, 256).unwrap();
+                resvg::render(
+                    &tree,
+                    resvg::tiny_skia::Transform::identity(),
+                    &mut pixmap.as_mut(),
+                );
+                let bottom_up = pixmap
+                    .data()
+                    .as_chunks::<{ 256 * 4 }>()
+                    .0
+                    .iter()
+                    .rev()
+                    .flatten()
+                    .copied()
+                    .collect::<Vec<_>>();
+                if let Some(expected) = case.frame_digest {
+                    assert_eq!(sha256_hex(&bottom_up), expected);
+                }
             }
         }
     }
