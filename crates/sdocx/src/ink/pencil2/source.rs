@@ -243,7 +243,7 @@ mod tests {
             flexible_trailing_data: vec![],
         };
         let mut guarded = stroke.clone();
-        guarded.rendering.as_mut().unwrap().metadata = Some(metadata);
+        guarded.rendering.as_mut().unwrap().metadata = Some(Box::new(metadata));
         assert!(prepare_stroke(&guarded, 1.).is_ok());
         for (property, field) in [
             (vec![0x80], vec![]),
