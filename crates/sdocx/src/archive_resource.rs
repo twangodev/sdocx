@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::media::MediaBindings;
+use crate::media::{MediaBindings, index_unique_values};
 use crate::{DocumentMetadata, MediaAsset};
 
 /// A retained file from the archive's `media/` directory, independent of rendering support.
@@ -71,13 +71,12 @@ pub struct ArchiveResourceResolver<'a> {
 
 impl<'a> ArchiveResourceResolver<'a> {
     pub(crate) fn new(metadata: &'a DocumentMetadata) -> Self {
-        let mut resources = HashMap::new();
-        for resource in &metadata.archive_resources {
-            resources
-                .entry(resource.name.as_str())
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some(resource));
-        }
+        let resources = index_unique_values(
+            metadata
+                .archive_resources
+                .iter()
+                .map(|resource| (resource.name.as_str(), resource)),
+        );
         Self {
             metadata,
             bindings: MediaBindings::new(

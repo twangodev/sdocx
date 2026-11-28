@@ -1,7 +1,8 @@
 use crate::binary::Reader;
 use crate::error::check_limit;
 use crate::{ArchiveResourceError, Error, ParseLimits, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::hash::Hash;
 
 pub(crate) struct MediaResolver {
     bindings: HashMap<u32, std::result::Result<usize, ImageMediaError>>,
@@ -19,7 +20,7 @@ pub(crate) enum ImageMediaError {
 }
 
 pub(crate) struct MediaBindings {
-    names: HashMap<u32, std::result::Result<String, ArchiveResourceError>>,
+    names: HashMap<u32, Option<String>>,
     inferred: bool,
 }
 
@@ -28,27 +29,21 @@ impl MediaBindings {
         manifest: Option<&MediaManifest>,
         names: impl Iterator<Item = &'a str>,
     ) -> Self {
-        let records: Vec<_> = if let Some(manifest) = manifest {
-            manifest
-                .entries
-                .iter()
-                .map(|entry| (entry.bind_id, format!("media/{}", entry.file_name)))
-                .collect()
-        } else {
-            names
-                .filter(|name| name.starts_with("media/"))
-                .filter_map(|name| media_archive_id(name).map(|id| (id, name.to_owned())))
-                .collect()
+        let names = match manifest {
+            Some(manifest) => index_unique_values(
+                manifest
+                    .entries
+                    .iter()
+                    .map(|entry| (entry.bind_id, format!("media/{}", entry.file_name))),
+            ),
+            None => index_unique_values(
+                names
+                    .filter(|name| name.starts_with("media/"))
+                    .filter_map(|name| media_archive_id(name).map(|id| (id, name.to_owned()))),
+            ),
         };
-        let mut bindings = HashMap::new();
-        for (id, name) in records {
-            bindings
-                .entry(id)
-                .and_modify(|binding| *binding = Err(ArchiveResourceError::AmbiguousBinding { id }))
-                .or_insert(Ok(name));
-        }
         Self {
-            names: bindings,
+            names,
             inferred: manifest.is_none(),
         }
     }
@@ -58,41 +53,54 @@ impl MediaBindings {
         id: u32,
     ) -> std::result::Result<(&str, bool), ArchiveResourceError> {
         match self.names.get(&id) {
-            Some(Ok(name)) => Ok((name, self.inferred)),
-            Some(Err(error)) => Err(error.clone()),
+            Some(Some(name)) => Ok((name, self.inferred)),
+            Some(None) => Err(ArchiveResourceError::AmbiguousBinding { id }),
             None => Err(ArchiveResourceError::UnboundId { id }),
         }
     }
 }
 
+pub(crate) fn index_unique_values<K: Eq + Hash, V>(
+    entries: impl Iterator<Item = (K, V)>,
+) -> HashMap<K, Option<V>> {
+    let mut index = HashMap::new();
+    for (key, value) in entries {
+        index
+            .entry(key)
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(value));
+    }
+    index
+}
+
 impl MediaResolver {
     pub(crate) fn new(
-        manifest: Option<&MediaManifest>,
+        archive_bindings: MediaBindings,
         assets: &[crate::MediaAsset],
-        names: &HashSet<&str>,
+        entry_exists: impl Fn(&str) -> bool,
     ) -> Self {
         let mut bindings = HashMap::new();
-        let indexes: HashMap<_, _> = assets
+        let asset_indexes: HashMap<_, _> = assets
             .iter()
             .enumerate()
             .map(|(i, asset)| (asset.name.as_str(), i))
             .collect();
-        let source = MediaBindings::new(manifest, names.iter().copied());
-        for (id, name) in source.names {
-            let resolved = name.map_err(ImageMediaError::Binding).and_then(|name| {
-                if !names.contains(name.as_str()) {
-                    return Err(ArchiveResourceError::MissingEntry { id, name }.into());
+        for (id, name) in archive_bindings.names {
+            let resolved = match name {
+                None => Err(ArchiveResourceError::AmbiguousBinding { id }.into()),
+                Some(name) if !entry_exists(&name) => {
+                    Err(ArchiveResourceError::MissingEntry { id, name }.into())
                 }
-                indexes
+                Some(name) => asset_indexes
                     .get(name.as_str())
                     .copied()
-                    .ok_or(ImageMediaError::UnsupportedAsset { id, name })
-            });
+                    .ok_or(ImageMediaError::UnsupportedAsset { id, name }),
+            };
             bindings.insert(id, resolved);
         }
         Self {
             bindings,
-            inferred: manifest.is_none(),
+            inferred: archive_bindings.inferred,
         }
     }
 

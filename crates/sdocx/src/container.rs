@@ -8,7 +8,9 @@ use crate::error::{Error, Result, check_limit};
 use crate::formula::FormulaResources;
 use crate::image::decode_text_images;
 use crate::integrity::IntegrityVerifier;
-use crate::media::{MediaResolver, media_archive_id, parse_media_manifest_bytes_with_limits};
+use crate::media::{
+    MediaBindings, MediaResolver, media_archive_id, parse_media_manifest_bytes_with_limits,
+};
 use crate::note::{StoredNoteHeader, parse_note_bytes_with_limits};
 use crate::page::parse_page;
 use crate::report::{DiagnosticCode, ParseReport};
@@ -153,11 +155,10 @@ fn parse_archive_from_reader<R: Read + Seek>(
         .and_then(|resource| resource.data(&metadata.media_assets))
         .map(|bytes| parse_media_manifest_bytes_with_limits(bytes, &options.limits))
         .transpose()?;
-    let archive_names = archive.file_names().collect();
     let media = MediaResolver::new(
-        metadata.media_manifest.as_ref(),
+        MediaBindings::new(metadata.media_manifest.as_ref(), archive.file_names()),
         &metadata.media_assets,
-        &archive_names,
+        |name| archive.index_for_name(name).is_some(),
     );
     if let Some(note) = &mut note {
         decode_text_images(&mut note.title, &media, "note.note", &mut report)?;

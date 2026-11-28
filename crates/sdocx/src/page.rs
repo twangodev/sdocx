@@ -503,7 +503,6 @@ fn is_builtin_template_id(id: u32) -> bool {
 mod provenance_tests {
     use super::*;
     use crate::{ObjectRenderLayer, PageObjectContent, ProgressStage, StoredObject};
-    use std::collections::HashSet;
 
     fn frame(kind: i16, properties: u8, fields: u32, fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
         let offset = 17 + fixed.len();
@@ -556,7 +555,11 @@ mod provenance_tests {
     }
 
     fn decode(objects: &[StoredObject], data: &[u8]) -> Vec<crate::PageObject> {
-        let media = MediaResolver::new(None, &[], &HashSet::new());
+        let media = MediaResolver::new(
+            crate::media::MediaBindings::new(None, std::iter::empty()),
+            &[],
+            |_| false,
+        );
         let limits = ParseLimits::default();
         let document_metadata = crate::DocumentMetadata::default();
         let formula_resources = FormulaResources::new(&document_metadata);
