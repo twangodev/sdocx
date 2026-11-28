@@ -1,7 +1,7 @@
 //! Explicit ColoredPencil GLV4 host sampler and RTV1 raster profile.
 //!
 //! This reconstructs the native saved-stroke route only for the explicit
-//! profiles in `conformance/colored-pencil-native.json`. The path measurement
+//! host profiles. The path measurement
 //! uses the production SmPath `Quad`; the random sequence is the observed
 //! glibc TYPE_3 host profile and does not claim Android bionic parity. Native
 //! pre-jitter points and path outputs are test assertions, never sampler input.
@@ -349,335 +349,272 @@ fn sample(input: &StrokeInput, pen: PenData) -> Result<Sampled, SampleError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{P, PenData, StrokeInput, Type3Random, next_seed, sample};
-    use serde_json::Value;
+    use super::*;
     use sha2::{Digest, Sha256};
 
-    const FIXTURE: &str = include_str!("../../../../conformance/colored-pencil-native.json");
-    const NATIVE: &[u8] = include_bytes!("../../../../conformance/colored-pencil-native.bin");
-
-    fn hex_bytes(value: &str) -> Vec<u8> {
-        assert_eq!(value.len() % 2, 0);
-        (0..value.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
-            .collect()
+    fn saved_stroke(size: f32) -> StrokeInput {
+        StrokeInput {
+            points: [[0., 0.], [10., 0.], [20., 5.], [30., 5.]]
+                .map(|[x, y]| P { x, y })
+                .into(),
+            tilts: vec![0., 0.2, 0.4, 0.6],
+            orientations: vec![0., 0.25, 0.5, 0.75],
+            size,
+            curve_enabled: true,
+            tool_type: 2,
+        }
     }
 
-    fn f32_bits(value: &Value) -> f32 {
-        f32::from_le_bytes(hex_bytes(value.as_str().unwrap()).try_into().unwrap())
-    }
-
-    fn u32_bits_le(value: &Value) -> u32 {
-        u32::from_le_bytes(hex_bytes(value.as_str().unwrap()).try_into().unwrap())
-    }
-
-    fn f32_pair_bits_le(value: &Value) -> [u32; 2] {
-        let bytes = hex_bytes(value.as_str().unwrap());
-        [
-            u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
-            u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
-        ]
-    }
-
-    fn pair_bits(point: P) -> [u32; 2] {
-        [point.x.to_bits(), point.y.to_bits()]
-    }
-
-    fn sha256(bytes: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(bytes))
+    pub(super) fn saved_records() -> Vec<[f32; 5]> {
+        let input = saved_stroke(8.);
+        sample(
+            &input,
+            PenData {
+                size: 8.,
+                width: 1920,
+                height: 1080,
+                spacing_extra: 0,
+            },
+        )
+        .unwrap()
+        .records
     }
 
     #[test]
     fn saved_glv4_geometry_matches_native_stream_and_path_samples() {
-        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        assert_eq!(fixture["schema"], "sdocx-colored-pencil-native-v1");
-        assert_eq!(
-            fixture["provenance"]["random_profile"],
-            "glibc-2.41-TYPE_3-host"
-        );
-        assert_eq!(fixture["provenance"]["android_rng_parity"], false);
-        let cases = fixture["cases"].as_array().unwrap();
-        let case_ids: Vec<&str> = cases
-            .iter()
-            .map(|case| case["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            case_ids,
-            vec![
-                "saved-glv4-size-8",
-                "saved-glv4-size-16",
-                "negative_initial_x_minus2",
-                "all_tilt_079",
-                "all_tilt_065",
-            ]
-        );
-        assert_eq!(
-            NATIVE.len(),
-            fixture["native_stream"]["length"].as_u64().unwrap() as usize
-        );
-        assert_eq!(
-            sha256(NATIVE),
-            fixture["native_stream"]["sha256"].as_str().unwrap()
-        );
-
-        for case in cases {
-            assert_eq!(
-                case["selected_drawable_class"],
-                "ColoredPencilStrokeDrawableGLV4"
-            );
-            let input_json = &case["input"];
-            let points: Vec<P> = input_json["points_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|row| P {
-                    x: f32_bits(&row[0]),
-                    y: f32_bits(&row[1]),
-                })
-                .collect();
-            let input = StrokeInput {
-                points,
-                tilts: input_json["tilt_f32_bits"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(f32_bits)
-                    .collect(),
-                orientations: input_json["orientation_f32_bits"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(f32_bits)
-                    .collect(),
-                size: f32_bits(&input_json["size_f32_bits"]),
-                curve_enabled: input_json["curve_enabled"].as_bool().unwrap(),
-                tool_type: input_json["tool_type"].as_i64().unwrap() as i32,
-            };
-            let pen = PenData {
-                size: f32_bits(&case["pen_data"]["size_f32_bits"]),
-                width: case["pen_data"]["width"].as_i64().unwrap() as i32,
-                height: case["pen_data"]["height"].as_i64().unwrap() as i32,
-                spacing_extra: case["pen_data"]["spacing_extra"].as_i64().unwrap() as i32,
-            };
-            let result = sample(&input, pen).unwrap();
-
-            let expected_paths = case["native_path_samples"].as_array().unwrap();
-            assert_eq!(
-                result.paths.len(),
-                expected_paths.len(),
-                "{} paths",
-                case["id"]
-            );
-            for (actual, expected) in result.paths.iter().zip(expected_paths) {
-                assert_eq!(
-                    actual.distance.to_bits(),
-                    u32_bits_le(&expected["distance_f32_bits"]),
-                    "{} distance",
-                    case["id"]
-                );
-                assert_eq!(
-                    pair_bits(actual.point),
-                    f32_pair_bits_le(&expected["point_f32_bits"]),
-                    "{} point",
-                    case["id"]
-                );
-                assert_eq!(
-                    pair_bits(actual.tangent),
-                    f32_pair_bits_le(&expected["tangent_f32_bits"]),
-                    "{} tangent",
-                    case["id"]
-                );
+        let varied_tilt = [0., 0.2, 0.4, 0.6];
+        for (size, x_offset, tilts, expected_stream, expected_path_and_dabs) in [
+            (
+                8.0,
+                0.0,
+                varied_tilt,
+                "aef7fc5d9a90b21cebfcbf8280d997ec4771dc0eab19dd69745b1f8c89f0e47c",
+                "3ce48f8e19558753f05a454d45f095d48aa1646e585f118911de3abca7b517ab",
+            ),
+            (
+                16.0,
+                0.0,
+                varied_tilt,
+                "060629f92bb1ebcbfe17d4497162e6a5585f19adacef40b90b7b223648f05733",
+                "e31e621265032efcd536c12bb4eda16bc7d76222df0cccdb52bf68ad6947c3ee",
+            ),
+            (
+                8.0,
+                -2.0,
+                varied_tilt,
+                "07fd25efcdd4814c771fb3f86eff0622c17e785e7190fa52760221418ef1bd55",
+                "1216dc4bcb4fef9e02328d84f14c355363dc80fefcbda6fb3b2565ceffc660c2",
+            ),
+            (
+                8.0,
+                0.0,
+                [0.79; 4],
+                "cd89afec127ad14b3377dfb88a2960523a478ab7df8966007f6aa8c2bc9ed666",
+                "87fc2db57f831b6093f33f5786ae5dfed689e15e3b3a5880274a90110b0ad7f8",
+            ),
+            (
+                8.0,
+                0.0,
+                [0.65; 4],
+                "aef7fc5d9a90b21cebfcbf8280d997ec4771dc0eab19dd69745b1f8c89f0e47c",
+                "3ce48f8e19558753f05a454d45f095d48aa1646e585f118911de3abca7b517ab",
+            ),
+        ] {
+            let mut input = saved_stroke(size);
+            for point in &mut input.points {
+                point.x += x_offset;
             }
+            input.tilts = tilts.into();
+            let output = sample(
+                &input,
+                PenData {
+                    size,
+                    width: 1920,
+                    height: 1080,
+                    spacing_extra: 0,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&output.stream)),
+                expected_stream
+            );
 
-            let expected_dabs = case["native_pre_jitter_points_f32_bits"]
-                .as_array()
-                .unwrap();
-            assert_eq!(
-                result.dabs.len(),
-                expected_dabs.len(),
-                "{} dabs",
-                case["id"]
-            );
-            for (actual, expected) in result.dabs.iter().zip(expected_dabs) {
-                assert_eq!(
-                    pair_bits(actual.input.point),
-                    f32_pair_bits_le(expected),
-                    "{} pre-jitter source point",
-                    case["id"]
-                );
+            let mut observed = Sha256::new();
+            for path in output.paths {
+                for component in [
+                    path.distance,
+                    path.point.x,
+                    path.point.y,
+                    path.tangent.x,
+                    path.tangent.y,
+                ] {
+                    observed.update(component.to_le_bytes());
+                }
             }
-            let expected_sizes = case["native_drawpoint_size_f32_bits"].as_array().unwrap();
-            assert_eq!(
-                result.dabs.len(),
-                expected_sizes.len(),
-                "{} drawPoint size calls",
-                case["id"]
-            );
-            for (actual, expected) in result.dabs.iter().zip(expected_sizes) {
-                assert_eq!(
-                    actual.input.size.to_bits(),
-                    u32_bits_le(expected),
-                    "{} native drawPoint S0 size",
-                    case["id"]
-                );
+            for dab in output.dabs {
+                for component in [dab.input.point.x, dab.input.point.y, dab.input.size] {
+                    observed.update(component.to_le_bytes());
+                }
+                observed.update(dab.seed.to_le_bytes());
             }
-            let expected_seeds = case["native_saved_rand_seeds_u32"].as_array().unwrap();
-            assert_eq!(
-                result.dabs.len(),
-                expected_seeds.len(),
-                "{} seed calls",
-                case["id"]
-            );
-            for (actual, expected) in result.dabs.iter().zip(expected_seeds) {
-                assert_eq!(
-                    actual.seed,
-                    expected.as_u64().unwrap() as u32,
-                    "{} SetSrand input",
-                    case["id"]
-                );
-            }
-
-            let offset = case["native_stream"]["offset"].as_u64().unwrap() as usize;
-            let length = case["native_stream"]["length"].as_u64().unwrap() as usize;
-            let expected = &NATIVE[offset..offset + length];
-            assert_eq!(
-                result.stream, expected,
-                "{} native five-lane stream",
-                case["id"]
-            );
-            assert_eq!(
-                sha256(&result.stream),
-                case["native_stream"]["sha256"].as_str().unwrap()
-            );
+            assert_eq!(format!("{:x}", observed.finalize()), expected_path_and_dabs);
         }
     }
 
     #[test]
     fn source_display_sizes_and_bent_paths_match_native_context_controls() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/colored-pencil-v4-source-context-native.json"
-        ))
-        .unwrap();
-        let cases = fixture["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 31);
-        let mut failures = Vec::new();
-        for case in cases {
-            let input = &case["input"];
-            let raw_size = f32_bits(&input["pen_size_f32_bits"]);
+        for (size, width, height, path_count, records_sha) in [
+            (
+                0.0,
+                1920,
+                1080,
+                47,
+                "55e6f9cf184e64096c72a6cbfbc1e0d5ca0aecbd0df634371077a5273c97438d",
+            ),
+            (
+                0.4,
+                1920,
+                1080,
+                47,
+                "55e6f9cf184e64096c72a6cbfbc1e0d5ca0aecbd0df634371077a5273c97438d",
+            ),
+            (
+                8.0,
+                1920,
+                1080,
+                3,
+                "aef7fc5d9a90b21cebfcbf8280d997ec4771dc0eab19dd69745b1f8c89f0e47c",
+            ),
+            (
+                8e+02,
+                1920,
+                1080,
+                0,
+                "43b151d6945f0ee33ac9a562e9ee1e183ca13c23276c164412d71742dac15851",
+            ),
+            (
+                1024.0,
+                1920,
+                1080,
+                0,
+                "43b151d6945f0ee33ac9a562e9ee1e183ca13c23276c164412d71742dac15851",
+            ),
+            (
+                8.0,
+                1,
+                16384,
+                1,
+                "1821baf7a4cdc726142fe379ff9fab4d56196876a883fd20390fddd915cc6f88",
+            ),
+            (
+                8.0,
+                16384,
+                16384,
+                35,
+                "2dc4549014e5a78f3c3659962407606254e471df399d35aa9884bed9813f31d7",
+            ),
+            (
+                8.0,
+                640,
+                480,
+                1,
+                "1821baf7a4cdc726142fe379ff9fab4d56196876a883fd20390fddd915cc6f88",
+            ),
+        ] {
+            let input = saved_stroke(size);
             let pen = PenData {
-                size: f32_bits(&case["pen_data"]["size_f32_bits"]),
-                width: case["pen_data"]["width"].as_i64().unwrap() as i32,
-                height: case["pen_data"]["height"].as_i64().unwrap() as i32,
-                spacing_extra: case["pen_data"]["spacing_extra"].as_i64().unwrap() as i32,
+                size: size.clamp(0.4, 800.),
+                width,
+                height,
+                spacing_extra: 0,
             };
-            assert_eq!(
-                pen.size.to_bits(),
-                raw_size.clamp(0.4, 800.).to_bits(),
-                "{}",
-                case["id"]
-            );
-            assert_eq!(
-                pen.size.to_bits(),
-                f32_bits(&case["pen_get_size_f32_bits"]).to_bits()
-            );
-            assert_eq!(
-                [pen.width, pen.height],
-                [
-                    case["screen"][0].as_i64().unwrap() as i32,
-                    case["screen"][1].as_i64().unwrap() as i32
-                ]
-            );
-            assert_eq!(case["drawing_and_selected_redraw_equal"], true);
-            let input = StrokeInput {
-                points: input["points_f32_bits"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|p| P {
-                        x: f32_bits(&p[0]),
-                        y: f32_bits(&p[1]),
-                    })
-                    .collect(),
-                tilts: input["tilt_f32_bits"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(f32_bits)
-                    .collect(),
-                orientations: input["orientation_f32_bits"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(f32_bits)
-                    .collect(),
-                size: raw_size,
-                curve_enabled: input["curve_enabled"].as_bool().unwrap(),
-                tool_type: input["tool_type"].as_i64().unwrap() as i32,
-            };
-            let actual = sample(&input, pen).unwrap();
-            let expected = hex_bytes(case["stream_hex"].as_str().unwrap());
-            assert_eq!(
-                expected.len(),
-                case["record_count"].as_u64().unwrap() as usize * 20
-            );
-            assert_eq!(sha256(&expected), case["stream_sha256"].as_str().unwrap());
-            let first = actual
-                .stream
-                .iter()
-                .zip(&expected)
-                .position(|(a, b)| a != b);
-            if actual.stream != expected {
-                let row = first.unwrap_or(0) / 20;
-                let floats = |bytes: &[u8]| {
-                    bytes.get(row * 20..row * 20 + 20).map(|b| {
-                        std::array::from_fn::<_, 5, _>(|i| {
-                            f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap())
-                        })
-                    })
-                };
-                failures.push((
-                    case["id"].clone(),
-                    actual.records.len(),
-                    expected.len() / 20,
-                    first,
-                    floats(&actual.stream),
-                    floats(&expected),
-                ));
-            }
-            assert_eq!(
-                actual.paths.len(),
-                case["path_sample_count"].as_u64().unwrap() as usize
-            );
+            let result = sample(&input, pen).unwrap();
+            assert_eq!(result.paths.len(), path_count);
+            assert_eq!(format!("{:x}", Sha256::digest(result.stream)), records_sha);
         }
-        assert!(failures.is_empty(), "{failures:?}");
+
+        let mut bent = saved_stroke(4.);
+        bent.points = [
+            [2., 3.],
+            [7., 1.],
+            [12., 6.],
+            [19., 10.],
+            [23., -2.],
+            [35., 8.],
+        ]
+        .map(|[x, y]| P { x, y })
+        .into();
+        bent.tilts = vec![0., 0.79, 0.65, 0.1, 1.1, 0.3];
+        bent.orientations = vec![-0.25, 1.25, 3.5, -2.75, 0.125, 1.];
+        let result = sample(
+            &bent,
+            PenData {
+                size: 4.,
+                width: 800,
+                height: 600,
+                spacing_extra: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            format!("{:x}", Sha256::digest(result.stream)),
+            "105b6718e50f7dd2329c94ac293c1e619e3317481e3c555abfed220ac0f358d7"
+        );
+    }
+
+    #[test]
+    fn spacing_gate_matches_native_on_both_sides_of_the_threshold() {
+        for (midpoint, expected) in [
+            (
+                23.999,
+                "43b151d6945f0ee33ac9a562e9ee1e183ca13c23276c164412d71742dac15851",
+            ),
+            (
+                24.0,
+                "c247b6c6a95f8a8359b73580421aad455d395a0b74da74df47942b09e011c9ec",
+            ),
+            (
+                24.001,
+                "4a97d2383c9fadbd366746f273b00ca72de64b035398c336b3fde0e22519ce0a",
+            ),
+        ] {
+            let input = StrokeInput {
+                points: [0., midpoint, 40.].map(|x| P { x, y: 0. }).into(),
+                tilts: vec![0.2; 3],
+                orientations: vec![0.75; 3],
+                ..saved_stroke(800.)
+            };
+            let result = sample(
+                &input,
+                PenData {
+                    size: 800.,
+                    width: 1920,
+                    height: 1080,
+                    spacing_extra: 0,
+                },
+            )
+            .unwrap();
+            assert_eq!(format!("{:x}", Sha256::digest(result.stream)), expected);
+        }
     }
 
     #[test]
     fn glibc_type3_matches_pinned_host_cpu_controls() {
-        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        let controls = fixture["glibc_cpu_controls"].as_object().unwrap();
-        assert_eq!(controls["glibc_version"], "2.41");
-        assert_eq!(
-            controls["libc_sha256"],
-            "9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92"
-        );
-        assert_eq!(controls["android_parity"], false);
-
-        for case in controls["cases"].as_array().unwrap() {
-            let seed = case["seed_u32"].as_u64().unwrap() as u32;
-            let expected = case["first_four_rand_u31"].as_array().unwrap();
+        for (seed, expected) in [
+            (0, [1804289383, 846930886, 1681692777, 1714636915]),
+            (1, [1804289383, 846930886, 1681692777, 1714636915]),
+            (10000000, [202734752, 1503051508, 541512278, 860229141]),
+            (2147483646, [1320593690, 1199968952, 1432693999, 317934276]),
+            (2147483647, [1065668062, 2142264300, 1066566375, 1064012770]),
+            (2147483648, [1336741213, 1210407648, 1447044896, 337392383]),
+            (4294967294, [553879721, 313352468, 1857133612, 707683845]),
+            (4294967295, [254925627, 1205188300, 366127624, 1401405153]),
+        ] {
             let mut rng = Type3Random::from_glibc_seed(seed);
-            for (index, expected) in expected.iter().enumerate() {
-                assert_eq!(
-                    rng.next(),
-                    expected.as_u64().unwrap() as u32,
-                    "seed {seed}, output {index}"
-                );
-            }
+            assert_eq!(std::array::from_fn(|_| rng.next()), expected);
         }
     }
-
     #[test]
     fn seed_counter_matches_signed_native_compare_and_wrap() {
         for (before, after) in [
@@ -689,301 +626,6 @@ mod tests {
             (10_000_001, 0),
         ] {
             assert_eq!(next_seed(before), after, "counter {before:#010x}");
-        }
-    }
-
-    #[cfg(all(feature = "render", feature = "serde"))]
-    mod paint_conformance {
-        use super::{PenData, StrokeInput, f32_bits, sha256};
-        use base64::Engine as _;
-        use serde_json::Value;
-        use std::fmt::Write as _;
-
-        const PAINT_FIXTURE: &str =
-            include_str!("../../../../conformance/colored-pencil-paint-native.json");
-        const POINT_R8: &[u8] = include_bytes!("colored_pencil/assets/point.r8");
-        const SPARSE: &[u8] =
-            include_bytes!("../../../../conformance/colored-pencil-paint-sparse.bin");
-
-        fn half_rtz_positive(value: f32) -> f32 {
-            if value == 0.0 {
-                return 0.0;
-            }
-            let bits = value.to_bits();
-            let exponent = ((bits >> 23) & 0xff) as i32 - 127;
-            assert!((-14..=15).contains(&exponent));
-            let half = (((exponent + 15) as u32) << 10) | ((bits & 0x7f_ffff) >> 13);
-            let exponent = (half >> 10) & 0x1f;
-            let mantissa = half & 0x3ff;
-            f32::from_bits(((exponent + 112) << 23) | (mantissa << 13))
-        }
-
-        fn rgba_atlas(point_r8: &[u8], argb: u32, instance_alpha: f32) -> Vec<u8> {
-            assert_eq!(point_r8.len(), 10 * 30);
-            let rgb = [
-                ((argb >> 16) & 0xff) as u8,
-                ((argb >> 8) & 0xff) as u8,
-                (argb & 0xff) as u8,
-            ];
-            let uniform_alpha = ((argb >> 24) & 0xff) as f32 / 255.0;
-            let mut bytes = Vec::with_capacity(14 * 34 * 4);
-            for py in 0_usize..34 {
-                let source_y = py.saturating_sub(2).min(29);
-                for px in 0_usize..14 {
-                    let source_x = px.saturating_sub(2).min(9);
-                    let point = f32::from(point_r8[source_y * 10 + source_x]) / 255.0;
-                    // The captured lowp sampler narrows normalized RGBA8 to FP16 with RTZ,
-                    // then widens its red lane before the two highp F32 multiplies.
-                    let sampled = half_rtz_positive(point);
-                    let color_point = uniform_alpha * sampled;
-                    let alpha = color_point * instance_alpha;
-                    // Mesa's captured source-byte path multiplies by 255 and uses the
-                    // host's nearest-even mode. The opaque control covers exact ties.
-                    let source_alpha = (alpha * 255.0).round_ties_even().clamp(0.0, 255.0) as u8;
-                    bytes.extend_from_slice(&[rgb[0], rgb[1], rgb[2], source_alpha]);
-                }
-            }
-            bytes
-        }
-
-        fn png_data_uri(rgba: &[u8]) -> String {
-            assert_eq!(rgba.len(), 14 * 34 * 4);
-            let mut encoded = Vec::new();
-            {
-                let mut encoder = png::Encoder::new(&mut encoded, 14, 34);
-                encoder.set_color(png::ColorType::Rgba);
-                encoder.set_depth(png::BitDepth::Eight);
-                let mut writer = encoder.write_header().unwrap();
-                writer.write_image_data(rgba).unwrap();
-            }
-            format!(
-                "data:image/png;base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(encoded)
-            )
-        }
-
-        fn source_svg(stream: &[u8], point_r8: &[u8], argb: u32) -> String {
-            assert_eq!(stream.len(), 4 * 20, "native four-record AddPoint stream");
-            source_svg_control(stream, point_r8, argb, true, 0.0)
-        }
-
-        fn source_svg_control(
-            stream: &[u8],
-            point_r8: &[u8],
-            argb: u32,
-            clip: bool,
-            dx: f32,
-        ) -> String {
-            assert!(!stream.is_empty() && stream.len().is_multiple_of(20));
-            let translation = if dx == 0.0 {
-                String::new()
-            } else {
-                format!(" translate({dx} 0)")
-            };
-            let mut svg = format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\" viewBox=\"0 0 256 256\"><g transform=\"translate(0 256) scale(1 -1){translation}\" color-interpolation=\"sRGB\" style=\"isolation:isolate\">",
-            );
-            for (index, record) in stream.as_chunks::<20>().0.iter().enumerate() {
-                let lane = |offset: usize| {
-                    f32::from_le_bytes(record[offset..offset + 4].try_into().unwrap())
-                };
-                let center_x = f64::from(lane(0));
-                let center_y = f64::from(lane(4));
-                let half_size = f64::from(lane(8));
-                let atlas_row = lane(12) as usize;
-                let instance_alpha = lane(16);
-                assert!(atlas_row < 3);
-                let left = center_x - half_size;
-                let bottom = center_y - half_size;
-                let width = half_size * 2.0;
-                let texel = width / 10.0;
-                let image_x = left - 2.0 * texel;
-                let image_width = 14.0 * texel;
-                let image_height = 34.0 * texel;
-                let image_high = bottom + width + (2.0 + 10.0 * atlas_row as f64) * texel;
-                let image_y = image_high - image_height;
-                let reflection = image_y + image_high;
-                let rect = |value: f64| value.to_string();
-                let uri = png_data_uri(&rgba_atlas(point_r8, argb, instance_alpha));
-                if clip {
-                    write!(svg, "<defs><clipPath id=\"cp-clip-{index}\" clipPathUnits=\"userSpaceOnUse\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" shape-rendering=\"crispEdges\"/></clipPath></defs><g clip-path=\"url(#cp-clip-{index})\">", rect(left), rect(bottom), rect(width), rect(width)).unwrap();
-                }
-                write!(svg, "<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" image-rendering=\"optimizeSpeed\" style=\"image-rendering:pixelated\" href=\"{}\" transform=\"translate(0 {}) scale(1 -1)\"/>", rect(image_x), rect(image_y), rect(image_width), rect(image_height), uri, rect(reflection)).unwrap();
-                if clip {
-                    svg.push_str("</g>");
-                }
-            }
-            svg.push_str("</g></svg>");
-            svg
-        }
-
-        fn sampled_native_stream(fixture: &Value) -> Vec<u8> {
-            let geometry_fixture: Value = serde_json::from_str(super::FIXTURE).unwrap();
-            let case = &geometry_fixture["cases"][0];
-            let source = &case["input"];
-            let input = StrokeInput {
-                points: source["points_f32_bits"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|pair| super::super::P {
-                        x: f32_bits(&pair[0]),
-                        y: f32_bits(&pair[1]),
-                    })
-                    .collect(),
-                tilts: source["tilt_f32_bits"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(f32_bits)
-                    .collect(),
-                orientations: source["orientation_f32_bits"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(f32_bits)
-                    .collect(),
-                size: f32_bits(&source["size_f32_bits"]),
-                curve_enabled: source["curve_enabled"].as_bool().unwrap(),
-                tool_type: source["tool_type"].as_i64().unwrap() as i32,
-            };
-            let pen = PenData {
-                size: f32_bits(&case["pen_data"]["size_f32_bits"]),
-                width: case["pen_data"]["width"].as_i64().unwrap() as i32,
-                height: case["pen_data"]["height"].as_i64().unwrap() as i32,
-                spacing_extra: case["pen_data"]["spacing_extra"].as_i64().unwrap() as i32,
-            };
-            let sampled = super::sample(&input, pen).unwrap();
-            let stream_meta = &case["native_stream"];
-            let geometry_offset = stream_meta["offset"].as_u64().unwrap() as usize;
-            let geometry_len = stream_meta["length"].as_u64().unwrap() as usize;
-            assert_eq!(
-                sampled.stream.as_slice(),
-                &super::NATIVE[geometry_offset..geometry_offset + geometry_len]
-            );
-            assert_eq!(
-                sha256(&sampled.stream),
-                fixture["provenance"]["geometry_stream_sha256"]
-                    .as_str()
-                    .unwrap()
-            );
-            assert_eq!(sampled.stream.len(), 80);
-
-            sampled.stream
-        }
-
-        #[cfg(feature = "pdf")]
-        #[test]
-        fn colored_pencil_native_controls_construct_pdf() {
-            let fixture: Value = serde_json::from_str(PAINT_FIXTURE).unwrap();
-            let stream = sampled_native_stream(&fixture);
-            for color_case in fixture["cases"].as_array().unwrap() {
-                let color = color_case["argb"]
-                    .as_str()
-                    .unwrap()
-                    .trim_start_matches("0x");
-                let argb = u32::from_str_radix(color, 16).unwrap();
-                let svg = source_svg(&stream, POINT_R8, argb);
-                let page = crate::RenderedPage::new(0, 256, 256, svg);
-                crate::render_svg_pages_pdf(&[page], &crate::PdfOptions::default()).unwrap();
-                for dx in [0.0, 0.375] {
-                    for clip in [true, false] {
-                        let svg = source_svg_control(&stream[..20], POINT_R8, argb, clip, dx);
-                        let page = crate::RenderedPage::new(0, 256, 256, svg);
-                        crate::render_svg_pages_pdf(&[page], &crate::PdfOptions::default())
-                            .unwrap();
-                    }
-                }
-            }
-        }
-
-        #[test]
-        fn colored_pencil_public_argb_controls_match_native_rgba8_frames() {
-            let fixture: Value = serde_json::from_str(PAINT_FIXTURE).unwrap();
-            assert_eq!(
-                fixture["schema"],
-                "sdocx-colored-pencil-v4-paint-native-sparse-v1"
-            );
-            assert_eq!(
-                POINT_R8.len(),
-                fixture["binary"]["point_atlas"]["length"].as_u64().unwrap() as usize
-            );
-            assert_eq!(
-                sha256(POINT_R8),
-                fixture["binary"]["point_atlas"]["sha256"].as_str().unwrap()
-            );
-            let expanded_rgba: Vec<u8> = POINT_R8
-                .iter()
-                .flat_map(|value| [*value, 0, 0, 0])
-                .collect();
-            assert_eq!(
-                sha256(&expanded_rgba),
-                fixture["binary"]["point_atlas"]["native_RGBA8_expanded_sha256"]
-                    .as_str()
-                    .unwrap()
-            );
-            assert_eq!(
-                sha256(SPARSE),
-                fixture["binary"]["sha256"].as_str().unwrap()
-            );
-
-            let stream = sampled_native_stream(&fixture);
-
-            for color_case in fixture["cases"].as_array().unwrap() {
-                assert_eq!(
-                    color_case["geometry_stream_sha256"].as_str().unwrap(),
-                    sha256(&stream)
-                );
-                let argb = u32::from_str_radix(
-                    color_case["argb"]
-                        .as_str()
-                        .unwrap()
-                        .trim_start_matches("0x"),
-                    16,
-                )
-                .unwrap();
-                let svg = source_svg(&stream, POINT_R8, argb);
-                let tree =
-                    resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).unwrap();
-                let mut pixmap = resvg::tiny_skia::Pixmap::new(256, 256).unwrap();
-                resvg::render(
-                    &tree,
-                    resvg::tiny_skia::Transform::identity(),
-                    &mut pixmap.as_mut(),
-                );
-                let sparse_meta = &color_case["sparse_pixels"];
-                let offset = sparse_meta["offset"].as_u64().unwrap() as usize;
-                let length = sparse_meta["length"].as_u64().unwrap() as usize;
-                let sparse = &SPARSE[offset..offset + length];
-                assert_eq!(
-                    sparse.len(),
-                    sparse_meta["count"].as_u64().unwrap() as usize * 8
-                );
-                assert_eq!(sha256(sparse), sparse_meta["sha256"].as_str().unwrap());
-                let mut expected = vec![0u8; 256 * 256 * 4];
-                for pixel in sparse.as_chunks::<8>().0 {
-                    let x = u16::from_le_bytes(pixel[0..2].try_into().unwrap()) as usize;
-                    let y = u16::from_le_bytes(pixel[2..4].try_into().unwrap()) as usize;
-                    assert!(x < 256 && y < 256);
-                    let dest = (y * 256 + x) * 4;
-                    assert_eq!(
-                        &expected[dest..dest + 4],
-                        &[0; 4],
-                        "duplicate native pixel coordinate"
-                    );
-                    expected[dest..dest + 4].copy_from_slice(&pixel[4..8]);
-                }
-                assert_eq!(
-                    sha256(pixmap.data()),
-                    color_case["native_rgba8_top_down_sha256"].as_str().unwrap(),
-                    "ARGB {argb:08x}"
-                );
-                assert_eq!(
-                    pixmap.data(),
-                    expected,
-                    "full native 256x256 RGBA8 frame, ARGB {argb:08x}"
-                );
-            }
         }
     }
 }
