@@ -18,7 +18,7 @@ pub(super) fn render(svg: &mut Scene, ink: &PreparedInkPen2V9, replay_index: Opt
         } else if ink.enhanced_antialias {
             render_max(svg, ink, replay);
         } else {
-            render_direct(svg, ink, replay);
+            render_radial_stamps(svg, ink, replay, |_| ColorValue::Rgb(ink.color));
         }
     });
 }
@@ -52,7 +52,7 @@ fn render_per_stamp_rgb(svg: &mut Scene, ink: &PreparedInkPen2V9, replay: bool) 
         if ink.enhanced_antialias {
             render_max(svg, ink, replay);
         } else {
-            render_direct(svg, ink, replay);
+            render_radial_stamps(svg, ink, replay, |_| ColorValue::Rgb(ink.color));
         }
         return;
     }
@@ -111,7 +111,7 @@ fn render_per_stamp_rgb(svg: &mut Scene, ink: &PreparedInkPen2V9, replay: bool) 
         if let Some(atlas) = &max_atlas {
             render_per_stamp_rgb_max(svg, replay, atlas);
         } else {
-            render_per_stamp_rgb_direct(svg, ink, replay);
+            render_radial_stamps(svg, ink, replay, stamp_rgb);
         }
     });
 }
@@ -125,6 +125,8 @@ pub(super) fn valid_record_rgb(records: &[[f32; 9]]) -> bool {
 }
 
 fn field_region(ink: &PreparedInkPen2V9) -> (f64, f64, f64, f64) {
+    // Two canonical page units include boundary antialiasing and keep the
+    // structural PDF colorizer's mask from clipping native half-pixel extents.
     let bounds = ink.bounds;
     let x = bounds.x_min - 2.0;
     let y = bounds.y_min - 2.0;
@@ -136,11 +138,21 @@ fn field_region(ink: &PreparedInkPen2V9) -> (f64, f64, f64, f64) {
     )
 }
 
-fn render_per_stamp_rgb_direct(svg: &mut Scene, ink: &PreparedInkPen2V9, replay: bool) {
-    for (index, vertex) in ink.records.iter().enumerate() {
-        let [cx, cy, rx, ry, edge, coverage, red, green, blue] = *vertex;
-        let color = ColorValue::rgb_components(f64::from(red), f64::from(green), f64::from(blue))
-            .expect("all per-stamp RGB channels were prevalidated");
+fn stamp_rgb([red, green, blue]: [f32; 3]) -> ColorValue {
+    ColorValue::rgb_components(f64::from(red), f64::from(green), f64::from(blue))
+        .expect("all per-stamp RGB channels were prevalidated")
+}
+
+fn render_radial_stamps(
+    svg: &mut Scene,
+    ink: &PreparedInkPen2V9,
+    replay: bool,
+    stamp_color: impl Fn([f32; 3]) -> ColorValue,
+) {
+    for (index, &[cx, cy, rx, ry, edge, coverage, red, green, blue]) in
+        ink.records.iter().enumerate()
+    {
+        let color = stamp_color([red, green, blue]);
         let id = svg.definition::<Gradient>();
         let opacity = f64::from(coverage * ink.opacity as f32);
         let stop = (edge * 2.0).clamp(0.0, 1.0);
@@ -189,88 +201,16 @@ fn render_per_stamp_rgb_max(svg: &mut Scene, replay: bool, atlas: &max_field::Ma
 
     svg.scope(Group::new().masked(&mask), |svg| {
         svg.scope(Group::new().filtered(&color_filter), |svg| {
-            for (index, [cx, cy, rx, ry, edge, coverage, red, green, blue]) in
-                ink.records.iter().enumerate()
-            {
-                let color = ColorValue::rgb_components(
-                    f64::from(*red),
-                    f64::from(*green),
-                    f64::from(*blue),
-                )
-                .expect("all per-stamp RGB channels were prevalidated");
-                let id = svg.definition::<Gradient>();
-                let opacity = f64::from(*coverage * ink.opacity as f32);
-                let stop = (*edge * 2.0).clamp(0.0, 1.0);
-                let gradient = RadialGradient::new(&id)
-                    .cx(0)
-                    .cy(0)
-                    .r(1)
-                    .add(Stop::new(0, color).opacity(opacity))
-                    .add(Stop::new(stop, color).opacity(opacity))
-                    .add(Stop::new(1, color).opacity(0));
-                let matrix = Transform::matrix_unrounded([
-                    f64::from(*rx),
-                    0.0,
-                    0.0,
-                    f64::from(*ry),
-                    f64::from(*cx),
-                    f64::from(*cy),
-                ]);
-                svg.push(
-                    Group::new()
-                        .transformed(matrix)
-                        .add(Definitions::new().add(gradient))
-                        .replay_part(replay.then_some(ReplayPart(index + 1)))
-                        .add(Circle::new().cx(0).cy(0).r(1).fill(Paint::Gradient(id))),
-                );
-            }
+            render_radial_stamps(svg, ink, replay, stamp_rgb);
         });
     });
-}
-
-fn render_direct(svg: &mut Scene, ink: &PreparedInkPen2V9, replay: bool) {
-    for (index, vertex) in ink.records.iter().enumerate() {
-        let [cx, cy, rx, ry, edge, coverage, ..] = *vertex;
-        let color = ColorValue::Rgb(ink.color);
-        let id = svg.definition::<Gradient>();
-        let opacity = f64::from(coverage * ink.opacity as f32);
-        let stop = (edge * 2.0).clamp(0.0, 1.0);
-        let matrix = Transform::matrix_unrounded([
-            f64::from(rx),
-            0.0,
-            0.0,
-            f64::from(ry),
-            f64::from(cx),
-            f64::from(cy),
-        ]);
-        let gradient = RadialGradient::new(&id)
-            .cx(0)
-            .cy(0)
-            .r(1)
-            .add(Stop::new(0, color).opacity(opacity))
-            .add(Stop::new(stop, color).opacity(opacity))
-            .add(Stop::new(1, color).opacity(0));
-        svg.push(
-            Group::new()
-                .transformed(matrix)
-                .add(Definitions::new().add(gradient))
-                .replay_part(replay.then_some(ReplayPart(index + 1)))
-                .add(Circle::new().cx(0).cy(0).r(1).fill(Paint::Gradient(id))),
-        );
-    }
 }
 
 fn render_max(svg: &mut Scene, ink: &PreparedInkPen2V9, replay: bool) {
     if ink.opacity == 0.0 {
         return;
     }
-    let bounds = ink.bounds;
-    // Two canonical page units include boundary antialiasing and keep the
-    // structural PDF colorizer's mask from clipping native half-pixel extents.
-    let x = bounds.x_min - 2.;
-    let y = bounds.y_min - 2.;
-    let width = bounds.x_max - bounds.x_min + 4.;
-    let height = bounds.y_max - bounds.y_min + 4.;
+    let (x, y, width, height) = field_region(ink);
     let filter = svg.definition::<Filter>();
     let color = ink.color;
     let matrix = ColorMatrix::matrix([
