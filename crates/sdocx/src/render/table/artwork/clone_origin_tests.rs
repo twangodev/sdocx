@@ -82,12 +82,13 @@ fn actual_native_clone_uses_virtual_drawn_origin_and_retains_model_cells() {
             .unwrap();
         assert!(case.drawing.source_is_clone);
         let mut table = grid(&[100.0; 2], &[80.0; 2]);
-        table.bbox = rect(source.model_rect);
-        table.style.content_bbox = Some(rect(source.content_rect));
+        table.bbox = BoundingBox::from_f32_edges(source.model_rect);
+        table.style.content_bbox = Some(BoundingBox::from_f32_edges(source.content_rect));
         for cell in &source.cells {
             let [row, column] = cell.position;
-            table.rows[row].cells[column].bbox = rect(cell.saved_rect);
-            table.rows[row].cells[column].content.bbox = rect(cell.content_model_rect);
+            table.rows[row].cells[column].bbox = BoundingBox::from_f32_edges(cell.saved_rect);
+            table.rows[row].cells[column].content.bbox =
+                BoundingBox::from_f32_edges(cell.content_model_rect);
         }
         if case.merged {
             table.rows[0].cells[0].row_span = 2;
@@ -105,7 +106,10 @@ fn actual_native_clone_uses_virtual_drawn_origin_and_retains_model_cells() {
                 );
             }
             assert_eq!(
-                native_rect(borders.drawn_bounds(rect(stage.model_rect))).map(f32::to_bits),
+                borders
+                    .drawn_bounds(BoundingBox::from_f32_edges(stage.model_rect))
+                    .f32_edges()
+                    .map(f32::to_bits),
                 stage.virtual_drawn_rect.map(f32::to_bits),
                 "{} {} virtual drawn rect",
                 case.name,
@@ -114,12 +118,12 @@ fn actual_native_clone_uses_virtual_drawn_origin_and_retains_model_cells() {
         }
         let local_raw = crate::render::embedded::cloned_raw_bounds(
             table.bbox,
-            rect(source.virtual_drawn_rect),
-            rect(case.drawn_run),
+            BoundingBox::from_f32_edges(source.virtual_drawn_rect),
+            BoundingBox::from_f32_edges(case.drawn_run),
         )
         .unwrap();
         assert_eq!(
-            native_rect(local_raw).map(f32::to_bits),
+            local_raw.f32_edges().map(f32::to_bits),
             case.local_raw_rect.map(f32::to_bits),
             "{} native Widget affine",
             case.name
@@ -131,7 +135,7 @@ fn actual_native_clone_uses_virtual_drawn_origin_and_retains_model_cells() {
         };
         let artwork = TableArtworkGeometry::native_drawing(
             constraint,
-            rect(placed.virtual_drawn_rect),
+            BoundingBox::from_f32_edges(placed.virtual_drawn_rect),
             case.drawing.drawing_x,
         )
         .unwrap();
@@ -142,14 +146,14 @@ fn actual_native_clone_uses_virtual_drawn_origin_and_retains_model_cells() {
             let location = [position.row, position.column];
             let cell = cold.cells.iter().find(|c| c.position == location).unwrap();
             let cached = offset_frame(
-                rect(cell.drawing_frame.unwrap()),
+                BoundingBox::from_f32_edges(cell.drawing_frame.unwrap()),
                 [f64::from(case.drawing.drawing_x), 0.0],
             )
             .unwrap();
-            let frame = artwork.background(rect(cell.saved_rect), cached);
+            let frame = artwork.background(BoundingBox::from_f32_edges(cell.saved_rect), cached);
             commands.push(Command::Rect {
                 position: location,
-                bounds_bits: native_rect(frame).map(f32::to_bits),
+                bounds_bits: frame.f32_edges().map(f32::to_bits),
                 radii: [0.0; 2],
                 color: 0,
             });

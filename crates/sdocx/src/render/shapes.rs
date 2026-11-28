@@ -200,8 +200,8 @@ fn matching_arc_sector(
     }
     let owner = shape.metadata.bbox;
     let drawn = shape.drawn_bbox;
-    let owner = [owner.x_min, owner.y_min, owner.x_max, owner.y_max].map(|x| x as f32);
-    let drawn = [drawn.x_min, drawn.y_min, drawn.x_max, drawn.y_max].map(|x| x as f32);
+    let owner = owner.f32_edges();
+    let drawn = drawn.f32_edges();
     if owner.iter().any(|x| !x.is_finite())
         || owner.map(f32::to_bits) != drawn.map(f32::to_bits)
         || shape

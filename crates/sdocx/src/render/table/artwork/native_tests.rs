@@ -82,7 +82,7 @@ enum Command {
 }
 
 fn rect_bits(bounds: BoundingBox) -> [u32; 4] {
-    native_rect(bounds).map(f32::to_bits)
+    bounds.f32_edges().map(f32::to_bits)
 }
 
 #[test]
@@ -101,7 +101,7 @@ fn complete_native_cell_artwork_matches_all_frozen_drawing_cases() {
     let mut total_commands = 0;
     for case in capture.cases {
         let mut table = grid(&case.heights, &case.widths);
-        table.bbox = rect(case.source_table_rect);
+        table.bbox = BoundingBox::from_f32_edges(case.source_table_rect);
         table.style.content_bbox = Some(table.bbox);
         for (index, cell) in table
             .rows
@@ -109,7 +109,7 @@ fn complete_native_cell_artwork_matches_all_frozen_drawing_cases() {
             .flat_map(|row| &mut row.cells)
             .enumerate()
         {
-            cell.bbox = rect(case.saved_cell_rects[index]);
+            cell.bbox = BoundingBox::from_f32_edges(case.saved_cell_rects[index]);
             [cell.row_span, cell.column_span] = case.spans[index];
             let [left, top, right, bottom] = case.borders[index].map(Into::into);
             cell.border = Some(TableBorder {
@@ -135,13 +135,13 @@ fn complete_native_cell_artwork_matches_all_frozen_drawing_cases() {
         for &position in grid.visible_cells() {
             let index = position.row * case.widths.len() + position.column;
             let cached = offset_frame(
-                rect(case.prepared_frames[index]),
+                BoundingBox::from_f32_edges(case.prepared_frames[index]),
                 [f64::from(case.drawing_x), 0.0],
             )
             .unwrap();
             let frame =
                 artwork.background(table.rows[position.row].cells[position.column].bbox, cached);
-            let [left, top, right, bottom] = native_rect(frame);
+            let [left, top, right, bottom] = frame.f32_edges();
             let [dl, dt, dr, db] = case.display_rect;
             if dl < dr && dt < db && !(left < dr && right > dl && top < db && bottom > dt) {
                 continue;

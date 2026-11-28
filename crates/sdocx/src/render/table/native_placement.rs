@@ -166,7 +166,7 @@ impl NativeTableModelState {
     ) -> Result<Self, NativeCellClipError> {
         Ok(self
             .set_rect(
-                native_coordinates(placement.parent_rect()),
+                placement.parent_rect().f32_edges(),
                 NativeTableContentFit::default(),
             )?
             .model)
@@ -312,7 +312,7 @@ impl NativeDocumentTablePlacement {
         let parent_rect = crate::render::embedded::cloned_raw_bounds(
             current_raw_rect,
             current_drawn_rect,
-            native_bounds(target),
+            BoundingBox::from_f32_edges(target),
         )
         .map_err(|_| NativeCellClipError)?;
         Ok(Self { parent_rect })
@@ -350,20 +350,6 @@ impl NativeDocumentTablePlacement {
             )?,
         ))
     }
-}
-
-fn native_bounds([x_min, y_min, x_max, y_max]: [f32; 4]) -> BoundingBox {
-    BoundingBox {
-        x_min: f64::from(x_min),
-        y_min: f64::from(y_min),
-        x_max: f64::from(x_max),
-        y_max: f64::from(y_max),
-    }
-}
-
-#[cfg(all(test, feature = "serde"))]
-fn native_coordinates(rect: BoundingBox) -> [f32; 4] {
-    [rect.x_min, rect.y_min, rect.x_max, rect.y_max].map(|value| value as f32)
 }
 
 #[derive(Debug, Clone, Copy)]

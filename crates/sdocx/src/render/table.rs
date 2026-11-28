@@ -293,7 +293,7 @@ fn prepare_table_drawing_with_artwork_source(
                     }
                     let caller = writer
                         .writer
-                        .cell_origin(coordinates(local_frame))
+                        .cell_origin(local_frame.f32_edges())
                         .ok()?
                         .coordinates()
                         .map(f64::from);
@@ -303,14 +303,14 @@ fn prepare_table_drawing_with_artwork_source(
                     cell.layout.translate(caller[0], caller[1]);
                     let saved = &table.rows[row_index].cells[column_index];
                     cell.native_text_placement = native_placement::NativeCellModelState::new(
-                        coordinates(saved.bbox),
-                        coordinates(saved.content.bbox),
+                        saved.bbox.f32_edges(),
+                        saved.content.bbox.f32_edges(),
                     )
                     .map_err(|_| super::text::native_cell_clip::NativeCellClipError)
                     .and_then(|model| {
                         writer.placement.cell_text(
                             model,
-                            coordinates(local_frame),
+                            local_frame.f32_edges(),
                             writer.writer,
                             [0.0; 2],
                         )
@@ -380,10 +380,6 @@ struct NativeDocumentCellText<'a> {
     writer: native_placement::NativeTableTextWriterWindow,
 }
 
-fn coordinates(rect: BoundingBox) -> [f32; 4] {
-    [rect.x_min, rect.y_min, rect.x_max, rect.y_max].map(|value| value as f32)
-}
-
 fn document_table_rect_update(
     table: &RichTextTable,
     placement: native_placement::NativeDocumentTablePlacement,
@@ -394,11 +390,15 @@ fn document_table_rect_update(
     use super::text::native_cell_clip::NativeCellClipError;
     use native_placement::{NativeTableContentFit, NativeTableModelState};
     NativeTableModelState::new(
-        coordinates(table.bbox),
-        coordinates(table.style.content_bbox.ok_or(NativeCellClipError)?),
+        table.bbox.f32_edges(),
+        table
+            .style
+            .content_bbox
+            .ok_or(NativeCellClipError)?
+            .f32_edges(),
     )?
     .set_rect(
-        coordinates(placement.parent_rect()),
+        placement.parent_rect().f32_edges(),
         NativeTableContentFit::default(),
     )
 }
@@ -451,9 +451,11 @@ impl<'a> NativeDocumentCellText<'a> {
             borders.drawn_bounds(table.bbox),
         )
         .ok()?;
-        let changed = coordinates(placement.parent_rect())
+        let changed = placement
+            .parent_rect()
+            .f32_edges()
             .into_iter()
-            .zip(coordinates(table.bbox))
+            .zip(table.bbox.f32_edges())
             .any(|(next, current)| {
                 let difference = (next - current).abs();
                 difference.is_finite() && difference > 0.001_f32
@@ -466,7 +468,7 @@ impl<'a> NativeDocumentCellText<'a> {
             return None;
         }
         Some((|| {
-            let content = coordinates(source.layout.content_bbox);
+            let content = source.layout.content_bbox.f32_edges();
             let model = update.model.set_content_size(
                 [content[2] - content[0], content[3] - content[1]],
                 NativeTableContentFit {
@@ -484,8 +486,8 @@ impl<'a> NativeDocumentCellText<'a> {
                 y_max,
             });
             let writer = NativeTableTextWriterWindow::from_layout(
-                coordinates(drawn),
-                coordinates(source.layout.measured_bbox),
+                drawn.f32_edges(),
+                source.layout.measured_bbox.f32_edges(),
             )?;
             Ok(Self {
                 source,

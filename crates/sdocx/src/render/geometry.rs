@@ -1,6 +1,19 @@
 use crate::BoundingBox;
 
 impl BoundingBox {
+    pub(crate) fn f32_edges(self) -> [f32; 4] {
+        [self.x_min, self.y_min, self.x_max, self.y_max].map(|edge| edge as f32)
+    }
+
+    pub(super) fn from_f32_edges([x_min, y_min, x_max, y_max]: [f32; 4]) -> Self {
+        Self {
+            x_min: f64::from(x_min),
+            y_min: f64::from(y_min),
+            x_max: f64::from(x_max),
+            y_max: f64::from(y_max),
+        }
+    }
+
     pub(super) fn is_finite_nonempty(self) -> bool {
         [self.x_min, self.y_min, self.x_max, self.y_max]
             .into_iter()

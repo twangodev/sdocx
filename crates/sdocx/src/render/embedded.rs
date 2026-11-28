@@ -8,12 +8,9 @@ pub(super) fn cloned_raw_bounds(
     drawn: BoundingBox,
     target: BoundingBox,
 ) -> Result<BoundingBox, ObjectDiagnosticKind> {
-    let coordinates = |rect: BoundingBox| {
-        [rect.x_min, rect.y_min, rect.x_max, rect.y_max].map(|value| value as f32)
-    };
-    let raw = coordinates(raw);
-    let drawn = coordinates(drawn);
-    let target = coordinates(target);
+    let raw = raw.f32_edges();
+    let drawn = drawn.f32_edges();
+    let target = target.f32_edges();
     if !raw
         .into_iter()
         .chain(drawn)
@@ -52,12 +49,7 @@ pub(super) fn cloned_raw_bounds(
     {
         return Err(ObjectDiagnosticKind::InvalidBounds);
     }
-    Ok(BoundingBox {
-        x_min: f64::from(left),
-        y_min: f64::from(top),
-        x_max: f64::from(right),
-        y_max: f64::from(bottom),
-    })
+    Ok(BoundingBox::from_f32_edges([left, top, right, bottom]))
 }
 
 pub(super) enum PreparedObject {

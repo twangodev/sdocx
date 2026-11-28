@@ -1,7 +1,8 @@
 use super::super::vector::{Rectangle, Styled, Svg};
 use super::*;
 use crate::{
-    GradientStopSource, NativeLine, PaintFloat32, ShapePaint, ShapePaintSource, ShapeStyle,
+    BoundingBox, GradientStopSource, NativeLine, PaintFloat32, ShapePaint, ShapePaintSource,
+    ShapeStyle,
 };
 
 const RECT: [f32; 4] = [10.25, 20.5, 310.25, 70.5];

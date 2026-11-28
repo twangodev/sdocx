@@ -98,7 +98,7 @@ pub(super) fn admit_stroke(stroke: &Stroke, query: [f32; 4]) -> StrokeAdmission 
 }
 
 fn rect_from_bbox(bbox: BoundingBox) -> Option<[f32; 4]> {
-    let rect = [bbox.x_min, bbox.y_min, bbox.x_max, bbox.y_max].map(|value| value as f32);
+    let rect = bbox.f32_edges();
     valid_rect(rect).then_some(rect)
 }
 

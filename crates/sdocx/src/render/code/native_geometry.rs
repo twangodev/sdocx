@@ -14,13 +14,7 @@ impl NativeRect {
     }
 
     fn bounds(self) -> BoundingBox {
-        let [x_min, y_min, x_max, y_max] = self.0.map(f64::from);
-        BoundingBox {
-            x_min,
-            y_min,
-            x_max,
-            y_max,
-        }
+        BoundingBox::from_f32_edges(self.0)
     }
 }
 
@@ -40,12 +34,7 @@ impl NativeCodeGeometry {
         density: f32,
         first_split: Option<BoundingBox>,
     ) -> Option<Self> {
-        let source = NativeRect([
-            bounds.x_min as f32,
-            bounds.y_min as f32,
-            bounds.x_max as f32,
-            bounds.y_max as f32,
-        ]);
+        let source = NativeRect(bounds.f32_edges());
         let width = source.0[2] - source.0[0];
         let left = 16.0 * density;
         let right = 16.0 * density;

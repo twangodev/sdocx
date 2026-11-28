@@ -6,7 +6,7 @@ use super::vector::{
     Transform,
 };
 use super::{PaintDiagnosticKind, PaintRole, RenderTheme};
-use crate::{BoundingBox, Color, ColorPaintSource, NativeLine, NativeShape};
+use crate::{Color, ColorPaintSource, NativeLine, NativeShape};
 
 /// The exact f64 rotation applied to procedural geometry by the SVG renderer.
 #[derive(Clone, Copy, Debug)]
@@ -65,7 +65,7 @@ impl Plan {
         if !matches!(source.gradient_type, 0 | 1) || source.property_flags > 1 {
             return Err(PaintDiagnosticKind::UnsupportedGradientFrame);
         }
-        let rect = bounds(line.reference_bbox);
+        let rect = line.reference_bbox.f32_edges();
         let width = rect[2] - rect[0];
         let height = rect[3] - rect[1];
         let object_rotation = line
@@ -153,8 +153,8 @@ impl Plan {
         if !active || !source.trailing_data.is_empty() || !matches!(source.gradient_type, 0 | 1) {
             return Err(PaintDiagnosticKind::UnsupportedPaint);
         }
-        let metadata = bounds(shape.metadata.bbox);
-        let drawn = bounds(shape.drawn_bbox);
+        let metadata = shape.metadata.bbox.f32_edges();
+        let drawn = shape.drawn_bbox.f32_edges();
         if metadata != drawn
             || metadata.iter().any(|v| !v.is_finite())
             || shape
@@ -164,7 +164,7 @@ impl Plan {
         {
             return Err(PaintDiagnosticKind::UnsupportedGradientFrame);
         }
-        let rect = bounds(shape.geometry_bbox);
+        let rect = shape.geometry_bbox.f32_edges();
         let width = rect[2] - rect[0];
         let height = rect[3] - rect[1];
         let center = [(rect[0] + rect[2]) * 0.5, (rect[1] + rect[3]) * 0.5];
@@ -266,15 +266,6 @@ impl Plan {
         scene.push(definition);
         Paint::Gradient(id)
     }
-}
-
-fn bounds(bbox: BoundingBox) -> [f32; 4] {
-    [
-        bbox.x_min as f32,
-        bbox.y_min as f32,
-        bbox.x_max as f32,
-        bbox.y_max as f32,
-    ]
 }
 
 fn project_stops(

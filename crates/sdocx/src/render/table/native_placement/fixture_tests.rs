@@ -176,12 +176,12 @@ fn changed_stored_row_height_withdraws_cached_cell_clip_provenance() {
     )
     .unwrap();
     let update = NativeTableModelState::new(
-        native_coordinates(table.bbox),
-        native_coordinates(table.style.content_bbox.unwrap()),
+        table.bbox.f32_edges(),
+        table.style.content_bbox.unwrap().f32_edges(),
     )
     .unwrap()
     .set_rect(
-        native_coordinates(placement.parent_rect()),
+        placement.parent_rect().f32_edges(),
         NativeTableContentFit::default(),
     )
     .unwrap();
@@ -198,7 +198,7 @@ fn changed_stored_row_height_withdraws_cached_cell_clip_provenance() {
     let drawing = prepare_table_clone_drawing(
         table,
         source.object_spans[0].layout_constraint,
-        native_bounds(entry.text_bound()),
+        BoundingBox::from_f32_edges(entry.text_bound()),
         theme,
         &renderer,
         Some(NativeTableDocumentSource::from_entry(entry, prepared)),
@@ -353,8 +353,8 @@ fn ordinary_parent_model_transitions_match_immediate_native_content_and_dimensio
         panic!("actual source-derived preparation required")
     };
     let mut model = NativeTableModelState::new(
-        native_coordinates(table.bbox),
-        native_coordinates(table.style.content_bbox.unwrap()),
+        table.bbox.f32_edges(),
+        table.style.content_bbox.unwrap().f32_edges(),
     )
     .unwrap();
     let mut columns = table.column_widths.clone();
@@ -400,16 +400,16 @@ fn ordinary_parent_model_transitions_match_immediate_native_content_and_dimensio
         let drawn = if index == 0 {
             table_drawn_bounds(&table)
         } else {
-            borders.drawn_bounds(native_bounds(model.raw_rect()))
+            borders.drawn_bounds(BoundingBox::from_f32_edges(model.raw_rect()))
         };
         let placement = NativeDocumentTablePlacement::from_entry(
             entry,
             offset,
-            native_bounds(model.raw_rect()),
+            BoundingBox::from_f32_edges(model.raw_rect()),
             drawn,
         )
         .unwrap();
-        let request = native_coordinates(placement.parent_rect());
+        let request = placement.parent_rect().f32_edges();
         assert_rect(
             request,
             &transitions[index]["input_bits"],
@@ -433,7 +433,7 @@ fn ordinary_parent_model_transitions_match_immediate_native_content_and_dimensio
         model = update.model;
         check(index + 1, "SetRect.complete", model, &columns, &rows);
         if index == 0 {
-            let content = native_coordinates(prepared.content_bbox);
+            let content = prepared.content_bbox.f32_edges();
             let size = [content[2] - content[0], content[3] - content[1]];
             assert_eq!(
                 size.map(f32::to_bits),
@@ -484,29 +484,26 @@ fn actual_document_feedback_preserves_native_cell_source_and_writer_stages() {
             .rows
             .iter()
             .flat_map(|row| &row.cells)
-            .map(|cell| native_coordinates(cell.frame))
+            .map(|cell| cell.frame.f32_edges())
             .collect();
         let mut cells: Vec<_> = table
             .rows
             .iter()
             .flat_map(|row| &row.cells)
             .map(|cell| {
-                NativeCellModelState::new(
-                    native_coordinates(cell.bbox),
-                    native_coordinates(cell.content.bbox),
-                )
-                .unwrap()
+                NativeCellModelState::new(cell.bbox.f32_edges(), cell.content.bbox.f32_edges())
+                    .unwrap()
             })
             .collect();
         let mut model = NativeTableModelState::new(
-            native_coordinates(table.bbox),
-            native_coordinates(table.style.content_bbox.unwrap()),
+            table.bbox.f32_edges(),
+            table.style.content_bbox.unwrap().f32_edges(),
         )
         .unwrap();
         let writer = &case["writer"];
         assert_eq!(
             model.content_rect(),
-            native_coordinates(table.style.content_bbox.unwrap())
+            table.style.content_bbox.unwrap().f32_edges()
         );
         assert_rect(
             model.raw_rect(),
@@ -533,17 +530,18 @@ fn actual_document_feedback_preserves_native_cell_source_and_writer_stages() {
                 };
                 let origin: [u32; 2] =
                     serde_json::from_value(writer[origin_field].clone()).unwrap();
-                let current_drawn = borders.drawn_bounds(native_bounds(model.raw_rect()));
+                let current_drawn =
+                    borders.drawn_bounds(BoundingBox::from_f32_edges(model.raw_rect()));
                 let feedback = NativeDocumentTablePlacement::from_entry(
                     entry,
                     origin.map(f32::from_bits),
-                    native_bounds(model.raw_rect()),
+                    BoundingBox::from_f32_edges(model.raw_rect()),
                     current_drawn,
                 )
                 .unwrap();
                 let parent_index = if stage == 1 { 0 } else { 2 };
                 assert_rect(
-                    native_coordinates(feedback.parent_rect()),
+                    feedback.parent_rect().f32_edges(),
                     &writer["native_parent_rects_bits"][parent_index],
                     "native parent affine",
                 );
@@ -575,7 +573,9 @@ fn actual_document_feedback_preserves_native_cell_source_and_writer_stages() {
                         "table content fit",
                     );
                     assert_rect(
-                        native_coordinates(borders.drawn_bounds(native_bounds(model.raw_rect()))),
+                        borders
+                            .drawn_bounds(BoundingBox::from_f32_edges(model.raw_rect()))
+                            .f32_edges(),
                         &writer["table_drawn_before_move_bits"],
                         "fitted table drawn",
                     );
@@ -585,11 +585,11 @@ fn actual_document_feedback_preserves_native_cell_source_and_writer_stages() {
             let drawn = if stage == 0 {
                 table_drawn_bounds(&table)
             } else {
-                borders.drawn_bounds(native_bounds(model.raw_rect()))
+                borders.drawn_bounds(BoundingBox::from_f32_edges(model.raw_rect()))
             };
             let window = NativeTableTextWriterWindow::from_layout(
-                native_coordinates(drawn),
-                native_coordinates(prepared.measured_bbox),
+                drawn.f32_edges(),
+                prepared.measured_bbox.f32_edges(),
             )
             .unwrap();
             let observed_writer = &writer[writer_stages[stage]];
@@ -731,8 +731,7 @@ fn near_equal_document_bounds_withdraw_cell_feedback_provenance() {
     )
     .unwrap();
     let differences = std::array::from_fn::<_, 4, _>(|axis| {
-        (native_coordinates(parent.parent_rect())[axis] - native_coordinates(table.bbox)[axis])
-            .abs()
+        (parent.parent_rect().f32_edges()[axis] - table.bbox.f32_edges()[axis]).abs()
     });
     assert!(
         differences
@@ -747,7 +746,7 @@ fn near_equal_document_bounds_withdraw_cell_feedback_provenance() {
     let drawing = prepare_table_clone_drawing(
         table,
         source.object_spans[0].layout_constraint,
-        native_bounds(entry.text_bound()),
+        BoundingBox::from_f32_edges(entry.text_bound()),
         theme,
         &renderer,
         Some(NativeTableDocumentSource::from_entry(entry, prepared)),
