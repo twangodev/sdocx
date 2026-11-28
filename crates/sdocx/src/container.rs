@@ -296,34 +296,40 @@ struct ParsedPageRecord<'a> {
 }
 
 fn order_page_records<'a>(
-    records: Vec<ParsedPageRecord<'a>>,
+    mut records: Vec<ParsedPageRecord<'a>>,
     page_ids: &[String],
     report: &mut ParseWarnings,
 ) -> Vec<ParsedPageRecord<'a>> {
-    let mut indexes_by_id: HashMap<String, VecDeque<usize>> = HashMap::new();
-    for (index, record) in records.iter().enumerate() {
-        indexes_by_id
-            .entry(record.semantic.uuid.clone())
-            .or_default()
-            .push_back(index);
+    let archive_ids = records.iter().map(|record| &record.semantic.uuid);
+    let mut listed = page_ids.len();
+    if archive_ids.take(listed).ne(page_ids) {
+        let mut indexes_by_id: HashMap<String, VecDeque<usize>> = HashMap::new();
+        for (index, record) in records.iter().enumerate() {
+            indexes_by_id
+                .entry(record.semantic.uuid.clone())
+                .or_default()
+                .push_back(index);
+        }
+
+        let mut remaining = records.into_iter().map(Some).collect::<Vec<_>>();
+        let mut ordered = Vec::with_capacity(remaining.len());
+        for page_id in page_ids {
+            if let Some(index) = indexes_by_id.get_mut(page_id).and_then(VecDeque::pop_front) {
+                ordered.extend(remaining[index].take());
+            } else {
+                report.warning(
+                    DiagnosticCode::MissingPageEntry,
+                    Some("pageIdInfo.dat"),
+                    || format!("page manifest references missing page {page_id}"),
+                );
+            }
+        }
+        listed = ordered.len();
+        ordered.extend(remaining.into_iter().flatten());
+        records = ordered;
     }
 
-    let mut remaining = records.into_iter().map(Some).collect::<Vec<_>>();
-    let mut ordered = Vec::with_capacity(remaining.len());
-    for page_id in page_ids {
-        if let Some(index) = indexes_by_id.get_mut(page_id).and_then(VecDeque::pop_front) {
-            if let Some(record) = remaining[index].take() {
-                ordered.push(record);
-            }
-        } else {
-            report.warning(
-                DiagnosticCode::MissingPageEntry,
-                Some("pageIdInfo.dat"),
-                || format!("page manifest references missing page {page_id}"),
-            );
-        }
-    }
-    for record in remaining.into_iter().flatten() {
+    for record in &records[listed..] {
         report.warning(
             DiagnosticCode::UnlistedPageEntry,
             Some(record.archive_entry),
@@ -334,9 +340,8 @@ fn order_page_records<'a>(
                 )
             },
         );
-        ordered.push(record);
     }
-    ordered
+    records
 }
 
 struct ArchiveEntries {
