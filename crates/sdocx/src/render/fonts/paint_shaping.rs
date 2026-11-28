@@ -9,6 +9,7 @@ use crate::render::harfrust;
 use harfrust::font::{AdvanceWidthBatch, BuiltinFontFuncs, FontFuncs};
 use harfrust::{FontRef, GlyphId, IntegerScalingRounding, ShapeOptions, ShaperData};
 
+use super::paint_selection::{MAX_SOURCE_BYTES, MAX_SOURCE_UTF16};
 use super::{PaintGlyphMetrics, PaintMetricError, PaintMetricInput, PaintMetrics};
 
 mod device_tables;
@@ -19,8 +20,6 @@ pub use pieces::{PaintFeatureProfile, PaintMeasuredPiece, PaintPieceError, Paint
 
 use positioning_domain::PositioningDomain;
 
-const MAX_SOURCE_BYTES: usize = 262_144;
-const MAX_SOURCE_UTF16: u32 = 65_536;
 const MAX_INPUT_SCALARS: usize = 16_384;
 const MAX_OUTPUT_GLYPHS: usize = 65_536;
 const MAX_SHAPING_OPERATIONS: i32 = 2_000_000;
@@ -44,6 +43,23 @@ pub enum PaintShapeClusterLevel {
 pub struct PaintSourceInfo {
     pub character: char,
     pub owner_utf16: u32,
+}
+
+impl PaintSourceInfo {
+    pub(super) fn for_text(text: &str, mut owner_utf16: u32) -> impl Iterator<Item = Self> {
+        text.chars().map(move |character| {
+            let info = Self {
+                character,
+                owner_utf16,
+            };
+            owner_utf16 = info.end_utf16();
+            info
+        })
+    }
+
+    pub(super) fn end_utf16(self) -> u32 {
+        self.owner_utf16 + self.character.len_utf16() as u32
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,7 +309,7 @@ fn shape_with_metrics(
 ) -> Result<PaintShapedData, PaintShapeError> {
     let (font, data) = engine;
     let scale = domain.scale();
-    let mut buffer = request.buffer()?;
+    let (mut buffer, source_utf16_length) = request.buffer()?;
     buffer.set_shaping_limits(domain.glyph_budget(&request)?, MAX_SHAPING_OPERATIONS);
     let features: Vec<_> = request
         .features
@@ -348,20 +364,18 @@ fn shape_with_metrics(
         });
     }
     let source_range_utf16 = match (request.infos.first(), request.infos.last()) {
-        (Some(first), Some(last)) => {
-            first.owner_utf16..last.owner_utf16 + last.character.len_utf16() as u32
-        }
+        (Some(first), Some(last)) => first.owner_utf16..last.end_utf16(),
         _ => 0..0,
     };
     Ok(PaintShapedData {
-        source_utf16_length: request.source.encode_utf16().count() as u32,
+        source_utf16_length,
         source_range_utf16,
         glyphs,
     })
 }
 
 impl PaintShapeRequest<'_> {
-    fn buffer(self) -> Result<harfrust::UnicodeBuffer, PaintShapeError> {
+    fn buffer(self) -> Result<(harfrust::UnicodeBuffer, u32), PaintShapeError> {
         if self.source.len() > MAX_SOURCE_BYTES
             || self.infos.len() > MAX_INPUT_SCALARS
             || self.features.len() > MAX_FEATURES
@@ -380,23 +394,21 @@ impl PaintShapeRequest<'_> {
         {
             return Err(PaintShapeError::InputBudget);
         }
-        let mut source = HashMap::new();
-        let mut owner = 0_u32;
-        for character in self.source.chars() {
-            source.insert(owner, character);
-            owner += character.len_utf16() as u32;
-            if owner > MAX_SOURCE_UTF16 {
-                return Err(PaintShapeError::InputBudget);
-            }
+        let source_utf16_length = self
+            .source
+            .encode_utf16()
+            .take(MAX_SOURCE_UTF16 + 1)
+            .count();
+        if source_utf16_length > MAX_SOURCE_UTF16 {
+            return Err(PaintShapeError::InputBudget);
         }
-        let mut next = self.infos.first().map(|info| info.owner_utf16);
-        for info in self.infos {
-            if next != Some(info.owner_utf16)
-                || source.get(&info.owner_utf16) != Some(&info.character)
-            {
+        if let Some(first) = self.infos.first() {
+            let selection = PaintSourceInfo::for_text(self.source, 0)
+                .skip_while(|info| info.owner_utf16 < first.owner_utf16)
+                .take(self.infos.len());
+            if !selection.eq(self.infos.iter().copied()) {
                 return Err(PaintShapeError::InvalidSource);
             }
-            next = Some(info.owner_utf16 + info.character.len_utf16() as u32);
         }
         if self
             .features
@@ -451,7 +463,7 @@ impl PaintShapeRequest<'_> {
         });
         buffer.set_pre_context(self.pre_context);
         buffer.set_post_context(self.post_context);
-        Ok(buffer)
+        Ok((buffer, source_utf16_length as u32))
     }
 }
 

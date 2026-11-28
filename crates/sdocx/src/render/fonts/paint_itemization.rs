@@ -72,18 +72,7 @@ impl PaintItemization {
             })?;
         let start = selected.characters().start;
         let selected_text = &source[selected.bytes().clone()];
-        let mut owner_utf16 = range_utf16.start;
-        let infos: Vec<_> = selected_text
-            .chars()
-            .map(|character| {
-                let info = PaintSourceInfo {
-                    character,
-                    owner_utf16,
-                };
-                owner_utf16 += character.len_utf16() as u32;
-                info
-            })
-            .collect();
+        let infos: Vec<_> = PaintSourceInfo::for_text(selected_text, range_utf16.start).collect();
         let chunks = script_ranges(&infos, |info, _| harfrust::script_for(info.character))
             .into_iter()
             .map(|(range, script)| {

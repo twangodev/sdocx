@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use super::PaintSourceInfo;
 use crate::text_index::{TextIndex, TextSource};
 
 pub(super) const MAX_SOURCE_BYTES: usize = 262_144;
@@ -20,9 +21,9 @@ pub(super) fn index_selection<'a>(
     }
     let mut source_utf16 = 0_u32;
     let mut selected_scalars = 0;
-    for character in source.chars() {
-        selected_scalars += usize::from(selected_utf16.contains(&source_utf16));
-        source_utf16 += character.len_utf16() as u32;
+    for info in PaintSourceInfo::for_text(source, 0) {
+        selected_scalars += usize::from(selected_utf16.contains(&info.owner_utf16));
+        source_utf16 = info.end_utf16();
         if source_utf16 as usize > MAX_SOURCE_UTF16 {
             return Err(SelectionError::InputBudget);
         }

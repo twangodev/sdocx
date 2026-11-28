@@ -631,6 +631,10 @@ fn utf16_source_validation_rejects_bytes_surrogate_interiors_and_missing_scalars
         [0, 1, 3]
     );
     assert!(shaper.shape(simple_request(source, &valid)).is_ok());
+    let middle = shaper.shape(simple_request(source, &valid[1..2])).unwrap();
+    assert_eq!(middle.source_utf16_length(), 4);
+    assert_eq!(middle.source_range_utf16(), 1..3);
+
     for invalid in [
         vec![valid[0], valid[2]],
         vec![
@@ -700,7 +704,7 @@ fn properties_budgets_and_scale_domain_are_checked() {
         }),
         Err(PaintShapeError::InvalidProperties)
     ));
-    let oversized = "A".repeat(MAX_SOURCE_UTF16 as usize + 1);
+    let oversized = "A".repeat(MAX_SOURCE_UTF16 + 1);
     assert!(matches!(
         shaper.shape(PaintShapeRequest {
             source: &oversized,
