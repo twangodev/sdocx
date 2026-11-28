@@ -1,36 +1,13 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
-use base64::Engine;
-use flate2::read::ZlibDecoder;
+#[path = "support/fountain_frame.rs"]
+mod fountain_frame;
+
 use sdocx::{InkRasterCanvas, InkRasterContext, InkRasterOrigin, InkRasterProfile, Stroke};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use std::io::Read;
 
-fn pixels(value: &Value) -> Vec<[u8; 4]> {
-    let compressed = base64::engine::general_purpose::STANDARD
-        .decode(value["rgba_zlib_base64"].as_str().unwrap())
-        .unwrap();
-    let mut bytes = Vec::new();
-    ZlibDecoder::new(compressed.as_slice())
-        .read_to_end(&mut bytes)
-        .unwrap();
-    assert_eq!(bytes.len(), 128 * 256 * 4);
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&bytes)),
-        value["sha256"].as_str().unwrap()
-    );
-    bytes
-        .as_chunks::<512>()
-        .0
-        .iter()
-        .rev()
-        .flatten()
-        .copied()
-        .collect::<Vec<_>>()
-        .as_chunks::<4>()
-        .0
-        .to_vec()
+fn pixels(frame: &Value) -> Vec<[u8; 4]> {
+    fountain_frame::top_down_pixels(frame, [128, 256])
 }
 
 #[test]
