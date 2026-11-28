@@ -67,37 +67,21 @@ pub(crate) fn parse_layer_metadata(
         locked: properties.contains(2),
         alpha_locked: properties.contains(3),
         shadow_visible: properties.contains(4),
-        transparency: fields
-            .contains(0)
-            .then(|| flexible.read_u8("transparency"))
-            .transpose()?,
-        background_color: fields
-            .contains(1)
-            .then(|| flexible.read_u32("background color"))
-            .transpose()?,
-        name: fields
-            .contains(2)
-            .then(|| flexible.read_utf16_u16_with_limit("name", limits.max_text_characters))
-            .transpose()?,
-        uuid: fields
-            .contains(3)
-            .then(|| flexible.read_utf16_u16_with_limit("UUID", limits.max_text_characters))
-            .transpose()?,
-        modified_time: fields
-            .contains(4)
-            .then(|| flexible.read_i64("modified time"))
-            .transpose()?,
+        transparency: fields.read_if_present(0, || flexible.read_u8("transparency"))?,
+        background_color: fields.read_if_present(1, || flexible.read_u32("background color"))?,
+        name: fields.read_if_present(2, || {
+            flexible.read_utf16_u16_with_limit("name", limits.max_text_characters)
+        })?,
+        uuid: fields.read_if_present(3, || {
+            flexible.read_utf16_u16_with_limit("UUID", limits.max_text_characters)
+        })?,
+        modified_time: fields.read_if_present(4, || flexible.read_i64("modified time"))?,
         thumbnail_media_id: fields
-            .contains(5)
-            .then(|| flexible.read_u32("thumbnail media ID"))
-            .transpose()?,
-        shadow_effect: fields
-            .contains(6)
-            .then(|| {
-                let length = flexible.read_u32("shadow effect size")? as usize;
-                Ok::<_, Error>(flexible.read_bytes(length, "shadow effect")?.to_vec())
-            })
-            .transpose()?,
+            .read_if_present(5, || flexible.read_u32("thumbnail media ID"))?,
+        shadow_effect: fields.read_if_present(6, || {
+            let length = flexible.read_u32("shadow effect size")? as usize;
+            Ok(flexible.read_bytes(length, "shadow effect")?.to_vec())
+        })?,
         property_mask: properties.bytes().to_vec(),
         field_mask: fields.bytes().to_vec(),
         fixed_trailing_data: fixed

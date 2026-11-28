@@ -18,6 +18,14 @@ impl<'a> Mask<'a> {
             .is_some_and(|byte| byte & (1 << (bit % 8)) != 0)
     }
 
+    pub(crate) fn read_if_present<T>(
+        self,
+        bit: usize,
+        read: impl FnOnce() -> Result<T>,
+    ) -> Result<Option<T>> {
+        self.contains(bit).then(read).transpose()
+    }
+
     pub(crate) fn low_u32(self) -> u32 {
         let mut bytes = [0; 4];
         let count = self.0.len().min(bytes.len());

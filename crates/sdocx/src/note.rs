@@ -255,11 +255,9 @@ fn parse_text_frames(
     } else {
         TextCommon::default()
     };
-    let text_area_type = shape_text
-        .fields
-        .contains(1)
-        .then(|| flexible.read_u8("text area type").map(TextAreaType::from))
-        .transpose()?;
+    let text_area_type = shape_text.fields.read_if_present(1, || {
+        flexible.read_u8("text area type").map(TextAreaType::from)
+    })?;
     let mut unsupported = Vec::new();
     if text_area_type.is_some_and(|area| area != TextAreaType::Margin) {
         unsupported.push("text area layout");
@@ -745,14 +743,10 @@ fn parse_table_object(
 
     let min_column_width = frame
         .fields
-        .contains(0)
-        .then(|| flexible.read_f32("table minimum column width"))
-        .transpose()?;
+        .read_if_present(0, || flexible.read_f32("table minimum column width"))?;
     let min_row_height = frame
         .fields
-        .contains(1)
-        .then(|| flexible.read_f32("table minimum row height"))
-        .transpose()?;
+        .read_if_present(1, || flexible.read_f32("table minimum row height"))?;
 
     let column_widths = if frame.fields.contains(2) {
         read_column_widths(&mut flexible, limits)?
@@ -790,54 +784,34 @@ fn parse_table_object(
         min_row_height,
         content_bbox: frame
             .fields
-            .contains(4)
-            .then(|| crate::object::read_bbox(&mut flexible))
-            .transpose()?,
+            .read_if_present(4, || crate::object::read_bbox(&mut flexible))?,
         border: frame
             .fields
-            .contains(5)
-            .then(|| read_sized_border(&mut flexible))
-            .transpose()?,
-        auto_fit: frame
-            .fields
-            .contains(6)
-            .then(|| flexible.read_u8("table auto-fit mode").map(Into::into))
-            .transpose()?,
+            .read_if_present(5, || read_sized_border(&mut flexible))?,
+        auto_fit: frame.fields.read_if_present(6, || {
+            flexible.read_u8("table auto-fit mode").map(Into::into)
+        })?,
         min_column_widths: frame
             .fields
-            .contains(7)
-            .then(|| read_column_widths(&mut flexible, limits))
-            .transpose()?,
+            .read_if_present(7, || read_column_widths(&mut flexible, limits))?,
         max_column_widths: frame
             .fields
-            .contains(8)
-            .then(|| read_column_widths(&mut flexible, limits))
-            .transpose()?,
+            .read_if_present(8, || read_column_widths(&mut flexible, limits))?,
         max_height: frame
             .fields
-            .contains(9)
-            .then(|| flexible.read_f32("table maximum height"))
-            .transpose()?,
+            .read_if_present(9, || flexible.read_f32("table maximum height"))?,
         max_width: frame
             .fields
-            .contains(10)
-            .then(|| flexible.read_f32("table maximum width"))
-            .transpose()?,
+            .read_if_present(10, || flexible.read_f32("table maximum width"))?,
         default_cell_border: frame
             .fields
-            .contains(11)
-            .then(|| read_sized_border(&mut flexible))
-            .transpose()?,
+            .read_if_present(11, || read_sized_border(&mut flexible))?,
         heading_background_color: frame
             .fields
-            .contains(12)
-            .then(|| flexible.read_u32("table heading background color"))
-            .transpose()?,
-        default_cell_background_color: frame
-            .fields
-            .contains(13)
-            .then(|| flexible.read_u32("table default cell background color"))
-            .transpose()?,
+            .read_if_present(12, || flexible.read_u32("table heading background color"))?,
+        default_cell_background_color: frame.fields.read_if_present(13, || {
+            flexible.read_u32("table default cell background color")
+        })?,
         metadata: TableRecord {
             properties: frame.properties,
             fields: frame.fields,
@@ -885,14 +859,10 @@ fn parse_table_row(
         (
             record
                 .fields
-                .contains(9)
-                .then(|| record.flexible.read_f32("table row maximum height"))
-                .transpose()?,
+                .read_if_present(9, || record.flexible.read_f32("table row maximum height"))?,
             record
                 .fields
-                .contains(1)
-                .then(|| record.flexible.read_f32("table row minimum height"))
-                .transpose()?,
+                .read_if_present(1, || record.flexible.read_f32("table row minimum height"))?,
         )
     };
     Ok(RichTextTableRow {
@@ -933,9 +903,7 @@ fn parse_table_cell(
     )?;
     let border = record
         .fields
-        .contains(0)
-        .then(|| read_sized_border(&mut record.flexible))
-        .transpose()?;
+        .read_if_present(0, || read_sized_border(&mut record.flexible))?;
     let has_own_background_color = record.properties.contains(0);
     Ok(RichTextTableCell {
         border,

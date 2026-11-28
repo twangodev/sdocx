@@ -406,41 +406,29 @@ impl<'a> FormulaDecoder<'a> {
         };
         let latex_result_rect = frame
             .fields
-            .contains(1)
-            .then(|| crate::object::read_bbox(&mut flexible))
-            .transpose()?;
-        let nine_patch_rect = frame
-            .fields
-            .contains(3)
-            .then(|| {
-                Ok::<_, Error>([
-                    flexible.read_i32("nine-patch left")?,
-                    flexible.read_i32("nine-patch top")?,
-                    flexible.read_i32("nine-patch right")?,
-                    flexible.read_i32("nine-patch bottom")?,
-                ])
-            })
-            .transpose()?;
+            .read_if_present(1, || crate::object::read_bbox(&mut flexible))?;
+        let nine_patch_rect = frame.fields.read_if_present(3, || {
+            Ok([
+                flexible.read_i32("nine-patch left")?,
+                flexible.read_i32("nine-patch top")?,
+                flexible.read_i32("nine-patch right")?,
+                flexible.read_i32("nine-patch bottom")?,
+            ])
+        })?;
         let latex_image_media_id = frame
             .fields
-            .contains(2)
-            .then(|| flexible.read_i32("formula image media ID"))
-            .transpose()?;
+            .read_if_present(2, || flexible.read_i32("formula image media ID"))?;
         let latex_result = if frame.fields.contains(4) {
             self.latex_list(&mut flexible)?
         } else {
             Vec::new()
         };
-        let angle_type = frame
-            .fields
-            .contains(5)
-            .then(|| flexible.read_u32("formula angle type").map(Into::into))
-            .transpose()?;
+        let angle_type = frame.fields.read_if_present(5, || {
+            flexible.read_u32("formula angle type").map(Into::into)
+        })?;
         let font_size = frame
             .fields
-            .contains(6)
-            .then(|| flexible.read_f32("formula font size"))
-            .transpose()?;
+            .read_if_present(6, || flexible.read_f32("formula font size"))?;
         let strokes = if frame.fields.contains(7) {
             self.stroke_list(&mut flexible)?
         } else {
@@ -451,36 +439,24 @@ impl<'a> FormulaDecoder<'a> {
         } else {
             Vec::new()
         };
-        let answer = frame
-            .fields
-            .contains(9)
-            .then(|| {
-                flexible.read_utf16_u16_without_null_sentinel(
-                    "formula answer",
-                    self.limits.max_text_characters,
-                )
-            })
-            .transpose()?;
+        let answer = frame.fields.read_if_present(9, || {
+            flexible.read_utf16_u16_without_null_sentinel(
+                "formula answer",
+                self.limits.max_text_characters,
+            )
+        })?;
         let answer_stroke_color = frame
             .fields
-            .contains(10)
-            .then(|| flexible.read_u32("formula answer stroke color"))
-            .transpose()?;
+            .read_if_present(10, || flexible.read_u32("formula answer stroke color"))?;
         let relative_original_formula_rect = frame
             .fields
-            .contains(11)
-            .then(|| crate::object::read_bbox(&mut flexible))
-            .transpose()?;
+            .read_if_present(11, || crate::object::read_bbox(&mut flexible))?;
         let relative_original_answer_rect = frame
             .fields
-            .contains(12)
-            .then(|| crate::object::read_bbox(&mut flexible))
-            .transpose()?;
+            .read_if_present(12, || crate::object::read_bbox(&mut flexible))?;
         let expression_type_raw = frame
             .fields
-            .contains(13)
-            .then(|| flexible.read_u32("formula expression type"))
-            .transpose()?;
+            .read_if_present(13, || flexible.read_u32("formula expression type"))?;
         let label_graphs = if frame.fields.contains(14) {
             self.label_graphs(&mut flexible)?
         } else {

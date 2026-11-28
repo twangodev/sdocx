@@ -259,11 +259,9 @@ pub(crate) fn decode_shape(data: &[u8], limits: &ParseLimits) -> Result<Decoded<
     } else {
         None
     };
-    let text_area_type = frame
-        .fields
-        .contains(1)
-        .then(|| fields.read_u8("text area type").map(TextAreaType::from))
-        .transpose()?;
+    let text_area_type = frame.fields.read_if_present(1, || {
+        fields.read_u8("text area type").map(TextAreaType::from)
+    })?;
     if let Some(text) = &mut text {
         text.text_area_type = text_area_type;
     }
@@ -272,9 +270,7 @@ pub(crate) fn decode_shape(data: &[u8], limits: &ParseLimits) -> Result<Decoded<
     }
     let pen_name_id = frame
         .fields
-        .contains(2)
-        .then(|| fields.read_i32("pen name ID"))
-        .transpose()?;
+        .read_if_present(2, || fields.read_i32("pen name ID"))?;
     let pen_data_field_3_raw = if frame.fields.contains(3) {
         let mut raw = [0; 4];
         raw.copy_from_slice(fields.read_bytes(4, "shape pen field 3")?);
@@ -285,9 +281,7 @@ pub(crate) fn decode_shape(data: &[u8], limits: &ParseLimits) -> Result<Decoded<
     };
     let pen_settings_id = frame
         .fields
-        .contains(4)
-        .then(|| fields.read_i32("pen settings ID"))
-        .transpose()?;
+        .read_if_present(4, || fields.read_i32("pen settings ID"))?;
     let mut fill = ShapePaint::None;
     let mut fill_source = None;
     if frame.fields.contains(5) {
@@ -385,14 +379,10 @@ pub(crate) fn decode_line(data: &[u8]) -> Result<Decoded<NativeLine>> {
     };
     let pen_settings_id = frame
         .fields
-        .contains(1)
-        .then(|| fields.read_i32("pen settings ID"))
-        .transpose()?;
+        .read_if_present(1, || fields.read_i32("pen settings ID"))?;
     let pen_name_id = frame
         .fields
-        .contains(2)
-        .then(|| fields.read_i32("pen name ID"))
-        .transpose()?;
+        .read_if_present(2, || fields.read_i32("pen name ID"))?;
     let mut path_data = Vec::new();
     if frame.fields.contains(3) {
         let (size, supported) = native_path::visit_drawing_path(fields.remaining_bytes(), |_| {})?;

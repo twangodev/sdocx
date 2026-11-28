@@ -153,24 +153,18 @@ fn parse_math_metadata(payload: &[u8], limits: &ParseLimits) -> Result<MathMetad
             formula_objects.push(flexible.read_bytes(size, "formula object")?.to_vec());
         }
     }
-    let margins = frame
-        .fields
-        .contains(1)
-        .then(|| {
-            let values = crate::object::read_bbox(&mut flexible)?;
-            Ok::<_, Error>(MathMargins {
-                left: values.x_min,
-                top: values.y_min,
-                right: values.x_max,
-                bottom: values.y_max,
-            })
+    let margins = frame.fields.read_if_present(1, || {
+        let values = crate::object::read_bbox(&mut flexible)?;
+        Ok(MathMargins {
+            left: values.x_min,
+            top: values.y_min,
+            right: values.x_max,
+            bottom: values.y_max,
         })
-        .transpose()?;
+    })?;
     let angle_type = frame
         .fields
-        .contains(2)
-        .then(|| flexible.read_u32("math angle type").map(Into::into))
-        .transpose()?;
+        .read_if_present(2, || flexible.read_u32("math angle type").map(Into::into))?;
     let mut connected_plot_uuids = Vec::new();
     if frame.fields.contains(3) {
         let count = read_count(&mut flexible, 2, &mut entries, limits)?;
@@ -223,24 +217,16 @@ fn parse_plot_metadata(payload: &[u8], limits: &ParseLimits) -> Result<PlotMetad
     let mut flexible = Reader::new(frame.flexible, "plot flexible fields");
     let legacy_field_0 = frame
         .fields
-        .contains(0)
-        .then(|| flexible.read_u32("legacy plot field 0"))
-        .transpose()?;
+        .read_if_present(0, || flexible.read_u32("legacy plot field 0"))?;
     let coordinate_rect = frame
         .fields
-        .contains(1)
-        .then(|| crate::object::read_bbox(&mut flexible))
-        .transpose()?;
+        .read_if_present(1, || crate::object::read_bbox(&mut flexible))?;
     let coordinate_color = frame
         .fields
-        .contains(2)
-        .then(|| flexible.read_u32("plot coordinate color"))
-        .transpose()?;
+        .read_if_present(2, || flexible.read_u32("plot coordinate color"))?;
     let background_color = frame
         .fields
-        .contains(3)
-        .then(|| flexible.read_u32("plot background color"))
-        .transpose()?;
+        .read_if_present(3, || flexible.read_u32("plot background color"))?;
     let mut entries = 0;
     let mut graphs = Vec::new();
     if frame.fields.contains(4) {
@@ -267,9 +253,7 @@ fn parse_plot_metadata(payload: &[u8], limits: &ParseLimits) -> Result<PlotMetad
     }
     let angle_type = frame
         .fields
-        .contains(5)
-        .then(|| flexible.read_u32("plot angle type").map(Into::into))
-        .transpose()?;
+        .read_if_present(5, || flexible.read_u32("plot angle type").map(Into::into))?;
     Ok(PlotMetadata {
         base,
         legacy_field_0,
