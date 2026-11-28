@@ -385,6 +385,7 @@ fn inkpen2_v1_uses_opaque_rgb_in_either_screen_orientation() {
     }
 }
 
+#[cfg(feature = "pdf")]
 #[test]
 fn inkpen2_v1_pressure_and_diagonal_native_pixels() {
     use std::io::Read;
