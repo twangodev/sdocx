@@ -72,7 +72,7 @@ pub(super) fn try_render(
     };
     if source.rows.is_empty() {
         // Native stationary V1 controls leave the target unchanged.
-        // Other admitted empty V1 streams follow that observed behavior.
+        // Applying that result to other admitted empty V1 streams is an extrapolation.
         return version == airbrush::SavedVersion::V1;
     }
     prepare_paint(source, stroke.color, theme, viewport)
