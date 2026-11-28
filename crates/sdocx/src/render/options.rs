@@ -459,3 +459,10 @@ pub struct RenderOptions {
     #[cfg_attr(feature = "serde", serde(default))]
     pub point_marker_target: PointMarkerTarget,
 }
+
+impl RenderOptions {
+    pub(super) fn fountain_v16_output_scale(&self) -> Option<f32> {
+        let scale = self.fountain_v16_output_scale_profile?.pixels_per_page_unit;
+        crate::ink::fountain_v16_inverse_scale(scale).map(|_| scale)
+    }
+}

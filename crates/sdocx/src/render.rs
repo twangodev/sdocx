@@ -2353,7 +2353,6 @@ fn try_render_fountain_profile(
 ) -> StrokeDispatch {
     let fountain_v17_rainbow_profile = options.fountain_v17_rainbow_profile.as_ref();
     let fountain_v17_output_scale_profile = options.fountain_v17_output_scale_profile;
-    let fountain_v16_output_scale_profile = options.fountain_v16_output_scale_profile;
     if stroke.rendering.as_ref().is_some_and(|rendering| {
         rendering.pen_name.as_deref() == Some("com.samsung.android.sdk.pen.pen.preload.FountainPen")
             && rendering.properties.rainbow_effect
@@ -2385,9 +2384,7 @@ fn try_render_fountain_profile(
                 && rendering.properties.rainbow_effect
         })
     {
-        let output_scale = fountain_v16_output_scale_profile
-            .map(|profile| profile.pixels_per_page_unit)
-            .filter(|scale| valid_fountain_v16_output_scale(*scale));
+        let output_scale = options.fountain_v16_output_scale();
         let paint = prepare_fountain_v16_rainbow_ignored_with_theme(stroke, theme, output_scale);
         if paint.support == crate::ink::InkSupport::Reconstructed
             && paint.dot_radii.is_some()
@@ -2534,8 +2531,6 @@ fn render_stroke(
     let inkpen2_v1_output_scale = policy.options.inkpen2_v1_output_scale;
     let chinesebrush_profile = policy.options.chinesebrush_profile;
     let chinesebrush_fwidth_output_profile = policy.options.chinesebrush_fwidth_output_profile;
-    let fountain_v16_output_scale_profile = policy.options.fountain_v16_output_scale_profile;
-    let fountain_v14_output_scale_profile = policy.options.fountain_v14_output_scale_profile;
     let defaultpen_output_scale = policy.options.defaultpen_output_scale;
     let magicpen_output_scale = policy.options.magicpen_output_scale;
     let magicpen_host_minimum_dot_grid = policy.options.magicpen_host_minimum_dot_grid;
@@ -2712,10 +2707,7 @@ fn render_stroke(
         crate::ink::calligraphy::CalligraphyAdmission::NotCalligraphy
         | crate::ink::calligraphy::CalligraphyAdmission::Unsupported(_) => {}
     }
-    let v16_output_scale = fountain_v16_output_scale_profile
-        .map(|profile| profile.pixels_per_page_unit)
-        .filter(|scale| valid_fountain_v16_output_scale(*scale));
-    let mut paint = if let Some(scale) = v16_output_scale {
+    let mut paint = if let Some(scale) = policy.options.fountain_v16_output_scale() {
         prepare_context_stroke_with_fountain_v16_scale(stroke, theme, scale)
     } else {
         prepare_context_stroke_with_theme(stroke, theme)
@@ -2784,8 +2776,8 @@ fn render_stroke(
     }
     if paint.profile == Some("FountainPen")
         && paint.dot_directions.is_some()
-        && let Some(profile) = fountain_v14_output_scale_profile
-        && valid_fountain_v14_output_scale(profile.pixels_per_page_unit)
+        && let Some(profile) = policy.options.fountain_v14_output_scale_profile
+        && fountain::valid_v14_scale(profile.pixels_per_page_unit)
     {
         crate::ink::apply_fountain_v14_output_scale(
             &mut paint,
@@ -2884,18 +2876,6 @@ fn valid_fountain_v17_output_scale(scale: f32) -> bool {
     }
     let inverse = 1.0_f32 / scale;
     inverse.is_finite() && inverse > 0.0
-}
-
-fn valid_fountain_v16_output_scale(scale: f32) -> bool {
-    crate::ink::fountain_v16_inverse_scale(scale).is_some()
-}
-
-fn valid_fountain_v14_output_scale(scale: f32) -> bool {
-    if !scale.is_finite() || scale <= 0.0 || scale > 1_000_000.0 {
-        return false;
-    }
-    let inverse = 1.0_f32 / scale;
-    inverse.is_finite() && inverse > 0.0 && inverse <= 1_000_000.0
 }
 
 #[cfg(test)]

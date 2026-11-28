@@ -441,7 +441,7 @@ fn v14_native_addpoint_record(
     crate::ink::fountain_v14::addpoint_record(point, radius, direction, output_scale)
 }
 
-fn valid_v14_scale(scale: f32) -> bool {
+pub(super) fn valid_v14_scale(scale: f32) -> bool {
     if !scale.is_finite() || scale <= 0.0 || scale > 1_000_000.0 {
         return false;
     }
