@@ -1,56 +1,95 @@
 use sdocx::{RichTextBox, RichTextObjectContent, RichTextSpanType, SpanIntervalType, StoredNote};
-use serde::Deserialize;
 
 #[path = "support/binary_records.rs"]
 mod binary_records;
 use binary_records::{frame, sized};
 
-#[derive(Deserialize)]
-struct Capture {
-    cases: Vec<NativeCase>,
+#[derive(Clone, Copy, Debug)]
+struct CellText {
+    text: Option<&'static str>,
+    style_record: Option<[u32; 6]>,
 }
 
-#[derive(Deserialize)]
-struct NativeCase {
-    name: String,
-    serialized_common_present: bool,
-    serialized_payload_bytes: Vec<u8>,
-    parsed: NativeSource,
-    #[cfg(feature = "render")]
-    measured_entry_font_size_bits: Vec<u32>,
+impl CellText {
+    const fn new(text: Option<&'static str>, style_record: Option<[u32; 6]>) -> Self {
+        Self { text, style_record }
+    }
+
+    fn payload(self) -> Vec<u8> {
+        let Some(text) = self.text else {
+            return Vec::new();
+        };
+        let mut common = (text.encode_utf16().count() as u32).to_le_bytes().to_vec();
+        common.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        common.extend(u32::from(self.style_record.is_some()).to_le_bytes());
+        if let Some(words) = self.style_record {
+            common.extend(24_u16.to_le_bytes());
+            common.extend(words.into_iter().flat_map(u32::to_le_bytes));
+        }
+        common.extend([0; 31]);
+        sized(&common)
+    }
 }
 
-#[derive(Deserialize)]
-struct NativeSource {
-    text: Option<String>,
-    font_size_spans: Vec<NativeFontSpan>,
-    foreground_spans: Vec<NativeColorSpan>,
+const PLAIN: CellText = CellText::new(Some("AV"), None);
+const FONT: [u32; 6] = [3, 0, 2, 1, 50.0_f32.to_bits(), 0];
+const CARET: [u32; 6] = [3, 0, 0, 1, 50.0_f32.to_bits(), 0];
+const COLOR: [u32; 6] = [1, 0, 2, 1, 0xff123456, 0];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Span {
+    Font { end: u32 },
+    Foreground { end: u32, argb: u32 },
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
-struct NativeFontSpan {
-    start: u32,
-    end: u32,
-    interval: u32,
-    font_size_bits: u32,
-}
-
-#[derive(Debug, Deserialize, PartialEq)]
-struct NativeColorSpan {
-    start: u32,
-    end: u32,
-    interval: u32,
-    color_argb: u32,
-    color_type: u32,
-}
-
-fn cases() -> Vec<NativeCase> {
-    serde_json::from_str::<Capture>(include_str!(
-        "../../../conformance/table-parsed-cell-text.json"
-    ))
-    .unwrap()
-    .cases
-}
+const CASES: &[(CellText, &[Span], Option<f32>)] = &[
+    (CellText::new(None, None), &[], None),
+    (
+        CellText::new(Some(""), None),
+        &[
+            Span::Font { end: 0 },
+            Span::Foreground {
+                end: 0,
+                argb: 0xff252525,
+            },
+        ],
+        None,
+    ),
+    (
+        PLAIN,
+        &[
+            Span::Font { end: 2 },
+            Span::Foreground {
+                end: 2,
+                argb: 0xff252525,
+            },
+        ],
+        Some(50.0),
+    ),
+    (
+        CellText::new(Some("AV"), Some(COLOR)),
+        &[Span::Foreground {
+            end: 2,
+            argb: 0xff123456,
+        }],
+        Some(17.0),
+    ),
+    (
+        CellText::new(Some("AV"), Some(FONT)),
+        &[Span::Font { end: 2 }],
+        Some(50.0),
+    ),
+    (
+        CellText::new(Some(""), Some(CARET)),
+        &[Span::Font { end: 0 }],
+        None,
+    ),
+    (
+        CellText::new(Some("AV"), Some(CARET)),
+        &[Span::Font { end: 0 }],
+        Some(17.0),
+    ),
+];
 
 fn object_base() -> Vec<u8> {
     let fixed = [
@@ -100,11 +139,8 @@ fn body_object(table: &[u8]) -> Vec<u8> {
     text_object(true, &sized(&common))
 }
 
-fn note_binary(case: &NativeCase) -> Vec<u8> {
-    let title = text_object(
-        case.serialized_common_present,
-        &case.serialized_payload_bytes,
-    );
+fn note_binary(cell_text: CellText) -> Vec<u8> {
+    let title = text_object(cell_text.text.is_some(), &cell_text.payload());
     let body = body_object(&table_object(&title));
     let mut note = [
         vec![0; 6],
@@ -125,8 +161,8 @@ fn note_binary(case: &NativeCase) -> Vec<u8> {
     note
 }
 
-fn parse_case(case: &NativeCase) -> StoredNote {
-    sdocx::parse_note_bytes(&note_binary(case)).unwrap()
+fn parse_cell(input: CellText) -> StoredNote {
+    sdocx::parse_note_bytes(&note_binary(input)).unwrap()
 }
 
 fn cell(body: &RichTextBox) -> &RichTextBox {
@@ -138,44 +174,32 @@ fn cell(body: &RichTextBox) -> &RichTextBox {
 
 #[test]
 fn parsed_cells_retain_native_constructor_spans_only_for_zero_serialized_count() {
-    for case in cases() {
-        let note = parse_case(&case);
+    for &(input, expected_spans, _) in CASES {
+        let note = parse_cell(input);
         let content = cell(&note.body);
-        assert_eq!(content.text, case.parsed.text.as_deref().unwrap_or(""));
-        if case.name == "nonempty-caret-font50" {
-            assert!(case.parsed.font_size_spans.is_empty());
-            assert_eq!(content.spans.len(), 1);
-            assert_eq!(content.spans[0].start_utf16, 0);
-            assert_eq!(content.spans[0].end_utf16, 0);
-            assert_eq!(content.spans[0].font_size_value(), Some(50.0));
-            continue;
+        assert_eq!(content.text, input.text.unwrap_or(""));
+        assert_eq!(content.spans.len(), expected_spans.len(), "{:?}", input);
+        for &expected in expected_spans {
+            let kind = match expected {
+                Span::Font { .. } => RichTextSpanType::FontSize,
+                Span::Foreground { .. } => RichTextSpanType::ForegroundColor,
+            };
+            let span = content.spans.iter().find(|span| span.kind == kind).unwrap();
+            assert_eq!(span.start_utf16, 0);
+            assert_eq!(span.interval_type.raw(), 1);
+            match expected {
+                Span::Font { end } => {
+                    assert_eq!(span.end_utf16, end);
+                    assert_eq!(span.font_size_value(), Some(50.0));
+                }
+                Span::Foreground { end, argb } => {
+                    assert_eq!(span.end_utf16, end);
+                    assert_eq!(span.argb_value(), Some(argb));
+                    assert_eq!(&span.payload[4..8], &[0; 4]);
+                }
+            }
         }
-        let fonts: Vec<_> = content
-            .spans
-            .iter()
-            .filter(|span| span.kind == RichTextSpanType::FontSize)
-            .map(|span| NativeFontSpan {
-                start: span.start_utf16,
-                end: span.end_utf16,
-                interval: span.interval_type.raw(),
-                font_size_bits: span.font_size_value().unwrap().to_bits(),
-            })
-            .collect();
-        let colors: Vec<_> = content
-            .spans
-            .iter()
-            .filter(|span| span.kind == RichTextSpanType::ForegroundColor)
-            .map(|span| NativeColorSpan {
-                start: span.start_utf16,
-                end: span.end_utf16,
-                interval: span.interval_type.raw(),
-                color_argb: span.argb_value().unwrap(),
-                color_type: u32::from_le_bytes(span.payload[4..8].try_into().unwrap()),
-            })
-            .collect();
-        assert_eq!(fonts, case.parsed.font_size_spans, "{}", case.name);
-        assert_eq!(colors, case.parsed.foreground_spans, "{}", case.name);
-        if case.name.ends_with("common-no-spans") {
+        if input.text.is_some() && input.style_record.is_none() {
             assert!(note.title.spans.is_empty());
             assert_eq!(note.title.font_size, None);
             assert_eq!(note.title.color, None);
@@ -186,16 +210,8 @@ fn parsed_cells_retain_native_constructor_spans_only_for_zero_serialized_count()
 
 #[test]
 fn supplied_unknown_span_payload_and_interval_survive_cell_loading() {
-    let mut case = cases()
-        .into_iter()
-        .find(|case| case.name == "nonempty-font50")
-        .unwrap();
-    let record = first_style_record(&mut case.serialized_payload_bytes);
-    let (header, payload) = record.split_at_mut(16);
-    header[..4].copy_from_slice(&0xffff_u32.to_le_bytes());
-    header[12..].copy_from_slice(&99_u32.to_le_bytes());
-    payload.copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
-    let note = parse_case(&case);
+    let unknown = [0xffff, 0, 2, 99, 0x04030201, 0x08070605];
+    let note = parse_cell(CellText::new(Some("AV"), Some(unknown)));
     let content = cell(&note.body);
     assert_eq!(content.spans.len(), 1);
     let span = &content.spans[0];
@@ -212,33 +228,9 @@ fn supplied_unknown_span_payload_and_interval_survive_cell_loading() {
     }
 }
 
-fn first_style_record(payload: &mut [u8]) -> &mut [u8] {
-    let common = &mut payload[4..];
-    let text_units = u32::from_le_bytes(common[..4].try_into().unwrap()) as usize;
-    let span_count_offset = 4 + text_units * 2;
-    assert_eq!(
-        u32::from_le_bytes(
-            common[span_count_offset..span_count_offset + 4]
-                .try_into()
-                .unwrap()
-        ),
-        1
-    );
-    let size_offset = span_count_offset + 4;
-    let size = usize::from(u16::from_le_bytes(
-        common[size_offset..size_offset + 2].try_into().unwrap(),
-    ));
-    let record_offset = size_offset + 2;
-    &mut common[record_offset..record_offset + size]
-}
-
 #[test]
 fn retained_constructor_spans_respect_the_effective_object_span_limit() {
-    let case = cases()
-        .into_iter()
-        .find(|case| case.name == "nonempty-common-no-spans")
-        .unwrap();
-    let data = note_binary(&case);
+    let data = note_binary(PLAIN);
     for limit in [0, 1, 2] {
         let result = sdocx::parse_note_bytes_with_limits(
             &data,
@@ -289,8 +281,8 @@ fn document(body: RichTextBox) -> sdocx::Document {
 #[cfg(feature = "render")]
 #[test]
 fn parsed_native_cell_sizes_reach_normal_and_replay_vector_svg() {
-    for case in cases() {
-        let document = document(parse_case(&case).body);
+    for &(input, expected_spans, svg_font_size) in CASES {
+        let document = document(parse_cell(input).body);
         let source = document.metadata.note_text.clone();
         let layout = sdocx::layout_document(&document);
         for replay in [false, true] {
@@ -302,14 +294,14 @@ fn parsed_native_cell_sizes_reach_normal_and_replay_vector_svg() {
             .unwrap();
             assert!(
                 page.object_diagnostics.is_empty(),
-                "{}: {:?}",
-                case.name,
+                "{:?}: {:?}",
+                input,
                 page.object_diagnostics
             );
             assert!(
                 page.text_diagnostics.is_empty(),
-                "{}: {:?}",
-                case.name,
+                "{:?}: {:?}",
+                input,
                 page.text_diagnostics
             );
             let xml = roxmltree::Document::parse(&page.svg).unwrap();
@@ -317,24 +309,22 @@ fn parsed_native_cell_sizes_reach_normal_and_replay_vector_svg() {
             let text = xml
                 .descendants()
                 .find(|node| node.has_tag_name("tspan") && node.text() == Some("AV"));
-            if let Some(&size) = case.measured_entry_font_size_bits.first() {
+            if let Some(size) = svg_font_size {
                 let text = text.unwrap();
                 let size_attribute = text
                     .ancestors()
                     .find_map(|node| node.attribute("font-size"))
                     .unwrap();
-                assert_eq!(
-                    size_attribute.parse::<f32>().unwrap().to_bits(),
-                    size,
-                    "{}",
-                    case.name
-                );
-                if let Some(color) = case.parsed.foreground_spans.first() {
+                assert_eq!(size_attribute.parse::<f32>().unwrap(), size, "{:?}", input);
+                if let Some(Span::Foreground { argb, .. }) = expected_spans
+                    .iter()
+                    .find(|span| matches!(span, Span::Foreground { .. }))
+                {
                     let fill = text
                         .ancestors()
                         .find_map(|node| node.attribute("fill"))
                         .unwrap();
-                    assert_eq!(fill, format!("#{:06x}", color.color_argb & 0xffffff));
+                    assert_eq!(fill, format!("#{:06x}", argb & 0xffffff));
                 }
             } else {
                 assert!(text.is_none());
@@ -351,11 +341,7 @@ mod pdf_geometry;
 #[cfg(feature = "pdf")]
 #[test]
 fn parsed_constructor_styles_export_selectable_vector_pdf() {
-    let case = cases()
-        .into_iter()
-        .find(|case| case.name == "nonempty-common-no-spans")
-        .unwrap();
-    let document = document(parse_case(&case).body);
+    let document = document(parse_cell(PLAIN).body);
     let layout = sdocx::layout_document(&document);
     let page = sdocx::render_layout_page_svg(&document, &layout, 0, &Default::default()).unwrap();
     let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
