@@ -662,4 +662,9 @@ pub(super) fn render(
 }
 
 #[cfg(test)]
+pub(super) mod fixtures;
+#[cfg(test)]
+#[path = "../../../tests/helpers/legacy_marker_frame.rs"]
+pub(super) mod native_frame;
+#[cfg(test)]
 mod tests;
