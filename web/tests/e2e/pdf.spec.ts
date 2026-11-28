@@ -2,7 +2,8 @@ import { expect, test, type Page } from '../fixtures/browser';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { PDFDocument, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
+import { PDFDocument } from 'pdf-lib';
+import { pdfObjectText } from '../fixtures/pdf-objects';
 import { pdfNote } from '../fixtures/pdf-note';
 import type { ConverterRequest } from '../../src/lib/converter/protocol';
 
@@ -22,10 +23,9 @@ async function openDocument(page: Page, oversized = false) {
 
 async function inspectPdf(bytes: Buffer) {
 	const pdf = await PDFDocument.load(bytes);
-	const objects = pdf.context.enumerateIndirectObjects().map(([, value]) => value);
-	const contents = objects.filter((value): value is PDFRawStream => value instanceof PDFRawStream)
-		.map((stream) => Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1')).join('\n');
-	return { pdf, contents, dictionaries: objects.map((value) => value instanceof PDFRawStream ? value.dict.toString() : value.toString()).join('\n') };
+	const objects = pdfObjectText(pdf);
+	const contents = objects.decodedStreams();
+	return { pdf, contents, dictionaries: objects.dictionaries() };
 }
 
 for (const scope of ['current', 'all'] as const) {

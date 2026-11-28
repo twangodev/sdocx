@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '../fixtures/browser';
 import { readFile } from 'node:fs/promises';
-import { PDFDocument, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
+import { PDFDocument } from 'pdf-lib';
+import { pdfObjectText } from '../fixtures/pdf-objects';
 import { geometryNote, pdfNote } from '../fixtures/pdf-note';
 import { unzipSync } from 'fflate';
 
@@ -216,10 +217,7 @@ test('export colors change the preview and SVG/PDF downloads without changing th
 	const pdfStarted = page.waitForEvent('download');
 	await dialog.getByRole('button', { name: 'Download PDF' }).click();
 	const pdf = await PDFDocument.load(await readFile((await (await pdfStarted).path())!));
-	const contents = pdf.context.enumerateIndirectObjects()
-		.map(([, value]) => value)
-		.filter((value): value is PDFRawStream => value instanceof PDFRawStream)
-		.map(stream => Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1')).join('\n');
+	const contents = pdfObjectText(pdf).decodedStreams();
 	expect(pdf.getPageCount()).toBe(1);
 	expect(contents).toMatch(/\b1 G\b/);
 	await page.keyboard.press('Escape');

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { zipSync } from 'fflate';
-import { PDFDocument, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
+import { PDFDocument } from 'pdf-lib';
+import { pdfObjectText } from '../fixtures/pdf-objects';
 import { expect, test } from '../fixtures/browser';
 import { join, zero, u16, u32, f32, f64, frame, lengthPrefixedUtf16, objectBase, singleLayerPage } from '../fixtures/wdoc';
 
@@ -119,10 +120,9 @@ test('native Flow uses prepared table width for following text and wrapping', as
 		expect(result.imageCount).toBe(0);
 		const pdf = await PDFDocument.load(new Uint8Array(result.pdf));
 		expect(pdf.getPageCount()).toBe(1);
-		const objects = pdf.context.enumerateIndirectObjects().map(([, value]) => value);
-		const dictionaries = objects.map(value => value instanceof PDFRawStream ? value.dict.toString() : value.toString()).join('\n');
-		const contents = objects.filter((value): value is PDFRawStream => value instanceof PDFRawStream)
-			.map(stream => Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1')).join('\n');
+		const objects = pdfObjectText(pdf);
+		const dictionaries = objects.dictionaries();
+		const contents = objects.decodedStreams();
 		expect(dictionaries).toContain('/FontFile2');
 		expect(dictionaries).toContain('/ToUnicode');
 		expect(dictionaries).not.toMatch(/\/Subtype \/Image\b/);

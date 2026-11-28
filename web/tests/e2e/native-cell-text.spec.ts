@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { zipSync } from 'fflate';
-import { PDFDocument, PDFHexString, PDFObjectParser, PDFRawStream, PDFString, decodePDFRawStream } from 'pdf-lib';
+import { PDFDocument, PDFHexString, PDFObjectParser, PDFString } from 'pdf-lib';
+import { pdfObjectText } from '../fixtures/pdf-objects';
 import { expect, test } from '../fixtures/browser';
 import { join, zero, u16, u32, f32, f64, frame, lengthPrefixedUtf16, objectBase, singleLayerPage } from '../fixtures/wdoc';
 
@@ -167,9 +168,9 @@ test('public block table preview and PDF retain captured per-run native clips', 
 	expect(result.groups.flatMap(group => group.clips.slice(0, -1))).toHaveLength(2);
 	expect(result.images).toBe(0);
 	const pdf = await PDFDocument.load(new Uint8Array(result.pdf));
-	const objects = pdf.context.enumerateIndirectObjects().map(([, value]) => value);
-	const dictionaries = objects.map(value => value instanceof PDFRawStream ? value.dict.toString() : value.toString()).join('\n');
-	const contents = objects.filter((value): value is PDFRawStream => value instanceof PDFRawStream).map(stream => Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1')).join('\n');
+	const objects = pdfObjectText(pdf);
+	const dictionaries = objects.dictionaries();
+	const contents = objects.decodedStreams();
 	expect(dictionaries).toContain('/ToUnicode');
 	expect(dictionaries).toContain('/FontFile2');
 	expect(dictionaries).not.toMatch(/\/Subtype \/Image\b/);
@@ -250,9 +251,9 @@ test('certified cell text preserves captured runs, wrapping and translated selec
 			expect(result.groups.map(group => group.source).join('')).toBe(source.text_utf8.replaceAll('\n', ''));
 			expect(result.images).toBe(0);
 			const pdf = await PDFDocument.load(new Uint8Array(result.pdf));
-			const objects = pdf.context.enumerateIndirectObjects().map(([, value]) => value);
-			const dictionaries = objects.map(value => value instanceof PDFRawStream ? value.dict.toString() : value.toString()).join('\n');
-			const contents = objects.filter((value): value is PDFRawStream => value instanceof PDFRawStream).map(stream => Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1')).join('\n');
+			const objects = pdfObjectText(pdf);
+			const dictionaries = objects.dictionaries();
+			const contents = objects.decodedStreams();
 			expect(dictionaries).toContain('/ToUnicode');
 			expect(dictionaries).toContain('/FontFile2');
 			expect(dictionaries).not.toMatch(/\/Subtype \/Image\b/);
