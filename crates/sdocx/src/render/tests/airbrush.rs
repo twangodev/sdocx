@@ -1206,5 +1206,131 @@ fn saved_v2_tool1_native_motion_exports() {
             .flat_map(|v| v.to_le_bytes())
             .collect();
         assert_eq!(sha256_hex(&bytes), expected);
+        #[cfg(feature = "pdf")]
+        {
+            let mut probe_document = public_airbrush_v2_document();
+            *probe_document.pages[0].strokes_mut().next().unwrap() = probe;
+            let probe_layout = layout_document(&probe_document);
+            let options = RenderOptions {
+                airbrush_profile: Some(render::AirBrushRenderProfile::SavedV2),
+                ..RenderOptions::default()
+            };
+            let request =
+                render::PageSceneRequest::sliced(&probe_layout.pages[0], 0, 256, false).unwrap();
+            let mut cache = render::DocumentTextCache::default();
+            let scene = cache
+                .render_layout_page_scene_requests(
+                    &probe_document,
+                    &[request],
+                    &options,
+                    &render::fonts::FontBook::default(),
+                    &mut |_| {},
+                )
+                .remove(0);
+            if tool == 3 {
+                let mut reference = probe_document.clone();
+                reference.pages[0]
+                    .strokes_mut()
+                    .next()
+                    .unwrap()
+                    .rendering
+                    .as_mut()
+                    .unwrap()
+                    .tool_type_raw = 1;
+                let reference_layout = layout_document(&reference);
+                let reference_request =
+                    render::PageSceneRequest::sliced(&reference_layout.pages[0], 0, 256, false)
+                        .unwrap();
+                let reference_scene = cache
+                    .render_layout_page_scene_requests(
+                        &reference,
+                        &[reference_request],
+                        &options,
+                        &render::fonts::FontBook::default(),
+                        &mut |_| {},
+                    )
+                    .remove(0);
+                assert_eq!(scene.page.svg, reference_scene.page.svg);
+                let pdf = |value| {
+                    crate::pdf::render_scenes_pdf_with_progress(
+                        std::slice::from_ref(value),
+                        &crate::PdfOptions::default(),
+                        &mut |_| {},
+                    )
+                    .unwrap()
+                };
+                assert_eq!(pdf(&scene), pdf(&reference_scene));
+            }
+            let tree =
+                resvg::usvg::Tree::from_str(&scene.page.svg, &resvg::usvg::Options::default())
+                    .unwrap();
+            let mut pixmap = resvg::tiny_skia::Pixmap::new(256, 256).unwrap();
+            resvg::render(
+                &tree,
+                resvg::tiny_skia::Transform::identity(),
+                &mut pixmap.as_mut(),
+            );
+            let bottom_up = pixmap
+                .data()
+                .as_chunks::<{ 256 * 4 }>()
+                .0
+                .iter()
+                .rev()
+                .flatten()
+                .copied()
+                .collect::<Vec<_>>();
+            if let Some(expected) = [
+                "e89820f1c715d7e1e9c6dfa197d44427eeb74a1b9b58fa0af951f84c0d6a9a6e",
+                "6422d11f110bffce7d88ca08594a8676a69a929de2fd0523b27c825c077e2761",
+            ]
+            .get(index)
+            {
+                assert_eq!(sha256_hex(&bottom_up), *expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn saved_v1_airbrush_tool_matrix_matches_native_vectors() {
+    let mut document = public_airbrush_v2_document();
+    let stroke = document.pages[0].strokes_mut().next().unwrap();
+    stroke.points = [
+        [120.0, 120.0],
+        [120.125, 120.25],
+        [122.0, 121.0],
+        [124.0, 118.0],
+        [124.0625, 118.0],
+        [126.0, 123.0],
+    ]
+    .map(|[x, y]| Point { x, y })
+    .to_vec();
+    stroke.pressures = vec![0.0, 0.1, 0.9, 0.3, 1.0, 0.5];
+    stroke.tilts = vec![0.0, 0.1, 0.5, 0.2, 0.7, 0.3];
+    stroke.orientations = vec![0.0, 0.2, 0.9, 0.4, 1.2, 0.6];
+    stroke.timestamps = vec![300, 301, 310, 450, 451, 900];
+    stroke.pen_width = 8.75;
+    let rendering = stroke.rendering.as_mut().unwrap();
+    rendering.advanced_settings = None;
+    rendering.style.pen_size = Some(stroke.pen_width);
+    rendering.style.color_argb = Some(0x8044ee11);
+    for tool in [0, 1, 2, 3] {
+        stroke.rendering.as_mut().unwrap().tool_type_raw = tool;
+        let output =
+            crate::ink::airbrush::saved_from_stroke(stroke, crate::ink::airbrush::SavedVersion::V1);
+        if tool == 1 {
+            assert!(output.is_none());
+        } else {
+            let rows = output.unwrap().rows;
+            let bytes: Vec<u8> = rows
+                .iter()
+                .flatten()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            assert_eq!(
+                sha256_hex(&bytes),
+                "48dd5d4b6fd51d8d44fed2b5b044f8ce366b793fd8908d09528a340a9075fd2f"
+            );
+        }
     }
 }
