@@ -147,7 +147,7 @@ fn outlined_synthetic_italic_span(
     }
     let mut glyph_origins = Vec::new();
     let mut requires_outline = false;
-    for index in indices {
+    for index in indices.clone() {
         let cluster = &line.placements[index].cluster;
         if cluster.source.start < span.source.start
             || cluster.source.end > span.source.end
@@ -187,7 +187,8 @@ fn outlined_synthetic_italic_span(
                 scale,
             ));
         }
-        if index + 1 < last && line.placements[index + 1].cluster.source.start != cluster.source.end
+        if index + 1 < indices.end
+            && line.placements[index + 1].cluster.source.start != cluster.source.end
         {
             return None;
         }
