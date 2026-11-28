@@ -534,15 +534,11 @@ mod source_tests {
         writer.finish().unwrap().into_inner()
     }
     #[test]
-    #[ignore = "requires the external conformance corpus"]
     fn replay_and_exports_share_resolved_pen_inputs_and_prepared_geometry() {
-        let root = std::env::var("SDOCX_CORPUS_DIR").expect("SDOCX_CORPUS_DIR");
-        let bytes =
-            std::fs::read(std::path::Path::new(&root).join("02-shapes-and-dot-calibration.sdocx"))
-                .unwrap();
-        let parsed = sdocx::parse_bytes_detailed(&bytes).unwrap();
+        let bytes = include_bytes!("../../sdocx-cli/tests/fixtures/marker2-scale.sdocx");
+        let parsed = sdocx::parse_bytes_detailed(bytes).unwrap();
         let layout = sdocx::layout_document(&parsed.document);
-        let mut source = Source::new(&bytes).unwrap();
+        let mut source = Source::new(bytes).unwrap();
         let replay: Value = serde_json::from_str(
             &source
                 .request(&parsed, &layout, r#"{"kind":"replay","page":0}"#)
@@ -550,7 +546,11 @@ mod source_tests {
         )
         .unwrap();
         let items = replay["strokes"].as_array().unwrap();
-        assert_eq!(items.len(), 77);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["geometry"]["profile"], "Marker2");
+        assert_eq!(items[0]["geometry"]["support"], "reconstructed");
+        assert_eq!(items[1]["geometry"]["profile"], "FountainPen");
+        assert_eq!(items[1]["geometry"]["support"], "approximate");
         for (item, (_, stroke, native_allowed)) in items
             .iter()
             .zip(parsed.document.pages[0].composed_strokes_with_context())
@@ -568,8 +568,6 @@ mod source_tests {
             let expected: Value = serde_json::from_str(&expected.to_string()).unwrap();
             assert_eq!(item["stroke"], expected["stroke"]);
             assert_eq!(item["geometry"], expected["geometry"]);
-            assert_eq!(item["geometry"]["profile"], "FountainPen");
-            assert_eq!(item["geometry"]["support"], "reconstructed");
         }
         let request = json!({"kind":"object","page":0,"offset":items[0]["offset"]}).to_string();
         let first: Value =

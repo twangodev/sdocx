@@ -18,15 +18,18 @@ impl Fixture {
     }
 
     fn with_objects(ids: &[&str], objects: &[Vec<u8>]) -> Self {
-        let pages = ids.iter().map(|&id| (id, objects)).collect::<Vec<_>>();
+        let pages = ids
+            .iter()
+            .map(|&id| (id, 1080, objects))
+            .collect::<Vec<_>>();
         Self::with_page_objects(&pages)
     }
 
-    fn with_page_objects(pages: &[(&str, &[Vec<u8>])]) -> Self {
+    fn with_page_objects(pages: &[(&str, u32, &[Vec<u8>])]) -> Self {
         let pages = pages
             .iter()
-            .map(|(id, objects)| {
-                let mut page = support::page(&[objects.to_vec()], 0, &[]);
+            .map(|(id, width, objects)| {
+                let mut page = support::page_with_header(&[objects.to_vec()], 0, *width, 0, &[]);
                 let original: Vec<_> = "page".encode_utf16().flat_map(u16::to_le_bytes).collect();
                 let offset = page
                     .windows(original.len())
@@ -104,62 +107,12 @@ fn marker2_opt_in_accepts_pdf_and_rejects_png() {
 
 #[test]
 fn marker2_pdf_cli_propagates_scale_to_core() {
-    use std::io::{Cursor, Read};
-
-    // Adapt the retained synthetic stroke's name table and style to the guarded
-    // Marker2 route; the original serialized point channels remain unchanged.
     let fixture = Fixture::new();
-    let bytes =
-        include_bytes!("../../../conformance/old-pencil-counterexample/resolved-synthetic.sdocx");
-    let mut input = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-    let mut output =
-        zip::ZipWriter::new(std::fs::File::create(fixture.0.join("note.sdocx")).unwrap());
-    let old: Vec<_> = "com.samsung.android.sdk.pen.pen.preload.Pencil"
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let new: Vec<_> = "com.samsung.android.sdk.pen.pen.preload.Marker2"
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    for index in 0..input.len() {
-        let mut entry = input.by_index(index).unwrap();
-        let mut data = Vec::new();
-        entry.read_to_end(&mut data).unwrap();
-        if entry.name() == "note.note" {
-            let pos = data
-                .windows(old.len())
-                .position(|bytes| bytes == old)
-                .unwrap();
-            let old_length = u16::from_le_bytes(data[pos - 2..pos].try_into().unwrap());
-            data[pos - 2..pos].copy_from_slice(&(old_length + 1).to_le_bytes());
-            let table_size = u32::from_le_bytes(data[765..769].try_into().unwrap());
-            assert_eq!(table_size, 232);
-            data[765..769].copy_from_slice(&(table_size + 2 - 18).to_le_bytes());
-            data.splice(pos..pos + old.len(), new.iter().copied());
-            assert_eq!(&data[771..777], &[1, 0, 0, 0, 9, 0]);
-            data[775..777].copy_from_slice(&0u16.to_le_bytes());
-            data.drain(777..795);
-        } else if entry.name().ends_with(".page") {
-            assert_eq!(
-                u32::from_le_bytes(data[2445..2449].try_into().unwrap()),
-                2514
-            );
-            data[2445..2449].copy_from_slice(&2520u32.to_le_bytes());
-            let object_size = u32::from_le_bytes(data[2304..2308].try_into().unwrap());
-            data[2304..2308].copy_from_slice(&(object_size + 6).to_le_bytes());
-            data[2459] |= 2;
-            data[2461] |= 1;
-            data[4939..4943].copy_from_slice(&2f32.to_le_bytes());
-            data.splice(4935..4935, 1i32.to_le_bytes());
-            data.splice(4963..4963, 0u16.to_le_bytes());
-        }
-        output
-            .start_file(entry.name(), zip::write::SimpleFileOptions::default())
-            .unwrap();
-        output.write_all(&data).unwrap();
-    }
-    output.finish().unwrap();
+    std::fs::write(
+        fixture.0.join("note.sdocx"),
+        include_bytes!("fixtures/marker2-scale.sdocx"),
+    )
+    .unwrap();
     let doc = sdocx::parse(fixture.0.join("note.sdocx")).unwrap();
     assert!(
         doc.pages
@@ -253,10 +206,10 @@ impl Drop for Fixture {
     }
 }
 
-fn assert_pdf(path: &Path, size: [f32; 2]) {
+fn assert_pdf(path: &Path, sizes: &[[f32; 2]]) {
     let pdf = lopdf::Document::load(path).unwrap();
-    assert_eq!(pdf.get_pages().len(), 2);
-    for id in pdf.get_pages().values() {
+    assert_eq!(pdf.get_pages().len(), sizes.len());
+    for (id, size) in pdf.get_pages().values().zip(sizes) {
         let bounds = pdf
             .get_dictionary(*id)
             .unwrap()
@@ -287,8 +240,8 @@ fn integrity_flag_reports_hash_failures_and_missing_coverage_during_conversion()
     assert!(diagnostics.contains("Integrity layers: 0 matched, 0 mismatched, 2 unavailable"));
     assert!(diagnostics.contains("Integrity pages: 0 matched, 2 mismatched, 0 unavailable"));
     assert!(diagnostics.contains("Integrity manifest: 0 matched, 0 mismatched, 1 unavailable"));
-    assert_pdf(&fixture.0.join("ordinary.pdf"), [810.0, 1145.25]);
-    assert_pdf(&fixture.0.join("checked.pdf"), [810.0, 1145.25]);
+    assert_pdf(&fixture.0.join("ordinary.pdf"), &[[810.0, 1145.25]; 2]);
+    assert_pdf(&fixture.0.join("checked.pdf"), &[[810.0, 1145.25]; 2]);
 }
 
 #[test]
@@ -308,7 +261,7 @@ fn pdf_extension_flag_override_and_default_path_write_one_document() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        assert_pdf(&fixture.0.join(output), [810.0, 1145.25]);
+        assert_pdf(&fixture.0.join(output), &[[810.0, 1145.25]; 2]);
     }
     assert_eq!(
         std::fs::read_dir(&fixture.0).unwrap().count(),
@@ -321,7 +274,7 @@ fn pdf_extension_flag_override_and_default_path_write_one_document() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert_pdf(&fixture.0.join("scaled.pdf"), [540.0, 763.5]);
+    assert_pdf(&fixture.0.join("scaled.pdf"), &[[540.0, 763.5]; 2]);
 }
 
 #[test]
@@ -405,8 +358,8 @@ fn svg_embeds_the_explicitly_selected_font_and_validates_font_input() {
 #[test]
 fn selected_page_render_warnings_are_reported_without_failing_export() {
     let fixture = Fixture::with_page_objects(&[
-        ("one1", &[text_object("A")]),
-        ("two2", &[text_object("אא")]),
+        ("one1", 1080, &[text_object("A")]),
+        ("two2", 1080, &[text_object("אא")]),
     ]);
     let expected = "Warning [MissingGlyphs] visible page 2: font \"Roboto\"; codepoints U+05D0";
     let native_fallback =
@@ -453,14 +406,18 @@ fn selected_page_render_warnings_are_reported_without_failing_export() {
 
 #[test]
 fn page_ranges_select_pdf_pages_and_keep_image_page_numbers() {
-    let fixture = Fixture::with_ids(&["one1", "two2", "tri3"]);
+    let fixture =
+        Fixture::with_page_objects(&[("aaa1", 1080, &[]), ("bbb2", 640, &[]), ("ccc3", 800, &[])]);
     let result = fixture.run(&["--pages", "3, 1-1, 3", "-o", "selected.pdf"]);
     assert!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert_pdf(&fixture.0.join("selected.pdf"), [810.0, 1145.25]);
+    assert_pdf(
+        &fixture.0.join("selected.pdf"),
+        &[[810.0, 1145.25], [600.0, 1145.25]],
+    );
     for format in ["svg", "png"] {
         let result = fixture.run(&["--pages", "3,1", "-f", format]);
         assert!(
@@ -474,13 +431,7 @@ fn page_ranges_select_pdf_pages_and_keep_image_page_numbers() {
     }
     let result = fixture.run(&["--pages", "2", "-o", "single.pdf"]);
     assert!(result.status.success());
-    assert_eq!(
-        lopdf::Document::load(fixture.0.join("single.pdf"))
-            .unwrap()
-            .get_pages()
-            .len(),
-        1
-    );
+    assert_pdf(&fixture.0.join("single.pdf"), &[[480.0, 1145.25]]);
     let result = fixture.run(&["--pages", "2", "-o", "single.svg"]);
     assert!(result.status.success());
     assert!(fixture.0.join("single.svg").exists());
