@@ -10,7 +10,7 @@ use super::vector::{
 use crate::{Color, Stroke, ink::airbrush};
 use std::io::Cursor;
 
-use super::RenderTheme;
+use super::{AirBrushRenderProfile, RenderTheme, argb_rgb};
 
 const PATTERN_R8: &[u8; 96 * 96] = include_bytes!("airbrush_assets/airbrush-pattern.r8");
 const MAX_STAMPS: usize = 32_768;
@@ -40,7 +40,7 @@ struct TriangleCoverage {
 }
 
 #[derive(Debug)]
-pub(crate) struct Prepared {
+pub(super) struct Prepared {
     coverage: Vec<[TriangleCoverage; 2]>,
     atlas_to_page: Vec<[[f64; 6]; 2]>,
     sample_ends: Vec<usize>,
@@ -53,27 +53,37 @@ pub(crate) struct Prepared {
     image_side: f64,
 }
 
-pub(crate) enum SourcePreparation {
-    Empty,
-    Paint(Box<Prepared>),
-}
-
-pub(crate) fn prepare(stroke: &Stroke, theme: RenderTheme, viewport: [u32; 2]) -> Option<Prepared> {
-    match prepare_source(stroke, theme, viewport, airbrush::SavedVersion::V2)? {
-        SourcePreparation::Paint(paint) => Some(*paint),
-        SourcePreparation::Empty => None,
-    }
-}
-
-pub(crate) fn prepare_source(
+pub(super) fn try_render(
+    scene: &mut Scene,
     stroke: &Stroke,
     theme: RenderTheme,
     viewport: [u32; 2],
-    version: airbrush::SavedVersion,
-) -> Option<SourcePreparation> {
+    profile: AirBrushRenderProfile,
+    replay_index: Option<usize>,
+) -> bool {
     if viewport.contains(&0) {
-        return None;
+        return false;
     }
+    let version = match profile {
+        AirBrushRenderProfile::SavedV1 => airbrush::SavedVersion::V1,
+        AirBrushRenderProfile::SavedV2 => airbrush::SavedVersion::V2,
+    };
+    let Some(source) = bounded_saved_source(stroke, version) else {
+        return false;
+    };
+    if source.rows.is_empty() {
+        // Native stationary V1 controls leave the target unchanged.
+        // Other admitted empty V1 streams follow that observed behavior.
+        return version == airbrush::SavedVersion::V1;
+    }
+    prepare_paint(source, stroke.color, theme, viewport)
+        .is_some_and(|paint| render(scene, &paint, replay_index))
+}
+
+fn bounded_saved_source(
+    stroke: &Stroke,
+    version: airbrush::SavedVersion,
+) -> Option<airbrush::SavedOutput> {
     let source_bytes = stroke
         .points
         .len()
@@ -85,12 +95,15 @@ pub(crate) fn prepare_source(
     if source_bytes > MAX_SOURCE_BYTES {
         return None;
     }
-    let source = airbrush::saved_from_stroke(stroke, version)?;
-    if source.rows.is_empty() {
-        // The native host-Mesa stationary controls leave the target unchanged.
-        // Applying this to other admitted empty V1 streams is an extrapolation.
-        return (version == airbrush::SavedVersion::V1).then_some(SourcePreparation::Empty);
-    }
+    airbrush::saved_from_stroke(stroke, version)
+}
+
+pub(super) fn prepare_paint(
+    source: airbrush::SavedOutput,
+    stroke_color: Option<Color>,
+    theme: RenderTheme,
+    viewport: [u32; 2],
+) -> Option<Prepared> {
     if source.rows.len() > MAX_STAMPS {
         return None;
     }
@@ -104,16 +117,7 @@ pub(crate) fn prepare_source(
 
     let native_argb = source.native_argb;
     let alpha = (native_argb >> 24) as u8;
-    let native_rgb = [
-        (native_argb >> 16) as u8,
-        (native_argb >> 8) as u8,
-        native_argb as u8,
-    ];
-    let source_color = stroke.color.unwrap_or(Color {
-        r: native_rgb[0],
-        g: native_rgb[1],
-        b: native_rgb[2],
-    });
+    let source_color = stroke_color.unwrap_or_else(|| argb_rgb(native_argb));
     let resolved = theme.foreground_color(source_color);
     let rgb = [resolved.r, resolved.g, resolved.b];
 
@@ -181,7 +185,7 @@ pub(crate) fn prepare_source(
         .iter()
         .map(|row| native_uv_source_to_page(*row, half, viewport, pad_texels))
         .collect::<Option<Vec<_>>>()?;
-    Some(SourcePreparation::Paint(Box::new(Prepared {
+    Some(Prepared {
         coverage,
         sample_ends: source.sample_ends,
         terminal: source.terminal,
@@ -192,10 +196,10 @@ pub(crate) fn prepare_source(
         image_y: 0.0,
         image_side,
         atlas_to_page,
-    })))
+    })
 }
 
-pub(crate) fn render(scene: &mut Scene, prepared: &Prepared, replay_index: Option<usize>) -> bool {
+fn render(scene: &mut Scene, prepared: &Prepared, replay_index: Option<usize>) -> bool {
     let mut stamp_masks = Vec::new();
     if stamp_masks
         .try_reserve_exact(prepared.coverage.len())

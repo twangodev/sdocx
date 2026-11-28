@@ -1892,8 +1892,15 @@ fn saved_v2_over_budget_stroke_keeps_whole_generic_fallback() {
     stroke.points[1].x = 6_000.0;
     stroke.points[2].x = 12_000.0;
     stroke.bbox.x_max = 12_000.0;
+    let source = crate::ink::airbrush::saved_v2_from_stroke(stroke).unwrap();
     assert!(
-        render::airbrush::prepare(stroke, RenderTheme::for_canvas(false), [256, 256]).is_none()
+        render::airbrush::prepare_paint(
+            source,
+            stroke.color,
+            RenderTheme::for_canvas(false),
+            [256, 256]
+        )
+        .is_none()
     );
     let options = RenderOptions {
         airbrush_profile: Some(render::AirBrushRenderProfile::SavedV2),

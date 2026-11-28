@@ -2536,7 +2536,6 @@ fn render_stroke(
     let magicpen_host_minimum_dot_grid = policy.options.magicpen_host_minimum_dot_grid;
     let old_pencil_svg_profile = policy.options.old_pencil_svg_profile;
     let pencil3_profile = policy.options.pencil3_profile;
-    let airbrush_profile = policy.options.airbrush_profile;
     let legacy_marker_centerline_profile = policy.options.legacy_marker_centerline_profile;
     let marker4_v7_finger_output_scale = policy.options.marker4_v7_finger_output_scale;
     let marker4_v7_remaining_stamps = &budgets.marker4_v7_remaining_stamps;
@@ -2583,25 +2582,8 @@ fn render_stroke(
             return;
         }
     }
-    if airbrush_profile == Some(AirBrushRenderProfile::SavedV1) {
-        match airbrush::prepare_source(
-            stroke,
-            theme,
-            viewport,
-            crate::ink::airbrush::SavedVersion::V1,
-        ) {
-            Some(airbrush::SourcePreparation::Empty) => return,
-            Some(airbrush::SourcePreparation::Paint(paint))
-                if airbrush::render(svg, &paint, replay_index) =>
-            {
-                return;
-            }
-            _ => {}
-        }
-    }
-    if airbrush_profile == Some(AirBrushRenderProfile::SavedV2)
-        && let Some(paint) = airbrush::prepare(stroke, theme, viewport)
-        && airbrush::render(svg, &paint, replay_index)
+    if let Some(profile) = policy.options.airbrush_profile
+        && airbrush::try_render(svg, stroke, theme, viewport, profile, replay_index)
     {
         return;
     }
