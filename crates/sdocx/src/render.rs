@@ -668,10 +668,11 @@ impl PreparedBodyText {
                         }),
                 )
             } else {
+                let reflow = body.reflow.as_ref()?;
                 (
-                    Cow::Owned(page.body_text_reflow(document)?),
-                    body.reflow.as_ref()?.source_range.clone(),
-                    body.reflow.as_ref()?.first_page_index,
+                    Cow::Borrowed(page.body_text_reflow_source(document)?),
+                    reflow.source_range.clone(),
+                    reflow.first_page_index,
                     document.pages.len().checked_sub(1)?,
                     false,
                 )

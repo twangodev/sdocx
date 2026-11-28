@@ -248,6 +248,13 @@ impl LayoutPage {
 
     /// Retrieve the original body for measured pagination, never its inspection slice.
     pub fn body_text_reflow(&self, document: &Document) -> Option<RichTextBox> {
+        self.body_text_reflow_source(document).cloned()
+    }
+
+    pub(crate) fn body_text_reflow_source<'doc>(
+        &self,
+        document: &'doc Document,
+    ) -> Option<&'doc RichTextBox> {
         let metadata = self.body_text_slice()?;
         let reflow = metadata.reflow.as_ref()?;
         let body = document.metadata.note_text.as_ref()?;
@@ -267,7 +274,7 @@ impl LayoutPage {
             return None;
         }
         self.validated_inspection_ranges(document, &index)?;
-        Some(body.clone())
+        Some(body)
     }
 
     fn validated_inspection_ranges(
