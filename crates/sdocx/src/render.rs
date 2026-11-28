@@ -103,6 +103,7 @@ mod native_table_cache_tests;
 #[cfg(all(test, feature = "serde"))]
 mod native_table_clip_tests;
 mod vector;
+pub(crate) use vector::embed_data_uri;
 
 mod options;
 pub use options::{

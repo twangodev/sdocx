@@ -663,16 +663,24 @@ impl Polygon {
         self
     }
 }
+pub(crate) fn embed_data_uri(prefix: &str, mime: &str, data: &[u8], suffix: &str) -> String {
+    let encoded_len = base64::encoded_len(data.len(), true).expect("base64 length overflow");
+    let mut output = String::with_capacity(
+        prefix.len() + "data:;base64,".len() + mime.len() + encoded_len + suffix.len(),
+    );
+    output.push_str(prefix);
+    output.push_str("data:");
+    output.push_str(mime);
+    output.push_str(";base64,");
+    base64::engine::general_purpose::STANDARD.encode_string(data, &mut output);
+    output.push_str(suffix);
+    output
+}
+
 impl Image {
     pub fn embedded(data: &[u8], mime: &str) -> Self {
         let mut node = Node::new(svg_element::Image::new());
-        node.attr(
-            "href",
-            format!(
-                "data:{mime};base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(data)
-            ),
-        );
+        node.attr("href", embed_data_uri("", mime, data, ""));
         Self(node)
     }
     pub fn stretched(mut self) -> Self {
@@ -828,14 +836,18 @@ impl EmbeddedFont {
         };
         let mut name = String::new();
         cssparser::serialize_string(family, &mut name).expect("writing a CSS string");
-        let bytes = base64::engine::general_purpose::STANDARD.encode(data);
         let slant = match style {
             fontdb::Style::Normal => "normal",
             fontdb::Style::Italic => "italic",
             fontdb::Style::Oblique => "oblique",
         };
-        let css = format!(
-            "@font-face{{font-family:{name};font-weight:{weight};font-style:{slant};src:url(\"data:{mime};base64,{bytes}\") format(\"{format}\")}}"
+        let css = embed_data_uri(
+            &format!(
+                "@font-face{{font-family:{name};font-weight:{weight};font-style:{slant};src:url(\""
+            ),
+            mime,
+            &data,
+            &format!("\") format(\"{format}\")}}"),
         );
         Ok(Self(Node::new(svg_element::Style::new(css))))
     }

@@ -5,7 +5,6 @@ pub use crate::ink::pencil2::offset_candidate::{
 };
 use crate::ink::{colored_pencil, pencil2, pencil2::device_raster, watercolor};
 use crate::{RenderedPage, Stroke};
-use base64::Engine as _;
 use std::borrow::Cow;
 
 pub use crate::ink::fountain_v14::raster::{FountainV14Prepared, FountainV14Scene};
@@ -715,11 +714,15 @@ impl InkRasterCanvas {
     /// The page is a resolved pixel frame; it does not retain editable vectors.
     pub fn rendered_page(&self, source_page_index: usize) -> Result<RenderedPage, InkRasterError> {
         let png = self.to_png()?;
-        let data = base64::engine::general_purpose::STANDARD.encode(png);
         let width = self.context.width;
         let height = self.context.height;
-        let svg = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\"><image width=\"{width}\" height=\"{height}\" image-rendering=\"optimizeSpeed\" style=\"image-rendering:pixelated\" href=\"data:image/png;base64,{data}\"/></svg>"
+        let svg = crate::render::embed_data_uri(
+            &format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\"><image width=\"{width}\" height=\"{height}\" image-rendering=\"optimizeSpeed\" style=\"image-rendering:pixelated\" href=\""
+            ),
+            "image/png",
+            &png,
+            "\"/></svg>",
         );
         Ok(RenderedPage::new(source_page_index, width, height, svg))
     }
