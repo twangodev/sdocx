@@ -1189,57 +1189,66 @@ fn legacy_mask_resources(
     Ok((group_resources, operators.join("\n").into_bytes()))
 }
 
+fn unit_ink_form(
+    resources: Dictionary,
+    content: Vec<u8>,
+    isolated_color_space: Option<&str>,
+) -> Stream {
+    let mut form = Dictionary::new();
+    form.set("Type", "XObject");
+    form.set("Subtype", "Form");
+    form.set("FormType", 1);
+    form.set("BBox", vec![0.into(), 0.into(), 1.into(), 1.into()]);
+    form.set("Resources", resources);
+    if let Some(color_space) = isolated_color_space {
+        let mut group = Dictionary::new();
+        group.set("S", "Transparency");
+        group.set("CS", color_space);
+        group.set("I", true);
+        group.set("K", false);
+        form.set("Group", group);
+    }
+    Stream::new(form, content)
+}
+
+fn luminosity_mask_resources(
+    document: &mut Document,
+    mask_resources: Dictionary,
+    mask_content: Vec<u8>,
+) -> Dictionary {
+    let mask = document.add_object(unit_ink_form(
+        mask_resources,
+        mask_content,
+        Some("DeviceGray"),
+    ));
+    let mut soft_mask = Dictionary::new();
+    soft_mask.set("S", "Luminosity");
+    soft_mask.set("G", mask);
+    soft_mask.set("BC", vec![0.into()]);
+    soft_mask.set("TR", "Identity");
+    let mut state = Dictionary::new();
+    state.set("SMask", soft_mask);
+    let mut states = Dictionary::new();
+    states.set("GS", document.add_object(state));
+    let mut resources = Dictionary::new();
+    resources.set("ExtGState", states);
+    resources
+}
+
 fn mesh_mask_form(
     document: &mut Document,
     color: [u8; 3],
     mask_resources: Dictionary,
     mask_stream: Vec<u8>,
 ) -> Object {
-    let mut group_dict = Dictionary::new();
-    group_dict.set("Type", "XObject");
-    group_dict.set("Subtype", "Form");
-    group_dict.set("FormType", 1);
-    group_dict.set("BBox", vec![0.into(), 0.into(), 1.into(), 1.into()]);
-    group_dict.set("Resources", mask_resources);
-    group_dict.set(
-        "Group",
-        Dictionary::from_iter([
-            (b"S".to_vec(), Object::Name(b"Transparency".to_vec())),
-            (b"CS".to_vec(), Object::Name(b"DeviceGray".to_vec())),
-            (b"I".to_vec(), Object::Boolean(true)),
-            (b"K".to_vec(), Object::Boolean(false)),
-        ]),
+    let resources = luminosity_mask_resources(document, mask_resources, mask_stream);
+    let paint = format!(
+        "/GS gs {} {} {} rg 0 0 1 1 re f",
+        color[0] as f64 / 255.0,
+        color[1] as f64 / 255.0,
+        color[2] as f64 / 255.0
     );
-    let mask = document.add_object(Stream::new(group_dict, mask_stream));
-    let state = document.add_object(Dictionary::from_iter([(
-        b"SMask".to_vec(),
-        Object::Dictionary(Dictionary::from_iter([
-            (b"S".to_vec(), Object::Name(b"Luminosity".to_vec())),
-            (b"G".to_vec(), Object::Reference(mask)),
-            (b"BC".to_vec(), Object::Array(vec![0.into()])),
-            (b"TR".to_vec(), Object::Name(b"Identity".to_vec())),
-        ])),
-    )]));
-    let mut states = Dictionary::new();
-    states.set("GS", Object::Reference(state));
-    let mut resources = Dictionary::new();
-    resources.set("ExtGState", states);
-    let mut dict = Dictionary::new();
-    dict.set("Type", "XObject");
-    dict.set("Subtype", "Form");
-    dict.set("FormType", 1);
-    dict.set("BBox", vec![0.into(), 0.into(), 1.into(), 1.into()]);
-    dict.set("Resources", resources);
-    Object::Stream(Stream::new(
-        dict,
-        format!(
-            "/GS gs {} {} {} rg 0 0 1 1 re f",
-            color[0] as f64 / 255.0,
-            color[1] as f64 / 255.0,
-            color[2] as f64 / 255.0
-        )
-        .into_bytes(),
-    ))
+    Object::Stream(unit_ink_form(resources, paint.into_bytes(), None))
 }
 
 #[cfg(test)]
@@ -1331,27 +1340,10 @@ fn radial_circles_field_form(
     states.set("GS0", Object::Reference(state));
     let mut resources = Dictionary::new();
     resources.set("ExtGState", states);
-    Ok(Object::Stream(Stream::new(
-        Dictionary::from_iter([
-            (b"Type".to_vec(), Object::Name(b"XObject".to_vec())),
-            (b"Subtype".to_vec(), Object::Name(b"Form".to_vec())),
-            (b"FormType".to_vec(), Object::Integer(1)),
-            (
-                b"BBox".to_vec(),
-                Object::Array(vec![0.into(), 0.into(), 1.into(), 1.into()]),
-            ),
-            (b"Resources".to_vec(), Object::Dictionary(resources)),
-            (
-                b"Group".to_vec(),
-                Object::Dictionary(Dictionary::from_iter([
-                    (b"S".to_vec(), Object::Name(b"Transparency".to_vec())),
-                    (b"CS".to_vec(), Object::Name(b"DeviceRGB".to_vec())),
-                    (b"I".to_vec(), Object::Boolean(true)),
-                    (b"K".to_vec(), Object::Boolean(false)),
-                ])),
-            ),
-        ]),
+    Ok(Object::Stream(unit_ink_form(
+        resources,
         program.content,
+        Some("DeviceRGB"),
     )))
 }
 
@@ -1534,57 +1526,15 @@ fn radial_field_form(
             )
         }
     };
-    let mask_group = Dictionary::from_iter([
-        (b"S".to_vec(), Object::Name(b"Transparency".to_vec())),
-        (b"CS".to_vec(), Object::Name(b"DeviceGray".to_vec())),
-        (b"I".to_vec(), Object::Boolean(true)),
-        (b"K".to_vec(), Object::Boolean(false)),
-    ]);
-    let mask = document.add_object(Stream::new(
-        Dictionary::from_iter([
-            (b"Type".to_vec(), Object::Name(b"XObject".to_vec())),
-            (b"Subtype".to_vec(), Object::Name(b"Form".to_vec())),
-            (b"FormType".to_vec(), Object::Integer(1)),
-            (
-                b"BBox".to_vec(),
-                Object::Array(vec![0.into(), 0.into(), 1.into(), 1.into()]),
-            ),
-            (b"Resources".to_vec(), Object::Dictionary(mask_resources)),
-            (b"Group".to_vec(), Object::Dictionary(mask_group)),
-        ]),
-        mask_content,
-    ));
-
-    let soft_mask = Dictionary::from_iter([
-        (b"S".to_vec(), Object::Name(b"Luminosity".to_vec())),
-        (b"G".to_vec(), Object::Reference(mask)),
-        (b"BC".to_vec(), Object::Array(vec![0.into()])),
-        (b"TR".to_vec(), Object::Name(b"Identity".to_vec())),
-    ]);
-    let state = document.add_object(Dictionary::from_iter([(
-        b"SMask".to_vec(),
-        Object::Dictionary(soft_mask),
-    )]));
-    let mut states = Dictionary::new();
-    states.set("GS", Object::Reference(state));
-    let mut form_resources = Dictionary::new();
-    form_resources.set("ExtGState", states);
+    let mut form_resources = luminosity_mask_resources(document, mask_resources, mask_content);
     form_resources.set(
         "Shading",
         Dictionary::from_iter([(b"C".to_vec(), Object::Reference(rgb_shading))]),
     );
-    Ok(Object::Stream(Stream::new(
-        Dictionary::from_iter([
-            (b"Type".to_vec(), Object::Name(b"XObject".to_vec())),
-            (b"Subtype".to_vec(), Object::Name(b"Form".to_vec())),
-            (b"FormType".to_vec(), Object::Integer(1)),
-            (
-                b"BBox".to_vec(),
-                Object::Array(vec![0.into(), 0.into(), 1.into(), 1.into()]),
-            ),
-            (b"Resources".to_vec(), Object::Dictionary(form_resources)),
-        ]),
+    Ok(Object::Stream(unit_ink_form(
+        form_resources,
         b"/GS gs\n/C sh".to_vec(),
+        None,
     )))
 }
 
