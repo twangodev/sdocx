@@ -585,3 +585,16 @@ pub(crate) fn paint_source_with_initial(
         .flat_map(|row| row.iter().map(|p| p.0))
         .collect())
 }
+
+#[test]
+fn feedback_ratio_matches_native_level_uniforms() {
+    for (level, bits) in [
+        (-1, 0x3ecccccd),
+        (0, 0x3ecccccd),
+        (1, 0x3f11eb85),
+        (2, 0x3f6f5c29),
+        (3, 0x3ecccccd),
+    ] {
+        assert_eq!(feedback_ratio_for_rendering_level(level).to_bits(), bits);
+    }
+}

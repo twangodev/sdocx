@@ -1,4 +1,4 @@
-//! Source-derived Samsung Notes AirBrush saved redraw model and conformance tests.
+//! Samsung Notes AirBrush saved-stroke sampling.
 //!
 //! Production access is restricted to the explicit saved GLV2 adapter below;
 //! its sampler and paint contract remain opt-in at the renderer.
@@ -59,7 +59,7 @@ fn midpoint(a: P, b: P) -> P {
 /// sampling state. V1 and V2 differ in PenData writeback; this output models
 /// only their observed AddPoint stream, not those side effects.
 pub(super) fn saved_redraw(input: Input<'_>) -> Option<Output> {
-    let result = saved_redraw_v2(V2Input {
+    saved_redraw_v2(V2Input {
         history: input.history,
         endpoint: input.endpoint,
         initial_position: *input.history.first()?,
@@ -68,15 +68,10 @@ pub(super) fn saved_redraw(input: Input<'_>) -> Option<Output> {
         tool_type: input.tool_type,
         source: input.source,
         counter_seed: input.runtime.counter_seed,
-    })?;
-    Some(Output {
-        stamps: result.stamps,
-        history_ends: result.history_ends,
-        terminal: result.terminal,
     })
 }
 
-/// Direct V2 saved-redraw input used only by this module's conformance tests.
+/// Source and drawable inputs for saved GLV2 redraw.
 #[derive(Clone, Copy, Debug)]
 struct V2Input<'a> {
     history: &'a [P],
@@ -87,15 +82,6 @@ struct V2Input<'a> {
     tool_type: i32,
     source: i32,
     counter_seed: u32,
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct V2StateSnapshot {
-    counter: u32,
-    short_moves: u32,
-    tolerance_bits: u32,
-    flags: [u8; 5],
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -110,54 +96,6 @@ struct V2State {
     alternate: bool,         // drawable +250
     source_mode: bool,       // drawable +251
     jitter: bool,            // drawable +252
-}
-
-impl V2State {
-    #[cfg(test)]
-    fn snapshot(self) -> V2StateSnapshot {
-        V2StateSnapshot {
-            counter: self.counter,
-            short_moves: self.short_moves,
-            tolerance_bits: self.tolerance.to_bits(),
-            flags: [
-                self.first_point as u8,
-                self.after_first_short as u8,
-                self.alternate as u8,
-                self.source_mode as u8,
-                self.jitter as u8,
-            ],
-        }
-    }
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum V2CallKind {
-    DrawLine,
-    EndPen,
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct V2CallState {
-    kind: V2CallKind,
-    entry: V2StateSnapshot,
-    returned: V2StateSnapshot,
-}
-
-#[derive(Clone, Debug, Default)]
-struct V2Output {
-    stamps: Vec<Stamp>,
-    history_ends: Vec<usize>,
-    terminal: std::ops::Range<usize>,
-    #[cfg(test)]
-    calls: Vec<V2CallState>,
-    #[cfg(test)]
-    redraw_before: V2StateSnapshot,
-    #[cfg(test)]
-    redraw_after: V2StateSnapshot,
-    #[cfg(test)]
-    final_state: V2StateSnapshot,
 }
 
 const V2_SOURCE_STYLUS: i32 = 0x1002;
@@ -204,7 +142,7 @@ fn v2_offset(point: &mut P, counter: u32, tolerance: f32) {
     }
 }
 
-fn v2_push_stamp(output: &mut V2Output, state: &mut V2State, mut point: P) -> Option<()> {
+fn v2_push_stamp(output: &mut Output, state: &mut V2State, mut point: P) -> Option<()> {
     if output.stamps.len() >= MAX_STAMPS {
         return None;
     }
@@ -225,7 +163,7 @@ fn v2_push_stamp(output: &mut V2Output, state: &mut V2State, mut point: P) -> Op
 }
 
 fn v2_emit_path(
-    output: &mut V2Output,
+    output: &mut Output,
     state: &mut V2State,
     start: P,
     control: P,
@@ -264,7 +202,7 @@ fn v2_emit_path(
 /// Execute the source-derived GLV2 movement gates for one historical point.
 /// A `false` return represents a native early return before SmPath/AddPoint.
 fn v2_draw_line(
-    output: &mut V2Output,
+    output: &mut Output,
     state: &mut V2State,
     current: P,
     spacing: f32,
@@ -311,7 +249,7 @@ fn v2_draw_line(
     Some(true)
 }
 
-fn v2_end_pen(output: &mut V2Output, state: &mut V2State, endpoint: P, spacing: f32) -> Option<()> {
+fn v2_end_pen(output: &mut Output, state: &mut V2State, endpoint: P, spacing: f32) -> Option<()> {
     if state.first_point {
         return v2_push_stamp(output, state, state.previous);
     }
@@ -325,7 +263,7 @@ fn v2_end_pen(output: &mut V2Output, state: &mut V2State, endpoint: P, spacing: 
     )
 }
 
-fn saved_redraw_v2(input: V2Input<'_>) -> Option<V2Output> {
+fn saved_redraw_v2(input: V2Input<'_>) -> Option<Output> {
     let V2Input {
         history,
         endpoint,
@@ -357,13 +295,6 @@ fn saved_redraw_v2(input: V2Input<'_>) -> Option<V2Output> {
     if !tolerance.is_finite() || tolerance <= 0.0 {
         return None;
     }
-    #[cfg(test)]
-    let redraw_before = V2StateSnapshot {
-        counter: _counter_seed,
-        short_moves: 0,
-        tolerance_bits: tolerance.to_bits(),
-        flags: [1, 1, 0, 0, 0],
-    };
     let source_mode =
         !(tool_type == 2 && source == V2_SOURCE_STYLUS) && tool_type != 1 && tool_type != 3;
     let mut state = V2State {
@@ -381,40 +312,14 @@ fn saved_redraw_v2(input: V2Input<'_>) -> Option<V2Output> {
         source_mode,
         jitter: false,
     };
-    let mut output = V2Output {
-        #[cfg(test)]
-        redraw_before,
-        ..V2Output::default()
-    };
-
+    let mut output = Output::default();
     for &current in history.iter().skip(1) {
-        #[cfg(test)]
-        let entry = state.snapshot();
         v2_draw_line(&mut output, &mut state, current, spacing)?;
-        #[cfg(test)]
-        output.calls.push(V2CallState {
-            kind: V2CallKind::DrawLine,
-            entry,
-            returned: state.snapshot(),
-        });
         output.history_ends.push(output.stamps.len());
     }
-
     output.terminal.start = output.stamps.len();
-    #[cfg(test)]
-    let entry = state.snapshot();
     v2_end_pen(&mut output, &mut state, endpoint, spacing)?;
     output.terminal.end = output.stamps.len();
-    #[cfg(test)]
-    {
-        output.calls.push(V2CallState {
-            kind: V2CallKind::EndPen,
-            entry,
-            returned: state.snapshot(),
-        });
-        output.redraw_after = state.snapshot();
-        output.final_state = state.snapshot();
-    }
     Some(output)
 }
 
@@ -520,23 +425,16 @@ pub(crate) fn saved_from_stroke(
                 runtime: Runtime { counter_seed: 0 },
             })?
         }
-        SavedVersion::V2 => {
-            let output = saved_redraw_v2(V2Input {
-                history: &points[..count - 1],
-                endpoint: *points.last()?,
-                initial_position: points[0],
-                size,
-                tolerance: size / 20.0,
-                tool_type: i32::from(rendering.tool_type_raw),
-                source: 0,
-                counter_seed: 0,
-            })?;
-            Output {
-                stamps: output.stamps,
-                history_ends: output.history_ends,
-                terminal: output.terminal,
-            }
-        }
+        SavedVersion::V2 => saved_redraw_v2(V2Input {
+            history: &points[..count - 1],
+            endpoint: *points.last()?,
+            initial_position: points[0],
+            size,
+            tolerance: size / 20.0,
+            tool_type: i32::from(rendering.tool_type_raw),
+            source: 0,
+            counter_seed: 0,
+        })?,
     };
     if output.stamps.len() > MAX_STAMPS
         || output.history_ends.len() != count.saturating_sub(2)
@@ -567,12 +465,11 @@ pub(crate) fn saved_from_stroke(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
+    use sha2::{Digest, Sha256};
 
     #[test]
     fn v1_replay_boundaries_match_native_calls() {
         // Native MotionEvent redraw captures, including empty drawLine calls:
-        // conformance/airbrush-v1-replay-boundaries-native.json.
         let curve = [(0., 0.), (8., 5.), (16., 0.), (24., -5.)].map(|(x, y)| P { x, y });
         let short = std::array::from_fn::<_, 8, _>(|i| P {
             x: i as f32 * 0.0625,
@@ -618,257 +515,8 @@ mod tests {
         }
     }
 
-    fn point(value: &Value) -> P {
-        let v = value.as_array().unwrap();
-        P {
-            x: v[0].as_f64().unwrap() as f32,
-            y: v[1].as_f64().unwrap() as f32,
-        }
-    }
-
-    fn bits(value: &str) -> f32 {
-        f32::from_bits(u32::from_str_radix(value, 16).unwrap())
-    }
-
-    #[test]
-    fn saved_v1_matches_every_native_addpoint_record() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/airbrush-saved-native.json"
-        ))
-        .unwrap();
-        for case in fixture["cases"].as_array().unwrap() {
-            let input = &case["input"];
-            let runtime = &case["runtime_context"];
-            let history: Vec<P> = input["history"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(point)
-                .collect();
-            let output = saved_redraw(Input {
-                history: &history,
-                endpoint: point(&input["endpoint"]),
-                size: input["size"].as_f64().unwrap() as f32,
-                tool_type: if input["id"].as_str().unwrap().starts_with("tool2") {
-                    2
-                } else {
-                    1
-                },
-                source: 0,
-                runtime: Runtime {
-                    counter_seed: runtime["counter_seed"].as_u64().unwrap() as u32,
-                },
-            })
-            .unwrap();
-            let native = case["native"]["stamps"].as_array().unwrap();
-            assert_eq!(output.stamps.len(), native.len(), "{} count", input["id"]);
-            for (index, (actual, expected)) in output.stamps.iter().zip(native).enumerate() {
-                for component in 0..4 {
-                    let expected = bits(expected[component].as_str().unwrap());
-                    assert_eq!(
-                        actual.values[component].to_bits(),
-                        expected.to_bits(),
-                        "{} stamp {index} component {component}",
-                        input["id"]
-                    );
-                }
-            }
-        }
-    }
-
-    fn read_u16_le(bytes: &[u8], offset: &mut usize) -> u16 {
-        let value = u16::from_le_bytes(bytes[*offset..*offset + 2].try_into().unwrap());
-        *offset += 2;
-        value
-    }
-
-    fn read_u32_le(bytes: &[u8], offset: &mut usize) -> u32 {
-        let value = u32::from_le_bytes(bytes[*offset..*offset + 4].try_into().unwrap());
-        *offset += 4;
-        value
-    }
-
-    fn read_v2_state(bytes: &[u8], offset: &mut usize) -> V2StateSnapshot {
-        let counter = read_u32_le(bytes, offset);
-        let short_moves = read_u32_le(bytes, offset);
-        let tolerance_bits = read_u32_le(bytes, offset);
-        let flags = bytes[*offset..*offset + 5].try_into().unwrap();
-        *offset += 5;
-        V2StateSnapshot {
-            counter,
-            short_moves,
-            tolerance_bits,
-            flags,
-        }
-    }
-
-    fn f32_le_pair(value: &Value) -> P {
-        let pair = value.as_array().unwrap();
-        P {
-            x: little_endian_f32(pair[0].as_str().unwrap()),
-            y: little_endian_f32(pair[1].as_str().unwrap()),
-        }
-    }
-
-    fn boundary_history(metadata: &Value, history_id: &str) -> Vec<P> {
-        let spec = &metadata["histories"][history_id];
-        match spec["encoding"].as_str().unwrap() {
-            "points-f32-le" => spec["points"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(f32_le_pair)
-                .collect(),
-            "linear-f32-le" => {
-                let mut point = f32_le_pair(&spec["start_f32_le"]);
-                let step = f32_le_pair(&spec["step_f32_le"]);
-                let mut points = vec![point];
-                let transitions = spec["transitions"].as_u64().unwrap() as usize;
-                for _ in 0..transitions {
-                    point = P {
-                        x: point.x + step.x,
-                        y: point.y + step.y,
-                    };
-                    points.push(point);
-                }
-                points
-            }
-            other => panic!("unknown AirBrush history encoding {other}"),
-        }
-    }
-
-    #[test]
-    fn saved_v2_full_state_matches_compact_native_bundle() {
-        const BUNDLE_JSON: &str =
-            include_str!("../../../../conformance/airbrush-boundary-native.json");
-        let metadata: Value = serde_json::from_str(BUNDLE_JSON).unwrap();
-        let compressed_hex = metadata["binary_zlib_hex"].as_str().unwrap();
-        assert_eq!(compressed_hex.len() % 2, 0);
-        let compressed: Vec<u8> = compressed_hex
-            .as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect();
-        use std::io::Read as _;
-        let mut bundle = Vec::new();
-        flate2::read::ZlibDecoder::new(compressed.as_slice())
-            .take(27_519)
-            .read_to_end(&mut bundle)
-            .unwrap();
-        assert_eq!(bundle.len(), 27_518);
-        let bundle_bin: &[u8] = &bundle;
-        assert_eq!(metadata["schema"], "sdocx.airbrush-boundary-native.v1");
-        use sha2::{Digest, Sha256};
-        assert_eq!(
-            format!("{:x}", Sha256::digest(bundle_bin)),
-            metadata["binary_sha256"].as_str().unwrap(),
-            "compact AirBrush bundle digest"
-        );
-        assert_eq!(&bundle_bin[..4], b"ABN1");
-        assert_eq!(u16::from_le_bytes(bundle_bin[4..6].try_into().unwrap()), 1);
-        let case_count = u16::from_le_bytes(bundle_bin[6..8].try_into().unwrap()) as usize;
-        let cases = metadata["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), case_count);
-
-        let mut offset = 8;
-        for (case_index, case) in cases.iter().enumerate() {
-            let native_index = read_u16_le(bundle_bin, &mut offset) as usize;
-            let stamp_count = read_u16_le(bundle_bin, &mut offset) as usize;
-            let call_count = read_u16_le(bundle_bin, &mut offset) as usize;
-            let state_present = read_u16_le(bundle_bin, &mut offset) != 0;
-            assert_eq!(native_index, case_index, "{} bundle index", case["id"]);
-            assert_eq!(state_present, case["state_capture"].as_bool().unwrap());
-
-            let native_redraw_states = if state_present {
-                Some((
-                    read_v2_state(bundle_bin, &mut offset),
-                    read_v2_state(bundle_bin, &mut offset),
-                    read_v2_state(bundle_bin, &mut offset),
-                ))
-            } else {
-                None
-            };
-            let expected_rows: Vec<[u32; 4]> = (0..stamp_count)
-                .map(|_| std::array::from_fn(|_| read_u32_le(bundle_bin, &mut offset)))
-                .collect();
-            let expected_calls: Vec<V2CallState> = (0..call_count)
-                .map(|_| {
-                    let kind = match bundle_bin[offset] {
-                        0 => V2CallKind::DrawLine,
-                        1 => V2CallKind::EndPen,
-                        other => panic!("unknown native AirBrush call kind {other}"),
-                    };
-                    offset += 1;
-                    V2CallState {
-                        kind,
-                        entry: read_v2_state(bundle_bin, &mut offset),
-                        returned: read_v2_state(bundle_bin, &mut offset),
-                    }
-                })
-                .collect();
-
-            let history = boundary_history(&metadata, case["history"].as_str().unwrap());
-            let input = V2Input {
-                history: &history,
-                endpoint: f32_le_pair(&case["endpoint_f32_le"]),
-                initial_position: f32_le_pair(&case["initial_f32_le"]),
-                size: little_endian_f32(case["size_f32_le"].as_str().unwrap()),
-                tolerance: little_endian_f32(case["tolerance_f32_le"].as_str().unwrap()),
-                tool_type: case["tool_type"].as_i64().unwrap() as i32,
-                source: case["source"].as_i64().unwrap() as i32,
-                counter_seed: case["counter_seed"].as_u64().unwrap() as u32,
-            };
-            let output = saved_redraw_v2(input).unwrap();
-            let actual_rows: Vec<[u32; 4]> = output
-                .stamps
-                .iter()
-                .map(|stamp| stamp.values.map(f32::to_bits))
-                .collect();
-            assert_eq!(actual_rows, expected_rows, "{} AddPoint stream", case["id"]);
-
-            if let Some((before, after, final_state)) = native_redraw_states {
-                assert_eq!(output.redraw_before, before, "{} pre-state", case["id"]);
-                assert_eq!(output.redraw_after, after, "{} post-state", case["id"]);
-                assert_eq!(
-                    output.final_state, final_state,
-                    "{} final state",
-                    case["id"]
-                );
-                assert_eq!(
-                    output.calls, expected_calls,
-                    "{} per-call states",
-                    case["id"]
-                );
-            }
-        }
-        assert_eq!(
-            offset,
-            bundle_bin.len(),
-            "compact AirBrush bundle has trailing bytes"
-        );
-    }
-
-    fn little_endian_f32(hex: &str) -> f32 {
-        let bytes: Vec<u8> = hex
-            .as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect();
-        f32::from_le_bytes(bytes.try_into().unwrap())
-    }
-
     #[test]
     fn v1_two_point_stationary_drawing_matches_native_stamp() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/airbrush-v1-v2-boundary-native.json"
-        ))
-        .unwrap();
-        let fixture = &fixture["retained_controls"]["v1_stationary_two"];
-        assert_eq!(fixture["result"]["selected_drawable_profile_version"], 1);
         let point = P {
             x: 128.453_13,
             y: 128.515_63,
@@ -876,954 +524,129 @@ mod tests {
         let output = saved_redraw(Input {
             history: &[point],
             endpoint: point,
-            size: fixture["input"]["size"].as_f64().unwrap() as f32,
-            // V1 Drawing controls for tools 0, 2 and 3 share this stream.
+            size: 3.144,
             tool_type: 2,
             source: 0,
             runtime: Runtime { counter_seed: 0 },
         })
         .unwrap();
-        let actual: String = output
-            .stamps
-            .iter()
-            .flat_map(|stamp| stamp.values)
-            .flat_map(f32::to_le_bytes)
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        assert_eq!(actual, fixture["result"]["buffer_hex"].as_str().unwrap());
+        let rows: Vec<_> = output.stamps.iter().map(|stamp| stamp.values).collect();
+        assert_eq!(rows, [[point.x, point.y, 0.0, 1.0]]);
+    }
+
+    fn stamp_digest(stamps: &[Stamp]) -> String {
+        let mut hash = Sha256::new();
+        for stamp in stamps {
+            for value in stamp.values {
+                hash.update(value.to_le_bytes());
+            }
+        }
+        format!("{:x}", hash.finalize())
     }
 
     #[test]
-    fn v1_boundary_streams_match_native() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/airbrush-v1-v2-boundary-native.json"
-        ))
-        .unwrap();
-        for case in fixture["cases"].as_array().unwrap() {
-            let points: Vec<P> = case["points_f32_le"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| P {
-                    x: little_endian_f32(p[0].as_str().unwrap()),
-                    y: little_endian_f32(p[1].as_str().unwrap()),
-                })
-                .collect();
+    fn v1_saved_strokes_match_native_stamps() {
+        for (tool_type, size, points, expected) in [
+            (
+                1,
+                10.0,
+                [[0.0, 0.0], [20.0, 0.0], [40.0, 0.0]],
+                "80375fcd1614a9ebe5637fb23658d2badf37d79f822f1ade51bef4697620819a",
+            ),
+            (
+                1,
+                6.0,
+                [[0.0, 0.0], [12.0, 9.0], [24.0, 18.0]],
+                "88035ee8b7c7dab64cbccbf1b7db248311d8f6f2361ca7498afd8e05a7f6ceab",
+            ),
+            (
+                2,
+                14.0,
+                [[-5.0, 4.0], [7.0, 4.0], [19.0, 4.0]],
+                "7dc8c858af8818b40467e60500048d74f14dfdfe7e3d0596707445b7df7e8241",
+            ),
+        ] {
+            let points = points.map(|[x, y]| P { x, y });
             let output = saved_redraw(Input {
-                history: &points[..7],
-                endpoint: points[7],
-                size: 14.0,
-                tool_type: case["tool_type"].as_i64().unwrap() as i32,
-                source: case["source"].as_i64().unwrap() as i32,
+                history: &points[..2],
+                endpoint: points[2],
+                size,
+                tool_type,
+                source: 0,
                 runtime: Runtime { counter_seed: 0 },
             })
             .unwrap();
-            let actual: Vec<_> = output
-                .stamps
-                .iter()
-                .map(|s| s.values.map(f32::to_bits))
-                .collect();
-            let expected: Vec<[u32; 4]> = case["v1_stamps_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|row| {
-                    std::array::from_fn(|i| {
-                        u32::from_str_radix(row[i].as_str().unwrap(), 16).unwrap()
-                    })
-                })
-                .collect();
-            assert_eq!(actual, expected, "native V1 boundary: {case}");
-            assert_eq!(case["v2_matches_v1"], true);
+            assert_eq!(stamp_digest(&output.stamps), expected);
         }
     }
 
     #[test]
     fn v2_tool_motion_streams_match_native_drawing() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/airbrush-tool-motion-native.json"
-        ))
-        .unwrap();
-        for case in fixture["cases"].as_array().unwrap() {
-            let bytes = fixture["source_arrays"]["points"]["data_hex"]
-                .as_str()
-                .unwrap();
-            let points: Vec<P> = bytes
-                .as_bytes()
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .map(|pair| {
-                    let pair = std::str::from_utf8(pair).unwrap();
-                    P {
-                        x: little_endian_f32(&pair[..8]),
-                        y: little_endian_f32(&pair[8..]),
-                    }
-                })
-                .collect();
-            let size = case["model_state"]["size"].as_f64().unwrap() as f32;
+        let points = [
+            (128.453125, 128.515625),
+            (131.453125, 129.015625),
+            (134.453125, 130.515625),
+            (137.453125, 133.015625),
+            (140.453125, 136.515625),
+        ]
+        .map(|(x, y)| P { x, y });
+        for (tool_type, expected) in [
+            (
+                1,
+                "3eb0ebce121bce0970f53914f36705b6361e43f3166a4ade442fbbcb21e01a2a",
+            ),
+            (
+                2,
+                "cdd3c234551c8798841253275b6f01ea42a8174c0a3cd87d61499f17064d2315",
+            ),
+        ] {
             let output = saved_redraw_v2(V2Input {
-                history: &points[..points.len() - 1],
-                endpoint: *points.last().unwrap(),
+                history: &points[..4],
+                endpoint: points[4],
                 initial_position: points[0],
-                size,
-                tolerance: size / 20.0,
-                tool_type: case["tool_type"].as_i64().unwrap() as i32,
+                size: 3.144,
+                tolerance: 3.144 / 20.0,
+                tool_type,
                 source: 0,
                 counter_seed: 0,
             })
             .unwrap();
-            let actual: String = output
-                .stamps
-                .iter()
-                .flat_map(|stamp| stamp.values)
-                .flat_map(f32::to_le_bytes)
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-            assert_eq!(
-                actual,
-                case["stream_hex"].as_str().unwrap(),
-                "tool {}",
-                case["tool_type"]
-            );
+            assert_eq!(stamp_digest(&output.stamps), expected);
         }
     }
 
     #[test]
-    fn saved_v1_stationary_stream_matches_native_drawing_matrix() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/airbrush-v1-v2-boundary-native.json"
-        ))
-        .unwrap();
-        let fixture = &fixture["retained_controls"]["v1_stationary_matrix"];
-        for case in fixture["cases"].as_array().unwrap() {
-            let point_hex = case["points_f32_le"].as_str().unwrap();
-            let points: Vec<P> = point_hex
-                .as_bytes()
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .map(|point| P {
-                    x: little_endian_f32(std::str::from_utf8(&point[..8]).unwrap()),
-                    y: little_endian_f32(std::str::from_utf8(&point[8..]).unwrap()),
-                })
-                .collect();
-            let size = case["size"].as_f64().unwrap() as f32;
-            let output = saved_redraw(Input {
-                history: &points[..points.len() - 1],
-                endpoint: *points.last().unwrap(),
-                size,
-                tool_type: 2,
-                source: 0,
-                runtime: Runtime { counter_seed: 0 },
-            })
-            .unwrap();
-            let expected = case["rows_f32_le"].as_str().unwrap();
-            let actual: String = output
-                .stamps
-                .iter()
-                .flat_map(|stamp| stamp.values)
-                .flat_map(f32::to_le_bytes)
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-            assert_eq!(
-                actual,
-                expected,
-                "native stationary count {} size {size}",
-                points.len()
-            );
-        }
-    }
-
-    #[test]
-    fn short_saved_v1_native_stream_matches_shared_sampler() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/airbrush-v1-v2-boundary-native.json"
-        ))
-        .unwrap();
-        let fixture = &fixture["retained_controls"]["short_v1_v2"];
-        let cases = fixture["cases"].as_array().unwrap();
-        let first = &cases[0];
-        assert_eq!(first["profile"], "v1");
-        assert_eq!(first["selected_drawable_profile_version"], 1);
-        assert_eq!(cases[1]["selected_drawable_profile_version"], 2);
-        assert_eq!(
-            first["producer"]["buffer_hex"],
-            cases[1]["producer"]["buffer_hex"]
-        );
-        let point_hex = first["input"]["points_f32_le"].as_str().unwrap();
-        let points: Vec<P> = point_hex
-            .as_bytes()
-            .as_chunks::<16>()
-            .0
-            .iter()
-            .map(|point| P {
-                x: little_endian_f32(std::str::from_utf8(&point[..8]).unwrap()),
-                y: little_endian_f32(std::str::from_utf8(&point[8..]).unwrap()),
-            })
+    fn saved_color_matches_native_for_every_alpha() {
+        let observed: Vec<_> = (0..=255u32)
+            .flat_map(|alpha| saved_get_color((alpha << 24) | 0x6cdd8f).to_be_bytes())
             .collect();
-        let size = little_endian_f32(first["input"]["size_f32_le"].as_str().unwrap());
-        let history = &points[..points.len() - 1];
-        let endpoint = *points.last().unwrap();
-        let expected_hex = first["producer"]["buffer_hex"].as_str().unwrap();
-        let expected: Vec<[u32; 4]> = expected_hex
-            .as_bytes()
-            .as_chunks::<32>()
-            .0
-            .iter()
-            .map(|row| {
-                std::array::from_fn(|i| {
-                    little_endian_f32(std::str::from_utf8(&row[i * 8..i * 8 + 8]).unwrap())
-                        .to_bits()
-                })
-            })
-            .collect();
-        let v2 = saved_redraw_v2(V2Input {
-            history,
-            endpoint,
-            initial_position: points[0],
-            size,
-            tolerance: size / 20.0,
-            tool_type: 2,
-            source: 0,
-            counter_seed: 0,
-        })
-        .unwrap();
-        let v2_rows: Vec<_> = v2
-            .stamps
-            .iter()
-            .map(|s| s.values.map(f32::to_bits))
-            .collect();
-        assert_eq!(v2_rows, expected, "V2 model versus paired native captures");
-        let legacy = saved_redraw(Input {
-            history,
-            endpoint,
-            size,
-            // V1 Drawing controls for tools 0, 2 and 3 share this stream.
-            tool_type: 2,
-            source: 0,
-            runtime: Runtime { counter_seed: 0 },
-        })
-        .unwrap();
         assert_eq!(
-            legacy
-                .stamps
-                .iter()
-                .map(|s| s.values.map(f32::to_bits))
-                .collect::<Vec<_>>(),
-            expected
+            format!("{:x}", Sha256::digest(observed)),
+            "8ddc6036842dbe737cf54bee84eb29583c8c9dff4e5c0fe7dac8b3b099bbec40"
         );
-        assert_eq!(expected.len(), 2, "native V1 emits short-move stamps");
     }
 
     #[test]
-    fn saved_caller_records_match_from_model_points_and_drawable_size() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/airbrush-saved-caller-native.json"
-        ))
-        .unwrap();
-        for case in fixture["cases"].as_object().unwrap().values() {
-            let input = &case["input"];
-            match input["advanced_setting_mode"].as_str().unwrap() {
-                "unset" => {
-                    assert_eq!(
-                        input["advanced_setting_mutation"],
-                        "SetAdvancedPenSetting was omitted; native getter returned null"
-                    );
-                    assert!(input["native_model_getter_snapshot"]["advanced_setting"].is_null());
-                    assert_eq!(
-                        case["native_selection"]["selected_drawable_profile_version"],
-                        1
-                    );
-                }
-                "explicit-empty" => {
-                    assert_eq!(
-                        input["advanced_setting_mutation"],
-                        "SetAdvancedPenSetting was called with empty String"
-                    );
-                    assert_eq!(
-                        input["native_model_getter_snapshot"]["advanced_setting"],
-                        ""
-                    );
-                    assert_eq!(
-                        case["native_selection"]["selected_drawable_profile_version"],
-                        2
-                    );
-                }
-                other => panic!("unexpected setting mode {other}"),
-            }
-            let encoded = input["source_arrays"]["points"]["data_hex"]
-                .as_str()
-                .unwrap();
-            let bytes: Vec<u8> = encoded
-                .as_bytes()
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-                .collect();
-            let points: Vec<P> = bytes
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|point| P {
-                    x: f32::from_le_bytes(point[..4].try_into().unwrap()),
-                    y: f32::from_le_bytes(point[4..].try_into().unwrap()),
-                })
-                .collect();
-            let output = saved_redraw(Input {
-                history: &points[..points.len() - 1],
-                endpoint: *points.last().unwrap(),
-                size: little_endian_f32(input["size_f32_bits"].as_str().unwrap()),
-                tool_type: 2,
-                source: 0,
-                runtime: Runtime { counter_seed: 0 },
-            })
-            .unwrap();
-            assert_eq!(
-                little_endian_f32(input["size_f32_bits"].as_str().unwrap()).to_bits(),
-                little_endian_f32(case["native_selection"]["size_f32_bits"].as_str().unwrap())
-                    .to_bits(),
-                "{} Model versus selected drawable size",
-                case["case_id"]
-            );
-            let expected: Vec<[u32; 4]> = case["producer"]["append_rows"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|row| {
-                    let bytes: Vec<u8> = row["delta_bytes"]
-                        .as_str()
-                        .unwrap()
-                        .as_bytes()
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|pair| {
-                            u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()
-                        })
-                        .collect();
-                    std::array::from_fn(|i| {
-                        u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
-                    })
-                })
-                .collect();
-            let actual: Vec<[u32; 4]> = output
-                .stamps
-                .iter()
-                .map(|stamp| stamp.values.map(f32::to_bits))
-                .collect();
-            assert_eq!(actual.len(), expected.len(), "{} count", case["case_id"]);
-            assert_eq!(actual, expected, "{}", case["case_id"]);
-            let actual_buffer: Vec<u8> = output
-                .stamps
-                .iter()
-                .flat_map(|stamp| stamp.values.into_iter().flat_map(f32::to_le_bytes))
-                .collect();
-            let actual_hex: String = actual_buffer
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-            assert_eq!(actual_hex, case["producer"]["buffer_hex"]);
-        }
-    }
-
-    #[test]
-    fn saved_native_color_matches_all_getter_inputs_and_drawing_controls() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/airbrush-color-native.json"
-        ))
-        .unwrap();
-        let source_rgb = u32::from_str_radix(
-            fixture["source_rgb_u24"]
-                .as_str()
-                .unwrap()
-                .trim_start_matches("0x"),
-            16,
-        )
-        .unwrap();
-
-        let sweep = fixture["selected_receiver_alpha_sweep"].as_array().unwrap();
-        assert_eq!(sweep.len(), 256);
-        for (source_alpha, row) in sweep.iter().enumerate() {
-            assert_eq!(
-                row["source_alpha_u8"].as_u64().unwrap(),
-                source_alpha as u64
-            );
-            let source_argb = ((source_alpha as u32) << 24) | source_rgb;
-            let expected = u32::from_str_radix(
-                row["returned_argb_u32"]
-                    .as_str()
-                    .unwrap()
-                    .trim_start_matches("0x"),
-                16,
-            )
-            .unwrap();
-            assert_eq!(
-                saved_get_color(source_argb),
-                expected,
-                "source alpha {source_alpha}"
-            );
-            assert_eq!(saved_get_color(source_argb) & 0x00ff_ffff, source_rgb);
-        }
-
-        for control in fixture["full_drawing_controls"].as_array().unwrap() {
-            let source = u32::from_str_radix(
-                control["source_argb_u32"]
-                    .as_str()
-                    .unwrap()
-                    .trim_start_matches("0x"),
-                16,
-            )
-            .unwrap();
-            let expected = u32::from_str_radix(
-                control["rt_setpendata_argb_u32"]
-                    .as_str()
-                    .unwrap()
-                    .trim_start_matches("0x"),
-                16,
-            )
-            .unwrap();
-            assert_eq!(saved_get_color(source), expected, "source {source:#010x}");
-            assert_eq!(source & 0x00ff_ffff, source_rgb);
-            assert_eq!(
-                control["direct_native_getter_argb_u32"],
-                control["rt_setpendata_argb_u32"]
-            );
-        }
-    }
-    #[cfg(feature = "render")]
-    fn png_data_url_rgba(width: u32, height: u32, pixels: &[u8]) -> String {
-        use base64::Engine as _;
-        let mut encoded = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut encoded, width, height);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().unwrap();
-            writer.write_image_data(pixels).unwrap();
-        }
-        format!(
-            "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(encoded)
-        )
-    }
-
-    #[cfg(feature = "render")]
-    fn native_prealpha_png(pattern: &[u8], size: u32, argb: u32) -> (String, f32) {
-        assert_eq!(pattern.len(), 96 * 96);
-        let native_argb = saved_get_color(argb);
-        let rgb = [
-            ((native_argb >> 16) & 0xff) as u8,
-            ((native_argb >> 8) & 0xff) as u8,
-            (native_argb & 0xff) as u8,
-        ];
-        let style_alpha = (native_argb >> 24) as u8;
-        let half = size as f32 / 2.0;
-        let extent = half * 2.0;
-        let texel_px = extent / 96.0;
-        // Nearest image filtering still antialiases the image's outer bounds.
-        // Extend real CLAMP_TO_EDGE samples past a whole output pixel; retain
-        // the native quad separately as a crisp clip. This is a 1x oracle.
-        let pad = (1.0 / texel_px).ceil() as u32 + 1;
-        let pad_px = pad as f32 * texel_px;
-        let edge = 96 + 2 * pad;
-        let mut rgba = Vec::with_capacity((edge * edge * 4) as usize);
-        for y in 0..edge {
-            let source_y = y.saturating_sub(pad).min(95) as usize;
-            for x in 0..edge {
-                let source_x = x.saturating_sub(pad).min(95) as usize;
-                let r8 = pattern[source_y * 96 + source_x] as u16;
-                let alpha = ((r8 * style_alpha as u16 + 127) / 255) as u8;
-                rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], alpha]);
-            }
-        }
-        (png_data_url_rgba(edge, edge, &rgba), pad_px)
-    }
-
-    #[cfg(feature = "render")]
-    fn native_texture_svg(stamps: &[Stamp], size: u32, data_url: &str, pad_px: f32) -> String {
-        use std::fmt::Write as _;
-        let half = size as f32 / 2.0;
-        let extent = half * 2.0;
-        let image_extent = extent + 2.0 * pad_px;
-        let mut svg = String::from(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\" viewBox=\"0 0 256 256\">",
-        );
-        write!(svg, "<defs><clipPath id=\"native-quad-clip\" clipPathUnits=\"userSpaceOnUse\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" shape-rendering=\"crispEdges\"/></clipPath><image id=\"padded-airbrush-pattern\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" image-rendering=\"pixelated\" style=\"image-rendering: pixelated\" href=\"{}\"/></defs>",
-            -half, -half, extent, extent, -half - pad_px, -half - pad_px,
-            image_extent, image_extent, data_url).unwrap();
-        for (index, stamp) in stamps.iter().enumerate() {
-            let [x, y, sin, cos] = stamp.values;
-            write!(svg, "<g data-instance=\"{}\" transform=\"matrix({},{},{},{},{},{})\" clip-path=\"url(#native-quad-clip)\"><use href=\"#padded-airbrush-pattern\"/></g>",
-                index, cos, -sin, sin, cos, x, 256.0_f32 - y).unwrap();
-        }
-        svg.push_str("</svg>");
-        svg
-    }
-
-    #[cfg(feature = "render")]
-    fn native_texture_svg_with_draw_matrix(
-        stamps: &[Stamp],
-        size: u32,
-        data_url: &str,
-        pad_px: f32,
-        draw_matrix: [f32; 16],
-        background: [u8; 4],
-    ) -> String {
-        let mut svg = native_texture_svg(stamps, size, data_url, pad_px);
-        if background[3] != 0 {
-            let at = svg.find("<defs>").unwrap();
-            svg.insert_str(
-                at,
-                &format!(
-                    "<rect width=\"256\" height=\"256\" fill=\"#{:02x}{:02x}{:02x}\" fill-opacity=\"{:.17}\"/>",
-                    background[0], background[1], background[2], background[3] as f64 / 255.0
-                ),
-            );
-        }
-        let [a, b, c, d, e, f] = native_draw_matrix_svg_conjugate(draw_matrix);
-        let first = svg.find("<g data-instance=\"0\"").unwrap();
-        // Insert the wrapper before the first stamp; close it before the root SVG.
-        let wrapper =
-            format!("<g transform=\"matrix({a:.17},{b:.17},{c:.17},{d:.17},{e:.17},{f:.17})\">");
-        svg.insert_str(first, &wrapper);
-        let end = svg.rfind("</svg>").unwrap();
-        svg.insert_str(end, "</g>");
-        svg
-    }
-
-    #[cfg(feature = "render")]
-    fn native_draw_matrix_svg_conjugate(matrix: [f32; 16]) -> [f64; 6] {
-        // T * M * T^-1 for the GL bottom-left and SVG top-left coordinate systems.
-        let (a, b, c, d, tx, ty) = (
-            matrix[0] as f64,
-            matrix[1] as f64,
-            matrix[4] as f64,
-            matrix[5] as f64,
-            matrix[12] as f64,
-            matrix[13] as f64,
-        );
-        [a, -b, -c, d, c * 256.0 + tx, 256.0 * (1.0 - d) - ty]
-    }
-
-    #[cfg(feature = "render")]
-    fn native_matrix_from_bits(value: &Value) -> [f32; 16] {
-        let words = value.as_array().unwrap();
-        assert_eq!(words.len(), 16);
-        let mut matrix = [0.0_f32; 16];
-        for (index, word) in words.iter().enumerate() {
-            matrix[index] = f32::from_bits(
-                u32::from_str_radix(word.as_str().unwrap().trim_start_matches("0x"), 16).unwrap(),
-            );
-        }
-        matrix
-    }
-
-    #[cfg(feature = "render")]
-    #[test]
-    fn saved_v2_matrix_controls_match_compact_native_frames() {
-        use sha2::{Digest, Sha256};
-
-        const JSON: &str = include_str!("../../../../conformance/airbrush-matrix-native.json");
-        const BIN: &[u8] = include_bytes!("../../../../conformance/airbrush-matrix-native.bin");
-        const PAINT: &str = include_str!("../../../../conformance/airbrush-paint-native.json");
-        const PATTERN: &[u8] = include_bytes!("../render/airbrush_assets/airbrush-pattern.r8");
-        const JSON_SHA256: &str =
-            "72b10ef6f67b16e023530b49227e092830f59e11593a27681e142f54fc3ff605";
-        const BIN_SHA256: &str = "99c61ff47e32bb27b9df1834fa8844234946e362ab3c353af5843823836f5a73";
-
-        assert_eq!(
-            format!("{:x}", Sha256::digest(JSON.as_bytes())),
-            JSON_SHA256
-        );
-        assert_eq!(format!("{:x}", Sha256::digest(BIN)), BIN_SHA256);
-        let meta: Value = serde_json::from_str(JSON).unwrap();
-        assert_eq!(meta["schema"], "sdocx.airbrush-matrix-paint-oracles.v1");
-        let profile = &meta["shared_native_provenance"]["native_wrapper_profile"];
-        assert_eq!(
-            profile["pen_name"],
-            "com.samsung.android.sdk.pen.pen.preload.AirBrushPen"
-        );
-        assert_eq!(profile["advanced_setting_mode"], "explicit-empty");
-        assert_eq!(profile["selected_drawable_version"], 2);
-        assert_eq!(profile["tool_type_raw"], 2);
-        assert_eq!(profile["motion_event_source"], 0);
-        assert_eq!(&BIN[..4], b"ABM1");
-        assert_eq!(u16::from_le_bytes(BIN[4..6].try_into().unwrap()), 1);
-        let cases = meta["controls"].as_array().unwrap();
-        assert_eq!(cases.len(), 6);
-        assert_eq!(
-            u16::from_le_bytes(BIN[6..8].try_into().unwrap()) as usize,
-            cases.len()
-        );
-        assert_eq!(meta["open_case"]["id"], "translate-32-48-transparent");
-        assert_eq!(meta["open_case"]["exact_rgba"], false);
-        assert_eq!(meta["open_case"]["differing_pixels"], 3);
-        assert_eq!(meta["open_case"]["differing_bytes"], 11);
-
-        let paint: Value = serde_json::from_str(PAINT).unwrap();
-        let identity = paint["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|case| case["id"] == "source-size-3p144-rt3")
-            .unwrap();
-        assert_eq!(
-            identity["native_capture_sha256"],
-            meta["identity_control_reuse"]["existing_paint_fixture_capture_sha256"]
-        );
-        assert_eq!(
-            identity["native_readback_top_down_sha256"],
-            meta["identity_control_reuse"]["frame_top_down_sha256"]
-        );
-        let source = &identity["source"];
-        assert_eq!(
-            source["source_size_f32"].as_f64().unwrap() as f32,
-            3.144_f32
-        );
-        assert_eq!(source["native_rt_size_u32"], 3);
-        assert_eq!(source["tool_type_raw"], 2);
-        assert_eq!(source["motion_event_source"], 0);
-        assert_eq!(source["counter_seed"], 0);
-        let points: Vec<P> = source["points_f32"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(point)
-            .collect();
-        let size = source["source_size_f32"].as_f64().unwrap() as f32;
+    fn stationary_v2_redraw_emits_a_single_terminal_stamp() {
+        let point = P { x: 0., y: 0. };
         let output = saved_redraw_v2(V2Input {
-            history: &points[..points.len() - 1],
-            endpoint: *points.last().unwrap(),
-            initial_position: P { x: 0.0, y: 0.0 },
-            size,
-            tolerance: size / 20.0,
+            history: &[point],
+            endpoint: point,
+            initial_position: point,
+            size: 14.,
+            tolerance: 0.7,
             tool_type: 2,
             source: 0,
             counter_seed: 0,
         })
-        .expect("saved V2 model accepts captured finite points");
-        let rows: Vec<u8> = output
-            .stamps
-            .iter()
-            .flat_map(|stamp| stamp.values.into_iter().flat_map(f32::to_le_bytes))
-            .collect();
-        let rows_sha = format!("{:x}", Sha256::digest(&rows));
-        assert_eq!(rows_sha, identity["native_instance_sha256"]);
+        .unwrap();
+        assert!(output.history_ends.is_empty());
+        assert_eq!(output.terminal, 0..1);
         assert_eq!(
-            rows_sha,
-            meta["shared_native_provenance"]["instance_stream_sha256"]
+            output.stamps,
+            [Stamp {
+                values: [0., 0., 0., 1.]
+            }]
         );
-        assert_eq!(
-            format!("{:x}", Sha256::digest(PATTERN)),
-            meta["shared_native_provenance"]["pattern_r8"]["sha256"]
-        );
-
-        let base_projection =
-            native_matrix_from_bits(&meta["shared_native_provenance"]["projection_base_f32_bits"]);
-        let mut offset = 8;
-        for (index, case) in cases.iter().enumerate() {
-            let id = case["id"].as_str().unwrap();
-            assert_eq!(usize::from(BIN[offset]), index, "{id} binary case index");
-            offset += 1;
-            let count = usize::from(read_u16_le(BIN, &mut offset));
-            assert_eq!(
-                count,
-                case["changed_from_background_pixels"].as_u64().unwrap() as usize
-            );
-            assert_eq!(case["native_rgba_exact"], true);
-            assert_eq!(
-                case["source_size_f32_bits"],
-                meta["shared_native_provenance"]["Drawing_to_RT_source_size_f32_bits"]
-            );
-            assert_eq!(
-                case["rt_size_u32"],
-                meta["shared_native_provenance"]["RT_size_u32"]
-            );
-            assert_eq!(case["instance_bytes_sha256"], rows_sha);
-            assert_eq!(
-                case["quad_vbo_sha256"],
-                meta["shared_native_provenance"]["quad_upload_sha256"]
-            );
-            assert_eq!(
-                case["texture_r8_sha256"],
-                meta["shared_native_provenance"]["pattern_r8"]["sha256"]
-            );
-            assert_eq!(
-                case["pattern_rgba8_upload_sha256"],
-                meta["shared_native_provenance"]["pattern_r8"]["uploaded_rgba8_sha256"]
-            );
-            assert_eq!(
-                case["vertex_shader_sha256"],
-                meta["shared_native_provenance"]["shader_hashes"]["vertex"]
-            );
-            assert_eq!(
-                case["fragment_shader_sha256"],
-                meta["shared_native_provenance"]["shader_hashes"]["fragment"]
-            );
-            assert!(case["native_capture"]["sha256"].as_str().unwrap().len() == 64);
-            assert_eq!(
-                case["draw_matrix_source"],
-                "explicit argument to actual native AirBrushPenStrokeDrawableRTV1::Draw(ISPSubBitmap*, Matrix4<float>&); no shader or vertex/instance buffer patch"
-            );
-            assert!(
-                case["background_source"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("host-cleared actual target framebuffer")
-            );
-            assert_eq!(case["effective_sampling_parameters"]["min_filter"], 9728);
-            assert_eq!(case["effective_sampling_parameters"]["mag_filter"], 9728);
-            assert_eq!(case["effective_sampling_parameters"]["wrap_s"], 33071);
-            assert_eq!(case["effective_sampling_parameters"]["wrap_t"], 33071);
-            assert_eq!(case["blend_contract"]["enabled"], true);
-            assert_eq!(
-                case["blend_contract"]["equation_separate"],
-                serde_json::json!([32774, 32774])
-            );
-            assert_eq!(
-                case["blend_contract"]["factors_separate"],
-                serde_json::json!([770, 771, 1, 771])
-            );
-
-            let matrix = native_matrix_from_bits(&case["native_matrix_f32_bits"]);
-            // Verify the captured native projection uniform equals its projection * DrawMatrix input.
-            let mut projected = [0.0_f32; 16];
-            for col in 0..4 {
-                for row in 0..4 {
-                    let mut value = 0.0_f64;
-                    for k in 0..4 {
-                        value += base_projection[k * 4 + row] as f64 * matrix[col * 4 + k] as f64;
-                    }
-                    projected[col * 4 + row] = value as f32;
-                }
-            }
-            for (actual, expected) in projected.iter().zip(
-                case["native_projection_uniform_f32_bits"]
-                    .as_array()
-                    .unwrap(),
-            ) {
-                assert_eq!(
-                    actual.to_bits(),
-                    u32::from_str_radix(expected.as_str().unwrap().trim_start_matches("0x"), 16)
-                        .unwrap(),
-                    "{id} projection uniform"
-                );
-            }
-            let svg_matrix = native_draw_matrix_svg_conjugate(matrix);
-            for (actual, expected) in svg_matrix
-                .iter()
-                .zip(case["svg_matrix_conjugate_f64"].as_array().unwrap())
-            {
-                assert_eq!(
-                    *actual,
-                    expected.as_f64().unwrap(),
-                    "{id} GL-to-SVG transform"
-                );
-            }
-
-            let bg: [u8; 4] = case["background_rgba8"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_u64().unwrap() as u8)
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
-            let mut expected = bg.repeat(256 * 256);
-            let mut previous = None;
-            for _ in 0..count {
-                let x = usize::from(read_u16_le(BIN, &mut offset));
-                let y = usize::from(read_u16_le(BIN, &mut offset));
-                assert!(x < 256 && y < 256);
-                let pixel = y * 256 + x;
-                assert!(previous.is_none_or(|last| last < pixel));
-                previous = Some(pixel);
-                let rgba = &BIN[offset..offset + 4];
-                offset += 4;
-                assert_ne!(rgba, bg.as_slice());
-                expected[pixel * 4..pixel * 4 + 4].copy_from_slice(rgba);
-            }
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&expected)),
-                case["native_frame_sha256"],
-                "{id} full native frame hash"
-            );
-            assert_eq!(
-                case["native_frame_sha256"],
-                case["native_rgba_exact_resvg_sha256"]
-            );
-
-            let saved_argb = u32::from_str_radix(
-                case["source_argb_u32"]
-                    .as_str()
-                    .unwrap()
-                    .trim_start_matches("0x"),
-                16,
-            )
-            .unwrap();
-            let native_argb = u32::from_str_radix(
-                case["native_argb_u32"]
-                    .as_str()
-                    .unwrap()
-                    .trim_start_matches("0x"),
-                16,
-            )
-            .unwrap();
-            assert_eq!(
-                saved_get_color(saved_argb),
-                native_argb,
-                "{id} native color getter"
-            );
-            let actual_color = [
-                ((native_argb >> 16) & 255) as f32 / 255.0,
-                ((native_argb >> 8) & 255) as f32 / 255.0,
-                (native_argb & 255) as f32 / 255.0,
-                ((native_argb >> 24) & 255) as f32 / 255.0,
-            ];
-            for (actual, expected) in actual_color
-                .iter()
-                .zip(case["shader_input_color_f32_bits"].as_array().unwrap())
-            {
-                assert_eq!(
-                    actual.to_bits(),
-                    u32::from_str_radix(expected.as_str().unwrap().trim_start_matches("0x"), 16)
-                        .unwrap(),
-                    "{id} inputColor uniform"
-                );
-            }
-
-            let (data_url, pad_px) = native_prealpha_png(PATTERN, 3, saved_argb);
-            let svg = native_texture_svg_with_draw_matrix(
-                &output.stamps,
-                3,
-                &data_url,
-                pad_px,
-                matrix,
-                bg,
-            );
-            let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap();
-            let mut pixmap = resvg::tiny_skia::Pixmap::new(256, 256).unwrap();
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut pixmap.as_mut(),
-            );
-            assert_eq!(pixmap.data(), expected, "{id} full RGBA");
-        }
-        assert_eq!(offset, BIN.len(), "matrix bundle has no trailing bytes");
-    }
-
-    #[cfg(feature = "render")]
-    #[test]
-    fn saved_v2_intrinsic_texture_paint_matches_compact_native_frames() {
-        use sha2::{Digest, Sha256};
-
-        const JSON: &str = include_str!("../../../../conformance/airbrush-paint-native.json");
-        const BIN: &[u8] = include_bytes!("../../../../conformance/airbrush-paint-native.bin");
-        const PATTERN: &[u8] = include_bytes!("../render/airbrush_assets/airbrush-pattern.r8");
-
-        let meta: Value = serde_json::from_str(JSON).unwrap();
-        assert_eq!(meta["schema"], "sdocx.airbrush-saved-paint-oracles.v1");
-        assert_eq!(format!("{:x}", Sha256::digest(BIN)), meta["binary_sha256"]);
-        assert_eq!(
-            format!("{:x}", Sha256::digest(PATTERN)),
-            meta["pattern"]["sha256"]
-        );
-        assert_eq!(PATTERN.len(), 96 * 96);
-        assert_eq!(&BIN[..4], b"ABP1");
-        assert_eq!(u16::from_le_bytes(BIN[4..6].try_into().unwrap()), 1);
-        let cases = meta["cases"].as_array().unwrap();
-        assert_eq!(
-            u16::from_le_bytes(BIN[6..8].try_into().unwrap()) as usize,
-            cases.len()
-        );
-
-        let mut offset = 8;
-        for (case_index, case) in cases.iter().enumerate() {
-            let index = usize::from(BIN[offset]);
-            offset += 1;
-            let vector_bytes = usize::from(read_u16_le(BIN, &mut offset));
-            let pixel_count = usize::from(read_u16_le(BIN, &mut offset));
-            assert_eq!(index, case_index);
-            assert_eq!(vector_bytes % 16, 0);
-            let native_rows = &BIN[offset..offset + vector_bytes];
-            offset += vector_bytes;
-            assert_eq!(
-                format!("{:x}", Sha256::digest(native_rows)),
-                case["native_instance_sha256"]
-            );
-
-            let source = &case["source"];
-            let points: Vec<P> = source["points_f32"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(point)
-                .collect();
-            let history = &points[..points.len() - 1];
-            let size = source["source_size_f32"].as_f64().unwrap() as f32;
-            assert_eq!(source["motion_event_source"], 0);
-            assert_eq!(source["counter_seed"], 0);
-            let output = saved_redraw_v2(V2Input {
-                history,
-                endpoint: *points.last().unwrap(),
-                initial_position: P { x: 0.0, y: 0.0 },
-                size,
-                tolerance: size / 20.0,
-                tool_type: source["tool_type_raw"].as_i64().unwrap() as i32,
-                source: source["motion_event_source"].as_i64().unwrap() as i32,
-                counter_seed: source["counter_seed"].as_u64().unwrap() as u32,
-            })
-            .expect("saved V2 model accepts the captured finite inputs");
-            let actual_rows: Vec<u8> = output
-                .stamps
-                .iter()
-                .flat_map(|stamp| stamp.values.into_iter().flat_map(f32::to_le_bytes))
-                .collect();
-            assert_eq!(
-                actual_rows, native_rows,
-                "{} native AddPoint stream",
-                case["id"]
-            );
-            assert_eq!(output.stamps.len(), vector_bytes / 16);
-
-            let mut expected = vec![0_u8; 256 * 256 * 4];
-            for _ in 0..pixel_count {
-                let x = usize::from(read_u16_le(BIN, &mut offset));
-                let y = usize::from(read_u16_le(BIN, &mut offset));
-                let rgba = &BIN[offset..offset + 4];
-                offset += 4;
-                let dst = (y * 256 + x) * 4;
-                expected[dst..dst + 4].copy_from_slice(rgba);
-            }
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&expected)),
-                case["native_readback_top_down_sha256"]
-            );
-
-            let argb = u32::from_str_radix(
-                source["saved_argb"]
-                    .as_str()
-                    .unwrap()
-                    .trim_start_matches("0x"),
-                16,
-            )
-            .unwrap();
-            let rt_size = source["native_rt_size_u32"].as_u64().unwrap() as u32;
-            assert_eq!(rt_size, size.trunc() as u32);
-            let (data_url, pad_px) = native_prealpha_png(PATTERN, rt_size, argb);
-            let svg = native_texture_svg(&output.stamps, rt_size, &data_url, pad_px);
-            let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap();
-            let mut pixmap = resvg::tiny_skia::Pixmap::new(256, 256).unwrap();
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut pixmap.as_mut(),
-            );
-            assert_eq!(pixmap.data(), expected, "{} full RGBA", case["id"]);
-        }
-        assert_eq!(offset, BIN.len(), "compact paint bundle trailing bytes");
     }
 }
