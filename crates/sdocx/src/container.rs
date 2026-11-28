@@ -418,19 +418,20 @@ fn read_required_entry<R: Read + Seek>(
 }
 
 fn read_zip_entry<R: Read>(
-    entry: zip::read::ZipFile<'_, R>,
+    mut entry: zip::read::ZipFile<'_, R>,
     limits: &ParseLimits,
 ) -> Result<Vec<u8>> {
     let declared_size = entry.size();
-    let name = entry.name().to_owned();
     check_limit("archive entry size", limits.max_entry_size, declared_size)?;
     let mut data = Vec::new();
     entry
+        .by_ref()
         .take(declared_size.saturating_add(1))
         .read_to_end(&mut data)?;
     let actual_size = u64::try_from(data.len()).unwrap_or(u64::MAX);
     check_limit("archive entry size", limits.max_entry_size, actual_size)?;
     if actual_size != declared_size {
+        let name = entry.name();
         return Err(Error::Format(format!(
             "archive entry {name}: decoded size {actual_size} differs from declared size {declared_size}"
         )));
