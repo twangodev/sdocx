@@ -1584,7 +1584,7 @@ mod tests {
         assert!(original.properties.millisecond_timestamps);
         assert!(original.properties.binary_added);
         assert!(!original.properties.fixed_width);
-        assert_eq!(original.style.fixed_width, Some(stroke.pen_width));
+        assert_eq!(original.style.fixed_width, Some(public_stroke.pen_width));
         assert_eq!(original.style.size_level, None);
         assert_eq!(original.style.stroke_type_raw, None);
         for (size_level, stroke_type) in [(Some(31), None), (None, Some(1))] {
