@@ -813,7 +813,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "radial_capture_artifacts.rs"]
-mod capture_artifacts;
