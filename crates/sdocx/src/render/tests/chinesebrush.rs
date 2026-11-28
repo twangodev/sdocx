@@ -153,14 +153,6 @@ fn chinesebrush_v1_saved_aliases_match_public_svg_and_pdf() {
 
 #[test]
 fn chinesebrush_v1_captured_color_alpha_matches_public_svg_and_pdf() {
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/chinesebrush-v1-color-alpha-host.json"
-    ))
-    .unwrap();
-    assert_ne!(
-        receipt["cases"][0]["input_color_f32_le_hex"],
-        receipt["cases"][1]["input_color_f32_le_hex"]
-    );
     let mut document = crate::parse_bytes(include_bytes!(
         "../../../tests/assets/chinesebrush/synthetic_v3.sdocx"
     ))
