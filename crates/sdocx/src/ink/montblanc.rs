@@ -352,7 +352,7 @@ fn point_vertices(input: [f32; 6]) -> [Vertex; 6] {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
 
     struct NativeCase {
@@ -711,40 +711,6 @@ pub(crate) mod tests {
             .unwrap_err(),
             Error::PointCount
         );
-    }
-    #[cfg(feature = "pdf")]
-    pub(crate) fn captured_control_buffers(
-        stroke: &crate::Stroke,
-        case: usize,
-    ) -> [Vec<[f32; 5]>; 3] {
-        let expected = &CASES[case];
-        let points: Vec<_> = stroke
-            .points
-            .iter()
-            .map(|point| [point.x as f32 - 128., 128. - point.y as f32])
-            .collect();
-        let pressure: Vec<_> = stroke.pressures.iter().map(|value| *value as f32).collect();
-        assert_eq!(points, expected.points);
-        assert_eq!(pressure, expected.pressure);
-        assert_eq!(stroke.pen_width, expected.size);
-        let records = sample(Input {
-            points: &points,
-            pressure: &pressure,
-            pen_size: stroke.pen_width,
-        })
-        .unwrap();
-        assert_eq!(records.len(), expected.records);
-        let mut buffers: [Vec<[f32; 5]>; 3] = std::array::from_fn(|_| Vec::new());
-        assert_native_stream(&records, expected.stream_hash, expected.name);
-        for record in records {
-            let (buffer, vertices) = match record.call {
-                RtCall::Start => (1, cap_vertices(record.lanes)),
-                RtCall::Point => (0, point_vertices(record.lanes)),
-                RtCall::End => (2, cap_vertices(record.lanes)),
-            };
-            buffers[buffer].extend(vertices);
-        }
-        buffers
     }
 }
 
