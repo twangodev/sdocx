@@ -359,18 +359,18 @@ impl Scene {
 
 // Svg formatting whitespace must not enter preserved rich text and links.
 #[derive(Clone, Debug)]
-struct Inline(svg_element::Element);
-impl fmt::Display for Inline {
+struct Inline<T>(T);
+impl<T: SvgNode> fmt::Display for Inline<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        fmt::Display::fmt(&self.0, f)
     }
 }
-impl svg::node::NodeDefaultHash for Inline {
+impl<T: SvgNode> svg::node::NodeDefaultHash for Inline<T> {
     fn default_hash(&self, state: &mut std::collections::hash_map::DefaultHasher) {
         self.0.default_hash(state);
     }
 }
-impl SvgNode for Inline {
+impl<T: SvgNode + Clone> SvgNode for Inline<T> {
     fn get_name(&self) -> &str {
         self.0.get_name()
     }
@@ -841,15 +841,13 @@ impl EmbeddedFont {
             fontdb::Style::Italic => "italic",
             fontdb::Style::Oblique => "oblique",
         };
-        let css = embed_data_uri(
-            &format!(
-                "@font-face{{font-family:{name};font-weight:{weight};font-style:{slant};src:url(\""
-            ),
-            mime,
-            &data,
-            &format!("\") format(\"{format}\")}}"),
-        );
-        Ok(Self(Node::new(svg_element::Style::new(css))))
+        let mut stylesheet = svg_element::Style::new(format!(
+            "@font-face{{font-family:{name};font-weight:{weight};font-style:{slant};src:url(\""
+        ));
+        let data_uri = embed_data_uri("", mime, &data, "");
+        stylesheet.append(Inline(svg::node::Blob::new(data_uri)));
+        stylesheet.append(svg::node::Text::new(format!("\") format(\"{format}\")}}")));
+        Ok(Self(Node::new(stylesheet)))
     }
 }
 impl Anchor {

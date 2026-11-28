@@ -29,6 +29,36 @@ fn rich_text_preserves_whitespace_and_escapes_content_and_links() {
     );
 }
 
+#[test]
+fn embedded_font_keeps_family_text_escaped_and_base64_unbroken() {
+    let face = crate::fonts::FontBook::default()
+        .resolve("Roboto", false, false)
+        .unwrap();
+    let font = EmbeddedFont::new("A<&>\"B", 500, fontdb::Style::Italic, face.bytes(), 0).unwrap();
+    let mut scene = Scene::new(Svg::new());
+    scene.push(font);
+    let output = scene.finish();
+    let xml = roxmltree::Document::parse(&output).unwrap();
+    let css = xml
+        .descendants()
+        .find(|node| node.has_tag_name("style"))
+        .unwrap()
+        .text()
+        .unwrap();
+    let prefix = r#"@font-face{font-family:"A<&>\"B";font-weight:500;font-style:italic;src:url("data:font/ttf;base64,"#;
+    let encoded = css
+        .strip_prefix(prefix)
+        .unwrap()
+        .strip_suffix(r#"") format("truetype")}"#)
+        .unwrap();
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap(),
+        face.bytes()
+    );
+}
+
 #[cfg(feature = "pdf")]
 #[test]
 fn retained_scene_reports_the_first_paint_error() {
