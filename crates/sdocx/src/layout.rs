@@ -101,15 +101,17 @@ fn native_capture_window(
         return None;
     }
     let body = document.metadata.note_text.as_ref()?;
-    let ranges = body
-        .text_sections
-        .get(..=requested_page_index)?
-        .iter()
-        .map(|section| section_char_range(index, *section))
-        .collect::<Option<Vec<_>>>()?;
-    if ranges.windows(2).any(|pair| pair[0].start > pair[1].start) {
-        return None;
-    }
+    let sections = body.text_sections.get(..=requested_page_index)?;
+    let ranges = ordered_section_ranges(index, sections)?;
+    capture_window_from_ranges(body, index, &ranges, requested_page_index)
+}
+
+fn capture_window_from_ranges(
+    body: &RichTextBox,
+    index: &TextIndex<'_>,
+    ranges: &[Range<usize>],
+    requested_page_index: usize,
+) -> Option<BodyTextCaptureWindow> {
     let mut first_page_index = requested_page_index;
     let requested_start = ranges[requested_page_index].start;
     if requested_page_index > 0
@@ -274,7 +276,7 @@ impl LayoutPage {
         &self,
         document: &Document,
         index: &TextIndex<'_>,
-    ) -> Option<Vec<Option<Range<usize>>>> {
+    ) -> Option<Vec<Range<usize>>> {
         let metadata = self.body_text_slice()?;
         let object = self.page.objects.get(metadata.object_index)?;
         let PageObjectContent::Element(PageElement::TextBox(inspection)) = object.content.leaf()
@@ -287,7 +289,7 @@ impl LayoutPage {
         let body = document.metadata.note_text.as_ref()?;
         let visible_count = document.pages.len() - usize::from(omits_trailing_blank_page(document));
         let ranges = inspection_text_ranges(body, index, visible_count);
-        let mut expected_range = ranges.get(self.source_page_index)?.clone()?;
+        let mut expected_range = ranges.get(self.source_page_index)?.clone();
         trim_inspection_lf(index, &mut expected_range, self.source_page_index);
         if expected_range != metadata.source_range {
             return None;
@@ -344,13 +346,7 @@ pub fn layout_document_with_progress(
             || (Vec::new(), None),
             |(body, index)| match saved_inspection_ranges(body, index, visible_count) {
                 Some(ranges) => (ranges, None),
-                None => (
-                    balanced_line_ranges(&body.text, visible_count)
-                        .into_iter()
-                        .map(Some)
-                        .collect(),
-                    Some(body),
-                ),
+                None => (balanced_line_ranges(&body.text, visible_count), Some(body)),
             },
         );
     let page_heights = document
@@ -373,7 +369,7 @@ pub fn layout_document_with_progress(
             if let (Some(note_text), Some(index), Some(stored_range)) = (
                 document.metadata.note_text.as_ref(),
                 text_index.as_ref(),
-                text_ranges.get(source_page_index).and_then(Option::as_ref),
+                text_ranges.get(source_page_index),
             ) {
                 let mut range = stored_range.clone();
                 trim_inspection_lf(index, &mut range, source_page_index);
@@ -394,10 +390,18 @@ pub fn layout_document_with_progress(
                     body_text = Some(BodyTextSlice {
                         source_range: range,
                         object_index: 0,
-                        capture_window: reflow_source
-                            .is_none()
-                            .then(|| native_capture_window(document, index, source_page_index))
-                            .flatten(),
+                        capture_window: if reflow_source.is_none()
+                            && document.metadata.page_mode == Some(0)
+                        {
+                            capture_window_from_ranges(
+                                note_text,
+                                index,
+                                &text_ranges,
+                                source_page_index,
+                            )
+                        } else {
+                            None
+                        },
                         reflow: reflow_source.as_ref().map(|source| BodyTextReflow {
                             source_range: 0..index.len(),
                             first_page_index: 0,
@@ -449,65 +453,41 @@ fn inspection_text_ranges(
     body: &RichTextBox,
     index: &TextIndex<'_>,
     page_count: usize,
-) -> Vec<Option<Range<usize>>> {
-    saved_inspection_ranges(body, index, page_count).unwrap_or_else(|| {
-        balanced_line_ranges(&body.text, page_count)
-            .into_iter()
-            .map(Some)
-            .collect()
-    })
+) -> Vec<Range<usize>> {
+    saved_inspection_ranges(body, index, page_count)
+        .unwrap_or_else(|| balanced_line_ranges(&body.text, page_count))
 }
 
 fn saved_inspection_ranges(
     body: &RichTextBox,
     index: &TextIndex<'_>,
     page_count: usize,
-) -> Option<Vec<Option<Range<usize>>>> {
-    let ranges = body
-        .text_sections
-        .get(..page_count)?
-        .iter()
-        .map(|section| saved_text_section(index, *section).map(SavedTextSection::into_range))
-        .collect::<Option<Vec<_>>>()?;
-    let exhausted = ranges
-        .iter()
-        .position(Option::is_none)
-        .unwrap_or(ranges.len());
-    if ranges[exhausted..].iter().any(Option::is_some) {
+) -> Option<Vec<Range<usize>>> {
+    let sections = body.text_sections.get(..page_count)?;
+    let absent =
+        |section: &crate::RichTextSection| section.start_utf16 == -1 && section.length_utf16 == 0;
+    let exhausted = sections.iter().position(absent).unwrap_or(sections.len());
+    if !sections[exhausted..].iter().all(absent) {
         return None;
     }
-    let present = ranges.iter().flatten();
-    if (!body.text.is_empty() && present.clone().all(|range| range.is_empty()))
-        || !present.is_sorted_by(|previous, next| previous.start <= next.start)
-    {
+    let ranges = ordered_section_ranges(index, &sections[..exhausted])?;
+    if !body.text.is_empty() && ranges.iter().all(Range::is_empty) {
         return None;
     }
     Some(ranges)
 }
 
-enum SavedTextSection {
-    Absent,
-    Range(Range<usize>),
-}
-
-impl SavedTextSection {
-    fn into_range(self) -> Option<Range<usize>> {
-        match self {
-            Self::Absent => None,
-            Self::Range(range) => Some(range),
-        }
-    }
-}
-
-fn saved_text_section(
+fn ordered_section_ranges(
     index: &TextIndex<'_>,
-    section: crate::types::RichTextSection,
-) -> Option<SavedTextSection> {
-    if section.start_utf16 == -1 && section.length_utf16 == 0 {
-        Some(SavedTextSection::Absent)
-    } else {
-        section_char_range(index, section).map(SavedTextSection::Range)
-    }
+    sections: &[crate::RichTextSection],
+) -> Option<Vec<Range<usize>>> {
+    let ranges = sections
+        .iter()
+        .map(|section| section_char_range(index, *section))
+        .collect::<Option<Vec<_>>>()?;
+    ranges
+        .is_sorted_by(|previous, next| previous.start <= next.start)
+        .then_some(ranges)
 }
 
 fn trim_inspection_lf(index: &TextIndex<'_>, range: &mut Range<usize>, page: usize) {
@@ -521,7 +501,7 @@ fn translate_continuing_objects(
     source: &TextIndex<'_>,
     source_range: &Range<usize>,
     page_index: usize,
-    page_ranges: &[Option<Range<usize>>],
+    page_ranges: &[Range<usize>],
     page_heights: &[f64],
 ) {
     let Some(section_start_utf16) = source.char_to_utf16(source_range.start) else {
@@ -537,11 +517,10 @@ fn translate_continuing_objects(
         let Some(absolute_character) = source.utf16_to_char(absolute_utf16) else {
             continue;
         };
-        let Some(anchor_page) = page_ranges.iter().position(|range| {
-            range
-                .as_ref()
-                .is_some_and(|range| range.contains(&absolute_character))
-        }) else {
+        let Some(anchor_page) = page_ranges
+            .iter()
+            .position(|range| range.contains(&absolute_character))
+        else {
             continue;
         };
         if anchor_page >= page_index {
