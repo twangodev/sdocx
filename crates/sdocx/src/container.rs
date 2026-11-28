@@ -226,12 +226,12 @@ fn parse_archive_from_reader<R: Read + Seek>(
 
         page_records.push(ParsedPageRecord {
             semantic: page,
-            stored: StoredArchivePage {
+            archive_entry: name,
+            stored: retain_inspection_data.then(|| StoredArchivePage {
                 archive_entry: name.clone(),
                 page: stored_page,
-                source_bytes: (retain_inspection_data && options.retain_page_sources)
-                    .then_some(buf),
-            },
+                source_bytes: options.retain_page_sources.then_some(buf),
+            }),
         });
         observer(Progress::new(
             ProgressStage::Pages,
@@ -240,22 +240,26 @@ fn parse_archive_from_reader<R: Read + Seek>(
         ));
     }
     page_records = order_page_records(page_records, &metadata.page_ids, &mut report);
-    let (pages, stored_pages): (Vec<_>, Vec<_>) = page_records
-        .into_iter()
-        .map(|record| (record.semantic, record.stored))
-        .unzip();
-    if let Some(page) = pages.first() {
-        metadata.page_dimensions = Some((page.width, page.height));
-        metadata.background_color = page.background_color;
+    if let Some(first) = page_records.first() {
+        metadata.page_dimensions = Some((first.semantic.width, first.semantic.height));
+        metadata.background_color = first.semantic.background_color;
     }
-    for (page, stored) in pages.iter().zip(&stored_pages) {
-        if let Err(reason) = crate::page_background::template_pattern(page, &metadata) {
+    let mut pages = Vec::with_capacity(page_records.len());
+    let mut stored_pages = Vec::with_capacity(if retain_inspection_data {
+        page_records.len()
+    } else {
+        0
+    });
+    for record in page_records {
+        if let Err(reason) = crate::page_background::template_pattern(&record.semantic, &metadata) {
             report.warning(
                 DiagnosticCode::UnsupportedPageTemplate,
-                Some(stored.archive_entry.clone()),
-                format!("page {}: {reason}", page.uuid),
+                Some(record.archive_entry.to_owned()),
+                format!("page {}: {reason}", record.semantic.uuid),
             );
         }
+        pages.push(record.semantic);
+        stored_pages.extend(record.stored);
     }
     let integrity = integrity.map(|verifier| verifier.finish(page_manifest.as_ref(), &mut report));
 
@@ -271,20 +275,21 @@ fn parse_archive_from_reader<R: Read + Seek>(
     })
 }
 
-struct ParsedPageRecord {
+struct ParsedPageRecord<'a> {
+    archive_entry: &'a str,
     semantic: Page,
-    stored: StoredArchivePage,
+    stored: Option<StoredArchivePage>,
 }
 
-fn order_page_records(
-    records: Vec<ParsedPageRecord>,
+fn order_page_records<'a>(
+    records: Vec<ParsedPageRecord<'a>>,
     page_ids: &[String],
     report: &mut ParseReport,
-) -> Vec<ParsedPageRecord> {
+) -> Vec<ParsedPageRecord<'a>> {
     let mut indexes_by_id: HashMap<String, VecDeque<usize>> = HashMap::new();
     for (index, record) in records.iter().enumerate() {
         indexes_by_id
-            .entry(record.stored.page.header.uuid.clone())
+            .entry(record.semantic.uuid.clone())
             .or_default()
             .push_back(index);
     }
@@ -307,10 +312,10 @@ fn order_page_records(
     for record in remaining.into_iter().flatten() {
         report.warning(
             DiagnosticCode::UnlistedPageEntry,
-            Some(record.stored.archive_entry.clone()),
+            Some(record.archive_entry.to_owned()),
             format!(
                 "page {} is not listed in pageIdInfo.dat",
-                record.stored.page.header.uuid
+                record.semantic.uuid
             ),
         );
         ordered.push(record);
@@ -604,12 +609,6 @@ mod tests {
 
     #[test]
     fn orders_pages_by_page_id_info_then_preserves_unlisted_order() {
-        let pages = vec![
-            page("second"),
-            page("unlisted"),
-            page("first"),
-            page("another-unlisted"),
-        ];
         let ids = [
             "missing-before",
             "first",
@@ -619,54 +618,60 @@ mod tests {
         ]
         .map(str::to_owned);
 
-        let records = pages
-            .into_iter()
-            .map(|page| {
-                let uuid = page.uuid.clone();
-                ParsedPageRecord {
-                    semantic: page,
-                    stored: crate::StoredArchivePage {
-                        archive_entry: format!("{uuid}.page"),
-                        source_bytes: None,
-                        page: crate::StoredPage {
-                            integrity_offset: 0,
-                            header: crate::StoredPageHeader {
-                                raw_layer_offset: 0,
-                                property_offset: 0,
-                                unknown_08: 0,
-                                text_only_flag: 0,
-                                unknown_0d: 0,
-                                property_mask: 0,
-                                orientation: 0,
-                                width: 1,
-                                height: 1,
-                                offset_x: 0,
-                                offset_y: 0,
-                                uuid,
-                                modified_time_raw: None,
-                                format_version: None,
-                                minimum_format_version: None,
-                            },
-                            layers: crate::StoredPageLayers {
-                                current_layer_index: 0,
-                                layers: Vec::new(),
-                            },
-                        },
+        let records = [
+            ("second", "second.page"),
+            ("unlisted", "unlisted.page"),
+            ("first", "first.page"),
+            ("another-unlisted", "another-unlisted.page"),
+        ]
+        .into_iter()
+        .map(|(uuid, archive_entry)| ParsedPageRecord {
+            archive_entry,
+            semantic: page(uuid),
+            stored: Some(crate::StoredArchivePage {
+                archive_entry: archive_entry.to_owned(),
+                source_bytes: None,
+                page: crate::StoredPage {
+                    integrity_offset: 0,
+                    header: crate::StoredPageHeader {
+                        raw_layer_offset: 0,
+                        property_offset: 0,
+                        unknown_08: 0,
+                        text_only_flag: 0,
+                        unknown_0d: 0,
+                        property_mask: 0,
+                        orientation: 0,
+                        width: 1,
+                        height: 1,
+                        offset_x: 0,
+                        offset_y: 0,
+                        uuid: uuid.to_owned(),
+                        modified_time_raw: None,
+                        format_version: None,
+                        minimum_format_version: None,
                     },
-                }
-            })
-            .collect();
+                    layers: crate::StoredPageLayers {
+                        current_layer_index: 0,
+                        layers: Vec::new(),
+                    },
+                },
+            }),
+        })
+        .collect();
         let mut report = crate::ParseReport::default();
         let ordered = order_page_records(records, &ids, &mut report);
 
         assert_eq!(
             ordered
                 .iter()
-                .map(|record| (
-                    record.semantic.uuid.as_str(),
-                    record.stored.page.header.uuid.as_str(),
-                    record.stored.archive_entry.as_str(),
-                ))
+                .map(|record| {
+                    let stored = record.stored.as_ref().unwrap();
+                    (
+                        record.semantic.uuid.as_str(),
+                        stored.page.header.uuid.as_str(),
+                        stored.archive_entry.as_str(),
+                    )
+                })
                 .collect::<Vec<_>>(),
             [
                 ("first", "first", "first.page"),
