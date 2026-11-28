@@ -456,16 +456,24 @@ mod tests {
         let baseline = prepare_pencil3_v3_source(&baseline_stroke(), 1920, 1080)
             .expect("baseline native profile");
         assert_eq!(baseline.sample_ends, [7, 13, 25, 48]);
-        let baseline_bytes = baseline
-            .records
-            .iter()
-            .flat_map(|record| record.iter().flat_map(|value| value.to_le_bytes()))
-            .collect::<Vec<_>>();
         assert_eq!(
-            format!("{:x}", Sha256::digest(&baseline_bytes)),
+            stream_hash(&baseline),
             "09c1d78531504e2537a0f4c572b7cd38d3b2fa8df10d063f11bac82a11e10a52",
             "baseline complete native packed stream"
         );
+
+        let mut absent_axes = baseline_stroke();
+        absent_axes
+            .rendering
+            .as_mut()
+            .unwrap()
+            .properties
+            .stylus_channels = false;
+        assert!(prepare_pencil3_v3_source(&absent_axes, 1920, 1080).is_none());
+        absent_axes.tilts.clear();
+        absent_axes.orientations.clear();
+        let absent = prepare_pencil3_v3_source(&absent_axes, 1920, 1080).unwrap();
+        assert_eq!(absent.records, baseline.records);
 
         let mut skipped = baseline_stroke();
         skipped.points = [[0.0, 0.0], [12.0, 3.0], [12.02, 3.01], [31.0, 9.0]]
@@ -479,13 +487,8 @@ mod tests {
         let skipped =
             prepare_pencil3_v3_source(&skipped, 1920, 1080).expect("native tiny-segment profile");
         assert_eq!(skipped.sample_ends, [7, 14, 14, 47]);
-        let skipped_bytes = skipped
-            .records
-            .iter()
-            .flat_map(|record| record.iter().flat_map(|value| value.to_le_bytes()))
-            .collect::<Vec<_>>();
         assert_eq!(
-            format!("{:x}", Sha256::digest(&skipped_bytes)),
+            stream_hash(&skipped),
             "ad7e23bc2b7c3d559fb44b90feea02f770ad492fbe0c6e5ccd67ad5c0702292a",
             "tiny-segment complete native packed stream"
         );
