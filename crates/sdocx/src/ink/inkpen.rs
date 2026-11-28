@@ -1450,6 +1450,19 @@ mod tests {
                 resvg::tiny_skia::Transform::from_scale(3.0, 3.0),
                 &mut pixmap.as_mut(),
             );
+            if scale == 3 {
+                let (x, y) = (47, 182);
+                let native_center = ((192 - 1 - y) * 384 + x) * 4;
+                let rendered_center = (y * 384 + x) * 4;
+                for channel in 0..4 {
+                    let expected = native[native_center + channel];
+                    let actual = pixmap.data()[rendered_center + channel];
+                    assert!(
+                        expected.abs_diff(actual) <= 1,
+                        "center channel {channel}: {actual} vs {expected}"
+                    );
+                }
+            }
             native
                 .as_chunks::<{ 384 * 4 }>()
                 .0
