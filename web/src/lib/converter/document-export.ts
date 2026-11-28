@@ -1,3 +1,4 @@
+import { svgBlob } from '../svg-image';
 import type { ConverterClientPort, ProgressListener } from './client';
 import { exportsAsZip, type ExportRequest } from './export-options';
 import { createExportManifest, createZip, pageFilename, svgToPng, textBytes } from './files';
@@ -50,7 +51,7 @@ export async function buildDocumentExport({
 		assertCurrent();
 		reports.push(pageReport(result));
 		if (format === 'png') onWork(pendingProgress('encoding'));
-		blob = format === 'png' ? await svgToPng(result.svg, pngScale) : new Blob([result.svg], { type: 'image/svg+xml' });
+		blob = format === 'png' ? await svgToPng(result.svg, pngScale) : svgBlob(result.svg);
 	} else {
 		async function* entries() {
 			if (format === 'everything') {

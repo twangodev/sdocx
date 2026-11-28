@@ -1,3 +1,4 @@
+import { svgBlob } from '../svg-image';
 import type { DebugRequest } from '$lib/debugger/model';
 import {
 	ConverterClient,
@@ -269,7 +270,7 @@ export class DocumentSession {
 				if (!isCurrent()) return;
 				this.previewReports = [...this.previewReports, pageReport(result)];
 				if (file) this.onPageRendered?.({ file, pageIndex: index, svg: result.svg });
-				const url = URL.createObjectURL(new Blob([result.svg], { type: 'image/svg+xml' }));
+				const url = URL.createObjectURL(svgBlob(result.svg));
 				this.previewUrls[index] = url;
 				this.previewUrls = [...this.previewUrls];
 			}
