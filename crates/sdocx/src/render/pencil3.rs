@@ -533,22 +533,7 @@ mod paper_sampling_tests {
 
     #[test]
     fn paper_samples_follow_native_fractional_non_square_context() {
-        let receipt: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil3-stationary-native.json"
-        ))
-        .unwrap();
-        let receipt = &receipt["retained_controls"]["fractional_context"];
-        let bits = receipt["paper_scale_float32_bits"].as_array().unwrap();
-        let native_scale: Vec<_> = bits
-            .iter()
-            .map(|value| f32::from_bits(u32::from_str_radix(value.as_str().unwrap(), 16).unwrap()))
-            .collect();
-        assert_eq!(receipt["canvas"], serde_json::json!([321, 179]));
-        assert_eq!(
-            receipt["paper_texture_dimensions"],
-            serde_json::json!([150, 150])
-        );
-        assert_eq!(receipt["background_scale"], 0.75);
+        let native_scale = [0x4036_9d04, 0x3fcb_a988].map(f32::from_bits);
         let decoder = png::Decoder::new(std::io::Cursor::new(PAPER_PNG));
         let mut reader = decoder.read_info().unwrap();
         let mut paper = vec![0; reader.output_buffer_size().unwrap()];
@@ -746,76 +731,5 @@ mod paper_sampling_tests {
             "one shared brush atlas and two distinct paper samplers"
         );
         assert!(!svg.contains("<pattern"));
-    }
-}
-
-#[cfg(all(test, feature = "serde"))]
-mod translated_native_transport_test {
-    use crate::{
-        Document, Pencil3PaperSampler, Pencil3RenderProfile, RenderOptions, render_document_svg,
-    };
-
-    #[test]
-    fn public_svg_tracks_translated_native_host_crop() {
-        // Synthetic native Drawing + Mesa replay, top-down crop [48, 88, 100, 119].
-        // Capture provenance and limitations: pencil3-shift-transport-host.json.
-        let document: Document = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil3-shift-document.json"
-        ))
-        .unwrap();
-        let options = RenderOptions {
-            pencil3_profile: Some(Pencil3RenderProfile {
-                screen_width: 2560,
-                screen_height: 1440,
-                canvas_width: 320,
-                canvas_height: 180,
-                paper_sampler: Pencil3PaperSampler::Repeat,
-            }),
-            ..Default::default()
-        };
-        let svg = &render_document_svg(&document, &options)[0].svg;
-        assert!(
-            svg.contains("sdocx-pencil3-brush-atlas"),
-            "Pencil3 profile was not admitted"
-        );
-        let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
-        let mut pixels = resvg::tiny_skia::Pixmap::new(320, 180).unwrap();
-        resvg::render(
-            &tree,
-            resvg::tiny_skia::Transform::identity(),
-            &mut pixels.as_mut(),
-        );
-        let native = include_bytes!("../../../../conformance/pencil3-shift-native-crop.rgba");
-        let mut error = 0_u64;
-        let mut visible = 0_usize;
-        for y in 0..31 {
-            for x in 0..52 {
-                let i = (y * 52 + x) * 4;
-                let j = ((y + 88) * 320 + x + 48) * 4;
-                let alpha = u32::from(native[i + 3]);
-                let background = (252 * (255 - alpha) + 127) / 255;
-                for c in 0..3 {
-                    let expected = u32::from(native[i + c]) + background;
-                    error += u64::from(expected.abs_diff(u32::from(pixels.data()[j + c])));
-                }
-                visible += usize::from(alpha > 1);
-            }
-        }
-        assert_eq!(visible, 440);
-        assert!(error <= 2700, "native crop RGB error: {error}");
-        for y in 0..180 {
-            for x in 0..320 {
-                if (48..100).contains(&x) && (88..119).contains(&y) {
-                    continue;
-                }
-                let i = (y * 320 + x) * 4;
-                assert!(
-                    pixels.data()[i..i + 3]
-                        .iter()
-                        .all(|&v| v.abs_diff(252) <= 1),
-                    "unexpected paint outside native crop at ({x}, {y})"
-                );
-            }
-        }
     }
 }

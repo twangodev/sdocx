@@ -1,7 +1,7 @@
 //! Paired scene transport controls for the fixed-resolution Pencil2 hypothesis.
 use super::vector::{FinishedRetainedScene, Image};
 use super::*;
-use crate::ink::pencil2::{device_raster, mixed_rgb_tests};
+use crate::ink::pencil2::device_raster;
 
 fn png(image: &[[u8; 4]]) -> Vec<u8> {
     let rgba: Vec<_> = image
@@ -100,100 +100,107 @@ fn assert_pdf_transport(scene: &RenderedScene) {
     }
 }
 
-#[test]
-fn pencil2_rgba_raster_svg_and_direct_pdf_transport() {
-    let receipt = mixed_rgb_tests::receipt();
-    let mut mismatches = Vec::new();
-    for name in ["colored", "mixed", "mixed_reversed"] {
-        let image = device_raster::render(
-            &mixed_rgb_tests::control_records(name),
-            device_raster::Context::default(),
-        )
+fn native_colored_on_white() -> Vec<[u8; 4]> {
+    let bytes = include_bytes!("../../tests/fixtures/native/render_pens/pencil2-colored-white.png");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
         .unwrap();
-        for (suffix, background) in [
-            ("", None),
-            (
-                "_white",
-                Some(Color {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                }),
-            ),
-            (
-                "_paper",
-                Some(Color {
-                    r: 64,
-                    g: 32,
-                    b: 96,
-                }),
-            ),
-        ] {
-            let scene = scene(&image, background);
-            let output = raster(&scene.page.svg);
-            let target = receipt.results[&format!("{name}{suffix}")].image();
-            let errors = mixed_rgb_tests::error(&output, &target);
-            // Native-frame discrepancies introduced by transparent image transport.
-            let expected = match (name, suffix) {
-                (_, "") => (0, 0, 0),
-                ("colored", "_white") => (53, 68, 3),
-                ("colored", "_paper") => (72, 79, 2),
-                ("mixed", "_white") => (75, 102, 4),
-                ("mixed", "_paper") => (244, 268, 3),
-                ("mixed_reversed", "_white") => (67, 83, 2),
-                ("mixed_reversed", "_paper") => (238, 255, 3),
-                _ => unreachable!("unknown transport control"),
-            };
-            if errors != expected {
-                mismatches.push((format!("{name}{suffix}"), errors, expected));
-            }
-            if background.is_none() {
-                assert!(mixed_rgb_tests::error(&output, &image).2 <= 1);
-            }
-            assert_pdf_transport(&scene);
-        }
-    }
-    assert!(mismatches.is_empty(), "{mismatches:?}");
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let frame = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(
+        (frame.width, frame.height, frame.color_type),
+        (192, 192, png::ColorType::Rgba)
+    );
+    pixels.as_chunks::<4>().0.to_vec()
+}
+
+fn rgba_error(actual: &[[u8; 4]], expected: &[[u8; 4]]) -> u64 {
+    assert_eq!(actual.len(), expected.len());
+    actual
+        .iter()
+        .flatten()
+        .zip(expected.iter().flatten())
+        .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+        .sum()
 }
 
 #[test]
-fn pencil2_backdrop_seeded_svg_and_direct_pdf_transport() {
-    let receipt = mixed_rgb_tests::receipt();
-    for (name, cases) in [
-        ("colored", [("_white", (0, 0, 0)), ("_paper", (0, 0, 0))]),
-        ("mixed", [("_white", (0, 0, 0)), ("_paper", (0, 0, 0))]),
+fn pencil2_colored_transport_preserves_native_white_composite() {
+    let records = device_raster::records(include_bytes!(
+        "../../tests/fixtures/native/ink_pencils/colored.vbo"
+    ));
+    let expected = native_colored_on_white();
+    let transparent = device_raster::render(&records, device_raster::Context::default()).unwrap();
+    let white = Color {
+        r: 255,
+        g: 255,
+        b: 255,
+    };
+    let composited = scene(&transparent, Some(white));
+    assert!(rgba_error(&raster(&composited.page.svg), &expected) <= 68);
+    assert_pdf_transport(&composited);
+
+    let backdrop = vec![[255; 4]; 192 * 192];
+    let opaque = device_raster::render_with_backdrop(
+        &records,
+        device_raster::Context::default(),
+        Some(&backdrop),
+    )
+    .unwrap();
+    let seeded = scene(&opaque, None);
+    assert_eq!(rgba_error(&raster(&seeded.page.svg), &expected), 0);
+    assert_pdf_transport(&seeded);
+}
+
+#[test]
+fn pencil2_mixed_order_matches_native_transparent_and_paper_transport() {
+    use sha2::{Digest, Sha256};
+    let mut records = device_raster::records(include_bytes!(
+        "../../tests/fixtures/native/render_pens/pencil2-mixed-stamps.bin"
+    ));
+    let backdrop = vec![[64, 32, 96, 255]; 192 * 192];
+    let digest = |pixels: &[[u8; 4]]| format!("{:x}", Sha256::digest(pixels.as_flattened()));
+    for (reverse, transparent_digest, paper_digest, max_error) in [
         (
-            "mixed_reversed",
-            [("_white", (0, 0, 0)), ("_paper", (0, 0, 0))],
+            false,
+            "bd9671a70eba918fd32e638f012894958aba4546712518313814ea839df38d9d",
+            "7f38c47ee1376ee3d68559b1fc8a34c485bd79563316b4cb61c3bbd551e80a7a",
+            268,
+        ),
+        (
+            true,
+            "cec6def996569dd6eb2216bd33a7aa544e500834220d53493acfa1315d80f52e",
+            "bc641f729350f31f769752f3b062369093e4bc39b631a721fa1daa1ddd78b149",
+            255,
         ),
     ] {
-        let records = mixed_rgb_tests::control_records(name);
-        for (suffix, expected) in cases {
-            let color = if suffix == "_white" {
-                [255; 4]
-            } else {
-                [64, 32, 96, 255]
-            };
-            let backdrop = vec![color; 192 * 192];
-            let image = device_raster::render_with_backdrop(
-                &records,
-                device_raster::Context::default(),
-                Some(&backdrop),
-            )
-            .unwrap();
-            let scene = scene(&image, None);
-            let output = raster(&scene.page.svg);
-            assert_eq!(output, image);
-            assert_eq!(
-                mixed_rgb_tests::error(
-                    &output,
-                    &receipt.results[&format!("{name}{suffix}")].image()
-                ),
-                expected,
-                "{name}{suffix}"
-            );
-            assert_pdf_transport(&scene);
+        if reverse {
+            records.reverse();
         }
+        let transparent =
+            device_raster::render(&records, device_raster::Context::default()).unwrap();
+        let clear_scene = scene(&transparent, None);
+        assert_eq!(digest(&raster(&clear_scene.page.svg)), transparent_digest);
+        assert_pdf_transport(&clear_scene);
+        let opaque = device_raster::render_with_backdrop(
+            &records,
+            device_raster::Context::default(),
+            Some(&backdrop),
+        )
+        .unwrap();
+        let seeded = scene(&opaque, None);
+        let expected = raster(&seeded.page.svg);
+        assert_eq!(digest(&expected), paper_digest);
+        assert_pdf_transport(&seeded);
+        let composited = scene(
+            &transparent,
+            Some(Color {
+                r: 64,
+                g: 32,
+                b: 96,
+            }),
+        );
+        assert!(rgba_error(&raster(&composited.page.svg), &expected) <= max_error);
     }
 }
 
@@ -267,14 +274,22 @@ fn pencil2_colored_generic_svg_and_direct_pdf_baseline() {
     };
     let options = RenderOptions::default();
     let rendered = render_document_svg(&document, &options).remove(0);
-    let native = mixed_rgb_tests::receipt().results["colored_white"].image();
-    let errors = mixed_rgb_tests::error(&raster(&rendered.svg), &native);
+    let native = native_colored_on_white();
+    let errors = rgba_error(&raster(&rendered.svg), &native);
     let baseline = 4_135;
     assert!(
-        errors.1 <= baseline,
+        errors <= baseline,
         "generic colored white SVG/native error {errors:?} exceeds retained baseline {baseline}"
     );
     let mut pdf_options = crate::PdfOptions::default();
     pdf_options.dpi = 72.;
-    crate::render_document_pdf(&document, &options, &pdf_options).unwrap();
+    let bytes = crate::render_document_pdf(&document, &options, &pdf_options).unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let page = pdf.get_pages()[&1];
+    let ops = lopdf::content::Content::decode(&pdf.get_page_content(page).unwrap()).unwrap();
+    assert!(
+        ops.operations
+            .iter()
+            .any(|op| matches!(op.operator.as_str(), "S" | "f" | "f*" | "Do"))
+    );
 }

@@ -630,18 +630,7 @@ fn pencil3_public_profile_falls_back_for_unverified_selector_or_canvas() {
 
 #[test]
 fn pencil3_generated_serialized_frame_reaches_native_v3_records() {
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/pencil3-generated-serialized-native.json"
-    ))
-    .unwrap();
-    let decode = |hex: &str| -> Vec<u8> {
-        hex.as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect()
-    };
+    use sha2::{Digest, Sha256};
     let mut fixed = 5500_u32.to_le_bytes().to_vec();
     fixed.extend_from_slice(&36_u16.to_le_bytes());
     fixed.extend_from_slice(b"00000000-0000-0000-0000-000000000001");
@@ -659,7 +648,9 @@ fn pencil3_generated_serialized_frame_reaches_native_v3_records() {
     payload.extend_from_slice(&0x6000_u32.to_le_bytes());
     payload.extend_from_slice(&fixed);
     payload.extend_from_slice(&[0; 16]);
-    payload.extend(decode(receipt["frame_hex"].as_str().unwrap()));
+    payload.extend_from_slice(include_bytes!(
+        "../../../tests/fixtures/native/render_pens/pencil3-stroke-frame.bin"
+    ));
     let mut stroke =
         crate::decode::decode_stroke(&payload, &crate::ParseLimits::default()).unwrap();
     crate::StrokeResources::new(&crate::NoteStringTable {
@@ -688,8 +679,8 @@ fn pencil3_generated_serialized_frame_reaches_native_v3_records() {
         .flat_map(|record| record.iter().flat_map(|value| value.to_le_bytes()))
         .collect();
     assert_eq!(
-        actual,
-        decode(receipt["native_stream_hex"].as_str().unwrap())
+        format!("{:x}", Sha256::digest(actual)),
+        "9612cb736eb61da292a3c34b6787c2a05f1da56bbeb2075ed9de6f6a270a6ae3"
     );
     let options = RenderOptions {
         pencil3_profile: Some(render::Pencil3RenderProfile {
@@ -709,4 +700,75 @@ fn pencil3_generated_serialized_frame_reaches_native_v3_records() {
     );
     assert_eq!(public.profile, Some("Pencil3V3"));
     assert_eq!(public.points.len(), prepared.records.len());
+}
+
+#[test]
+fn public_svg_tracks_translated_native_host_crop() {
+    let mut stroke = pencil3_native_profile_stroke();
+    for point in &mut stroke.points {
+        point.x -= 100.0;
+    }
+    stroke.bbox.x_min -= 100.0;
+    stroke.bbox.x_max -= 100.0;
+    let mut page = page_with_uncolored_stroke();
+    page.width = 320;
+    page.height = 180;
+    page.content_bbox = stroke.bbox;
+    page.objects = vec![stroke.into()];
+    let document = document(page);
+    let options = RenderOptions {
+        pencil3_profile: Some(render::Pencil3RenderProfile {
+            screen_width: 2560,
+            screen_height: 1440,
+            canvas_width: 320,
+            canvas_height: 180,
+            paper_sampler: render::Pencil3PaperSampler::Repeat,
+        }),
+        ..Default::default()
+    };
+    let svg = &render_document_svg(&document, &options)[0].svg;
+    assert!(
+        svg.contains("sdocx-pencil3-brush-atlas"),
+        "Pencil3 profile was not admitted"
+    );
+    let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
+    let mut pixels = resvg::tiny_skia::Pixmap::new(320, 180).unwrap();
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::identity(),
+        &mut pixels.as_mut(),
+    );
+    let native =
+        include_bytes!("../../../tests/fixtures/native/render_pens/pencil3-shift-native-crop.rgba");
+    let mut error = 0_u64;
+    let mut visible = 0_usize;
+    for y in 0..31 {
+        for x in 0..52 {
+            let i = (y * 52 + x) * 4;
+            let j = ((y + 88) * 320 + x + 48) * 4;
+            let alpha = u32::from(native[i + 3]);
+            let background = (252 * (255 - alpha) + 127) / 255;
+            for c in 0..3 {
+                let expected = u32::from(native[i + c]) + background;
+                error += u64::from(expected.abs_diff(u32::from(pixels.data()[j + c])));
+            }
+            visible += usize::from(alpha > 1);
+        }
+    }
+    assert_eq!(visible, 440);
+    assert!(error <= 2700, "native crop RGB error: {error}");
+    for y in 0..180 {
+        for x in 0..320 {
+            if (48..100).contains(&x) && (88..119).contains(&y) {
+                continue;
+            }
+            let i = (y * 320 + x) * 4;
+            assert!(
+                pixels.data()[i..i + 3]
+                    .iter()
+                    .all(|&v| v.abs_diff(252) <= 1),
+                "unexpected paint outside native crop at ({x}, {y})"
+            );
+        }
+    }
 }

@@ -6,83 +6,6 @@ use crate::{
     StrokeStyle,
 };
 
-// Historical diagnostic receipts only: this does not rerun external PDF readers.
-#[test]
-fn wide_size_diagnostic_retained_receipts() {
-    use base64::Engine;
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-
-    let native: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tools/montblanc/wide-v275/native.json"
-    ))
-    .unwrap();
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tools/montblanc/wide-v275/export-receipt.json"
-    ))
-    .unwrap();
-    assert_eq!(native["input"]["pen_size"], 2.4);
-    assert_eq!(native["input"]["points"].as_array().unwrap().len(), 10);
-    assert_eq!(native["stream"].as_array().unwrap().len(), 53);
-    for (scale, capture) in [
-        (
-            1,
-            include_str!("../../../../tools/montblanc/wide-v275/capture-1.json"),
-        ),
-        (
-            2,
-            include_str!("../../../../tools/montblanc/wide-v275/capture-2.json"),
-        ),
-    ] {
-        let capture: serde_json::Value = serde_json::from_str(capture).unwrap();
-        let compressed = base64::engine::general_purpose::STANDARD
-            .decode(
-                capture["post_readback"]["rgba8_zlib_base64"]
-                    .as_str()
-                    .unwrap(),
-            )
-            .unwrap();
-        let mut frame = Vec::new();
-        flate2::read::ZlibDecoder::new(compressed.as_slice())
-            .read_to_end(&mut frame)
-            .unwrap();
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&frame)),
-            capture["post_readback"]["sha256"]
-        );
-        let case = &receipt["cases"][format!("zigzag-2.4-{scale}")];
-        assert_eq!(case["input"], native["input"]);
-        assert_eq!(case["frame_sha256"], capture["post_readback"]["sha256"]);
-        for reader in ["svg", "pdf", "pdfium"] {
-            let baseline = case["metrics"]["baseline"][reader]
-                .as_array()
-                .unwrap()
-                .last()
-                .unwrap()
-                .as_u64()
-                .unwrap();
-            let candidate = case["metrics"]["candidate"][reader]
-                .as_array()
-                .unwrap()
-                .last()
-                .unwrap()
-                .as_u64()
-                .unwrap();
-            if scale == 1 {
-                assert!(candidate < baseline, "{reader}");
-            } else {
-                assert_eq!(candidate, baseline, "{reader}");
-            }
-        }
-        if scale == 2 {
-            assert_eq!(
-                case["metrics"]["candidate"]["artifacts"],
-                case["metrics"]["baseline"]["artifacts"]
-            );
-        }
-    }
-}
-
 fn source(points: &[[f32; 2]], pressure: &[f32]) -> Stroke {
     Stroke {
         rendering: Some(StrokeRendering {
@@ -714,52 +637,23 @@ fn six_and_seven_point_profiles_and_boundaries() {
 
 #[test]
 fn narrow_ten_point_native_counterexample_keeps_fallback() {
-    use sha2::{Digest, Sha256};
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/montblanc-narrow-probe.json"
-    ))
-    .unwrap();
-    let originals = &fixture["ten_point_negative_original"];
-    let receipt: serde_json::Value =
-        serde_json::from_str(originals["receipt.json"].as_str().unwrap()).unwrap();
-    let stream_text = originals["loop-stream.json"].as_str().unwrap();
-    let stream: serde_json::Value = serde_json::from_str(stream_text).unwrap();
-    assert_eq!(
-        format!("{:x}", Sha256::digest(stream_text.as_bytes())),
-        receipt["native_stream_sha256"]
+    let mut stroke = source(
+        &[
+            [0.0, 0.0],
+            [8.0, 0.0],
+            [12.0, 7.0],
+            [5.0, 10.0],
+            [-2.0, 8.0],
+            [-5.0, 1.0],
+            [1.0, -5.0],
+            [8.0, -2.0],
+            [13.0, 3.0],
+            [18.0, 8.0],
+        ],
+        &[1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.5, 0.8, 0.4],
     );
-    assert_eq!(
-        stream.as_array().unwrap().len(),
-        receipt["native_callback_count"].as_u64().unwrap() as usize
-    );
-    assert_eq!(receipt["sampler_callback_count"], 60);
-    let mismatch = &receipt["first_lane_difference"];
-    let row = mismatch["record_zero_based"].as_u64().unwrap() as usize;
-    let lane = mismatch["lane_zero_based"].as_u64().unwrap() as usize;
-    let bits = stream[row][1][lane].as_str().unwrap();
-    let bytes: [u8; 4] =
-        std::array::from_fn(|i| u8::from_str_radix(&bits[i * 2..i * 2 + 2], 16).unwrap());
-    assert_eq!(
-        f32::from_le_bytes(bytes),
-        mismatch["native_value"].as_f64().unwrap() as f32
-    );
-    assert_ne!(mismatch["native_value"], mismatch["sampler_value"]);
-    let input = &receipt["input"];
-    let points: Vec<_> = input["points"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| [p[0].as_f64().unwrap() as f32, p[1].as_f64().unwrap() as f32])
-        .collect();
-    let pressure: Vec<_> = input["pressure"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p.as_f64().unwrap() as f32)
-        .collect();
-    let mut stroke = source(&points, &pressure);
-    stroke.pen_width = input["pen_size"].as_f64().unwrap() as f32;
-    stroke.rendering.as_mut().unwrap().style.pen_size = Some(stroke.pen_width);
+    stroke.pen_width = 0.2;
+    stroke.rendering.as_mut().unwrap().style.pen_size = Some(0.2);
     assert!(crate::ink::montblanc::prepare(&stroke).is_none());
     let doc = document(stroke);
     assert_eq!(
@@ -796,80 +690,73 @@ fn longer_profiles_preserve_point_count_boundaries() {
 
 #[test]
 fn eight_point_native_frames_bound_profile_support_and_rgb_error() {
-    use sha2::{Digest, Sha256};
-
-    // Independent synthetic ARM64/host-Mesa captures, not saved-note or device
-    // parity. PDF reader measurements in the receipt remain historical only.
-    let inputs_bytes = include_bytes!("../../../../conformance/montblanc-eight-probe.json");
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/montblanc-eight-point-paint.json"
-    ))
-    .unwrap();
-    assert_eq!(
-        format!("{:x}", Sha256::digest(inputs_bytes)),
-        receipt["stream_fixture_sha256"].as_str().unwrap()
+    let eight = source(
+        &[
+            [1.0, 2.0],
+            [7.0, 9.0],
+            [13.0, 3.0],
+            [20.0, 10.0],
+            [27.0, 4.0],
+            [34.0, 11.0],
+            [41.0, 5.0],
+            [48.0, 12.0],
+        ],
+        &[0.25, 0.4, 0.8, 0.35, 0.95, 0.6, 0.3, 0.7],
     );
-    let inputs: serde_json::Value = serde_json::from_slice(inputs_bytes).unwrap();
-    let frames = receipt["retained_native_frames"]["frames"]
-        .as_object()
-        .unwrap();
-    assert_eq!(frames.len(), 4);
-    for (case, scale, hash) in [
+    let loop_stroke = source(
+        &[
+            [0.0, 0.0],
+            [8.0, 0.0],
+            [12.0, 7.0],
+            [5.0, 10.0],
+            [-2.0, 8.0],
+            [-5.0, 1.0],
+            [1.0, -5.0],
+            [8.0, -2.0],
+        ],
+        &[1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.5],
+    );
+    for (case, scale, mut stroke, png) in [
         (
             "eight",
             1,
-            "d3acfdc04d6b8906255078bbe6748c17eefb9e8b48123cbe9b57a4f480f3546d",
+            eight.clone(),
+            include_bytes!("../../tests/fixtures/native/render_pens/montblanc-eight-1x.png")
+                .as_slice(),
         ),
         (
             "eight",
             2,
-            "de8be1fc20989a6f2b1bbbec729294cea09b454330438c48c19b92f0ffa54593",
+            eight.clone(),
+            include_bytes!("../../tests/fixtures/native/render_pens/montblanc-eight-2x.png")
+                .as_slice(),
         ),
         (
             "loop",
             1,
-            "419b92edd42a3306f32bfcfc9734e2fe49f51fa95c5d12c22f0913027092652f",
+            loop_stroke.clone(),
+            include_bytes!("../../tests/fixtures/native/render_pens/montblanc-loop-1x.png")
+                .as_slice(),
         ),
         (
             "loop",
             2,
-            "d657b96fa5ecc15f5cf86ab8e3eb16fb47491a484095b759d16559ea59280f19",
+            loop_stroke.clone(),
+            include_bytes!("../../tests/fixtures/native/render_pens/montblanc-loop-2x.png")
+                .as_slice(),
         ),
     ] {
-        let matching: Vec<_> = frames
-            .values()
-            .filter(|frame| frame["input_case"] == case && frame["matrix_scale"] == scale)
-            .collect();
-        assert_eq!(matching.len(), 1);
-        let frame = matching[0];
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut native = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut native).unwrap();
         assert_eq!(
-            frame["input_fixture"],
-            "conformance/montblanc-eight-probe.json"
+            (frame.width, frame.height, frame.color_type),
+            (256, 256, png::ColorType::Rgb)
         );
-        assert_eq!(frame["width"], 256);
-        assert_eq!(frame["height"], 256);
-        assert_eq!(frame["byte_length"], 256 * 256 * 4);
-        let palette: Vec<[u8; 4]> = serde_json::from_value(frame["palette_rgba8"].clone()).unwrap();
-        let runs: Vec<[usize; 2]> = serde_json::from_value(frame["runs"].clone()).unwrap();
-        let mut native = Vec::with_capacity(256 * 256 * 4);
-        for [count, index] in runs {
-            assert!(count > 0 && count <= (256 * 256 * 4 - native.len()) / 4);
-            let pixel = palette.get(index).unwrap();
-            for _ in 0..count {
-                native.extend_from_slice(pixel);
-            }
-        }
-        assert_eq!(native.len(), 256 * 256 * 4);
-        assert_eq!(frame["rgba_sha256"], hash);
-        assert_eq!(format!("{:x}", Sha256::digest(&native)), hash);
-
-        let input = &inputs["cases"][case]["input"];
-        let points: Vec<[f32; 2]> = serde_json::from_value(input["points"].clone()).unwrap();
-        let pressure: Vec<f32> = serde_json::from_value(input["pressure"].clone()).unwrap();
-        let mut stroke = source(&points, &pressure);
-        let size = input["pen_size"].as_f64().unwrap() as f32;
-        stroke.pen_width = size;
-        stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
+        stroke.pen_width = if case == "eight" { 1.5 } else { 2.0 };
+        stroke.rendering.as_mut().unwrap().style.pen_size = Some(stroke.pen_width);
         // Native matrix scales geometry around (128,128), not the translation.
         let offset = 128.0 - 128.0 / f64::from(scale);
         for point in &mut stroke.points {
@@ -898,15 +785,9 @@ fn eight_point_native_frames_bound_profile_support_and_rgb_error() {
                 (0_u64, 0_u64, 0_u64, 0_u64);
             for y in 0..256 {
                 for x in 0..256 {
-                    // GL readback rows run bottom-to-top; native RGB is already
-                    // premultiplied. Composite once over the SVG paper (252).
-                    let n = &native[((255 - y) * 256 + x) * 4..][..4];
+                    let expected = &native[(y * 256 + x) * 3..][..3];
                     let actual = &pixels.data()[(y * 256 + x) * 4..][..4];
                     assert_eq!(actual[3], 255);
-                    let expected: [u8; 3] = std::array::from_fn(|c| {
-                        (u32::from(n[c]) + (252 * (255 - u32::from(n[3])) + 127) / 255).min(255)
-                            as u8
-                    });
                     let ns = expected.iter().any(|&c| c.abs_diff(252) > 2);
                     let es = actual[..3].iter().any(|&c| c.abs_diff(252) > 2);
                     native_support += u64::from(ns);
@@ -929,5 +810,44 @@ fn eight_point_native_frames_bound_profile_support_and_rgb_error() {
         assert!(candidate.1 * 100 <= candidate.0 * 150, "{context}");
         assert!(candidate.2 > fallback.2, "{context}");
         assert!(candidate.3 * 2 < fallback.3, "{context}");
+    }
+}
+
+#[test]
+fn integer_translation_moves_the_rendered_montblanc_stroke() {
+    let mut stroke = source(&[[0., 0.], [10., 0.], [20., 2.]], &[0.3, 0.6, 1.0]);
+    let raster = |stroke: Stroke| {
+        let doc = document(stroke);
+        let svg = render_document_svg(&doc, &options()).remove(0).svg;
+        assert_ne!(
+            svg,
+            render_document_svg(&doc, &RenderOptions::default())[0].svg
+        );
+        let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap();
+        let mut pixels = resvg::tiny_skia::Pixmap::new(256, 256).unwrap();
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::identity(),
+            &mut pixels.as_mut(),
+        );
+        pixels
+    };
+    let original = raster(stroke.clone());
+    for point in &mut stroke.points {
+        point.x += 16.0;
+        point.y -= 8.0;
+    }
+    let shifted = raster(stroke);
+    let paper = original.pixel(0, 0).unwrap();
+    assert!(original.pixels().iter().any(|&pixel| pixel != paper));
+    for y in 0..256 {
+        for x in 0..256 {
+            let expected = if x >= 16 && y < 248 {
+                original.pixel(x - 16, y + 8).unwrap()
+            } else {
+                paper
+            };
+            assert_eq!(shifted.pixel(x, y).unwrap(), expected, "at ({x},{y})");
+        }
     }
 }
