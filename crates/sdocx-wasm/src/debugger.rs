@@ -26,6 +26,7 @@ type SourceArchive = zip::ZipArchive<Cursor<ZipPrefix>>;
 pub struct Source {
     zip: ZipPrefix,
     archive: Option<SourceArchive>,
+    checked_entries: usize,
     stroke_resources: Option<sdocx::StrokeResources>,
     cache: Option<(usize, Vec<u8>)>,
 }
@@ -130,6 +131,7 @@ impl Source {
                 length: zip_length,
             },
             archive: None,
+            checked_entries: 0,
             stroke_resources: None,
             cache: None,
         })
@@ -145,13 +147,16 @@ impl Source {
         }
     }
     fn entry_index(&mut self, name: &str) -> Result<usize, String> {
+        let checked = self.checked_entries;
         let archive = self.archive()?;
-        for i in 0..archive.len() {
-            if archive.by_index(i).map_err(|e| e.to_string())?.name() == name {
-                return Ok(i);
-            }
+        let index = archive.index_for_name(name);
+        let end = index.map_or(archive.len(), |i| i + 1);
+        // Preserve the first entry-open error in file order, including for missing names.
+        for i in checked..end {
+            archive.by_index(i).map_err(|e| e.to_string())?;
         }
-        Err("entry not found".into())
+        self.checked_entries = checked.max(end);
+        index.ok_or_else(|| "entry not found".into())
     }
     fn entry(&mut self, index: usize) -> Result<&[u8], String> {
         if self.cache.as_ref().map(|c| c.0) != Some(index) {
@@ -234,6 +239,7 @@ impl Source {
                     let e = archive.by_index(i).map_err(|e| e.to_string())?;
                     entries.push(json!({"index":i,"name":e.name(),"size":e.size(),"compressedSize":e.compressed_size(),"crc32":e.crc32()}));
                 }
+                self.checked_entries = archive.len();
                 Value::from_iter([
                     ("entries", Value::Array(entries)),
                     ("sourceSize", self.zip.source.len().into()),
