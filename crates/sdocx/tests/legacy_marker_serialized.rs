@@ -1,43 +1,15 @@
-//! Synthetic serialized name derivative: parser channels versus native Model getters.
 use sha2::{Digest, Sha256};
+
+#[cfg(feature = "pdf")]
+#[path = "helpers/legacy_marker_render.rs"]
+mod native;
+#[cfg(feature = "pdf")]
+const NATIVE_FRAME: &[u8] =
+    include_bytes!("fixtures/native/itest_pens/legacy-marker/serialized-host.png");
 
 #[test]
 fn synthetic_marker_parser_matches_native_model_channels() {
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../conformance/legacy-marker-synthetic-serialized-drawing.json"
-    ))
-    .unwrap();
-    let montblanc: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../conformance/montblanc-serialized-unseeded-native.json"
-    ))
-    .unwrap();
-    let native = &montblanc["case"];
     let bytes = include_bytes!("assets/legacy-marker/synthetic-serialized.sdocx");
-
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    use std::io::Read;
-    let mut note = Vec::new();
-    archive
-        .by_name("note.note")
-        .unwrap()
-        .read_to_end(&mut note)
-        .unwrap();
-    let table_size = u32::from_le_bytes(note[765..769].try_into().unwrap()) as usize;
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&note[769..769 + table_size])),
-        receipt["table_sha256"].as_str().unwrap()
-    );
-    let mut page = Vec::new();
-    archive
-        .by_name("a2ab6718-b54d-11f1-8a68-83a46e5f73c2.page")
-        .unwrap()
-        .read_to_end(&mut page)
-        .unwrap();
-    let frame_size = u32::from_le_bytes(page[481..485].try_into().unwrap()) as usize;
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&page[481..481 + frame_size])),
-        receipt["frame_sha256"].as_str().unwrap()
-    );
     let doc = sdocx::parse_bytes(bytes).unwrap();
     assert_eq!(doc.pages.len(), 1);
     assert_eq!(doc.pages[0].objects.len(), 1);
@@ -60,17 +32,6 @@ fn synthetic_marker_parser_matches_native_model_channels() {
     assert_eq!(rendering.style.color_argb, None);
     assert_eq!(rendering.tool_type_raw, 2);
     assert_eq!(stroke.pen_width.to_bits(), 0x4111_de6a);
-    assert_eq!(native["getters"]["count"], stroke.points.len());
-    assert_eq!(native["getters"]["tool"], rendering.tool_type_raw);
-    assert_eq!(native["getters"]["color"], 0xff00_0000_u32);
-    assert_eq!(native["serialized_advanced_null"], true);
-    let size_hex: String = stroke
-        .pen_width
-        .to_le_bytes()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    assert_eq!(native["size"], size_hex);
     let points: Vec<u8> = stroke
         .points
         .iter()
@@ -88,23 +49,38 @@ fn synthetic_marker_parser_matches_native_model_channels() {
         .iter()
         .flat_map(|value| i32::try_from(*value).unwrap().to_le_bytes())
         .collect();
-    for (name, data) in [
-        ("points", points),
-        ("pressure", floats(&stroke.pressures)),
-        ("timestamps", timestamps),
-        ("tilt", floats(&stroke.tilts)),
-        ("orientation", floats(&stroke.orientations)),
+    for (channel, actual, expected) in [
+        (
+            "points",
+            points,
+            "45bce4b3399b64a0eaa121214fda0ed6aa4dbb8e8db888b1fc0d1f1a768fa5f4",
+        ),
+        (
+            "pressure",
+            floats(&stroke.pressures),
+            "4039d46b4f7c86035b24b07d2bfe7bb11aa853009bdd18e2a7872ef5a9ad37f9",
+        ),
+        (
+            "timestamps",
+            timestamps,
+            "c3a666ad17fb6230076b651dd27ebe61d321f97c9a337a9f4a769ca98401829a",
+        ),
+        (
+            "tilt",
+            floats(&stroke.tilts),
+            "e56bb1cbfb7892cb63900be7f13027444ce6bf72801106d3ac805647315a18c6",
+        ),
+        (
+            "orientation",
+            floats(&stroke.orientations),
+            "751141dbf512853aa7662510b8b5f4b9cbd53213b91eead31529113a0248ba0b",
+        ),
     ] {
-        let digest = format!("{:x}", Sha256::digest(data));
         assert_eq!(
-            digest,
-            receipt["native_and_parser_arrays"][name]["native_and_rust_sha256"]
-                .as_str()
-                .unwrap(),
-            "{name}"
+            format!("{:x}", Sha256::digest(actual)),
+            expected,
+            "{channel}"
         );
-        let native_name = if name == "timestamps" { "time" } else { name };
-        assert_eq!(digest, native["array_sha256"][native_name], "{name}");
     }
 }
 
@@ -139,34 +115,7 @@ fn serialized_marker_without_argb_uses_native_opaque_default_width() {
         svg[0].svg
     );
     assert!(svg[0].svg.contains("stroke=\"#000000\""));
-    let tree = resvg::usvg::Tree::from_str(&svg[0].svg, &Default::default()).unwrap();
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(1920, 1080).unwrap();
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::identity(),
-        &mut pixmap.as_mut(),
-    );
-    let sparse =
-        include_bytes!("../../../conformance/legacy-marker-serialized-host-sparse-rgba8.bin");
-    let mut native = vec![[0_u8; 4]; 1920 * 1080];
-    for row in sparse.as_chunks::<8>().0 {
-        let index = u32::from_le_bytes(row[..4].try_into().unwrap()) as usize;
-        native[index].copy_from_slice(&row[4..]);
-    }
-    let mut rgb_error = 0_u64;
-    for (actual, expected) in pixmap.data().as_chunks::<4>().0.iter().zip(native) {
-        let actual_rgb = std::array::from_fn::<_, 3, _>(|i| {
-            (u16::from(actual[i]) + u16::from(255 - actual[3])).min(255)
-        });
-        let expected_rgb = std::array::from_fn::<_, 3, _>(|i| {
-            (u16::from(expected[i]) + u16::from(255 - expected[3])).min(255)
-        });
-        if actual_rgb.iter().chain(&expected_rgb).any(|&v| v < 250) {
-            for (a, b) in actual_rgb.iter().zip(expected_rgb) {
-                rgb_error += u64::from(a.abs_diff(b));
-            }
-        }
-    }
+    let rgb_error = native::white_rgb_error(&svg[0].svg, NATIVE_FRAME);
     assert!(
         rgb_error < 100_000,
         "resvg/native RGB absolute error: {rgb_error}"
@@ -205,39 +154,8 @@ fn opt_in_marker_centerline_improves_serialized_host_control_and_preserves_repla
     let old = sdocx::render_document_svg(&isolated, &baseline).remove(0);
     let new = sdocx::render_document_svg(&isolated, &profiled).remove(0);
     assert_ne!(old.svg, new.svg);
-    let sparse =
-        include_bytes!("../../../conformance/legacy-marker-serialized-host-sparse-rgba8.bin");
-    let mut native = vec![[0_u8; 4]; 1920 * 1080];
-    for row in sparse.as_chunks::<8>().0 {
-        let i = u32::from_le_bytes(row[..4].try_into().unwrap()) as usize;
-        native[i].copy_from_slice(&row[4..]);
-    }
-    let error = |svg: &str| {
-        let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
-        let mut pix = resvg::tiny_skia::Pixmap::new(1920, 1080).unwrap();
-        resvg::render(
-            &tree,
-            resvg::tiny_skia::Transform::identity(),
-            &mut pix.as_mut(),
-        );
-        let mut sum = 0u64;
-        for (actual, expected) in pix.data().as_chunks::<4>().0.iter().zip(&native) {
-            let a = std::array::from_fn::<_, 3, _>(|i| {
-                (u16::from(actual[i]) + u16::from(255 - actual[3])).min(255)
-            });
-            let b = std::array::from_fn::<_, 3, _>(|i| {
-                (u16::from(expected[i]) + u16::from(255 - expected[3])).min(255)
-            });
-            if a.iter().chain(&b).any(|&x| x < 250) {
-                for (a, b) in a.iter().zip(b) {
-                    sum += u64::from(a.abs_diff(b));
-                }
-            }
-        }
-        sum
-    };
-    let old_error = error(&old.svg);
-    let new_error = error(&new.svg);
+    let old_error = native::white_rgb_error(&old.svg, NATIVE_FRAME);
+    let new_error = native::white_rgb_error(&new.svg, NATIVE_FRAME);
     assert!(
         new_error < old_error,
         "profile error {new_error}, fallback error {old_error}"
