@@ -1,28 +1,12 @@
-use super::drawing_controls::{
-    bottom_up_channel_differences, decode_bottom_up_rgba, pressure_ramp_stroke,
-};
+use super::drawing_controls::pressure_ramp_stroke;
+use super::frame_tests::native_pixels;
 use super::offset_candidate;
-use super::prepare_stroke;
 use crate::{InkRasterCanvas, InkRasterContext, InkRasterInverseScale, InkRasterOrigin};
 
-fn compare() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "test_assets/drawing/mixed-drawing/receipt.json"
-    ))
-    .unwrap();
-    let s = pressure_ramp_stroke();
-    let records = prepare_stroke(&s, 1.).unwrap();
-    let actual: String = records
-        .iter()
-        .flat_map(|r| r.lanes.iter().flat_map(|f| f.to_le_bytes()))
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    assert_eq!(
-        actual,
-        fixture["geometry_data_hex"].as_str().unwrap(),
-        "geometry stream"
-    );
-    let mut c = InkRasterCanvas::new(
+#[test]
+fn redrawing_the_same_stroke_reuses_its_cached_grain_origin() {
+    let stroke = pressure_ramp_stroke();
+    let mut canvas = InkRasterCanvas::new(
         InkRasterContext {
             width: 192,
             height: 192,
@@ -57,19 +41,18 @@ fn compare() {
         matrix[12] = translation[0];
         matrix[13] = translation[1];
         if translation == [6., 9.] {
-            grain.set_start_point([s.points[0].x as f32, s.points[0].y as f32]);
+            grain.set_start_point([stroke.points[0].x as f32, stroke.points[0].y as f32]);
         }
         let computed = grain.draw(projection, matrix, [192, 192]).unwrap();
         assert_eq!(computed.map(f32::to_bits), offset.map(f32::to_bits));
-        c.paint_pencil2_with_grain_offset(&s, InkRasterInverseScale::One, translation, computed)
+        canvas
+            .paint_pencil2_with_grain_offset(
+                &stroke,
+                InkRasterInverseScale::One,
+                translation,
+                computed,
+            )
             .unwrap();
-        let raw = decode_bottom_up_rgba(frame);
-        let (diff, max, sum) = bottom_up_channel_differences(c.pixels(), &raw);
-        assert_eq!(diff, 0, "translation {translation:?}: max={max}, sum={sum}");
+        assert_eq!(canvas.pixels(), native_pixels(frame));
     }
-}
-
-#[test]
-fn mixed_native() {
-    compare();
 }

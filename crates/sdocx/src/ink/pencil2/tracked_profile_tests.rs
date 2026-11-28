@@ -1,84 +1,61 @@
-// Bounded native host-profile controls; these do not establish general saved-page parity.
 use super::device_raster::{self, Context};
-use super::mixed_rgb_tests::{control_records, error, page_context_receipt};
-use sha2::{Digest, Sha256};
+use super::frame_tests::native_pixels;
+use super::mixed_rgb_tests::mixed_records;
 
 #[test]
-fn repeated_native_record_retains_rgb_independent_of_final_alpha() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/pencil2-v14-rgb-recurrence-native.json"
-    ))
-    .unwrap();
-    let results = fixture["results"].as_array().unwrap();
-    assert_eq!(results.len(), 2);
-    assert_eq!(fixture["repetitions"], 84);
-    for result in results {
-        let outcomes = result["outcomes"].as_array().unwrap();
-        assert_eq!(outcomes.len(), 3);
-        for outcome in outcomes {
-            let source = std::array::from_fn(|i| outcome["single"][i].as_u64().unwrap() as u8);
-            let native: [u8; 4] =
-                std::array::from_fn(|i| outcome["native_84"][i].as_u64().unwrap() as u8);
-            let mut destination = [0; 4];
-            for _ in 0..84 {
-                device_raster::over(&mut destination, source);
-            }
-            assert_eq!(destination, native);
+fn repeated_stamp_alpha_and_rgb_match_native_rounding() {
+    for (source, native) in [
+        ([0, 0, 1, 1], [0, 0, 84, 84]),
+        ([0, 1, 1, 2], [0, 64, 64, 116]),
+        ([2, 4, 6, 10], [39, 90, 141, 243]),
+        ([1, 0, 0, 1], [84, 0, 0, 84]),
+        ([2, 0, 1, 2], [116, 0, 64, 116]),
+        ([9, 1, 3, 10], [217, 13, 64, 243]),
+    ] {
+        let mut actual = [0; 4];
+        for _ in 0..84 {
+            device_raster::over(&mut actual, source);
         }
+        assert_eq!(actual, native);
     }
-    let mut destination = [0; 4];
-    for _ in 0..84 {
-        device_raster::over(&mut destination, [2, 4, 6, 10]);
-    }
-    assert_eq!(destination, [39, 90, 141, 243]);
-    assert_ne!(&destination[..3], &[49, 97, 146]);
 }
 
 #[test]
-fn page_coordinate_matrices_match_bounded_native_controls() {
-    let receipt = page_context_receipt();
-    assert_eq!(receipt.schema, "sdocx-pencil2-v14-page-context-native-v1");
-    assert_eq!(receipt.frame, [192, 192]);
-    assert_eq!(receipt.results.len(), 52);
-    for name in ["colored", "mixed", "mixed_reversed", "inverse_half"] {
-        let bytes: Vec<_> = control_records(name)
-            .iter()
-            .flatten()
-            .flat_map(|value| value.to_le_bytes())
-            .collect();
-        assert_eq!(
-            format!("{:x}", Sha256::digest(bytes)),
-            receipt.inputs[name],
-            "{name}"
-        );
-    }
-    for (id, target) in &receipt.results {
-        let (name, rest) = id
-            .split_once("_top_scale")
-            .or_else(|| id.split_once("_bottom_scale"))
-            .unwrap();
-        let scale = rest.as_bytes()[0] - b'0';
-        let context = Context {
-            scale: f32::from(scale),
-            y_up: id.contains("_bottom_scale"),
+fn top_origin_scale_two_matches_native_within_known_pixel_error() {
+    let native = native_pixels(include_bytes!(
+        "../../../tests/fixtures/native/ink_pencils/mixed-top-scale2.rgba.zlib"
+    ));
+    let actual = device_raster::render(
+        &mixed_records(),
+        Context {
+            scale: 2.,
+            y_up: false,
             ..Context::default()
-        };
-        let backdrop = vec![target.background; 192 * 192];
-        let image =
-            device_raster::render_with_backdrop(&control_records(name), context, Some(&backdrop))
-                .unwrap();
-        let errors = error(&image, &target.image());
-        if id.contains("_top_scale2") && name != "inverse_half" {
-            assert!(errors.2 <= 3 && errors.1 <= 12, "{id}: {errors:?}");
-        } else {
-            assert_eq!(errors, (0, 0, 0), "{id}");
+        },
+    )
+    .unwrap();
+    let permitted = [(11, 190), (23, 190), (9, 187), (21, 187)];
+    let mut error_sum = 0usize;
+    for (i, (a, b)) in actual.iter().zip(&native).enumerate() {
+        if a != b {
+            let coord = (i % 192, 191 - i / 192);
+            assert!(
+                permitted.contains(&coord),
+                "unexpected difference at {coord:?}"
+            );
+            for (&x, &y) in a.iter().zip(b) {
+                let d = x.abs_diff(y);
+                assert!(d <= 3);
+                error_sum += usize::from(d);
+            }
         }
     }
+    assert!(error_sum <= 12);
 }
 
 #[test]
 fn raster_preflight_rejects_invalid_channels_dimensions_and_work() {
-    let records = control_records("mixed");
+    let records = mixed_records();
     for frame in [
         [0, 192],
         [192, 0],

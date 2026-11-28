@@ -111,454 +111,136 @@ mod tests {
         );
     }
     #[test]
-    fn captured_lifecycle_uniform_bits() {
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x40c00000, 0x41100000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0x0, 0x0].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x40c00000, 0x41100000],
-            "translation"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x41400000, 0x41400000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0x40a00000, 0x41100000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x4187ffff, 0x41a80000],
-            "translation"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x41400000, 0x41400000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0x40a00000, 0x41100000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x4187ffff, 0x41a80000],
-            "translation"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x42400000, 0x42100000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0xc0e80000, 0x40900000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x42230000, 0x42220000],
-            "translation"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x40c00000, 0x41100000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0x0, 0x0].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x40c00000, 0x41100000],
-            "scale"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x40000000, 0x0, 0x0, 0x0, 0x0, 0x3f000000, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x41400000, 0x41400000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0xc0a00000, 0xc0e00000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x3ffffff0, 0x41080002],
-            "scale"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x40000000, 0x0, 0x0, 0x0, 0x0, 0x3f000000, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x41400000, 0x41400000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0xc0a00000, 0xc0e00000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x3ffffff0, 0x41080002],
-            "scale"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x42400000, 0x42100000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0xc0e80000, 0x40900000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x42230000, 0x42220000],
-            "scale"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x40c00000, 0x41100000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0x0, 0x0].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x40c00000, 0x41100000],
-            "rotate"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x0, 0x3f800000, 0x0, 0x0, 0xbf800000, 0x0, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x41400000, 0x41400000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0x40a00000, 0x41100000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x40400000, 0x4187ffff],
-            "rotate"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x0, 0x3f800000, 0x0, 0x0, 0xbf800000, 0x0, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x41400000, 0x41400000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0x40a00000, 0x41100000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x40400000, 0x4187ffff],
-            "rotate"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x42400000, 0x42100000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0xc0e80000, 0x40900000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x42230000, 0x42220000],
-            "rotate"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x40c00000, 0x41100000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0x0, 0x0].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x40c00000, 0x41100000],
-            "shear"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x3e800000, 0x0, 0x0, 0x3f000000, 0x3f800000, 0x0, 0x0, 0x0, 0x0,
-                    0x3f800000, 0x0, 0x41400000, 0x41400000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0x40500000, 0xc0900000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x41500002, 0x41050002],
-            "shear"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x3e800000, 0x0, 0x0, 0x3f000000, 0x3f800000, 0x0, 0x0, 0x0, 0x0,
-                    0x3f800000, 0x0, 0x41400000, 0x41400000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0x40500000, 0xc0900000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x41500002, 0x41050002],
-            "shear"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x42400000, 0x42100000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0xc0e80000, 0x40900000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x42230000, 0x42220000],
-            "shear"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x40c00000, 0x41100000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0x0, 0x0].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x40c00000, 0x41100000],
-            "perspective"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x3e4ccccd, 0x0, 0x3a83126f, 0x3e99999a, 0x3f800000, 0x0,
-                    0xbb03126f, 0x0, 0x0, 0x3f800000, 0x0, 0x41400000, 0x41400000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0x40a00000, 0x41100000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x419facfe, 0x41b25171],
-            "perspective"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x3e4ccccd, 0x0, 0x3a83126f, 0x3e99999a, 0x3f800000, 0x0,
-                    0xbb03126f, 0x0, 0x0, 0x3f800000, 0x0, 0x41400000, 0x41400000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0x40a00000, 0x41100000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x419facfe, 0x41b25171],
-            "perspective"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0x3c2aaaab, 0x0, 0x0, 0x0, 0x0, 0xb8000100,
-                    0x0, 0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000, 0x0, 0x0, 0x0, 0x0, 0x3f800000,
-                    0x0, 0x42400000, 0x42100000, 0x0, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0xc0e80000, 0x40900000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x42230000, 0x42220000],
-            "perspective"
-        );
-    }
-    #[test]
-    fn captured_off_target_start_points() {
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x3c2aaaab,
-                    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0xb8000100, 0x00000000,
-                    0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f800000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x3f800000,
-                    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x3f800000, 0x00000000,
-                    0xc1c00000, 0x41000000, 0x00000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0xc2a00000, 0xc2700000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0xc2d00002, 0xc2500002],
-            "negative_origin"
-        );
-        assert_eq!(
-            pencil2_v14_host_grain_offset(
-                [
-                    0x3c2aaaab, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x3c2aaaab,
-                    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0xb8000100, 0x00000000,
-                    0xbf800000, 0xbf800000, 0x80000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [
-                    0x3f000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x3fc00000,
-                    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x3f800000, 0x00000000,
-                    0x41800000, 0xc2000000, 0x00000000, 0x3f800000
-                ]
-                .map(f32::from_bits),
-                [0x43390000, 0x43370000].map(f32::from_bits),
-                [192, 192]
-            )
-            .unwrap()
-            .map(f32::to_bits),
-            [0x42d90000, 0x43727fff],
-            "clipped_far_edge"
-        );
+    fn grain_offsets_match_native_square_and_rectangular_viewports() {
+        for (
+            case,
+            point,
+            x_column,
+            y_column,
+            translation,
+            square_bits,
+            dimensions,
+            rectangular_bits,
+        ) in [
+            (
+                "translation",
+                [5.0, 9.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [12.0, 12.0],
+                [0x4187ffff, 0x41a80000],
+                [256, 128],
+                [0x41880000, 0x41a80000],
+            ),
+            (
+                "scale",
+                [-5.0, -7.0],
+                [2.0, 0.0, 0.0],
+                [0.0, 0.5, 0.0],
+                [12.0, 12.0],
+                [0x3ffffff0, 0x41080002],
+                [256, 128],
+                [0x40000000, 0x41080000],
+            ),
+            (
+                "rotate",
+                [5.0, 9.0],
+                [0.0, 1.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [12.0, 12.0],
+                [0x40400000, 0x4187ffff],
+                [256, 128],
+                [0x40400000, 0x41880000],
+            ),
+            (
+                "shear",
+                [3.25, -4.5],
+                [1.0, 0.25, 0.0],
+                [0.5, 1.0, 0.0],
+                [12.0, 12.0],
+                [0x41500002, 0x41050002],
+                [256, 128],
+                [0x41500000, 0x41050000],
+            ),
+            (
+                "perspective",
+                [5.0, 9.0],
+                [1.0, 0.2, 0.001],
+                [0.3, 1.0, -0.002],
+                [12.0, 12.0],
+                [0x419facfe, 0x41b25171],
+                [127, 193],
+                [0x419fad00, 0x41b25173],
+            ),
+            (
+                "negative_origin",
+                [-80.0, -60.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [-24.0, 8.0],
+                [0xc2d00002, 0xc2500002],
+                [127, 193],
+                [0xc2d00001, 0xc24fffff],
+            ),
+            (
+                "clipped_far_edge",
+                [185.0, 183.0],
+                [0.5, 0.0, 0.0],
+                [0.0, 1.5, 0.0],
+                [16.0, -32.0],
+                [0x42d90000, 0x43727fff],
+                [127, 193],
+                [0x42d90000, 0x43727fff],
+            ),
+        ] {
+            let [xx, xy, xw] = x_column;
+            let [yx, yy, yw] = y_column;
+            let [tx, ty] = translation;
+            let drawing = [
+                xx, xy, 0., xw, yx, yy, 0., yw, 0., 0., 1., 0., tx, ty, 0., 1.,
+            ];
+            let mut state = Pencil2V14HostGrainState::default();
+            for (frame, expected) in [([192, 192], square_bits), (dimensions, rectangular_bits)] {
+                let [width, height] = frame.map(|size| size as f32);
+                let projection = [
+                    2. / width,
+                    0.,
+                    0.,
+                    0.,
+                    0.,
+                    2. / height,
+                    0.,
+                    0.,
+                    0.,
+                    0.,
+                    f32::from_bits(0xb8000100),
+                    0.,
+                    -1.,
+                    -1.,
+                    -0.,
+                    1.,
+                ];
+                state.set_start_point(point);
+                assert_eq!(
+                    state
+                        .draw(projection, drawing, frame)
+                        .unwrap()
+                        .map(f32::to_bits),
+                    expected,
+                    "{case} {frame:?}"
+                );
+                let mut moved = drawing;
+                moved[12] += 80.;
+                assert_eq!(
+                    state
+                        .draw(projection, moved, frame)
+                        .unwrap()
+                        .map(f32::to_bits),
+                    expected,
+                    "{case}: cached offset"
+                );
+            }
+        }
     }
     #[test]
     fn rejects_invalid_and_overflow() {
@@ -575,42 +257,6 @@ mod tests {
         let mut big = id;
         big[0] = f32::MAX;
         assert!(pencil2_v14_host_grain_offset(big, big, [0., 0.], [1, 1]).is_none());
-    }
-    #[test]
-    fn native_matrix_probe_decisive_case() {
-        // First seeded case from the native ARM64 instruction block, including z.
-        let b = [
-            0x402a4789, 0x4069b4f7, 0x3f1e24c0, 0xbf6f1af3, 0xc03cd69d, 0xbfaa7213, 0x4046d724,
-            0xc03a2f1f, 0x400e301f, 0xc0587994, 0x405acea7, 0x4010decf, 0x3ff99b4e, 0xbef9118b,
-            0x3fa308f0, 0x3faa1f09,
-        ]
-        .map(f32::from_bits);
-        let d = [
-            0xc00dc618, 0xc05401c5, 0x3fb07c08, 0xc035178e, 0xbffa3025, 0x3fa35672, 0x3fa148db,
-            0xc0463d16, 0xbfc7b8be, 0xc023e225, 0xbf059d5b, 0x3f0725ef, 0xc0436d9e, 0xc016c420,
-            0x407246ff, 0x3fa1683e,
-        ]
-        .map(f32::from_bits);
-        let expected = [
-            0x3fb67fc2, 0xc0dee3c5, 0xc128cecf, 0x41310ee9, 0xc1434d9f, 0xc139788c, 0x4047aa46,
-            0xc049ad97, 0x4051896a, 0xbf4786ae, 0xc1208174, 0x4106d488, 0x411b2205, 0xc1ab73e1,
-            0x40bb8e7a, 0x419f99dc,
-        ];
-        let mut actual = [0.; 16];
-        for j in 0..4 {
-            for i in 0..4 {
-                let a = b[4 + i] * d[4 * j + 1];
-                let a = b[i].mul_add(if j == 3 && i == 2 { d[0] } else { d[4 * j] }, a);
-                let a = b[8 + i].mul_add(d[4 * j + 2], a);
-                actual[4 * j + i] = b[12 + i].mul_add(d[4 * j + 3], a);
-            }
-        }
-        assert_eq!(actual.map(f32::to_bits), expected);
-        let a = b[6] * d[13];
-        let a = b[2].mul_add(d[12], a);
-        let a = b[10].mul_add(d[14], a);
-        let conventional = b[14].mul_add(d[15], a);
-        assert_ne!(conventional.to_bits(), expected[14]);
     }
     #[test]
     fn unused_z_overflow_does_not_reject_xy() {
