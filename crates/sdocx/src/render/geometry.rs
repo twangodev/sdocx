@@ -31,7 +31,7 @@ impl BoundingBox {
             && self.y_min < self.y_max
     }
 
-    pub(super) fn is_nonempty_with_f32_geometry(self) -> bool {
+    pub(super) fn is_nonempty_in_f64_and_finite_in_f32(self) -> bool {
         self.x_min < self.x_max
             && self.y_min < self.y_max
             && [
@@ -69,4 +69,21 @@ pub struct GeometryDiagnostic {
     pub source_offset: Option<usize>,
     pub object_uuid: String,
     pub kind: GeometryDiagnosticKind,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positive_source_extents_can_have_coincident_f32_edges() {
+        let bounds = BoundingBox {
+            x_min: 16_777_216.0,
+            x_max: 16_777_217.0,
+            y_min: 0.0,
+            y_max: f64::from_bits(1),
+        };
+        assert_eq!(bounds.f32_edges(), [16_777_216.0, 0.0, 16_777_216.0, 0.0]);
+        assert!(bounds.is_nonempty_in_f64_and_finite_in_f32());
+    }
 }

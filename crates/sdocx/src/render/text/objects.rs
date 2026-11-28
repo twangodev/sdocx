@@ -194,7 +194,7 @@ impl<'a> TextObjectIndex<'a> {
             let validated = object_bounds(span)
                 .and_then(|bounds| {
                     bounds
-                        .is_nonempty_with_f32_geometry()
+                        .is_nonempty_in_f64_and_finite_in_f32()
                         .then_some(bounds)
                         .ok_or(ObjectDiagnosticKind::InvalidBounds)
                 })
@@ -240,13 +240,13 @@ impl<'a> TextObjectIndex<'a> {
 fn object_bounds(span: &RichTextObjectSpan) -> Result<BoundingBox, ObjectDiagnosticKind> {
     match span.content.as_ref() {
         Some(RichTextObjectContent::Image(image)) => {
-            if !image.bbox.is_nonempty_with_f32_geometry() {
+            if !image.bbox.is_nonempty_in_f64_and_finite_in_f32() {
                 return Err(ObjectDiagnosticKind::InvalidBounds);
             }
             Ok(crate::render::images::image_drawn_bbox(image))
         }
         Some(RichTextObjectContent::Table(table)) => {
-            if !table.bbox.is_nonempty_with_f32_geometry() {
+            if !table.bbox.is_nonempty_in_f64_and_finite_in_f32() {
                 return Err(ObjectDiagnosticKind::InvalidBounds);
             }
             Ok(crate::render::table::table_drawn_bounds(table))
@@ -619,7 +619,7 @@ mod tests {
                 x_max: maximum,
                 y_max: maximum,
             };
-            assert!(image.bbox.is_nonempty_with_f32_geometry());
+            assert!(image.bbox.is_nonempty_in_f64_and_finite_in_f32());
             image.rotation_degrees = Some(45.0);
         }
         let text = text("\u{fffc}", vec![span]);
@@ -865,7 +865,7 @@ mod tests {
                 metadata: crate::TableRecordMetadata::default(),
             });
         }
-        assert!(bounds.is_nonempty_with_f32_geometry());
+        assert!(bounds.is_nonempty_in_f64_and_finite_in_f32());
         let text = text("A\u{fffc}B", vec![span]);
         let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
         assert!(index.in_range(0..3).is_empty());
@@ -901,7 +901,7 @@ mod tests {
                 x_max: -10.0,
                 y_max: -5.0
             }
-            .is_nonempty_with_f32_geometry()
+            .is_nonempty_in_f64_and_finite_in_f32()
         );
         for bounds in [
             BoundingBox {
@@ -935,7 +935,7 @@ mod tests {
                 y_max: f64::MAX,
             },
         ] {
-            assert!(!bounds.is_nonempty_with_f32_geometry());
+            assert!(!bounds.is_nonempty_in_f64_and_finite_in_f32());
         }
     }
 }

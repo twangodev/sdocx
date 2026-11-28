@@ -254,8 +254,8 @@ fn prepare_code_frame(
     let panel_bbox = geometry
         .measured_bounds(body_height as f32)
         .ok_or(ObjectDiagnosticKind::InvalidBounds)?;
-    if !panel_bbox.is_nonempty_with_f32_geometry()
-        || !copy.is_nonempty_with_f32_geometry()
+    if !panel_bbox.is_nonempty_in_f64_and_finite_in_f32()
+        || !copy.is_nonempty_in_f64_and_finite_in_f32()
         || !title_layout
             .iter()
             .chain(body_layout.iter())
