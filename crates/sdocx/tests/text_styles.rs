@@ -1,5 +1,9 @@
 #![cfg(feature = "render")]
 
+#[cfg(feature = "serde")]
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+
 #[cfg(any(feature = "pdf", feature = "serde"))]
 #[path = "support/svg.rs"]
 mod svg_support;
@@ -110,36 +114,12 @@ fn hyperlink(start: u32, end: u32) -> RichTextSpan {
 
 #[cfg(feature = "serde")]
 fn table(content: RichTextBox) -> RichTextObjectContent {
-    use sdocx::{RichTextTable, RichTextTableCell, RichTextTableRow};
-    let style = serde_json::from_str(r#"{
-        "heading_column_enabled": false, "heading_row_enabled": false, "max_height_enabled": false,
-        "metadata": {"property_mask": [], "field_mask": [], "fixed_trailing_data": [], "flexible_trailing_data": []}
-    }"#).unwrap();
-    RichTextObjectContent::Table(Box::new(RichTextTable {
-        style,
-        bbox: bounds(),
-        rotation_degrees: None,
-        column_widths: vec![1600.0],
-        rows: vec![RichTextTableRow {
-            max_height: None,
-            min_height: None,
-            metadata: Default::default(),
-            index: 0,
-            height: 400.0,
-            cells: vec![RichTextTableCell {
-                border: None,
-                metadata: Default::default(),
-                column_index: 0,
-                row_span: 1,
-                column_span: 1,
-                background_color: 0,
-                has_own_background_color: false,
-                bbox: bounds(),
-                editable: false,
-                content,
-            }],
-        }],
-    }))
+    RichTextObjectContent::Table(Box::new(table_fixture::single_cell_table(
+        bounds(),
+        1600.0,
+        400.0,
+        content,
+    )))
 }
 
 fn document(context: Context, mut content: RichTextBox) -> Document {

@@ -1,5 +1,8 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+
 #[path = "support/svg.rs"]
 mod svg_support;
 
@@ -7,7 +10,7 @@ use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, MediaAsset, ObjectSpanLayoutConstraint,
     ObjectSpanLayoutOption, ObjectType, Page, PageElement, PlacedImage, RichTextBox,
     RichTextCodeBlock, RichTextObjectContent, RichTextObjectSpan, RichTextSection, RichTextSpan,
-    RichTextSpanType, RichTextTable, RichTextTableCell, RichTextTableRow,
+    RichTextSpanType,
 };
 
 const RED: u32 = 0xffff0011;
@@ -140,39 +143,9 @@ fn document(context: Context, mut content: RichTextBox) -> Document {
             let (kind, embedded) = match context {
                 Context::Table => (
                     ObjectType::Table,
-                    RichTextObjectContent::Table(Box::new(RichTextTable {
-                        style: serde_json::from_str(
-                            r#"{
-                        "heading_column_enabled": false, "heading_row_enabled": false,
-                        "max_height_enabled": false,
-                        "metadata": {"property_mask": [], "field_mask": [],
-                            "fixed_trailing_data": [], "flexible_trailing_data": []}
-                    }"#,
-                        )
-                        .unwrap(),
-                        bbox,
-                        rotation_degrees: None,
-                        column_widths: vec![200.0],
-                        rows: vec![RichTextTableRow {
-                            max_height: None,
-                            min_height: None,
-                            metadata: Default::default(),
-                            index: 0,
-                            height: 200.0,
-                            cells: vec![RichTextTableCell {
-                                border: None,
-                                metadata: Default::default(),
-                                column_index: 0,
-                                row_span: 1,
-                                column_span: 1,
-                                background_color: 0,
-                                has_own_background_color: false,
-                                bbox,
-                                editable: false,
-                                content,
-                            }],
-                        }],
-                    })),
+                    RichTextObjectContent::Table(Box::new(table_fixture::single_cell_table(
+                        bbox, 200.0, 200.0, content,
+                    ))),
                 ),
                 Context::CodeTitle => (
                     ObjectType::CodeBlock,

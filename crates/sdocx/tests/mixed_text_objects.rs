@@ -1,5 +1,8 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+
 #[path = "support/svg.rs"]
 mod svg_support;
 use svg_support::{node_or_parent_number, svg_position};
@@ -463,36 +466,8 @@ fn shape_and_table_text_keep_mixed_source_and_images() {
         "fill": "None", "pen_name_id": null, "pen_settings_id": null, "text": placed,
     }))
     .unwrap();
-    let style = serde_json::from_str(r#"{
-        "heading_column_enabled": false, "heading_row_enabled": false, "max_height_enabled": false,
-        "metadata": {"property_mask": [], "field_mask": [], "fixed_trailing_data": [], "flexible_trailing_data": []}
-    }"#).unwrap();
     let frame = bounds(10.0, 0.0, 340.0, 700.0);
-    let table = sdocx::RichTextTable {
-        style,
-        bbox: frame,
-        rotation_degrees: None,
-        column_widths: vec![340.0],
-        rows: vec![sdocx::RichTextTableRow {
-            max_height: None,
-            min_height: None,
-            metadata: Default::default(),
-            index: 0,
-            height: 700.0,
-            cells: vec![sdocx::RichTextTableCell {
-                border: None,
-                metadata: Default::default(),
-                column_index: 0,
-                row_span: 1,
-                column_span: 1,
-                background_color: 0,
-                has_own_background_color: false,
-                bbox: frame,
-                editable: false,
-                content: mixed(),
-            }],
-        }],
-    };
+    let table = table_fixture::single_cell_table(frame, 340.0, 700.0, mixed());
     let table = embedded(
         RichTextObjectContent::Table(Box::new(table)),
         ObjectType::Table,

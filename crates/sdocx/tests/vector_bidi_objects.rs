@@ -1,5 +1,8 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+
 #[path = "support/svg.rs"]
 mod svg_support;
 use svg_support::inherited_position;
@@ -16,7 +19,7 @@ use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, MediaAsset, ObjectDiagnosticKind,
     ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType, Page, PageElement, PlacedImage,
     RenderedPage, RichTextBox, RichTextCodeBlock, RichTextObjectContent, RichTextObjectSpan,
-    RichTextParagraph, RichTextParagraphType, RichTextTable, RichTextTableCell, RichTextTableRow,
+    RichTextParagraph, RichTextParagraphType,
 };
 
 fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
@@ -82,39 +85,9 @@ fn table(anchor: i32, child: RichTextBox) -> RichTextObjectSpan {
     let frame = bounds(-31.0, -19.0, 600.0, 180.0);
     object(
         anchor,
-        RichTextObjectContent::Table(Box::new(RichTextTable {
-            style: serde_json::from_str(
-                r#"{
-            "heading_column_enabled": false, "heading_row_enabled": false,
-            "max_height_enabled": false,
-            "metadata": {"property_mask": [], "field_mask": [],
-                "fixed_trailing_data": [], "flexible_trailing_data": []}
-        }"#,
-            )
-            .unwrap(),
-            bbox: frame,
-            rotation_degrees: None,
-            column_widths: vec![600.0],
-            rows: vec![RichTextTableRow {
-                max_height: None,
-                min_height: None,
-                metadata: Default::default(),
-                index: 0,
-                height: 180.0,
-                cells: vec![RichTextTableCell {
-                    border: None,
-                    metadata: Default::default(),
-                    column_index: 0,
-                    row_span: 1,
-                    column_span: 1,
-                    background_color: 0,
-                    has_own_background_color: false,
-                    bbox: frame,
-                    editable: false,
-                    content: child,
-                }],
-            }],
-        })),
+        RichTextObjectContent::Table(Box::new(table_fixture::single_cell_table(
+            frame, 600.0, 180.0, child,
+        ))),
     )
 }
 

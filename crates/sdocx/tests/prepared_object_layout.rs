@@ -1,5 +1,9 @@
 #![cfg(feature = "render")]
 
+#[cfg(feature = "serde")]
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+
 #[path = "support/svg.rs"]
 mod svg_support;
 
@@ -109,36 +113,10 @@ fn shape(mut content: RichTextBox) -> PageElement {
 
 #[cfg(feature = "serde")]
 fn table(content: RichTextBox) -> PageElement {
-    let style = serde_json::from_str(r#"{
-        "heading_column_enabled": false, "heading_row_enabled": false, "max_height_enabled": false,
-        "metadata": {"property_mask": [], "field_mask": [], "fixed_trailing_data": [], "flexible_trailing_data": []}
-    }"#).unwrap();
     let frame = bounds(10.0, 0.0, 340.0, 700.0);
-    let table = RichTextObjectContent::Table(Box::new(sdocx::RichTextTable {
-        style,
-        bbox: frame,
-        rotation_degrees: None,
-        column_widths: vec![340.0],
-        rows: vec![sdocx::RichTextTableRow {
-            max_height: None,
-            min_height: None,
-            metadata: Default::default(),
-            index: 0,
-            height: 700.0,
-            cells: vec![sdocx::RichTextTableCell {
-                border: None,
-                metadata: Default::default(),
-                column_index: 0,
-                row_span: 1,
-                column_span: 1,
-                background_color: 0,
-                has_own_background_color: false,
-                bbox: frame,
-                editable: false,
-                content,
-            }],
-        }],
-    }));
+    let table = RichTextObjectContent::Table(Box::new(table_fixture::single_cell_table(
+        frame, 340.0, 700.0, content,
+    )));
     let mut flow = text("\u{fffc}");
     flow.object_spans.push(object(
         table,

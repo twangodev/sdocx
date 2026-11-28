@@ -1,5 +1,8 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+
 #[path = "support/svg.rs"]
 mod svg_support;
 use svg_support::inherited_position;
@@ -7,8 +10,7 @@ use svg_support::inherited_position;
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, RenderedPage, RichTextBox, RichTextObjectContent, RichTextObjectSpan,
-    RichTextParagraph, RichTextParagraphType, RichTextSection, RichTextTable, RichTextTableCell,
-    RichTextTableRow,
+    RichTextParagraph, RichTextParagraphType, RichTextSection,
 };
 
 struct Fixture {
@@ -73,36 +75,12 @@ impl Fixture {
             end_paragraph: 1,
             payload: [1_u32.to_le_bytes(), 1.0_f32.to_le_bytes()].concat(),
         });
-        let table = RichTextTable {
-            style: serde_json::from_str(
-                r#"{"heading_column_enabled":false,"heading_row_enabled":false,
-                    "max_height_enabled":false,"metadata":{"property_mask":[],
-                    "field_mask":[],"fixed_trailing_data":[],"flexible_trailing_data":[]}}"#,
-            )
-            .unwrap(),
-            bbox: saved_bounds,
-            rotation_degrees: None,
-            column_widths: vec![self.column_width],
-            rows: vec![RichTextTableRow {
-                max_height: None,
-                min_height: None,
-                metadata: Default::default(),
-                index: 0,
-                height: 20.0 * self.density as f32,
-                cells: vec![RichTextTableCell {
-                    border: None,
-                    metadata: Default::default(),
-                    column_index: 0,
-                    row_span: 1,
-                    column_span: 1,
-                    background_color: 0,
-                    has_own_background_color: false,
-                    bbox: saved_bounds,
-                    editable: false,
-                    content: cell_text,
-                }],
-            }],
-        };
+        let table = table_fixture::single_cell_table(
+            saved_bounds,
+            self.column_width,
+            20.0 * self.density as f32,
+            cell_text,
+        );
         let mut body = text("A\u{fffc}B");
         body.text_sections.push(RichTextSection {
             start_utf16: 0,
