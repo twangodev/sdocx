@@ -1,25 +1,19 @@
 """Isolate piecewise-linear source-field error at fragment centers, no PDF reader."""
-from fixtures import verify
-verify()
-import bisect, hashlib, math, os, struct, zlib
-from pathlib import Path
+import bisect
+import math
+import os
+
+from fixtures import load_verified_fixtures
+
+textures, rows, white_first_frames = load_verified_fixtures()
 from PIL import Image
-root=Path(__file__).resolve().parents[2]
-assets=root/'crates/sdocx/src/ink/pencil2/assets'
-grain=(assets/'grain.r8').read_bytes(); point=(assets/'point.r8').read_bytes()
-assert hashlib.sha256(grain).hexdigest()=='dbe4f006debde4b765c1e5ee6966798dd8b14cdc939b149c9e22770a2c0f97f9'
-assert hashlib.sha256(point).hexdigest()=='475d71a47445657c58c944fb14a4746a248b57d33aff7bff864f30dc72d9ad6f'
-source=(root/'tools/pencil2-worker-v259/native-geometry.vbo').read_bytes()
-assert hashlib.sha256(source).hexdigest()=='be8483b83e8918f18ffd4b9f23377a28b0bec8b095b58e6c201ac26c566828a8'
-rows=list(struct.iter_unpack('<14f',source))
+
+grain, point = textures['grain.r8'], textures['point.r8']
 scale=int(os.environ.get('PENCIL_SCALE', '1')); assert scale in (1,2)
 phase=float(os.environ.get('PENCIL_GRAIN_PHASE', '0')); gx=6+phase; gy=9+phase
 print('grain_phase',phase)
-base=root/'tools/pencil2-mixed-scene-controls'
-raw=zlib.decompress((base/f'white-{scale}-first.zlib').read_bytes())
-import json
-assert hashlib.sha256(raw).hexdigest()==json.loads((base/f'white-{scale}-receipt.json').read_text())['first_sha256']
-target=Image.frombytes('RGBA',(192,192),raw).convert('RGB').tobytes()
+target = Image.frombytes('RGBA', (192, 192), white_first_frames[f'white-{scale}']).convert('RGB').tobytes()
+del white_first_frames
 # Compare identical texture selection and per-stamp rounding. Only the nonlinear
 # source-field evaluation changes; no PDF quantization, coverage or transport.
 outs=[bytearray([255])*(192*192*3) for _ in range(3)]
