@@ -450,11 +450,7 @@ fn prepare_object(
 
     let object_renderer = renderer.for_object_source(placement.object.source.clone());
     if placement.object.context == ObjectMeasurementContext::Body
-        && matches!(
-            span.layout_constraint,
-            crate::ObjectSpanLayoutConstraint::OverPages
-                | crate::ObjectSpanLayoutConstraint::OverPagesOverlapPadding
-        )
+        && span.layout_constraint.allows_page_spanning()
         && matches!(span.content.as_ref(), Some(crate::RichTextObjectContent::CodeBlock(code))
             if code.rotation_degrees.is_some_and(|rotation| rotation != 0.0))
     {
@@ -501,20 +497,13 @@ fn prepare_object(
     match &prepared {
         Ok(prepared) => {
             let height = prepared.height();
-            if matches!(
-                span.layout_constraint,
-                crate::ObjectSpanLayoutConstraint::OverPages
-                    | crate::ObjectSpanLayoutConstraint::OverPagesOverlapPadding
-            ) && (height as f32 - placement.object.height as f32).abs() > 0.001_f32
+            if span.layout_constraint.allows_page_spanning()
+                && (height as f32 - placement.object.height as f32).abs() > 0.001_f32
             {
                 placement.object.height = height;
             }
             if placement.object.context == super::ObjectMeasurementContext::Body
-                && matches!(
-                    span.layout_constraint,
-                    crate::ObjectSpanLayoutConstraint::OverPages
-                        | crate::ObjectSpanLayoutConstraint::OverPagesOverlapPadding
-                )
+                && span.layout_constraint.allows_page_spanning()
             {
                 match placement.object.callback_width_limit(
                     span,

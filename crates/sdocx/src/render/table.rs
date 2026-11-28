@@ -90,12 +90,9 @@ impl<'a> NativeTableDocumentSource<'a> {
 
 impl PreparedTable {
     pub fn minimum_first_page_height(&self) -> Option<f64> {
-        matches!(
-            self.constraint,
-            ObjectSpanLayoutConstraint::OverPages
-                | ObjectSpanLayoutConstraint::OverPagesOverlapPadding
-        )
-        .then_some(self.min_first_page_height)
+        self.constraint
+            .allows_page_spanning()
+            .then_some(self.min_first_page_height)
     }
 
     pub fn relayout(
@@ -170,10 +167,7 @@ pub(super) fn prepare_table(
     theme: RenderTheme,
     renderer: &TextRenderer<'_>,
 ) -> Option<Result<PreparedTable, ObjectDiagnosticKind>> {
-    if !matches!(
-        constraint,
-        ObjectSpanLayoutConstraint::OverPages | ObjectSpanLayoutConstraint::OverPagesOverlapPadding
-    ) {
+    if !constraint.allows_page_spanning() {
         return None;
     }
     let topology = preparation_grid(table)?;

@@ -623,6 +623,13 @@ pub enum ObjectSpanLayoutConstraint {
     Other(u32),
 }
 
+#[cfg(feature = "render")]
+impl ObjectSpanLayoutConstraint {
+    pub(crate) const fn allows_page_spanning(self) -> bool {
+        matches!(self, Self::OverPages | Self::OverPagesOverlapPadding)
+    }
+}
+
 impl From<u32> for ObjectSpanLayoutConstraint {
     fn from(raw: u32) -> Self {
         match raw {

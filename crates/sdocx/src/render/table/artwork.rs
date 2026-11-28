@@ -34,8 +34,7 @@ impl TableArtworkGeometry {
                     paint_offset,
                 })
             }
-            ObjectSpanLayoutConstraint::OverPages
-            | ObjectSpanLayoutConstraint::OverPagesOverlapPadding => Ok(Self::Cached),
+            constraint if constraint.allows_page_spanning() => Ok(Self::Cached),
             _ => Err(ObjectDiagnosticKind::UnsupportedContent),
         }
     }

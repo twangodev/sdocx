@@ -4,8 +4,7 @@ use std::ops::Range;
 use super::TextSettings;
 use crate::text_index::TextIndex;
 use crate::{
-    BoundingBox, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, RichTextBox,
-    RichTextObjectContent, RichTextObjectSpan,
+    BoundingBox, ObjectSpanLayoutOption, RichTextBox, RichTextObjectContent, RichTextObjectSpan,
 };
 
 pub(in crate::render) struct TextObjectIndex<'a> {
@@ -138,11 +137,7 @@ impl TextObject<'_> {
             minimum_first_page_height: (matches!(
                 self.span.content.as_ref(),
                 Some(RichTextObjectContent::Image(_))
-            ) && matches!(
-                self.span.layout_constraint,
-                ObjectSpanLayoutConstraint::OverPages
-                    | ObjectSpanLayoutConstraint::OverPagesOverlapPadding
-            ))
+            ) && self.span.layout_constraint.allows_page_spanning())
             .then_some(0.0),
         }
     }
