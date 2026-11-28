@@ -67,23 +67,26 @@ fn safe_numbers(v: &mut Value) {
         _ => {}
     }
 }
-fn find(objects: &[StoredObject], offset: usize) -> Option<&StoredObject> {
-    for o in objects {
-        if o.payload_offset == offset {
-            return Some(o);
+fn stored_objects_in_file_order(roots: &[StoredObject]) -> impl Iterator<Item = &StoredObject> {
+    let mut remaining = roots;
+    let mut pending_siblings = Vec::new();
+    std::iter::from_fn(move || {
+        if remaining.is_empty() {
+            remaining = pending_siblings.pop()?;
         }
-        if let Some(found) = find(&o.children, offset) {
-            return Some(found);
-        }
-    }
-    None
+        let (object, siblings) = remaining.split_first()?;
+        remaining = if object.children.is_empty() {
+            siblings
+        } else {
+            if !siblings.is_empty() {
+                pending_siblings.push(siblings);
+            }
+            &object.children
+        };
+        Some(object)
+    })
 }
-fn index_objects<'a>(objects: &'a [StoredObject], index: &mut HashMap<usize, &'a StoredObject>) {
-    for object in objects {
-        index.insert(object.payload_offset, object);
-        index_objects(&object.children, index);
-    }
-}
+
 fn nodes(objects: &[StoredObject]) -> Value {
     Value::Array(
         objects
@@ -295,7 +298,8 @@ impl Source {
                             .layers
                             .layers
                             .iter()
-                            .find_map(|l| find(&l.objects, offset))
+                            .flat_map(|layer| stored_objects_in_file_order(&layer.objects))
+                            .find(|object| object.payload_offset == offset)
                             .ok_or("object not found")?;
                         let base = o.base_metadata(bytes);
                         let flexible = match &base {
@@ -411,8 +415,10 @@ impl Source {
                             .collect::<Vec<_>>();
                         let layer = &stored.page.layers.layers
                             [usize::from(stored.page.layers.current_layer_index)];
-                        let mut source_objects = HashMap::new();
-                        index_objects(&layer.objects, &mut source_objects);
+                        let source_objects: HashMap<_, _> =
+                            stored_objects_in_file_order(&layer.objects)
+                                .map(|object| (object.payload_offset, object))
+                                .collect();
                         let objects = parsed.document.pages[page_index]
                             .composed_objects()
                             .filter_map(|object| {
@@ -998,32 +1004,30 @@ mod source_tests {
 
     #[test]
     fn unknown_objects_remain_inspectable_with_local_metadata_errors() {
-        let bytes = support::archive(&support::page(
-            &[vec![support::object(99, &[1, 2, 3], &[])]],
-            0,
-            &[],
-        ));
+        let unknown = support::object(99, &[1, 2, 3], &[]);
+        let nested = support::object(98, &[], &[unknown.clone(), unknown.clone()]);
+        let bytes = support::archive(&support::page(&[vec![unknown], vec![nested]], 0, &[]));
         let parsed = sdocx::parse_bytes_detailed_with_options(
             &bytes,
             &super::super::browser_parse_options(),
         )
         .unwrap();
         let layout = sdocx::layout_document(&parsed.document);
-        let offset = parsed.stored_pages[0].page.layers.layers[0].objects[0].payload_offset;
+        let layers = &parsed.stored_pages[0].page.layers.layers;
         let mut source = Source::new(&bytes).unwrap();
-        let object: Value = serde_json::from_str(
-            &source
-                .request(
-                    &parsed,
-                    &layout,
-                    &json!({"kind":"object","page":0,"offset":offset}).to_string(),
-                )
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(object["offset"], offset);
-        assert_eq!(object["size"], 3);
-        assert!(object["base"]["error"].is_string());
+        for stored in [&layers[0].objects[0], &layers[1].objects[0].children[1]] {
+            let offset = stored.payload_offset;
+            let request = json!({"kind":"object","page":0,"offset":offset});
+            let object: Value = serde_json::from_str(
+                &source
+                    .request(&parsed, &layout, &request.to_string())
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(object["offset"], offset);
+            assert_eq!(object["size"], 3);
+            assert!(object["base"]["error"].is_string());
+        }
         assert!(
             source
                 .request(&parsed, &layout, r#"{"kind":"object","page":0,"offset":0}"#)
