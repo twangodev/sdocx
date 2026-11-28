@@ -1585,42 +1585,52 @@ pub(super) fn render_singlex_pdf_paper_plan(
         .map(|scene| super::PdfPageDiagnostics::from_rendered_page(0, scene.page))
         .collect();
     let overlay_units = 72.0 / f64::from(pdf_options.dpi);
-    let constrained_overlay_bytes = plan.constrain_overlay(overlay, overlay_units)?;
-    let mut outputs = Vec::with_capacity(plan.output_pages.len());
-    for (index, output) in plan.output_pages.iter().enumerate() {
-        let overlay_page_number = u32::try_from(index + 1)
-            .map_err(|_| super::PdfError::InvalidPageSize { page_index: index })?;
-        if let Some(imported_source) = &output.imported_source {
-            let (display_to_source, clip) = imported_overlay_placement(
-                imported_source.source_to_display,
-                imported_source.source_crop,
-                [output.physical_width, output.physical_height],
-                [f64::from(plan.note_width), f64::from(output.scene_height)],
-                0.0,
-                overlay_units,
-            )
-            .map_err(|_| super::PdfError::InvalidPageSize { page_index: index })?;
-            outputs.push(OutputPage::Imported {
-                source_key: &imported_source.source_key,
-                source_page_index: imported_source.source_page_index,
-                overlay_bytes: &constrained_overlay_bytes,
-                overlay_page_number,
-                display_to_source,
-                clip,
-            });
-        } else {
-            outputs.push(OutputPage::OverlayOnly {
-                overlay_bytes: &constrained_overlay_bytes,
-                overlay_page_number,
-            });
-        }
-    }
-    let assembled = assemble_prepared_output_pages(&plan.parsed_sources, &outputs)
+    let inputs = plan.validate_overlay(overlay, overlay_units)?;
+    let assembled = assemble_validated_output_pages(inputs)
         .map_err(|_| super::PdfError::InvalidPageSize { page_index: 0 })?;
     Ok(super::PdfOutput::new(assembled, pages))
 }
 
 impl SingleXPaperPlan {
+    fn validate_overlay(
+        &self,
+        overlay: super::GeneratedPdf,
+        overlay_units: f64,
+    ) -> Result<ValidatedAssemblyInputs<'_>, super::PdfError> {
+        let constrained_overlay_bytes = self.constrain_overlay(overlay, overlay_units)?;
+        let mut outputs = Vec::with_capacity(self.output_pages.len());
+        for (index, output) in self.output_pages.iter().enumerate() {
+            let overlay_page_number = u32::try_from(index + 1)
+                .map_err(|_| super::PdfError::InvalidPageSize { page_index: index })?;
+            if let Some(imported_source) = &output.imported_source {
+                let (display_to_source, clip) = imported_overlay_placement(
+                    imported_source.source_to_display,
+                    imported_source.source_crop,
+                    [output.physical_width, output.physical_height],
+                    [f64::from(self.note_width), f64::from(output.scene_height)],
+                    0.0,
+                    overlay_units,
+                )
+                .map_err(|_| super::PdfError::InvalidPageSize { page_index: index })?;
+                outputs.push(OutputPage::Imported {
+                    source_key: &imported_source.source_key,
+                    source_page_index: imported_source.source_page_index,
+                    overlay_bytes: &constrained_overlay_bytes,
+                    overlay_page_number,
+                    display_to_source,
+                    clip,
+                });
+            } else {
+                outputs.push(OutputPage::OverlayOnly {
+                    overlay_bytes: &constrained_overlay_bytes,
+                    overlay_page_number,
+                });
+            }
+        }
+        validate_assembly_inputs(&self.parsed_sources, &outputs)
+            .map_err(|_| super::PdfError::InvalidPageSize { page_index: 0 })
+    }
+
     fn constrain_overlay(
         &self,
         mut overlay: super::GeneratedPdf,
@@ -1966,11 +1976,15 @@ fn reserve_assembly_identities<'a>(
     })
 }
 
+#[cfg(test)]
 fn assemble_prepared_output_pages(
     parsed: &std::collections::BTreeMap<String, ParsedPdf>,
     output_pages: &[OutputPage<'_>],
 ) -> Result<Vec<u8>, String> {
-    let inputs = validate_assembly_inputs(parsed, output_pages)?;
+    assemble_validated_output_pages(validate_assembly_inputs(parsed, output_pages)?)
+}
+
+fn assemble_validated_output_pages(inputs: ValidatedAssemblyInputs<'_>) -> Result<Vec<u8>, String> {
     let mut output = assemble_page_graph(inputs)?;
     let mut bytes = Vec::new();
     output.save_modern(&mut bytes).map_err(|e| e.to_string())?;
