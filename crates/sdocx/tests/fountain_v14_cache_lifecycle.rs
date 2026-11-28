@@ -1,163 +1,165 @@
-#![cfg(all(feature = "render", feature = "serde"))]
+#![cfg(feature = "render")]
 
-#[path = "support/fountain_frame.rs"]
-mod fountain_frame;
+use sdocx::{FountainV14Scene, InkRasterCanvas, InkRasterContext, InkRasterOrigin};
+use sha2::{Digest, Sha256};
 
-use sdocx::{InkRasterCanvas, InkRasterContext, InkRasterOrigin, Stroke};
-use serde_json::Value;
+fn clear_canvas(scale: u32) -> InkRasterCanvas {
+    InkRasterCanvas::new(
+        InkRasterContext {
+            width: 128,
+            height: 256,
+            pixels_per_unit: scale,
+            origin: InkRasterOrigin::TopLeft,
+        },
+        [0; 4],
+    )
+    .unwrap()
+}
 
-fn pixels(frame: &Value) -> Vec<[u8; 4]> {
-    fountain_frame::top_down_pixels(frame, [128, 256])
+enum ReplaceBeforeSecondStroke {
+    Drawing,
+    Canvas,
+}
+
+fn assert_scene(
+    sequence: &[usize],
+    replace: Option<ReplaceBeforeSecondStroke>,
+    native_frames: &[&str],
+) {
+    let doc = sdocx::parse_bytes(include_bytes!(
+        "fixtures/native/itest_pens/fountain-v14.sdocx"
+    ))
+    .unwrap();
+    let page = &doc.pages[0];
+    let mut canvas = clear_canvas(1);
+    let mut scene = FountainV14Scene::default();
+    assert_eq!(sequence.len(), native_frames.len());
+    for (step, (&index, &expected)) in sequence.iter().zip(native_frames).enumerate() {
+        if step == 1 {
+            match replace {
+                Some(ReplaceBeforeSecondStroke::Drawing) => scene.reset(),
+                Some(ReplaceBeforeSecondStroke::Canvas) => {
+                    canvas =
+                        InkRasterCanvas::from_pixels(canvas.context(), canvas.pixels().to_vec())
+                            .unwrap();
+                }
+                None => {}
+            }
+        }
+        let argb = if index == 0 { 0xfff7ba00 } else { 0xff000000 };
+        canvas
+            .paint_fountain_v14_page_stroke(
+                &mut scene,
+                page,
+                index,
+                index as u64,
+                0,
+                [80, 72],
+                argb,
+            )
+            .unwrap();
+        assert_eq!(
+            format!("{:x}", Sha256::digest(canvas.pixels().as_flattened())),
+            expected,
+            "step {step}, stroke {index}"
+        );
+    }
 }
 
 #[test]
 fn prepared_cache_reuse_preserves_direction_for_next_native_source() {
-    use sdocx::{FountainV14Prepared, Point};
-    use std::collections::HashMap;
-
-    let inputs: Value = serde_json::from_str(include_str!(
-        "assets/fountain-v14/fountain-v14-cache-lifecycle.json"
-    ))
-    .unwrap();
-    let sources = inputs["strokes"].as_array().unwrap();
-    let context = InkRasterContext {
-        width: 128,
-        height: 256,
-        pixels_per_unit: 1,
-        origin: InkRasterOrigin::TopLeft,
-    };
-    let captures = inputs["captures"].as_array().unwrap();
-    assert_eq!(captures.len(), 3);
-    for (receipt, sequence) in
-        captures
-            .iter()
-            .zip([&[29, 3, 29, 30][..], &[29, 3, 30][..], &[29, 30, 30][..]])
-    {
-        let mut canvas =
-            InkRasterCanvas::from_pixels(context, pixels(&receipt["prior_inputs"]["clear"]))
-                .unwrap();
-        let mut cache = HashMap::new();
-        let mut direction = Point { x: 0., y: 1. };
-        for (step, &id) in sequence.iter().enumerate() {
-            let case = &receipt["cases"][format!("scene_top_1_clear_{step}_{id}")];
-            if sequence == [29, 30, 30] && step == 1 {
-                cache.clear();
-                direction = Point { x: 0., y: 1. };
-            }
-            cache.entry(id).or_insert_with(|| {
-                let input = sources.iter().find(|value| value["index"] == id).unwrap();
-                let stroke: Stroke = serde_json::from_value(input["stroke"].clone()).unwrap();
-                let snapshot = FountainV14Prepared::new(&stroke, context, direction).unwrap();
-                direction = snapshot.outgoing_direction();
-                snapshot
-            });
-            canvas
-                .paint_fountain_v14_prepared(
-                    &cache[&id],
-                    serde_json::from_value(case["source_origin"].clone()).unwrap(),
-                    receipt["model"][id.to_string()]["color_argb"]
-                        .as_u64()
-                        .unwrap() as u32,
-                )
-                .unwrap();
-            assert!(
-                canvas.pixels() == pixels(&case["output"]),
-                "sequence {sequence:?} step {step}"
-            );
-        }
-    }
+    assert_scene(
+        &[1, 0, 1, 2],
+        None,
+        &[
+            "081e9d90e1f78b1fbbb104de498a9043d6d7de75c4a57116d69149697afd6265",
+            "e0b679d284468c258b0f6f9363e157420d892759d545e7a56211439d26740a9f",
+            "4e9fcdc4e22e84ce1d0aa22a15068d55c7609c3f1660262b941d5b6df45e6038",
+            "47d4250164725c2b84b624349d16f3717df707c84f14c05889e4c2d8065eca25",
+        ],
+    );
+    assert_scene(
+        &[1, 0, 2],
+        None,
+        &[
+            "081e9d90e1f78b1fbbb104de498a9043d6d7de75c4a57116d69149697afd6265",
+            "e0b679d284468c258b0f6f9363e157420d892759d545e7a56211439d26740a9f",
+            "6ee9fa386a471d4674d0adefca88c720df029142ad1259ae7ff195db32bf1f19",
+        ],
+    );
+    assert_scene(
+        &[1, 2, 2],
+        Some(ReplaceBeforeSecondStroke::Drawing),
+        &[
+            "081e9d90e1f78b1fbbb104de498a9043d6d7de75c4a57116d69149697afd6265",
+            "f3ca611fb772688b27ecfa1cb37edbb580f18be6b48b3bd66613d22e29174b09",
+            "2902067be672c53e2ec4fd65c3bc60001316cc474ee252060b470fe43b343746",
+        ],
+    );
 }
 
 #[test]
 fn fresh_pen_canvas_retains_drawing_direction_and_reuses_geometry() {
-    use sdocx::FountainV14Scene;
+    assert_scene(
+        &[1, 2, 2],
+        Some(ReplaceBeforeSecondStroke::Canvas),
+        &[
+            "081e9d90e1f78b1fbbb104de498a9043d6d7de75c4a57116d69149697afd6265",
+            "2ace6224ca5b39c1ee30bb69e53e2de5cc07ce56dfabeb4493afd7ca722b0242",
+            "5383d97f264b56faea26755af4a92759b08f5f65ea0aa9c77faf9792581559b3",
+        ],
+    );
+}
 
-    let inputs: Value = serde_json::from_str(include_str!(
-        "assets/fountain-v14/fountain-v14-cache-lifecycle.json"
+#[test]
+fn scene_rebuilds_snapshots_as_object_identity_and_output_scale_change() {
+    let doc = sdocx::parse_bytes(include_bytes!(
+        "fixtures/native/itest_pens/fountain-v14.sdocx"
     ))
     .unwrap();
-    let receipt: Value = serde_json::from_str(include_str!(
-        "assets/fountain-v14/fountain-v14-fresh-canvas-native.json"
-    ))
-    .unwrap();
-    let fresh_drawing: Value = serde_json::from_str(include_str!(
-        "assets/fountain-v14/fountain-v14-fresh-drawing-native.json"
-    ))
-    .unwrap();
-    assert_eq!(
-        receipt["source_provenance"],
-        fresh_drawing["source_provenance"]
-    );
-    assert_eq!(receipt["model"], fresh_drawing["model"]);
-    assert_ne!(
-        receipt["streams"]["30_1_1"]["sha256"],
-        fresh_drawing["streams"]["30_1_1"]["sha256"]
-    );
-    assert_eq!(
-        receipt["streams"]["30_1_1"]["sha256"],
-        receipt["streams"]["30_1_2"]["sha256"]
-    );
-    assert_eq!(
-        receipt["cases"]["scene_top_1_clear_2_30"]["argument_count"],
-        0
-    );
-
-    let cases = &receipt["cases"];
-    let first = &cases["scene_top_1_clear_0_29"];
-    let second = &cases["scene_top_1_clear_1_30"];
-    let third = &cases["scene_top_1_clear_2_30"];
-    assert_eq!(first["drawing_identity"], second["drawing_identity"]);
-    assert_eq!(second["drawing_identity"], third["drawing_identity"]);
-    assert_ne!(first["pen_canvas_identity"], second["pen_canvas_identity"]);
-    assert_eq!(second["pen_canvas_identity"], third["pen_canvas_identity"]);
-    assert_eq!(second["source_identity"], third["source_identity"]);
-    assert_eq!(second["lifecycle_event"], "replace_pen_canvas");
-    for (case, counts, arguments) in [
-        (first, [1, 1, 1], 12),
-        (second, [2, 1, 2], 1),
-        (third, [3, 1, 2], 0),
-    ] {
-        assert_eq!(case["native_counts"]["clear_calls"], counts[0]);
-        assert_eq!(case["native_counts"]["init_calls"], counts[1]);
-        assert_eq!(case["native_counts"]["canvas_calls"], counts[2]);
-        assert_eq!(case["argument_count"], arguments);
-        assert_eq!(case["native_draws"], 1);
-    }
-    assert_eq!(
-        first["before_sha256"],
-        receipt["prior_inputs"]["clear"]["sha256"]
-    );
-    assert_eq!(second["before_sha256"], first["output"]["sha256"]);
-    assert_eq!(third["before_sha256"], second["output"]["sha256"]);
-
-    let context = InkRasterContext {
-        width: 128,
-        height: 256,
-        pixels_per_unit: 1,
-        origin: InkRasterOrigin::TopLeft,
-    };
-    let mut canvas =
-        InkRasterCanvas::from_pixels(context, pixels(&receipt["prior_inputs"]["clear"])).unwrap();
+    let stroke = doc.pages[0].strokes().nth(1).unwrap();
     let mut scene = FountainV14Scene::default();
-    for (step, id) in [29, 30, 30].into_iter().enumerate() {
-        let input = inputs["strokes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|v| v["index"] == id)
-            .unwrap();
-        let stroke: Stroke = serde_json::from_value(input["stroke"].clone()).unwrap();
-        let case = &receipt["cases"][format!("scene_top_1_clear_{step}_{id}")];
-        let prepared = scene.prepare(id, 0, &stroke, context).unwrap();
+    let mut canvas = clear_canvas(1);
+    for (object, scale, expected) in [
+        (
+            29,
+            1,
+            "081e9d90e1f78b1fbbb104de498a9043d6d7de75c4a57116d69149697afd6265",
+        ),
+        (
+            129,
+            1,
+            "8adb0478b395402ce7c8e5545456d659f4249706dea54b11b0181fb7b8e91575",
+        ),
+        (
+            29,
+            2,
+            "8adb0478b395402ce7c8e5545456d659f4249706dea54b11b0181fb7b8e91575",
+        ),
+        (
+            29,
+            2,
+            "8adb0478b395402ce7c8e5545456d659f4249706dea54b11b0181fb7b8e91575",
+        ),
+        (
+            29,
+            1,
+            "bf1550c6677b86db987c04c4758f0f2eb7b35885829b62462473c01ddec386bf",
+        ),
+    ] {
+        if canvas.context().pixels_per_unit != scale {
+            let context = InkRasterContext {
+                pixels_per_unit: scale,
+                ..canvas.context()
+            };
+            canvas = InkRasterCanvas::from_pixels(context, canvas.pixels().to_vec()).unwrap();
+        }
         canvas
-            .paint_fountain_v14_prepared(
-                prepared,
-                serde_json::from_value(case["source_origin"].clone()).unwrap(),
-                receipt["model"][id.to_string()]["color_argb"]
-                    .as_u64()
-                    .unwrap() as u32,
-            )
+            .paint_fountain_v14_stroke(&mut scene, stroke, object, 0, [80, 72], 0xff000000)
             .unwrap();
-        assert_eq!(canvas.pixels(), pixels(&case["output"]), "step {step}");
+        assert_eq!(
+            format!("{:x}", Sha256::digest(canvas.pixels().as_flattened())),
+            expected
+        );
     }
 }
