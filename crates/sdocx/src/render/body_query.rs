@@ -277,7 +277,7 @@ pub(super) fn query_image_sources(
             || image.original_bbox.is_some()
             || image.border_media_id.is_some()
             || image.original_media_id.is_some()
-            || !valid_bbox(image.bbox)
+            || !image.bbox.is_finite_nonempty()
         {
             return None;
         }
@@ -303,14 +303,6 @@ pub(super) fn query_image_sources(
             })
         })
         .collect()
-}
-
-fn valid_bbox(bbox: crate::BoundingBox) -> bool {
-    [bbox.x_min, bbox.y_min, bbox.x_max, bbox.y_max]
-        .iter()
-        .all(|value| value.is_finite())
-        && bbox.x_min < bbox.x_max
-        && bbox.y_min < bbox.y_max
 }
 
 fn valid_line_rect(rect: [f32; 4]) -> bool {

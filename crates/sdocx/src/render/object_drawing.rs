@@ -397,12 +397,7 @@ fn render_embedded_object(
     match object.content.as_ref() {
         Some(RichTextObjectContent::Image(image)) => {
             let drawn = images::image_drawn_bbox(image);
-            if ![drawn.x_min, drawn.y_min, drawn.x_max, drawn.y_max]
-                .iter()
-                .all(|value| value.is_finite())
-                || drawn.x_max <= drawn.x_min
-                || drawn.y_max <= drawn.y_min
-            {
+            if !drawn.is_finite_nonempty() {
                 return None;
             }
             svg.scope(

@@ -226,7 +226,7 @@ fn source_crop_placement(
         || bottom <= top
         || right as usize > source_width
         || bottom as usize > source_height
-        || !valid_bbox(displayed)
+        || !displayed.is_finite_nonempty()
     {
         return None;
     }
@@ -245,16 +245,7 @@ fn source_crop_placement(
         x_max: x_min + source_width * scale_x,
         y_max: y_min + source_height * scale_y,
     };
-    valid_bbox(placed).then_some(placed)
-}
-
-fn valid_bbox(bbox: BoundingBox) -> bool {
-    bbox.x_min.is_finite()
-        && bbox.y_min.is_finite()
-        && bbox.x_max.is_finite()
-        && bbox.y_max.is_finite()
-        && bbox.x_max > bbox.x_min
-        && bbox.y_max > bbox.y_min
+    placed.is_finite_nonempty().then_some(placed)
 }
 
 #[cfg(test)]

@@ -1,3 +1,30 @@
+use crate::BoundingBox;
+
+impl BoundingBox {
+    pub(super) fn is_finite_nonempty(self) -> bool {
+        [self.x_min, self.y_min, self.x_max, self.y_max]
+            .into_iter()
+            .all(f64::is_finite)
+            && self.x_min < self.x_max
+            && self.y_min < self.y_max
+    }
+
+    pub(super) fn is_nonempty_with_f32_geometry(self) -> bool {
+        self.x_min < self.x_max
+            && self.y_min < self.y_max
+            && [
+                self.x_min,
+                self.y_min,
+                self.x_max,
+                self.y_max,
+                self.x_max - self.x_min,
+                self.y_max - self.y_min,
+            ]
+            .into_iter()
+            .all(|value| (value as f32).is_finite())
+    }
+}
+
 /// Why shape or line geometry was not emitted during an admitted render attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

@@ -567,18 +567,7 @@ fn supports_cell_objects(content: &crate::RichTextBox) -> bool {
 fn valid_grid_geometry(table: &RichTextTable, candidate_top: f64) -> bool {
     let bbox = table.bbox;
     finite_native_geometry(candidate_top).is_some()
-        && [
-            bbox.x_min,
-            bbox.y_min,
-            bbox.x_max,
-            bbox.y_max,
-            bbox.x_max - bbox.x_min,
-            bbox.y_max - bbox.y_min,
-        ]
-        .into_iter()
-        .all(|value| finite_native_geometry(value).is_some())
-        && bbox.x_max > bbox.x_min
-        && bbox.y_max > bbox.y_min
+        && bbox.is_nonempty_with_f32_geometry()
         && table
             .column_widths
             .iter()

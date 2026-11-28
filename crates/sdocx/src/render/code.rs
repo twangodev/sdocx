@@ -142,18 +142,6 @@ pub(super) fn paint(
     });
 }
 
-fn valid_box(bbox: BoundingBox) -> bool {
-    let width = bbox.x_max - bbox.x_min;
-    let height = bbox.y_max - bbox.y_min;
-    width > 0.0
-        && height > 0.0
-        && [
-            bbox.x_min, bbox.y_min, bbox.x_max, bbox.y_max, width, height,
-        ]
-        .into_iter()
-        .all(|value| finite_native_geometry(value).is_some())
-}
-
 fn valid_layout(layout: &TextLayout) -> bool {
     finite_native_geometry(layout.height()).is_some()
         && layout.lines.iter().all(|line| {
@@ -266,8 +254,8 @@ fn prepare_code_frame(
     let panel_bbox = geometry
         .measured_bounds(body_height as f32)
         .ok_or(ObjectDiagnosticKind::InvalidBounds)?;
-    if !valid_box(panel_bbox)
-        || !valid_box(copy)
+    if !panel_bbox.is_nonempty_with_f32_geometry()
+        || !copy.is_nonempty_with_f32_geometry()
         || !title_layout
             .iter()
             .chain(body_layout.iter())
