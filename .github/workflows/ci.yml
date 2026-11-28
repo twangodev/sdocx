@@ -11,18 +11,6 @@ permissions:
   contents: read
 
 jobs:
-  setup:
-    name: Setup
-    runs-on: ubuntu-latest
-    outputs:
-      targets: ${{ steps.targets.outputs.targets }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - id: targets
-        run: echo "targets=$(cat .github/targets.json | jq -c)" >> $GITHUB_OUTPUT
-
   fmt:
     name: Format
     runs-on: ubuntu-latest
@@ -59,12 +47,12 @@ jobs:
 
   test:
     name: Test (${{ matrix.os }})
-    needs: [setup, fmt, clippy, msrv]
+    needs: [fmt, clippy, msrv]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJson(needs.setup.outputs.targets) }}
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
         with:
