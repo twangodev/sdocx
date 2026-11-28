@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::binary::Reader;
 use crate::decode::{decode_stroke, decode_stroke_after_base};
 use crate::error::{Error, Result, check_limit};
@@ -27,22 +29,23 @@ pub(crate) fn parse_page(
     formula_resources: &FormulaResources<'_>,
     stroke_resources: &crate::StrokeResources,
     observer: &mut dyn FnMut(Progress),
-) -> Result<Page> {
+) -> Result<(Page, BTreeSet<u32>)> {
     let header = &stored.header;
-    let stroke_count = stored
-        .layers
-        .layers
-        .iter()
-        .try_fold(0_usize, |count, layer| {
-            count_strokes(&layer.objects, data, limits)
-                .map(|layer_count| count.saturating_add(layer_count))
-        })?;
+    let current_layer_index = usize::from(stored.layers.current_layer_index);
+    let mut inventory = PageObjectInventory::default();
+    let mut current_layer_object_count = 0;
+    for (index, layer) in stored.layers.layers.iter().enumerate() {
+        let object_count = inventory.inspect_objects(&layer.objects, data, limits)?;
+        if index == current_layer_index {
+            current_layer_object_count = object_count;
+        }
+    }
     check_limit(
         "strokes per page",
         limits.max_strokes_per_page,
-        stroke_count,
+        inventory.stroke_count,
     )?;
-    let current_layer = &stored.layers.layers[usize::from(stored.layers.current_layer_index)];
+    let current_layer = &stored.layers.layers[current_layer_index];
     let mut page = Page {
         uuid: header.uuid.clone(),
         width: header.width,
@@ -54,7 +57,6 @@ pub(crate) fn parse_page(
         objects: Vec::new(),
     };
     parse_page_properties(data, stored, &mut page)?;
-    let total = count_objects(&current_layer.objects);
     let mut decoder = PageDecoder {
         page_uuid: &page.uuid,
         media,
@@ -63,22 +65,42 @@ pub(crate) fn parse_page(
         report,
         formula_resources,
         stroke_resources,
-        progress: WorkProgress::new(observer, ProgressStage::Objects, total),
+        progress: WorkProgress::new(observer, ProgressStage::Objects, current_layer_object_count),
     };
     page.objects = decoder.decode_objects(data, &current_layer.objects)?;
-    Ok(page)
+    Ok((page, inventory.unknown_types))
 }
 
-fn count_strokes(objects: &[StoredObject], data: &[u8], limits: &ParseLimits) -> Result<usize> {
-    objects.iter().try_fold(0_usize, |count, object| {
-        let own_count = match object.object_type {
-            ObjectType::Stroke => 1,
-            ObjectType::Formula => object.validate_formula_and_count_strokes(data, limits)?,
-            _ => 0,
-        };
-        let child_count = count_strokes(&object.children, data, limits)?;
-        Ok(count.saturating_add(own_count).saturating_add(child_count))
-    })
+#[derive(Default)]
+struct PageObjectInventory {
+    stroke_count: usize,
+    unknown_types: BTreeSet<u32>,
+}
+
+impl PageObjectInventory {
+    fn inspect_objects(
+        &mut self,
+        objects: &[StoredObject],
+        data: &[u8],
+        limits: &ParseLimits,
+    ) -> Result<usize> {
+        let mut object_count = objects.len();
+        for object in objects {
+            match object.object_type {
+                ObjectType::Stroke => self.stroke_count = self.stroke_count.saturating_add(1),
+                ObjectType::Formula => {
+                    let strokes = object.validate_formula_and_count_strokes(data, limits)?;
+                    self.stroke_count = self.stroke_count.saturating_add(strokes);
+                }
+                ObjectType::Other(raw) => {
+                    self.unknown_types.insert(raw);
+                }
+                _ => {}
+            }
+            object_count += self.inspect_objects(&object.children, data, limits)?;
+        }
+        Ok(object_count)
+    }
 }
 
 fn count_objects(objects: &[StoredObject]) -> usize {

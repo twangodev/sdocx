@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -15,10 +15,10 @@ use crate::note::{StoredNoteHeader, parse_note_bytes_with_limits};
 use crate::page::parse_page;
 use crate::report::{DiagnosticCode, ParseReport};
 use crate::storage::{
-    ParsedDocument, StoredArchivePage, StoredObject, parse_page_manifest_bytes_with_limits,
+    ParsedDocument, StoredArchivePage, parse_page_manifest_bytes_with_limits,
     parse_stored_page_bytes_with_limits,
 };
-use crate::types::{Document, DocumentMetadata, FormatVersion, MediaAsset, ObjectType, Page};
+use crate::types::{Document, DocumentMetadata, FormatVersion, MediaAsset, Page};
 use crate::{ArchiveResource, ArchiveResourceContent};
 use crate::{ParseLimits, ParseOptions, Progress, ProgressStage};
 
@@ -187,7 +187,7 @@ fn parse_archive_from_reader<R: Read + Seek>(
         if let Some(verifier) = &mut integrity {
             verifier.verify_page(&buf, &stored_page, name, &options.limits)?;
         }
-        let mut page = parse_page(
+        let (mut page, unknown_object_types) = parse_page(
             &buf,
             &stored_page,
             &options.limits,
@@ -222,7 +222,13 @@ fn parse_archive_from_reader<R: Read + Seek>(
                 "{name}: semantic and physical page parsers disagree on the embedded UUID"
             )));
         }
-        report_unknown_object_types(&stored_page.layers.layers, name, &mut report);
+        for raw in unknown_object_types {
+            report.warning(
+                DiagnosticCode::UnknownObjectType,
+                Some(name.clone()),
+                format!("retained unknown S Pen object type {raw}"),
+            );
+        }
 
         page_records.push(ParsedPageRecord {
             semantic: page,
@@ -321,33 +327,6 @@ fn order_page_records<'a>(
         ordered.push(record);
     }
     ordered
-}
-
-fn report_unknown_object_types(
-    layers: &[crate::storage::StoredLayer],
-    archive_entry: &str,
-    report: &mut ParseReport,
-) {
-    let mut unknown_types = BTreeSet::new();
-    for layer in layers {
-        collect_unknown_object_types(&layer.objects, &mut unknown_types);
-    }
-    for raw in unknown_types {
-        report.warning(
-            DiagnosticCode::UnknownObjectType,
-            Some(archive_entry.to_string()),
-            format!("retained unknown S Pen object type {raw}"),
-        );
-    }
-}
-
-fn collect_unknown_object_types(objects: &[StoredObject], unknown_types: &mut BTreeSet<u32>) {
-    for object in objects {
-        if let ObjectType::Other(raw) = object.object_type {
-            unknown_types.insert(raw);
-        }
-        collect_unknown_object_types(&object.children, unknown_types);
-    }
 }
 
 struct ArchiveEntries {
