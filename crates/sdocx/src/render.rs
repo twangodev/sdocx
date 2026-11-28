@@ -189,12 +189,12 @@ struct BodyPreparationMetrics {
     orientation: Option<i32>,
     page_mode: Option<u16>,
     padding: Option<(u32, u32)>,
-    pages: Vec<(u32, u32)>,
     native_object_page_obstacles: Option<text::NativeObjectPageObstacles>,
-    options: RenderOptions,
 }
 
 struct BodyPreparationContext {
+    page_dimensions: Vec<(u32, u32)>,
+    options: RenderOptions,
     source: Option<RichTextBox>,
     metrics: BodyPreparationMetrics,
     fonts: Arc<fonts::fontdb::Database>,
@@ -333,20 +333,20 @@ impl DocumentTextCache {
             orientation: document.metadata.orientation,
             page_mode: document.metadata.page_mode,
             padding: document.metadata.flow_page_padding,
-            pages: document
-                .pages
-                .iter()
-                .map(|page| (page.width, page.height))
-                .collect(),
             native_object_page_obstacles: text::NativeObjectPageObstacles::from_document(document),
-            options: options.clone(),
         };
+        let page_dimensions = document.pages.iter().map(|page| (page.width, page.height));
         let database = fonts.database();
+        let native_registry = fonts.native_registry_identity();
         let compatible = self.context.as_ref().is_some_and(|context| {
             context.metrics == metrics
+                && page_dimensions
+                    .clone()
+                    .eq(context.page_dimensions.iter().copied())
+                && &context.options == options
                 && Arc::ptr_eq(&context.fonts, &database)
                 && context.native_names.as_ref() == fonts.native_name_config()
-                && context.native_registry == fonts.native_registry_identity()
+                && context.native_registry == native_registry
                 && match (&context.source, &document.metadata.note_text) {
                     (Some(previous), Some(current)) => {
                         crate::layout::same_text_source(previous, current)
@@ -358,11 +358,13 @@ impl DocumentTextCache {
         if !compatible {
             self.plans.clear();
             self.context = Some(BodyPreparationContext {
+                page_dimensions: page_dimensions.collect(),
+                options: options.clone(),
                 source: document.metadata.note_text.clone(),
                 metrics,
                 fonts: database,
                 native_names: fonts.native_name_config().cloned(),
-                native_registry: fonts.native_registry_identity(),
+                native_registry,
             });
         }
     }
