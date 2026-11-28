@@ -13,16 +13,12 @@ function deferred<T>() {
 }
 
 function setup() {
-	const client: ConverterClientPort = {
+	const client = {
 		load: vi.fn().mockResolvedValue({ pageCount: 4, inspection: {} }),
-		inspect: vi.fn(),
 		renderPage: vi.fn<ConverterClientPort['renderPage']>().mockResolvedValue({
 			svg: '<svg/>', page_index: 0, source_page_index: 0, text_diagnostics: [], geometry_diagnostics: [], paint_diagnostics: [], background_diagnostics: [],
 			object_diagnostics: [{ kind: 'ThumbnailNotice', anchor_utf16: 0 }]
 		}),
-		exportPdf: vi.fn(),
-		resolvePages: vi.fn(),
-		exportJson: vi.fn(),
 		dispose: vi.fn(),
 		cancel: vi.fn(),
 		destroy: vi.fn()
