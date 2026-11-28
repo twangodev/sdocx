@@ -462,181 +462,6 @@ fn form_number(value: f64) -> Result<Object, String> {
     }
 }
 
-/// Graft one overlay PDF page onto a page in the original source PDF.
-/// `display_to_source` maps origin-normalized overlay display coordinates
-/// (including the overlay page's CropBox/Rotate/UserUnit) into source page user
-/// coordinates. `clip` is the corresponding clip rectangle in source user
-/// coordinates. Keeping this explicit avoids asserting Samsung's unresolved
-/// object-placement rule.
-#[cfg(test)]
-fn graft_overlay_page(
-    source_bytes: &[u8],
-    source_page_number: u32,
-    overlay_bytes: &[u8],
-    overlay_page_number: u32,
-    display_to_source: [f64; 6],
-    clip: [f64; 4],
-) -> Result<Vec<u8>, String> {
-    if !display_to_source.iter().all(|value| value.is_finite()) {
-        return Err("overlay placement matrix contains non-finite values".into());
-    }
-    if !clip.iter().all(|value| value.is_finite()) {
-        return Err("overlay clip contains non-finite values".into());
-    }
-    let clip_width = clip[2] - clip[0];
-    let clip_height = clip[3] - clip[1];
-    if !clip_width.is_finite()
-        || !clip_height.is_finite()
-        || clip_width <= 0.0
-        || clip_height <= 0.0
-    {
-        return Err("overlay clip must have positive finite width and height".into());
-    }
-    let mut source = Document::load_mem(source_bytes).map_err(|e| e.to_string())?;
-    let source_pages = source.get_pages();
-    let source_page_id = *source_pages
-        .get(&source_page_number)
-        .ok_or("source page number missing")?;
-    let source_page = source
-        .get_object(source_page_id)
-        .map_err(|e| e.to_string())?
-        .as_dict()
-        .map_err(|e| e.to_string())?
-        .clone();
-    let source_content_bytes = contents_bytes(&source, &source_page)?;
-    let source_q_depth = source_graphics_state_depth(&source_content_bytes)?;
-    let original_content_items = content_items(
-        &source,
-        source_page.get(b"Contents").map_err(|e| e.to_string())?,
-    )?;
-    let _ = page_to_display(&source, &source_page)?;
-
-    let mut overlay = Document::load_mem(overlay_bytes).map_err(|e| e.to_string())?;
-    let overlay_page_id = *overlay
-        .get_pages()
-        .get(&overlay_page_number)
-        .ok_or("overlay page number missing")?;
-    let overlay_page = overlay
-        .get_object(overlay_page_id)
-        .map_err(|e| e.to_string())?
-        .as_dict()
-        .map_err(|e| e.to_string())?
-        .clone();
-    let (overlay_matrix, overlay_crop) = page_to_display(&overlay, &overlay_page)?;
-    let overlay_content = contents_bytes(&overlay, &overlay_page)?;
-    let has_group = overlay_page.get(b"Group").is_ok();
-
-    let start = source.max_id + 1;
-    overlay.renumber_objects_with(start);
-    let overlay_max_id = overlay.max_id;
-    let remapped_page_id = *overlay
-        .get_pages()
-        .get(&overlay_page_number)
-        .ok_or("renumbered overlay page missing")?;
-    let remapped_page = overlay
-        .get_object(remapped_page_id)
-        .map_err(|e| e.to_string())?
-        .as_dict()
-        .map_err(|e| e.to_string())?;
-    let remapped_resources = inherited(&overlay, remapped_page, b"Resources")?.clone();
-    let remapped_group = if has_group {
-        Some(inherited(&overlay, remapped_page, b"Group")?.clone())
-    } else {
-        None
-    };
-    for (id, object) in overlay.objects {
-        source.objects.insert(id, object);
-    }
-    source.max_id = source.max_id.max(overlay_max_id);
-
-    let mut form_dict = lopdf::Dictionary::new();
-    form_dict.set("Type", "XObject");
-    form_dict.set("Subtype", "Form");
-    form_dict.set("FormType", 1);
-    form_dict.set(
-        "BBox",
-        overlay_crop
-            .iter()
-            .map(|v| form_number(*v))
-            .collect::<Result<Vec<_>, _>>()?,
-    );
-    form_dict.set(
-        "Matrix",
-        overlay_matrix
-            .iter()
-            .map(|v| form_number(*v))
-            .collect::<Result<Vec<_>, _>>()?,
-    );
-    form_dict.set("Resources", remapped_resources);
-    if let Some(group) = remapped_group {
-        form_dict.set("Group", group);
-    }
-    let form_id = source.add_object(Stream::new(form_dict, overlay_content));
-
-    let mut resources = match inherited_optional(&source, &source_page, b"Resources")? {
-        Some(object) => obj_dict(&source, object)?.clone(),
-        None => Dictionary::new(),
-    };
-    let mut xobjects = resources
-        .get(b"XObject")
-        .ok()
-        .map(|o| obj_dict(&source, o).cloned())
-        .transpose()?
-        .unwrap_or_default();
-    let mut name = b"SDOCXOverlay".to_vec();
-    let mut suffix = 0;
-    while xobjects.has(&name) {
-        suffix += 1;
-        name = format!("SDOCXOverlay{suffix}").into_bytes();
-    }
-    xobjects.set(name.clone(), form_id);
-    resources.set("XObject", xobjects);
-    source
-        .get_object_mut(source_page_id)
-        .map_err(|e| e.to_string())?
-        .as_dict_mut()
-        .map_err(|e| e.to_string())?
-        .set("Resources", resources);
-
-    let command = format!(
-        "n q {} {} {} {} re W n {} {} {} {} {} {} cm /{} Do Q\n",
-        clip[0],
-        clip[1],
-        clip[2] - clip[0],
-        clip[3] - clip[1],
-        display_to_source[0],
-        display_to_source[1],
-        display_to_source[2],
-        display_to_source[3],
-        display_to_source[4],
-        display_to_source[5],
-        String::from_utf8_lossy(&name),
-    );
-    let prefix_id = source.add_object(Stream::new(Dictionary::new(), b"q\n".to_vec()));
-    let mut suffix = Vec::with_capacity((source_q_depth + 2) * 2);
-    suffix.extend_from_slice(b"n\n");
-    for _ in 0..=source_q_depth {
-        suffix.extend_from_slice(b"Q\n");
-    }
-    let suffix_id = source.add_object(Stream::new(Dictionary::new(), suffix));
-    let overlay_content_id =
-        source.add_object(Stream::new(Dictionary::new(), command.into_bytes()));
-    let page = source
-        .get_object_mut(source_page_id)
-        .map_err(|e| e.to_string())?
-        .as_dict_mut()
-        .map_err(|e| e.to_string())?;
-    let mut contents = vec![prefix_id.into()];
-    contents.extend(original_content_items);
-    contents.push(suffix_id.into());
-    contents.push(overlay_content_id.into());
-    page.set("Contents", contents);
-
-    let mut bytes = Vec::new();
-    source.save_to(&mut bytes).map_err(|e| e.to_string())?;
-    Ok(bytes)
-}
-
 /// A source document admitted to the output assembler. `key` is the retained
 /// resource identity from the note archive, not a guessed page relationship.
 #[cfg(test)]
@@ -3118,17 +2943,16 @@ mod tests {
         );
         let mut bytes = Vec::new();
         overlay.save_to(&mut bytes).unwrap();
-        let result = graft_overlay_page(
+        let result = assemble_imported_page(
             &source_pdf(),
-            2,
-            &bytes,
             1,
+            &bytes,
             [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             [0.0, 0.0, 100.0, 100.0],
         )
         .unwrap();
         let doc = Document::load_mem(&result).unwrap();
-        let page = doc.get_dictionary(doc.get_pages()[&2]).unwrap();
+        let page = doc.get_dictionary(doc.get_pages()[&1]).unwrap();
         let resources = as_dict(&doc, page.get(b"Resources").unwrap());
         let xobjects = as_dict(&doc, resources.get(b"XObject").unwrap());
         let form = doc
@@ -3781,6 +3605,29 @@ mod tests {
         }
     }
 
+    fn assemble_imported_page(
+        source_bytes: &[u8],
+        source_page_index: i32,
+        overlay_bytes: &[u8],
+        display_to_source: [f64; 6],
+        clip: [f64; 4],
+    ) -> Result<Vec<u8>, String> {
+        assemble_output_pages(
+            &[SourcePdf {
+                key: "paper",
+                bytes: source_bytes,
+            }],
+            &[OutputPage::Imported {
+                source_key: "paper",
+                source_page_index,
+                overlay_bytes,
+                overlay_page_number: 1,
+                display_to_source,
+                clip,
+            }],
+        )
+    }
+
     fn catalog_named_destination(doc: &Document, name: &[u8]) -> ObjectId {
         fn find(doc: &Document, node: &Object, name: &[u8]) -> Option<ObjectId> {
             let dict = obj_dict(doc, node).ok()?;
@@ -4120,26 +3967,35 @@ mod tests {
             "SDK test overlay should not rasterize"
         );
 
-        // Deliberately explicit placement: native object-to-source basis is not inferred here.
-        let grafted = graft_overlay_page(
-            &source_bytes,
-            2,
-            &overlay_bytes,
-            1,
-            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            [0.0, 5.0, 150.0, 120.0],
+        // Insert the production Form into the original graph to check sibling and stream identities.
+        // The assembler normally materializes inherited page resources when cloning the selected page.
+        let mut page = before_page2.clone();
+        page.set(
+            "Resources",
+            inherited(&source_before, &page, b"Resources")
+                .unwrap()
+                .clone(),
+        );
+        let mut output = source_before;
+        let overlay = ParsedPdf::new(overlay_before);
+        let matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let clip = [0.0, 5.0, 150.0, 120.0];
+        add_overlay_form(
+            &mut output,
+            &mut page,
+            &overlay,
+            overlay.pages[&1],
+            matrix,
+            clip,
+            None,
         )
         .unwrap();
-        let _zero = graft_overlay_page(
-            &source_bytes,
-            2,
-            &sdk_noop_overlay_pdf(),
-            1,
-            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            [0.0, 5.0, 150.0, 120.0],
-        )
-        .unwrap();
-        let output = Document::load_mem(&grafted).unwrap();
+        *output.get_dictionary_mut(before_pages[&2]).unwrap() = page;
+        let mut bytes = Vec::new();
+        output.save_to(&mut bytes).unwrap();
+        let output = Document::load_mem(&bytes).unwrap();
+
+        assemble_imported_page(&source_bytes, 1, &sdk_noop_overlay_pdf(), matrix, clip).unwrap();
         let pages = output.get_pages();
         assert_eq!(pages.len(), 3);
 
@@ -4303,11 +4159,10 @@ mod tests {
                 .set("Contents", contents);
             let mut bytes = Vec::new();
             source.save_to(&mut bytes).unwrap();
-            let output = graft_overlay_page(
+            let output = assemble_imported_page(
                 &bytes,
-                2,
-                &sdk_overlay_pdf(),
                 1,
+                &sdk_overlay_pdf(),
                 [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
                 [0.0, 0.0, 100.0, 100.0],
             )
@@ -4316,7 +4171,7 @@ mod tests {
             assert!(
                 !contents_bytes(
                     &output,
-                    output.get_dictionary(output.get_pages()[&2]).unwrap()
+                    output.get_dictionary(output.get_pages()[&1]).unwrap()
                 )
                 .unwrap()
                 .is_empty()
@@ -4357,11 +4212,10 @@ mod tests {
         let mut cyclic_bytes = Vec::new();
         cyclic.save_to(&mut cyclic_bytes).unwrap();
         assert!(
-            graft_overlay_page(
+            assemble_imported_page(
                 &cyclic_bytes,
-                2,
-                &overlay,
                 1,
+                &overlay,
                 [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
                 [0.0, 0.0, 1.0, 1.0]
             )
@@ -4381,11 +4235,10 @@ mod tests {
         let mut unbalanced_bytes = Vec::new();
         unbalanced.save_to(&mut unbalanced_bytes).unwrap();
         assert!(
-            graft_overlay_page(
+            assemble_imported_page(
                 &unbalanced_bytes,
-                2,
-                &overlay,
                 1,
+                &overlay,
                 [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
                 [0.0, 0.0, 1.0, 1.0]
             )
@@ -5512,11 +5365,10 @@ mod tests {
             .set("Resources", 17);
         let mut malformed_bytes = Vec::new();
         malformed.save_to(&mut malformed_bytes).unwrap();
-        let error = graft_overlay_page(
+        let error = assemble_imported_page(
             &malformed_bytes,
-            2,
-            &overlay,
             1,
+            &overlay,
             [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             [0.0, 0.0, 100.0, 80.0],
         )
@@ -5525,11 +5377,10 @@ mod tests {
 
         // No Resources anywhere in the tree is valid; the overlay adds its own page resources.
         let without_resources = source_without_resources();
-        let output = graft_overlay_page(
+        let output = assemble_imported_page(
             &without_resources,
-            1,
+            0,
             &overlay,
-            1,
             [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             [0.0, 0.0, 100.0, 80.0],
         )
@@ -5541,7 +5392,7 @@ mod tests {
     }
 
     #[test]
-    fn overlay_clip_discards_unfinished_source_path_in_both_graft_routes() {
+    fn overlay_clip_discards_unfinished_source_path() {
         for (source_content, expected) in [
             ("70 70 20 20 re W\n", vec!["W", "n", "Q", "n", "q"]),
             ("q 70 70 20 20 re W*\n", vec!["W*", "n", "Q", "Q", "n", "q"]),
@@ -5562,50 +5413,35 @@ mod tests {
             let matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
             let clip = [0.0, 0.0, 20.0, 20.0];
 
-            let grafted = graft_overlay_page(&bytes, 1, &overlay_bytes, 1, matrix, clip).unwrap();
-            let grafted = Document::load_mem(&grafted).unwrap();
-            let grafted_page = grafted.get_dictionary(grafted.get_pages()[&1]).unwrap();
-
-            let overlay = ParsedPdf::new(Document::load_mem(&overlay_bytes).unwrap());
-            let mut page = source.get_dictionary(page_id).unwrap().clone();
-            add_overlay_form(
-                &mut source,
-                &mut page,
-                &overlay,
-                overlay.pages[&1],
-                matrix,
-                clip,
-                None,
-            )
-            .unwrap();
-
-            for (doc, page) in [(&grafted, grafted_page), (&source, &page)] {
-                let content = contents_bytes(doc, page).unwrap();
-                let operators: Vec<_> = Content::decode(&content)
-                    .unwrap()
-                    .operations
-                    .into_iter()
-                    .map(|op| op.operator)
-                    .collect();
-                let source_path = operators.iter().position(|op| op == "re").unwrap();
-                assert_eq!(
-                    &operators[source_path + 1..source_path + 1 + expected.len()],
-                    expected
-                );
-            }
+            let assembled =
+                assemble_imported_page(&bytes, 0, &overlay_bytes, matrix, clip).unwrap();
+            let assembled = Document::load_mem(&assembled).unwrap();
+            let page = assembled.get_dictionary(assembled.get_pages()[&1]).unwrap();
+            let content = contents_bytes(&assembled, page).unwrap();
+            let operators: Vec<_> = Content::decode(&content)
+                .unwrap()
+                .operations
+                .into_iter()
+                .map(|op| op.operator)
+                .collect();
+            let source_path = operators.iter().position(|op| op == "re").unwrap();
+            assert_eq!(
+                &operators[source_path + 1..source_path + 1 + expected.len()],
+                expected
+            );
         }
     }
 
     #[test]
-    fn invalid_explicit_placement_domains_are_rejected_before_pdf_parsing() {
-        let input = b"not a PDF";
+    fn invalid_explicit_placement_domains_are_rejected_before_overlay_parsing() {
+        let source = source_without_resources();
         let overlay = b"not a PDF";
         for matrix in [
             [f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0],
             [0.0, 0.0, 0.0, f64::INFINITY, 0.0, 0.0],
         ] {
             assert!(
-                graft_overlay_page(input, 1, overlay, 1, matrix, [0.0, 0.0, 10.0, 10.0])
+                assemble_imported_page(&source, 0, overlay, matrix, [0.0, 0.0, 10.0, 10.0])
                     .unwrap_err()
                     .contains("matrix contains non-finite")
             );
@@ -5617,7 +5453,7 @@ mod tests {
             [-f64::MAX, 0.0, f64::MAX, 10.0],
         ] {
             assert!(
-                graft_overlay_page(input, 1, overlay, 1, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], clip,)
+                assemble_imported_page(&source, 0, overlay, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], clip,)
                     .unwrap_err()
                     .contains("clip")
             );
