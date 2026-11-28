@@ -206,7 +206,7 @@ pub(super) fn paint_line_objects(
                                     entry, prepared,
                                 ))
                             });
-                        table::prepare_table_clone_drawing_with_native_entry(
+                        table::prepare_table_clone_drawing(
                             table,
                             span.layout_constraint,
                             target,

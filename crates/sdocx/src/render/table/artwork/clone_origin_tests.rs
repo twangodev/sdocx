@@ -93,6 +93,7 @@ fn actual_native_clone_uses_virtual_drawn_origin_and_retains_model_cells() {
             table.rows[0].cells[0].row_span = 2;
             table.rows[0].cells[0].column_span = 2;
         }
+        let borders = super::super::TableBorderWidths::measure(&table);
         for stage in &case.stages {
             assert_eq!(stage.content_rect, source.content_rect, "{}", case.name);
             for (cell, saved) in stage.cells.iter().zip(&source.cells) {
@@ -104,11 +105,7 @@ fn actual_native_clone_uses_virtual_drawn_origin_and_retains_model_cells() {
                 );
             }
             assert_eq!(
-                native_rect(super::super::drawn_bounds_for_rect(
-                    &table,
-                    rect(stage.model_rect)
-                ))
-                .map(f32::to_bits),
+                native_rect(borders.drawn_bounds(rect(stage.model_rect))).map(f32::to_bits),
                 stage.virtual_drawn_rect.map(f32::to_bits),
                 "{} {} virtual drawn rect",
                 case.name,

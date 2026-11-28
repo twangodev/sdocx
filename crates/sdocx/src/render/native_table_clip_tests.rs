@@ -444,7 +444,7 @@ fn uncertified_fit_and_target_controls_keep_conservative_selectable_cell_text() 
         }
         let before = source.clone();
         let renderer = TextRenderer::new(TextSettings::resolved(), &fonts);
-        let drawing = table::prepare_table_clone_drawing_with_native_entry(
+        let drawing = table::prepare_table_clone_drawing(
             &source,
             crate::ObjectSpanLayoutConstraint::OverPages,
             target,

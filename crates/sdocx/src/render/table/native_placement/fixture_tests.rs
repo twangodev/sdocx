@@ -121,8 +121,7 @@ fn changed_stored_row_height_withdraws_cached_cell_clip_provenance() {
     use crate::fonts::FontBook;
     use crate::render::embedded::PreparedObject;
     use crate::render::table::{
-        NativeTableDocumentSource, prepare_table_clone_drawing_with_native_entry,
-        table_drawn_bounds,
+        NativeTableDocumentSource, prepare_table_clone_drawing, table_drawn_bounds,
     };
     use crate::render::text::{StyledText, TextContext, TextFrame, TextRenderer, layout_flow_text};
 
@@ -196,7 +195,7 @@ fn changed_stored_row_height_withdraws_cached_cell_clip_provenance() {
     else {
         panic!("expected actual prepared table")
     };
-    let drawing = prepare_table_clone_drawing_with_native_entry(
+    let drawing = prepare_table_clone_drawing(
         table,
         source.object_spans[0].layout_constraint,
         native_bounds(entry.text_bound()),
@@ -320,7 +319,7 @@ fn observed_bits(value: &serde_json::Value) -> [u32; 4] {
 #[cfg(feature = "serde")]
 fn ordinary_parent_model_transitions_match_immediate_native_content_and_dimensions() {
     use crate::render::embedded::PreparedObject;
-    use crate::render::table::{drawn_bounds_for_rect, table_drawn_bounds};
+    use crate::render::table::{TableBorderWidths, table_drawn_bounds};
 
     let bytes = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -388,6 +387,7 @@ fn ordinary_parent_model_transitions_match_immediate_native_content_and_dimensio
                 );
             }
         };
+    let borders = TableBorderWidths::measure(&table);
     let mut offset = [0.0; 2];
     for index in [0, 4] {
         if index == 4 {
@@ -400,7 +400,7 @@ fn ordinary_parent_model_transitions_match_immediate_native_content_and_dimensio
         let drawn = if index == 0 {
             table_drawn_bounds(&table)
         } else {
-            drawn_bounds_for_rect(&table, native_bounds(model.raw_rect()))
+            borders.drawn_bounds(native_bounds(model.raw_rect()))
         };
         let placement = NativeDocumentTablePlacement::from_entry(
             entry,
@@ -458,7 +458,7 @@ fn assert_rect(actual: [f32; 4], expected: &serde_json::Value, label: &str) {
 #[cfg(feature = "serde")]
 fn actual_document_feedback_preserves_native_cell_source_and_writer_stages() {
     use crate::render::embedded::PreparedObject;
-    use crate::render::table::{drawn_bounds_for_rect, table_drawn_bounds};
+    use crate::render::table::{TableBorderWidths, table_drawn_bounds};
 
     let bytes = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -473,6 +473,7 @@ fn actual_document_feedback_preserves_native_cell_source_and_writer_stages() {
     assert_eq!(cases.len(), 3);
     for case in cases {
         let (table, layout) = crate::render::text::native_object_capture_profile(case);
+        let borders = TableBorderWidths::measure(&table);
         let original = table.clone();
         let entry = layout.native_object_entry.unwrap();
         let Some(Ok(PreparedObject::Table(prepared))) = &layout.lines[0].line.objects[0].prepared
@@ -532,7 +533,7 @@ fn actual_document_feedback_preserves_native_cell_source_and_writer_stages() {
                 };
                 let origin: [u32; 2] =
                     serde_json::from_value(writer[origin_field].clone()).unwrap();
-                let current_drawn = drawn_bounds_for_rect(&table, native_bounds(model.raw_rect()));
+                let current_drawn = borders.drawn_bounds(native_bounds(model.raw_rect()));
                 let feedback = NativeDocumentTablePlacement::from_entry(
                     entry,
                     origin.map(f32::from_bits),
@@ -574,10 +575,7 @@ fn actual_document_feedback_preserves_native_cell_source_and_writer_stages() {
                         "table content fit",
                     );
                     assert_rect(
-                        native_coordinates(drawn_bounds_for_rect(
-                            &table,
-                            native_bounds(model.raw_rect()),
-                        )),
+                        native_coordinates(borders.drawn_bounds(native_bounds(model.raw_rect()))),
                         &writer["table_drawn_before_move_bits"],
                         "fitted table drawn",
                     );
@@ -587,7 +585,7 @@ fn actual_document_feedback_preserves_native_cell_source_and_writer_stages() {
             let drawn = if stage == 0 {
                 table_drawn_bounds(&table)
             } else {
-                drawn_bounds_for_rect(&table, native_bounds(model.raw_rect()))
+                borders.drawn_bounds(native_bounds(model.raw_rect()))
             };
             let window = NativeTableTextWriterWindow::from_layout(
                 native_coordinates(drawn),
@@ -663,8 +661,7 @@ fn near_equal_document_bounds_withdraw_cell_feedback_provenance() {
     use crate::fonts::FontBook;
     use crate::render::embedded::PreparedObject;
     use crate::render::table::{
-        NativeTableDocumentSource, prepare_table_clone_drawing_with_native_entry,
-        table_drawn_bounds,
+        NativeTableDocumentSource, prepare_table_clone_drawing, table_drawn_bounds,
     };
     use crate::render::text::{StyledText, TextContext, TextFrame, TextRenderer, layout_flow_text};
     use crate::{RichTextObjectContent, TableBorder, TableEdgeStyle};
@@ -747,7 +744,7 @@ fn near_equal_document_bounds_withdraw_cell_feedback_provenance() {
     else {
         panic!("expected actual prepared table")
     };
-    let drawing = prepare_table_clone_drawing_with_native_entry(
+    let drawing = prepare_table_clone_drawing(
         table,
         source.object_spans[0].layout_constraint,
         native_bounds(entry.text_bound()),

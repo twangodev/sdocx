@@ -342,55 +342,35 @@ pub(super) fn prepare_table_clone_drawing(
     target: BoundingBox,
     theme: RenderTheme,
     renderer: &TextRenderer<'_>,
+    source: Option<NativeTableDocumentSource<'_>>,
 ) -> Option<Result<PreparedTableDrawing, ObjectDiagnosticKind>> {
-    let bbox =
-        match super::embedded::cloned_raw_bounds(table.bbox, table_drawn_bounds(table), target) {
-            Ok(bbox) => bbox,
-            Err(kind) => return Some(Err(kind)),
-        };
-    let drawn = drawn_bounds_for_rect(table, bbox);
-    prepare_table_drawing_with_artwork_source(
-        table,
-        constraint,
-        if constraint == ObjectSpanLayoutConstraint::Normal {
+    let borders = TableBorderWidths::measure(table);
+    let document_writer = source.and_then(|source| {
+        NativeDocumentCellText::for_clone(table, constraint, target, source, borders)
+    });
+    let bbox = match super::embedded::cloned_raw_bounds(
+        table.bbox,
+        borders.drawn_bounds(table.bbox),
+        target,
+    ) {
+        Ok(bbox) => bbox,
+        Err(kind) => return Some(Err(kind)),
+    };
+    let drawn = borders.drawn_bounds(bbox);
+    let artwork_source =
+        if document_writer.is_none() && constraint == ObjectSpanLayoutConstraint::Normal {
             table.bbox
         } else {
             drawn
-        },
-        [drawn.x_min, drawn.y_min],
-        theme,
-        renderer,
-        None,
-    )
-}
-
-pub(super) fn prepare_table_clone_drawing_with_native_entry(
-    table: &RichTextTable,
-    constraint: ObjectSpanLayoutConstraint,
-    target: BoundingBox,
-    theme: RenderTheme,
-    renderer: &TextRenderer<'_>,
-    source: Option<NativeTableDocumentSource<'_>>,
-) -> Option<Result<PreparedTableDrawing, ObjectDiagnosticKind>> {
-    let document_writer = source
-        .and_then(|source| NativeDocumentCellText::for_clone(table, constraint, target, source));
-    let Some(document_writer) = document_writer else {
-        return prepare_table_clone_drawing(table, constraint, target, theme, renderer);
-    };
-    let bbox =
-        match super::embedded::cloned_raw_bounds(table.bbox, table_drawn_bounds(table), target) {
-            Ok(bbox) => bbox,
-            Err(kind) => return Some(Err(kind)),
         };
-    let drawn = drawn_bounds_for_rect(table, bbox);
     prepare_table_drawing_with_artwork_source(
         table,
         constraint,
-        drawn,
+        artwork_source,
         [drawn.x_min, drawn.y_min],
         theme,
         renderer,
-        Some(document_writer),
+        document_writer,
     )
 }
 
@@ -445,6 +425,7 @@ impl<'a> NativeDocumentCellText<'a> {
         constraint: ObjectSpanLayoutConstraint,
         target: BoundingBox,
         source: NativeTableDocumentSource<'a>,
+        borders: TableBorderWidths,
     ) -> Option<Result<Self, super::text::native_cell_clip::NativeCellClipError>> {
         use native_placement::{
             NativeDocumentTablePlacement, NativeTableContentFit, NativeTableTextWriterWindow,
@@ -467,7 +448,7 @@ impl<'a> NativeDocumentCellText<'a> {
             source.entry,
             [0.0; 2],
             table.bbox,
-            table_drawn_bounds(table),
+            borders.drawn_bounds(table.bbox),
         )
         .ok()?;
         let changed = coordinates(placement.parent_rect())
@@ -496,15 +477,12 @@ impl<'a> NativeDocumentCellText<'a> {
                 },
             )?;
             let [x_min, y_min, x_max, y_max] = model.raw_rect().map(f64::from);
-            let drawn = drawn_bounds_for_rect(
-                table,
-                BoundingBox {
-                    x_min,
-                    y_min,
-                    x_max,
-                    y_max,
-                },
-            );
+            let drawn = borders.drawn_bounds(BoundingBox {
+                x_min,
+                y_min,
+                x_max,
+                y_max,
+            });
             let writer = NativeTableTextWriterWindow::from_layout(
                 coordinates(drawn),
                 coordinates(source.layout.measured_bbox),
@@ -956,7 +934,7 @@ impl PreparedTable {
         }
         let content = self.content_bounds()?;
         self.content_bbox = content;
-        let [left, upper, right, bottom] = table_border_widths(table);
+        let [left, upper, right, bottom] = TableBorderWidths::measure(table).edges;
         let expanded_left = native_sub(content.x_min, left / 2.0)?;
         let expanded_top = native_sub(content.y_min, upper / 2.0)?;
         self.measured_bbox = BoundingBox {
@@ -1079,47 +1057,56 @@ fn empty_cell_height(
 }
 
 pub(super) fn table_drawn_bounds(table: &RichTextTable) -> BoundingBox {
-    drawn_bounds_for_rect(table, table.bbox)
+    TableBorderWidths::measure(table).drawn_bounds(table.bbox)
 }
 
-fn drawn_bounds_for_rect(table: &RichTextTable, rect: BoundingBox) -> BoundingBox {
-    let [left, top, right, bottom] = table_border_widths(table);
-    BoundingBox {
-        x_min: f64::from(rect.x_min as f32 - left as f32 * 0.5),
-        y_min: f64::from(rect.y_min as f32 - top as f32 * 0.5),
-        x_max: f64::from(rect.x_max as f32 + right as f32 * 0.5),
-        y_max: f64::from(rect.y_max as f32 + bottom as f32 * 0.5),
+#[derive(Clone, Copy)]
+struct TableBorderWidths {
+    edges: [f64; 4],
+}
+
+impl TableBorderWidths {
+    fn drawn_bounds(self, rect: BoundingBox) -> BoundingBox {
+        let [left, top, right, bottom] = self.edges;
+        BoundingBox {
+            x_min: f64::from(rect.x_min as f32 - left as f32 * 0.5),
+            y_min: f64::from(rect.y_min as f32 - top as f32 * 0.5),
+            x_max: f64::from(rect.x_max as f32 + right as f32 * 0.5),
+            y_max: f64::from(rect.y_max as f32 + bottom as f32 * 0.5),
+        }
     }
-}
 
-fn table_border_widths(table: &RichTextTable) -> [f64; 4] {
-    let mut left = Edge::Left.width(table.style.border.as_ref());
-    let mut top = Edge::Top.width(table.style.border.as_ref());
-    let mut right = Edge::Right.width(table.style.border.as_ref());
-    let mut bottom = Edge::Bottom.width(table.style.border.as_ref());
-    if let Some(last_column) = table.column_widths.len().checked_sub(1) {
-        for row in &table.rows {
-            for (edge, column, width) in [
-                (Edge::Left, 0, &mut left),
-                (Edge::Right, last_column, &mut right),
+    fn measure(table: &RichTextTable) -> Self {
+        let mut left = Edge::Left.width(table.style.border.as_ref());
+        let mut top = Edge::Top.width(table.style.border.as_ref());
+        let mut right = Edge::Right.width(table.style.border.as_ref());
+        let mut bottom = Edge::Bottom.width(table.style.border.as_ref());
+        if let Some(last_column) = table.column_widths.len().checked_sub(1) {
+            for row in &table.rows {
+                for (edge, column, width) in [
+                    (Edge::Left, 0, &mut left),
+                    (Edge::Right, last_column, &mut right),
+                ] {
+                    if let Some(cell) = row.cells.get(column) {
+                        include_cell_edge(table, cell, edge, width);
+                    }
+                }
+            }
+            for (edge, row, width) in [
+                (Edge::Top, table.rows.first(), &mut top),
+                (Edge::Bottom, table.rows.last(), &mut bottom),
             ] {
-                if let Some(cell) = row.cells.get(column) {
-                    include_cell_edge(table, cell, edge, width);
+                if let Some(row) = row {
+                    for cell in row.cells.iter().take(table.column_widths.len()) {
+                        include_cell_edge(table, cell, edge, width);
+                    }
                 }
             }
         }
-        for (edge, row, width) in [
-            (Edge::Top, table.rows.first(), &mut top),
-            (Edge::Bottom, table.rows.last(), &mut bottom),
-        ] {
-            if let Some(row) = row {
-                for cell in row.cells.iter().take(table.column_widths.len()) {
-                    include_cell_edge(table, cell, edge, width);
-                }
-            }
+        Self {
+            edges: [left, top, right, bottom],
         }
     }
-    [left, top, right, bottom]
 }
 
 fn include_cell_edge(table: &RichTextTable, cell: &RichTextTableCell, edge: Edge, width: &mut f64) {
@@ -1335,6 +1322,7 @@ pub(super) mod tests {
             },
             RenderTheme::for_canvas(false),
             &renderer,
+            None,
         )
         .unwrap()
         .unwrap();

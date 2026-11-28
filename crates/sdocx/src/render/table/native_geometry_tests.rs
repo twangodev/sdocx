@@ -182,7 +182,9 @@ fn native_measured_geometry_uses_endpoint_owner_frames() {
     for case in capture().cases {
         let (source, mut plan) = case.plan();
         assert_eq!(
-            table_border_widths(&source).map(|value| (value as f32).to_bits()),
+            TableBorderWidths::measure(&source)
+                .edges
+                .map(|value| (value as f32).to_bits()),
             case.drawn_widths.map(f32::to_bits),
             "{}, border widths",
             case.name
