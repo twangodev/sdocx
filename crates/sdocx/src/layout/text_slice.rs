@@ -18,7 +18,9 @@ impl RichTextBox {
         let text = index.slice(range.clone())?;
         let start_utf16 = index.char_to_utf16(range.start)?;
         let end_utf16 = index.char_to_utf16(range.end)?;
-        let paragraph_range = paragraph_range_for_chars(index, range.clone())?;
+        let first_paragraph = index.paragraph_index(range.start)?;
+        let past_last_paragraph = index.paragraph_index(range.end)?.checked_add(1)?;
+        let paragraph_range = first_paragraph..past_last_paragraph;
 
         let runs = self
             .runs
@@ -118,14 +120,4 @@ fn slice_span(
         span.end_utf16 = end - range.start;
         span
     })
-}
-
-fn paragraph_range_for_chars(index: &TextIndex<'_>, range: Range<usize>) -> Option<Range<u32>> {
-    let first = index.paragraph_index(range.start)?;
-    let count = index
-        .native_paragraphs()
-        .skip(usize::try_from(first).ok()?)
-        .take_while(|paragraph| paragraph.physical.start <= range.end)
-        .count();
-    Some(first..first.checked_add(u32::try_from(count).ok()?)?)
 }
