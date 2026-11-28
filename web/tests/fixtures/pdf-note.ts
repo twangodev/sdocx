@@ -1,20 +1,25 @@
 import { zipSync } from 'fflate';
-import { join, zero, u16, u32, f32, f64, frame, objectBase, pageObject, singleLayerPage } from './wdoc';
+import { join, zero, u16, u32, f32, f64, frame, lengthPrefixedUtf16, listNoteMetadata, objectBase, pageObject, singleLayerPage } from './wdoc';
 
 // Synthetic WDoc records following crates/sdocx/tests/{support,structural_strokes,
 // structural_text_boxes}. No external corpus or parser mocks are required.
 const defaultBounds = [10, 20, 210, 160];
 
-function stroke(index: number) {
+function stroke(index: number, sampleIntervalMs?: number) {
 	const points = index === 0 ? [10, 20, 100, 120, 200, 20] : [30, 40, 150, 80, 250, 40];
-	const channels = join(...points.map(f64), ...[0.5, 0.75, 0.5].map(f32), ...[0, 10, 20].map(u32));
-	return pageObject(1, join(objectBase('id', defaultBounds), frame(1, 2, join(u16(3), channels, Buffer.from([1, 0])), f32(4))));
+	const timestamps = [0, 1, 2].map(sample => u32(sample * (sampleIntervalMs ?? 10)));
+	const channels = join(...points.map(f64), ...[0.5, 0.75, 0.5].map(f32), ...timestamps);
+	return pageObject(1, join(objectBase('id', defaultBounds), frame(1, 2, join(u16(3), channels, Buffer.from([1, 0])), f32(4), sampleIntervalMs === undefined ? 0 : 1 << 5)));
+}
+
+function textBox(content: string) {
+	const label = Buffer.from(content, 'utf16le');
+	const common = join(u32(label.length / 2), label, zero(8), ...[2, 3, 4, 5].map(f32), zero(11));
+	return join(objectBase('id', defaultBounds), frame(6, 0), frame(7, 1, zero(0), join(u32(common.length), common)));
 }
 
 function text(index: number) {
-	const label = Buffer.from(`Page ${index + 1} · café Ω`, 'utf16le');
-	const common = join(u32(label.length / 2), label, zero(8), ...[2, 3, 4, 5].map(f32), zero(11));
-	return pageObject(2, join(objectBase('id', defaultBounds), frame(6, 0), frame(7, 1, zero(0), join(u32(common.length), common)), frame(2, 0)));
+	return pageObject(2, join(textBox(`Page ${index + 1} · café Ω`), frame(2, 0)));
 }
 
 function unsupportedLine() {
@@ -84,4 +89,21 @@ export function pdfNote({ oversizedFirstPage = false, threePages = false }: {
 		'two2.page': page(1, 800, 400),
 		...(threePages ? { 'zzz3.page': page(2, 600, 600) } : {})
 	}));
+}
+
+export function viewerNotebook() {
+	const width = 1080;
+	const pageHeight = 1527;
+	const ids = ['first', 'second', 'third', 'fourth', 'fifth', 'compatibility'];
+	const pages = Object.fromEntries(ids.map((id, index) => {
+		const objects = index === ids.length - 1 ? [] : [stroke(index, 1000), stroke(index + 1, 1000), text(index)];
+		return [`${id}.page`, singleLayerPage(id, width, pageHeight, ...objects)];
+	}));
+	const manifest = join(zero(32), u16(ids.length), ...ids.map(id => join(lengthPrefixedUtf16(id), zero(32))));
+	const buffer = Buffer.from(zipSync({
+		...listNoteMetadata('viewer', width, ids.length * pageHeight, width, pageHeight, textBox('Viewer controls'), textBox('')),
+		'pageIdInfo.dat': manifest,
+		...pages
+	}));
+	return { name: 'viewer-pages.sdocx', mimeType: 'application/zip', buffer };
 }

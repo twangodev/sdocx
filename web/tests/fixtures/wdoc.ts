@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 export const join = (...parts: Uint8Array[]) => Buffer.concat(parts);
 export const zero = (length: number) => Buffer.alloc(length);
 export const u16 = (value: number) => { const bytes = Buffer.alloc(2); bytes.writeUInt16LE(value); return bytes; };
@@ -34,4 +36,27 @@ export function singleLayerPage(id: string, width: number, height: number, ...ob
 		u32(objects.length), ...objects, zero(32)
 	);
 	return join(header, u16(1), u16(0), layer, zero(32), Buffer.from('Page for SAMSUNG S-Pen SDK'));
+}
+
+export function listNoteMetadata(
+	id: string, width: number, height: number, pageWidth: number, pageHeight: number,
+	title: Buffer, body: Buffer
+) {
+	const app = lengthPrefixedUtf16('Samsung Notes');
+	const note = join(
+		zero(4), Buffer.from([1, 0, 1, 0]), u32(5500), lengthPrefixedUtf16(id), u32(12), zero(16),
+		...[width, height, 0, 0, 4000].map(u32), u32(title.length), title, u32(body.length), body,
+		u32(pageWidth), u32(pageHeight)
+	);
+	note.writeUInt32LE(note.length, 0);
+	const completeNote = join(note, app);
+	const tag = join(
+		u32(5500), lengthPrefixedUtf16(id), zero(8), u32(0), lengthPrefixedUtf16(''),
+		u32(width), f32(height), app, u32(4), u32(4), lengthPrefixedUtf16(''), u32(4000),
+		zero(8), u32(0), u16(0), Buffer.from('Document for S-Pen SDK')
+	);
+	return {
+		'note.note': join(completeNote, createHash('sha256').update(completeNote).digest()),
+		'end_tag.bin': join(u16(tag.length), tag)
+	};
 }

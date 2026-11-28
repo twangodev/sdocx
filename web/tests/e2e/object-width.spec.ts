@@ -1,9 +1,8 @@
-import { createHash } from 'node:crypto';
 import { zipSync } from 'fflate';
 import { PDFDocument } from 'pdf-lib';
 import { pdfObjectText } from '../fixtures/pdf-objects';
 import { expect, test } from '../fixtures/browser';
-import { join, zero, u16, u32, f32, f64, frame, lengthPrefixedUtf16, objectBase, singleLayerPage } from '../fixtures/wdoc';
+import { join, zero, u16, u32, f32, f64, frame, listNoteMetadata, objectBase, singleLayerPage } from '../fixtures/wdoc';
 
 interface WidthCase {
 	width: number;
@@ -49,14 +48,9 @@ function flowNote(example: WidthCase) {
 	const objectSpans = join(u32(1), u32(0), u32(1), u32(object.length + 20), u32(object.length), u32(22), object, u32(1), u32(1), u32(example.constraint));
 	const title = text('');
 	const body = text('A\ufffcB', objectSpans);
-	const fixedNote = join(zero(4), Buffer.from([1, 0, 1, 0]), u32(5500), lengthPrefixedUtf16('width'), u32(12), zero(16), ...[example.width, 500, 0, 0, 4000].map(u32), u32(title.length), title, u32(body.length), body, u32(360), u32(500));
-	fixedNote.writeUInt32LE(fixedNote.length, 0);
-	const note = join(fixedNote, lengthPrefixedUtf16('Samsung Notes'));
-	const tag = join(u32(5500), lengthPrefixedUtf16('width'), zero(8), u32(0), lengthPrefixedUtf16(''), u32(example.width), f32(500), lengthPrefixedUtf16('Samsung Notes'), u32(4), u32(4), lengthPrefixedUtf16(''), u32(4000), zero(8), u32(0), u16(0), Buffer.from('Document for S-Pen SDK'));
 	return zipSync({
-		'note.note': join(note, createHash('sha256').update(note).digest()),
-		'width.page': singleLayerPage('width', example.width, 500),
-		'end_tag.bin': join(u16(tag.length), tag)
+		...listNoteMetadata('width', example.width, 500, 360, 500, title, body),
+		'width.page': singleLayerPage('width', example.width, 500)
 	});
 }
 

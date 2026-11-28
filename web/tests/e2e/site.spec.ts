@@ -1,4 +1,4 @@
-import { corpusNotebook } from '../fixtures/optional-notebooks';
+import { viewerNotebook } from '../fixtures/pdf-note';
 import { expect, test, type Locator, type Page } from '../fixtures/browser';
 
 const analyticsScriptUrl = 'https://rybbit.twango.dev/api/script.js';
@@ -180,15 +180,15 @@ test('interface motion follows the reduced-motion preference', async ({ page }) 
 	expect(timings.transitionDelaySeconds).toBe(0);
 });
 
-test('real fixture parses, renders, and exports without an upload', async ({ page }, testInfo) => {
+test('viewer parses, renders, and exports without an upload', async ({ page }, testInfo) => {
 	test.skip(testInfo.project.name !== 'chromium', 'One real WASM smoke test is sufficient.');
-	const localFixture = process.env.SDOCX_E2E_FIXTURE ?? corpusNotebook('01-basic-formatting.sdocx');
+	const localFixture = process.env.SDOCX_E2E_FIXTURE ?? viewerNotebook();
 	const remoteRequests = collectUnexpectedRemoteRequests(page);
 
 	await page.goto('/');
 	await page.locator('input[type=file]').setInputFiles(localFixture);
 
-	await expect(page.getByRole('heading', { name: '01-basic-test' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: typeof localFixture === 'string' ? '01-basic-test' : 'Viewer controls' })).toBeVisible();
 	await expect(page.getByAltText('Rendered preview of page 1')).toBeVisible();
 	const pageStack = page.locator('.page-stack');
 	await expect(pageStack.locator('img')).toHaveCount(5);
@@ -307,7 +307,7 @@ test('real fixture parses, renders, and exports without an upload', async ({ pag
 	const downloadStarted = page.waitForEvent('download');
 	await page.getByRole('button', { name: 'Download SVG', exact: true }).click();
 	const download = await downloadStarted;
-	expect(download.suggestedFilename()).toBe('01-basic-formatting-page-001.svg');
+	expect(download.suggestedFilename()).toBe(typeof localFixture === 'string' ? '01-basic-formatting-page-001.svg' : 'viewer-pages-page-001.svg');
 	await expect(page.getByRole('dialog').getByRole('link', { name: 'Star on GitHub' })).toBeVisible();
 	await page.getByRole('button', { name: 'Close', exact: true }).click();
 	const oldPreview = await preview.elementHandle();

@@ -5,7 +5,7 @@ import { zipSync } from 'fflate';
 import { PDFDocument, PDFHexString, PDFObjectParser, PDFString } from 'pdf-lib';
 import { pdfObjectText } from '../fixtures/pdf-objects';
 import { expect, test } from '../fixtures/browser';
-import { join, zero, u16, u32, f32, f64, frame, lengthPrefixedUtf16, objectBase, singleLayerPage } from '../fixtures/wdoc';
+import { join, zero, u16, u32, f32, f64, frame, listNoteMetadata, objectBase, singleLayerPage } from '../fixtures/wdoc';
 
 interface CellLayout {
 	text: string;
@@ -36,14 +36,9 @@ function cellNote(source: CellLayout, offset: number) {
 	const emptyCommon = join(u32(0), u32(0), u32(0), zero(16), zero(11));
 	const title = join(base, frame(6, 0), frame(7, 1, zero(0), join(u32(emptyCommon.length), emptyCommon)));
 
-	const note = join(zero(4), Buffer.from([1, 0, 1, 0]), u32(5500), lengthPrefixedUtf16('cell'), u32(12), zero(16), ...[800, 1600, 0, 0, 4000].map(u32), u32(title.length), title, u32(body.length), body, u32(360), u32(1600));
-	note.writeUInt32LE(note.length, 0);
-	const completeNote = join(note, lengthPrefixedUtf16('Samsung Notes'));
-	const tag = join(u32(5500), lengthPrefixedUtf16('cell'), zero(8), u32(0), lengthPrefixedUtf16(''), u32(800), f32(1600), lengthPrefixedUtf16('Samsung Notes'), u32(4), u32(4), lengthPrefixedUtf16(''), u32(4000), zero(8), u32(0), u16(0), Buffer.from('Document for S-Pen SDK'));
 	return zipSync({
-		'note.note': join(completeNote, createHash('sha256').update(completeNote).digest()),
-		'cell.page': singleLayerPage('cell', 800, 1600),
-		'end_tag.bin': join(u16(tag.length), tag)
+		...listNoteMetadata('cell', 800, 1600, 360, 1600, title, body),
+		'cell.page': singleLayerPage('cell', 800, 1600)
 	});
 }
 

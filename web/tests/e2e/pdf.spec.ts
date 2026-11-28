@@ -1,10 +1,9 @@
-import { corpusNotebook } from '../fixtures/optional-notebooks';
 import { expect, test, type Page } from '../fixtures/browser';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import { pdfObjectText } from '../fixtures/pdf-objects';
-import { pdfNote } from '../fixtures/pdf-note';
+import { pdfNote, viewerNotebook } from '../fixtures/pdf-note';
 import type { ConverterRequest } from '../../src/lib/converter/protocol';
 
 declare global {
@@ -90,11 +89,11 @@ test('PDF reports unsupported page dimensions without claiming a download', asyn
 	await expect(page.getByRole('dialog').getByText('Download started', { exact: true })).toBeVisible();
 });
 
-test('real WASM document exports all pages as a PDF', async ({ page }) => {
-	const realFixture = corpusNotebook('01-basic-formatting.sdocx');
+test('PDF export omits the trailing compatibility page', async ({ page }) => {
+	const fixture = viewerNotebook();
 	await page.route('https://rybbit.twango.dev/api/script.js', (route) => route.fulfill({ body: '' }));
 	await page.goto('/');
-	await page.locator('input[type=file]').setInputFiles(realFixture);
+	await page.locator('input[type=file]').setInputFiles(fixture);
 	await expect(page.getByAltText('Rendered preview of page 5')).toBeAttached();
 	await page.getByRole('button', { name: 'Export document', exact: true }).click();
 	await page.getByLabel('Format', { exact: true }).selectOption('pdf');
@@ -102,7 +101,7 @@ test('real WASM document exports all pages as a PDF', async ({ page }) => {
 	const started = page.waitForEvent('download');
 	await page.getByRole('button', { name: 'Download PDF', exact: true }).click();
 	const download = await started;
-	expect(download.suggestedFilename()).toBe('01-basic-formatting.pdf');
+	expect(download.suggestedFilename()).toBe('viewer-pages.pdf');
 	const bytes = await readFile((await download.path())!);
 	const { pdf } = await inspectPdf(bytes);
 	expect(pdf.getPageCount()).toBe(5);

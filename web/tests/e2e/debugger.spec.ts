@@ -1,4 +1,5 @@
 import { corpusNotebook, externalNotebook } from '../fixtures/optional-notebooks';
+import { viewerNotebook } from '../fixtures/pdf-note';
 import { test, expect } from '../fixtures/browser';
 test.beforeEach(async ({ page }) => {
 	await page.route('https://rybbit.twango.dev/api/script.js', (r) =>
@@ -106,7 +107,7 @@ test('V14 fountain SVG retains visible ink when loaded as an image', async ({ pa
 test('debugger exposes physical pages, metadata and original source bytes', async ({
 	page
 }) => {
-	const fixture = corpusNotebook('01-basic-formatting.sdocx');
+	const fixture = viewerNotebook();
 	const errors: string[] = [];
 	page.on('pageerror', (e) => errors.push(e.message));
 	await page.goto('/');
@@ -146,7 +147,7 @@ test('debugger exposes physical pages, metadata and original source bytes', asyn
 test('handwriting replay scrubs and selects source samples', async ({
 	page
 }) => {
-	const handwriting = externalNotebook('SDOCX_DEBUG_FIXTURE');
+	const handwriting = process.env.SDOCX_DEBUG_FIXTURE ?? viewerNotebook();
 	const errors: string[] = [];
 	page.on('pageerror', (e) => errors.push(e.message));
 	await page.goto('/');
@@ -174,7 +175,7 @@ test('handwriting replay scrubs and selects source samples', async ({
 	expect(errors).toEqual([]);
 });
 test('debugger switches panels at narrow widths', async ({ page }) => {
-	const fixture = corpusNotebook('01-basic-formatting.sdocx');
+	const fixture = viewerNotebook();
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto('/');
 	await page.locator('input[type=file]').setInputFiles(fixture);
@@ -273,7 +274,7 @@ test('dense replay measures frame cadence and releases browser resources', async
 test('sidebar preserves the viewer images, camera and gesture cache', async ({
 	page
 }) => {
-	const handwriting = externalNotebook('SDOCX_DEBUG_FIXTURE');
+	const handwriting = process.env.SDOCX_DEBUG_FIXTURE ?? viewerNotebook();
 	await page.goto('/');
 	await page.locator('input[type=file]').setInputFiles(handwriting);
 	const image = page.locator(
@@ -375,7 +376,7 @@ test('sidebar preserves the viewer images, camera and gesture cache', async ({
 test('sidebar and existing page navigation stay synchronized', async ({
 	page
 }) => {
-	const fixture = corpusNotebook('01-basic-formatting.sdocx');
+	const fixture = viewerNotebook();
 	await page.goto('/');
 	await page.locator('input[type=file]').setInputFiles(fixture);
 	await page.getByRole('button', { name: 'Debugger', exact: true }).click();
@@ -507,7 +508,7 @@ test('dense vector scrubbing preserves state across reverse seeks', async ({ pag
 test.describe('vector replay at high screen density', () => {
 	test.use({ deviceScaleFactor: 2 });
 	test('retains vector geometry through zoom and scrolling', async ({ page }, testInfo) => {
-		const handwriting = externalNotebook('SDOCX_DEBUG_FIXTURE');
+		const handwriting = process.env.SDOCX_DEBUG_FIXTURE ?? viewerNotebook();
 		const errors: string[] = [];
 		page.on('pageerror', error => errors.push(error.message));
 		const { vector, geometry, initial } = await test.step('Prepare high-density vector replay', async () => {
