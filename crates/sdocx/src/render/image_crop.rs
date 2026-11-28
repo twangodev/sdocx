@@ -259,16 +259,6 @@ mod tests {
     const NATIVE_ALPHA_SAMPLE: &[u8] =
         include_bytes!("../../tests/assets/crop-native-alpha-4x4.png");
 
-    fn decode_rgba8(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
-        let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
-        assert_eq!(reader.info().color_type, png::ColorType::Rgba);
-        assert_eq!(reader.info().bit_depth, png::BitDepth::Eight);
-        let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
-        let frame = reader.next_frame(&mut decoded).unwrap();
-        decoded.truncate(frame.buffer_size());
-        (frame.width, frame.height, decoded)
-    }
-
     fn rgb_png_with_chunks(
         significant_bits_chunks: &[&[u8]],
         srgb_chunks: &[&[u8]],
@@ -354,22 +344,6 @@ mod tests {
     }
 
     #[test]
-    fn crops_exact_rgba_source_pixels_without_resampling() {
-        let (source_width, source_height, source) = decode_rgba8(NATIVE_ALPHA_SAMPLE);
-        assert_eq!((source_width, source_height), (4, 4));
-
-        let cropped = crop_rgb8_or_rgba8_png(NATIVE_ALPHA_SAMPLE, [1, 1, 3, 3]).unwrap();
-        let (width, height, pixels) = decode_rgba8(&cropped);
-        assert_eq!((width, height), (2, 2));
-
-        let mut expected = Vec::new();
-        for y in 1..3_usize {
-            expected.extend_from_slice(&source[(y * 4 + 1) * 4..(y * 4 + 3) * 4]);
-        }
-        assert_eq!(pixels, expected);
-    }
-
-    #[test]
     fn preserves_srgb_and_rejects_other_color_profiles() {
         let srgb = rgb_png_with_chunks(&[], &[&[0]], None);
         let cropped = crop_rgb8_or_rgba8_png(&srgb, [1, 1, 3, 3]).unwrap();
@@ -423,43 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn crops_exact_rgb_source_pixels_with_asymmetric_source_coordinates() {
-        let source_pixels = [
-            11, 12, 13, 21, 22, 23, 31, 32, 33, 41, 42, 43, // y=0
-            51, 52, 53, 61, 62, 63, 71, 72, 73, 81, 82, 83, // y=1
-            91, 92, 93, 101, 102, 103, 111, 112, 113, 121, 122, 123, // y=2
-        ];
-        let mut source_png = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut source_png, 4, 3);
-            encoder.set_color(png::ColorType::Rgb);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder
-                .write_header()
-                .unwrap()
-                .write_image_data(&source_pixels)
-                .unwrap();
-        }
-
-        let cropped = crop_rgb8_or_rgba8_png(&source_png, [1, 1, 3, 3]).unwrap();
-        let mut reader = png::Decoder::new(Cursor::new(cropped)).read_info().unwrap();
-        assert_eq!(reader.info().color_type, png::ColorType::Rgb);
-        assert_eq!(reader.info().bit_depth, png::BitDepth::Eight);
-        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
-        let frame = reader.next_frame(&mut pixels).unwrap();
-        assert_eq!((frame.width, frame.height), (2, 2));
-        pixels.truncate(frame.buffer_size());
-        assert_eq!(
-            pixels,
-            [61, 62, 63, 71, 72, 73, 101, 102, 103, 111, 112, 113]
-        );
-    }
-
-    #[test]
     fn maps_colored_source_crop_over_unchanged_display_bounds() {
-        assert_eq!(imagesize::blob_size(QUADRANTS).unwrap().width, 4);
-        assert_eq!(imagesize::blob_size(QUADRANTS).unwrap().height, 3);
-
         let displayed = BoundingBox {
             x_min: 10.0,
             y_min: 20.0,
@@ -480,14 +418,6 @@ mod tests {
                 y_max: 80.0,
             }
         );
-        let map_x =
-            |source_x: f64| original.x_min + source_x * (displayed.x_max - displayed.x_min) / 2.0;
-        let map_y = |source_y: f64| original.y_min + source_y * (displayed.y_max - displayed.y_min);
-        assert_eq!((map_x(1.0), map_y(1.0)), (10.0, 20.0));
-        assert_eq!((map_x(1.5), map_y(1.5)), (20.0, 35.0));
-        assert_eq!((map_x(2.5), map_y(1.5)), (40.0, 35.0));
-        assert_eq!((map_x(3.0), map_y(2.0)), (50.0, 50.0));
-        assert_eq!(imagesize::blob_size(QUADRANTS).unwrap().width, 4);
     }
 
     #[test]

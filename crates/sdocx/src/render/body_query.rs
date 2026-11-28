@@ -396,7 +396,12 @@ mod tests {
             ([0.0, 10.0, 0.0, 20.0], false),
             ([48.0, 20.0, 48.0, 30.0], false),
         ]);
-        assert!(!snapshot.query([0.0, 0.0, 100.0, 40.0]).visible);
+        let band = [0.0, 0.0, 100.0, 40.0];
+        assert_eq!(snapshot.line_range(band), Some((0, 1)));
+        let selected = snapshot.query(band);
+        assert!(!selected.visible);
+        assert_eq!(selected.line_index, Some(0));
+        assert_eq!(selected.line_rect, [0.0, 10.0, 0.0, 20.0]);
         assert!(!snapshot.query([0.0, 21.0, 49.0, 22.0]).visible);
         assert!(!snapshot.query([0.0, 20.0, 0.0, 21.0]).visible);
         assert!(!snapshot.query([0.0, 22.0, 100.0, 22.0]).visible);

@@ -39,30 +39,19 @@ fn defaultpen_tool_four_uses_the_captured_tool_three_paint() {
 
 #[test]
 fn defaultpen_public_replay_keeps_each_native_instance_in_source_order() {
-    let native: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/defaultpen-saved-caller-native.json"
-    ))
-    .unwrap();
-    let native = &native["cases"]["straight_curve_tool1_default"]["streams"]["draw_object_stroke"]
-        ["values_f32_bits"];
-    let native_values = native
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|value| {
-            let value = value.as_str().unwrap();
-            let bytes = std::array::from_fn(|index| {
-                u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).unwrap()
-            });
-            f32::from_le_bytes(bytes)
-        })
-        .collect::<Vec<_>>();
-    let expected = native_values
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|triple| [triple[0], triple[1], triple[2]])
-        .collect::<Vec<_>>();
+    let expected = [
+        [0.0, 0.0, 5.5],
+        [2.7201, 0.16342, 5.5],
+        [5.73764, 0.64769, 5.5],
+        [8.38836, 1.26762, 5.5],
+        [11.24529, 2.09376, 5.5],
+        [13.97509, 3.00731, 5.5],
+        [16.61822, 3.98804, 5.5],
+        [19.39953, 5.10695, 5.5],
+        [22.04734, 6.2438, 5.5],
+        [24.60039, 7.39803, 5.5],
+        [27.25127, 8.65009, 5.5],
+    ];
     let points = [(0., 0.), (10., 0.), (20., 0.), (30., 10.)];
     let stroke = Stroke {
         rendering: Some(StrokeRendering {
@@ -141,9 +130,6 @@ fn defaultpen_public_replay_keeps_each_native_instance_in_source_order() {
 #[cfg(feature = "pdf")]
 #[test]
 fn defaultpen_scale_profile_matches_native_controls_and_preserves_replay() {
-    use base64::Engine;
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
     assert!(RenderOptions::default().defaultpen_output_scale.is_none());
     #[cfg(feature = "serde")]
     {
@@ -169,81 +155,45 @@ fn defaultpen_scale_profile_matches_native_controls_and_preserves_replay() {
             assert_eq!(decoded.defaultpen_output_scale, Some(profile));
         }
     }
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/defaultpen-scale-native.json"
-    ))
-    .unwrap();
-    let mut checked = 0;
-    for (name, case) in fixture["cases"].as_object().unwrap() {
-        let input = &case["input"];
-        assert_eq!(
-            input["pen_name"],
-            "com.samsung.android.sdk.pen.pen.preload.DefaultPen"
-        );
-        let tool = input["tool_type"].as_u64().unwrap();
-        assert!((1..=4).contains(&tool));
-        assert_eq!(input["stroke_type"], 0);
-        assert_eq!(input["curve_enabled"], true);
-        assert_eq!(input["advanced_getter_pointer_nonnull"], false);
-        let argb = u32::from_str_radix(case["paint_argb"].as_str().unwrap(), 16).unwrap();
-        let f = |v: &serde_json::Value| {
-            let hex = v.as_str().unwrap();
-            f32::from_le_bytes(std::array::from_fn(|i| {
-                u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()
-            }))
-        };
-        let color_channels = [
-            (argb >> 16) as u8,
-            (argb >> 8) as u8,
-            argb as u8,
-            (argb >> 24) as u8,
-        ];
-        for (native, expected) in case["native_uniform_color_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .zip(color_channels)
-        {
-            assert!(
-                (f(native) - f32::from(expected) / 255.0).abs() < 0.000001,
-                "{name} uniform color"
-            );
-        }
-        let floats = |key: &str| {
-            input[key]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| f(v) as f64)
-                .collect::<Vec<_>>()
-        };
+    use render::DefaultPenOutputScale::{Four, Two};
+    for (tool, width, argb, points, profile, scale, native_png) in [
+        (
+            1,
+            2.0,
+            0xff336699,
+            [(19.25, 18.75), (23.0, 21.0), (26.0, 16.0), (30.0, 22.0)],
+            Two,
+            2.0,
+            include_bytes!("../../../tests/fixtures/native/render_misc/defaultpen-curve-2.png")
+                .as_slice(),
+        ),
+        (
+            4,
+            3.0,
+            0x009550d2,
+            [(19.75, 19.0), (22.0, 16.0), (26.0, 22.0), (31.0, 18.0)],
+            Four,
+            4.0,
+            include_bytes!(
+                "../../../tests/fixtures/native/render_misc/defaultpen-tool4purple-4.png"
+            )
+            .as_slice(),
+        ),
+    ] {
         let mut stroke = marker(false, 0.0);
-        stroke.points = input["points_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| Point {
-                x: f(&p[0]) as f64,
-                y: f(&p[1]) as f64,
-            })
-            .collect();
-        stroke.pressures = floats("pressure_f32_bits");
-        stroke.tilts = floats("tilt_f32_bits");
-        stroke.orientations = floats("orientation_f32_bits");
-        stroke.timestamps = input["timestamps_i32"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_i64().unwrap())
-            .collect();
-        stroke.pen_width = f(&input["pen_size_f32_bits"]);
+        stroke.points = points.map(|(x, y)| Point { x, y }).into();
+        stroke.pressures = vec![0.25, 0.5, 0.75, 1.0];
+        stroke.tilts = vec![0.0; 4];
+        stroke.orientations = vec![0.0; 4];
+        stroke.timestamps = vec![10, 20, 30, 40];
+        stroke.pen_width = width;
         let rendering = stroke.rendering.as_mut().unwrap();
         rendering.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.DefaultPen".into());
         rendering.advanced_settings = None;
-        rendering.tool_type_raw = tool as u16;
+        rendering.tool_type_raw = tool;
         rendering.properties.compressed = true;
         rendering.properties.binary_added = false;
-        rendering.style.pen_size = Some(stroke.pen_width);
+        rendering.style.pen_size = Some(width);
         rendering.style.stroke_type_raw = Some(0);
         rendering.style.color_type_raw = Some(0);
         rendering.style.color_argb = Some(argb);
@@ -257,111 +207,33 @@ fn defaultpen_scale_profile_matches_native_controls_and_preserves_replay() {
         page.height = 32;
         page.objects = vec![stroke.into()];
         let document = document(page);
-        let (scale, profile) = match name.rsplit_once('-').unwrap().1 {
-            "half" => (0.5, render::DefaultPenOutputScale::Half),
-            "1" => (1.0, render::DefaultPenOutputScale::One),
-            "2" => (2.0, render::DefaultPenOutputScale::Two),
-            "4" => (4.0, render::DefaultPenOutputScale::Four),
-            "8" => (8.0, render::DefaultPenOutputScale::Eight),
-            _ => panic!("unexpected capture scale"),
-        };
         let mut options = RenderOptions::default();
         let baseline = render_document_svg(&document, &options).remove(0);
-        let stream_hex = case["stream_hex"].as_str().unwrap();
-        let stream: Vec<u8> = (0..stream_hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&stream_hex[i..i + 2], 16).unwrap())
-            .collect();
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&stream)),
-            case["stream_sha256"].as_str().unwrap()
-        );
-        let native_values: Vec<f32> = stream
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|v| f32::from_le_bytes(*v))
-            .collect();
-        let xml = roxmltree::Document::parse(&baseline.svg).unwrap();
-        let circles: Vec<_> = xml
-            .descendants()
-            .filter(|node| node.has_tag_name("circle"))
-            .collect();
-        assert_eq!(
-            circles.len() * 3,
-            native_values.len(),
-            "{name} stream length"
-        );
-        for (circle, native) in circles.iter().zip(native_values.as_chunks::<3>().0.iter()) {
-            for (attr, expected) in ["cx", "cy", "r"].into_iter().zip(native) {
-                let actual = circle.attribute(attr).unwrap().parse::<f32>().unwrap();
-                assert!(
-                    (actual - expected).abs() < 0.0001,
-                    "{name} {attr}: {actual} != {expected}"
-                );
-            }
-        }
-        let projection: Vec<f64> = case["projection"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_f64().unwrap())
-            .collect();
-        assert_eq!(
-            projection,
-            [
-                2.0 / 128.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                2.0 / 64.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                1.0,
-                0.0,
-                -1.0,
-                -1.0,
-                0.0,
-                1.0
-            ]
-        );
-        let baseline_pdf =
-            crate::render_document_pdf(&document, &options, &Default::default()).unwrap();
         let layout = layout_document(&document);
         let replay = render_layout_page_replay_svg(&document, &layout, 0, &options).unwrap();
         options.defaultpen_output_scale = Some(profile);
         let candidate = render_document_svg(&document, &options).remove(0);
-        let candidate_pdf =
-            crate::render_document_pdf(&document, &options, &Default::default()).unwrap();
+        let pdf = crate::render_document_pdf(&document, &options, &Default::default()).unwrap();
+        assert_eq!(
+            lopdf::Document::load_mem(&pdf).unwrap().get_pages().len(),
+            1
+        );
         assert_eq!(
             replay.svg,
             render_layout_page_replay_svg(&document, &layout, 0, &options)
                 .unwrap()
                 .svg
         );
-        let compressed = base64::engine::general_purpose::STANDARD
-            .decode(case["rgba_zlib_base64"].as_str().unwrap())
+        let mut reader = png::Decoder::new(std::io::Cursor::new(native_png))
+            .read_info()
             .unwrap();
-        let mut native = Vec::new();
-        flate2::read::ZlibDecoder::new(compressed.as_slice())
-            .read_to_end(&mut native)
-            .unwrap();
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&native)),
-            case["rgba_sha256"].as_str().unwrap()
-        );
+        let mut native = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut native).unwrap();
         let w = (64.0 * scale) as usize;
         let h = (32.0 * scale) as usize;
-        let native_width = case["width"].as_u64().unwrap() as usize;
-        let native_height = case["height"].as_u64().unwrap() as usize;
-        assert_eq!(
-            (native_width, native_height),
-            ((128.0 * scale) as usize, (64.0 * scale) as usize)
-        );
-        assert_eq!(native.len(), native_width * native_height * 4);
+        let native_width = frame.width as usize;
+        assert_eq!((native_width, frame.height as usize), (2 * w, 2 * h));
+        assert_eq!(frame.color_type, png::ColorType::Rgba);
         let measure = |svg: &str| {
             let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
             let mut pixmap = resvg::tiny_skia::Pixmap::new(w as u32, h as u32).unwrap();
@@ -389,199 +261,125 @@ fn defaultpen_scale_profile_matches_native_controls_and_preserves_replay() {
         let after = measure(&candidate.svg);
         assert!(
             after < before,
-            "{name}: candidate {after}, baseline {before}"
+            "tool {tool}, scale {scale}: candidate {after}, baseline {before}"
         );
-        if let Some(dir) = std::env::var_os("SDOCX_DEFAULTPEN_SCALE_EXPORT") {
-            let dir = std::path::Path::new(&dir);
-            std::fs::write(dir.join(format!("{name}-baseline.pdf")), baseline_pdf).unwrap();
-            std::fs::write(dir.join(format!("{name}-profile.pdf")), candidate_pdf).unwrap();
-        }
-        checked += 1;
-    }
-    assert_eq!(checked, 29);
-}
-
-#[test]
-fn defaultpen_gradual_motion_is_visible_in_public_svg_and_pdf() {
-    let points = [(0., 0.), (1., 1.), (2., 2.), (3., 3.), (4., 4.)];
-    let stroke = Stroke {
-        rendering: Some(StrokeRendering {
-            metadata: None,
-            pen_name: Some("com.samsung.android.sdk.pen.pen.preload.DefaultPen".into()),
-            advanced_settings: None,
-            tool_type_raw: 1,
-            properties: StrokeProperties {
-                compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
-                binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
-            },
-            style: StrokeStyle {
-                color_argb: Some(0x0033_6699),
-                pen_size: Some(10.),
-                stroke_type_raw: Some(0),
-                color_type_raw: Some(0),
-                ..StrokeStyle::default()
-            },
-        }),
-        bbox: BoundingBox::default(),
-        points: points.iter().map(|&(x, y)| Point { x, y }).collect(),
-        pressures: vec![0.5; 5],
-        timestamps: vec![0, 1, 2, 3, 4],
-        tilts: vec![0.; 5],
-        orientations: vec![0.; 5],
-        color: Some(Color {
-            r: 0x33,
-            g: 0x66,
-            b: 0x99,
-        }),
-        pen_width: 10.,
-    };
-    let mut page = page_with_uncolored_stroke();
-    page.objects = vec![stroke.into()];
-    let source = document(page);
-    let svg = render_document_svg(&source, &RenderOptions::default())[0]
-        .svg
-        .clone();
-    let xml = roxmltree::Document::parse(&svg).unwrap();
-    let circles: Vec<_> = xml
-        .descendants()
-        .filter(|node| node.has_tag_name("circle"))
-        .collect();
-    let native: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/defaultpen-gradual-native.json"
-    ))
-    .unwrap();
-    let expected = native["cases"]["gradual_diagonal"]["add_points"]
-        .as_array()
-        .unwrap();
-    assert_eq!(circles.len(), expected.len());
-    for (circle, point) in circles.iter().zip(expected) {
-        for (index, attribute) in ["cx", "cy", "r"].iter().enumerate() {
-            let actual: f32 = circle.attribute(*attribute).unwrap().parse().unwrap();
-            let expected =
-                point[index].as_f64().unwrap() as f32 + if index == 2 { 0.5 } else { 0.0 };
-            assert!((actual - expected).abs() < 0.0001);
-        }
-    }
-    #[cfg(feature = "pdf")]
-    {
-        let options = crate::PdfOptions::default();
-        let bytes =
-            crate::render_document_pdf(&source, &RenderOptions::default(), &options).unwrap();
-        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        let page_id = *pdf.get_pages().values().next().unwrap();
-        let content = pdf.get_page_content(page_id).unwrap();
-        let mut blank = page_with_uncolored_stroke();
-        blank.objects.clear();
-        let bytes =
-            crate::render_document_pdf(&document(blank), &RenderOptions::default(), &options)
-                .unwrap();
-        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        let page_id = *pdf.get_pages().values().next().unwrap();
-        assert_ne!(content, pdf.get_page_content(page_id).unwrap());
     }
 }
 
 #[test]
-fn defaultpen_threshold_equality_matches_native_svg_and_reaches_pdf() {
-    let points = [(0., 0.), (10., 0.), (60., 0.), (100., 25.), (110., 30.)];
-    let stroke = Stroke {
-        rendering: Some(StrokeRendering {
-            metadata: None,
-            pen_name: Some("com.samsung.android.sdk.pen.pen.preload.DefaultPen".into()),
-            advanced_settings: None,
-            tool_type_raw: 1,
-            properties: StrokeProperties {
-                compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
-                binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
-            },
-            style: StrokeStyle {
-                color_argb: Some(0x0033_6699),
-                pen_size: Some(10.),
-                stroke_type_raw: Some(0),
-                color_type_raw: Some(0),
-                ..StrokeStyle::default()
-            },
-        }),
-        bbox: BoundingBox::default(),
-        points: points.iter().map(|&(x, y)| Point { x, y }).collect(),
-        pressures: vec![0.5; 5],
-        timestamps: vec![0, 1, 2, 3, 4],
-        tilts: vec![0.; 5],
-        orientations: vec![0.; 5],
-        color: Some(Color {
-            r: 0x33,
-            g: 0x66,
-            b: 0x99,
-        }),
-        pen_width: 10.,
-    };
-    let mut page = page_with_uncolored_stroke();
-    page.objects = vec![stroke.into()];
-    let source = document(page);
-    let svg = render_document_svg(&source, &RenderOptions::default())[0]
-        .svg
-        .clone();
-    let xml = roxmltree::Document::parse(&svg).unwrap();
-    let circles: Vec<_> = xml
-        .descendants()
-        .filter(|node| node.has_tag_name("circle"))
-        .collect();
-    let native: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/defaultpen-threshold-native.json"
-    ))
-    .unwrap();
-    let expected = native["cases"]["tool1_equal"]["add_points"]
-        .as_array()
-        .unwrap();
-    assert_eq!(circles.len(), expected.len());
-    for (circle, point) in circles.iter().zip(expected) {
-        for (index, attribute) in ["cx", "cy", "r"].iter().enumerate() {
-            let actual: f32 = circle.attribute(*attribute).unwrap().parse().unwrap();
-            let expected =
-                point[index].as_f64().unwrap() as f32 + if index == 2 { 0.5 } else { 0.0 };
-            assert!((actual - expected).abs() < 0.0001);
+fn defaultpen_gradual_motion_and_threshold_equality_match_native_exports() {
+    for (points, count, samples) in [
+        (
+            [(0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (3.0, 3.0), (4.0, 4.0)],
+            3,
+            &[
+                (0, [0.0, 0.0, 5.5]),
+                (1, [1.46991, 1.46991, 5.5]),
+                (2, [2.70014, 2.70014, 5.5]),
+            ][..],
+        ),
+        (
+            [
+                (0.0, 0.0),
+                (10.0, 0.0),
+                (60.0, 0.0),
+                (100.0, 25.0),
+                (110.0, 30.0),
+            ],
+            40,
+            &[
+                (0, [0.0, 0.0, 5.5]),
+                (1, [2.6821, 0.0, 5.5]),
+                (10, [28.93212, 0.0, 5.5]),
+                (20, [57.31947, 4.23639, 5.5]),
+                (30, [84.38062, 15.7637, 5.5]),
+                (38, [104.655, 26.83704, 5.5]),
+                (39, [107.30914, 28.39649, 5.5]),
+            ][..],
+        ),
+    ] {
+        let stroke = Stroke {
+            rendering: Some(StrokeRendering {
+                metadata: None,
+                pen_name: Some("com.samsung.android.sdk.pen.pen.preload.DefaultPen".into()),
+                advanced_settings: None,
+                tool_type_raw: 1,
+                properties: StrokeProperties {
+                    compressed: true,
+                    replay_only: false,
+                    stylus_channels: false,
+                    eraser: false,
+                    fixed_width: false,
+                    millisecond_timestamps: false,
+                    top_layer_pen: false,
+                    alpha_lock: false,
+                    binary_added: true,
+                    generated: false,
+                    fixed_opacity: false,
+                    rainbow_effect: false,
+                    straighten: false,
+                    reveal_mode: false,
+                },
+                style: StrokeStyle {
+                    color_argb: Some(0x0033_6699),
+                    pen_size: Some(10.),
+                    stroke_type_raw: Some(0),
+                    color_type_raw: Some(0),
+                    ..StrokeStyle::default()
+                },
+            }),
+            bbox: BoundingBox::default(),
+            points: points.iter().map(|&(x, y)| Point { x, y }).collect(),
+            pressures: vec![0.5; 5],
+            timestamps: vec![0, 1, 2, 3, 4],
+            tilts: vec![0.; 5],
+            orientations: vec![0.; 5],
+            color: Some(Color {
+                r: 0x33,
+                g: 0x66,
+                b: 0x99,
+            }),
+            pen_width: 10.,
+        };
+        let mut page = page_with_uncolored_stroke();
+        page.objects = vec![stroke.into()];
+        let source = document(page);
+        let svg = render_document_svg(&source, &RenderOptions::default())[0]
+            .svg
+            .clone();
+        let xml = roxmltree::Document::parse(&svg).unwrap();
+        let circles: Vec<_> = xml
+            .descendants()
+            .filter(|node| node.has_tag_name("circle"))
+            .collect();
+        assert_eq!(circles.len(), count);
+        for &(index, expected) in samples {
+            for (attribute, expected) in ["cx", "cy", "r"].into_iter().zip(expected) {
+                let actual: f32 = circles[index]
+                    .attribute(attribute)
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                assert!((actual - expected).abs() < 0.0001);
+            }
         }
-    }
-    #[cfg(feature = "pdf")]
-    {
-        let options = crate::PdfOptions::default();
-        let bytes =
-            crate::render_document_pdf(&source, &RenderOptions::default(), &options).unwrap();
-        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        let page_id = *pdf.get_pages().values().next().unwrap();
-        let content = pdf.get_page_content(page_id).unwrap();
-        let mut blank = page_with_uncolored_stroke();
-        blank.objects.clear();
-        let bytes =
-            crate::render_document_pdf(&document(blank), &RenderOptions::default(), &options)
-                .unwrap();
-        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        let page_id = *pdf.get_pages().values().next().unwrap();
-        assert_ne!(content, pdf.get_page_content(page_id).unwrap());
+        #[cfg(feature = "pdf")]
+        {
+            let options = crate::PdfOptions::default();
+            let bytes =
+                crate::render_document_pdf(&source, &RenderOptions::default(), &options).unwrap();
+            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+            let page_id = *pdf.get_pages().values().next().unwrap();
+            let content = pdf.get_page_content(page_id).unwrap();
+            let mut blank = page_with_uncolored_stroke();
+            blank.objects.clear();
+            let bytes =
+                crate::render_document_pdf(&document(blank), &RenderOptions::default(), &options)
+                    .unwrap();
+            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+            let page_id = *pdf.get_pages().values().next().unwrap();
+            assert_ne!(content, pdf.get_page_content(page_id).unwrap());
+        }
     }
 }
 

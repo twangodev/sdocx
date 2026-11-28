@@ -122,28 +122,102 @@ fn page(id: &str, width: u32, height: u32) -> Vec<u8> {
     .concat()
 }
 
-fn parsed(case: &serde_json::Value, padding: u32, font_span: bool) -> Document {
+struct BodyCase {
+    name: &'static str,
+    source: &'static str,
+    width: u32,
+    height: u32,
+    lines: [[i32; 2]; 6],
+    text: [[i32; 2]; 6],
+}
+const BODY_CASES: &[BodyCase] = &[
+    BodyCase {
+        name: "default-wide",
+        source: "AV abc",
+        width: 90,
+        height: 20,
+        lines: [[0, 1], [1, 0], [-1, 0], [-1, 0], [-1, 0], [-1, 0]],
+        text: [[0, 6], [6, 0], [-1, 0], [-1, 0], [-1, 0], [-1, 0]],
+    },
+    BodyCase {
+        name: "default-narrow",
+        source: "AV abc",
+        width: 20,
+        height: 20,
+        lines: [[0, 1], [1, 1], [1, 2], [2, 2], [3, 1], [4, 0]],
+        text: [[0, 1], [1, 2], [1, 4], [3, 3], [5, 1], [6, 0]],
+    },
+    BodyCase {
+        name: "ordinary-wrapped",
+        source: "AV abc AV abc AV abc",
+        width: 40,
+        height: 20,
+        lines: [[0, 1], [1, 1], [1, 2], [2, 2], [3, 2], [4, 2]],
+        text: [[0, 3], [3, 4], [3, 7], [7, 7], [10, 7], [14, 6]],
+    },
+    BodyCase {
+        name: "hard-newline",
+        source: "AV\nTo\nlast",
+        width: 90,
+        height: 20,
+        lines: [[0, 1], [1, 1], [1, 2], [2, 1], [3, 0], [-1, 0]],
+        text: [[0, 2], [2, 3], [2, 8], [5, 5], [10, 0], [-1, 0]],
+    },
+    BodyCase {
+        name: "leading-newline",
+        source: "\nAV",
+        width: 90,
+        height: 20,
+        lines: [[0, 1], [0, 2], [1, 1], [2, 0], [-1, 0], [-1, 0]],
+        text: [[0, 0], [0, 3], [0, 3], [3, 0], [-1, 0], [-1, 0]],
+    },
+    BodyCase {
+        name: "consecutive-newlines",
+        source: "AV\n\nTo",
+        width: 90,
+        height: 20,
+        lines: [[0, 1], [1, 1], [1, 2], [2, 1], [3, 0], [-1, 0]],
+        text: [[0, 2], [2, 1], [2, 4], [3, 3], [6, 0], [-1, 0]],
+    },
+    BodyCase {
+        name: "newline-only",
+        source: "\n",
+        width: 90,
+        height: 20,
+        lines: [[0, 1], [0, 2], [1, 1], [2, 0], [-1, 0], [-1, 0]],
+        text: [[0, 0], [0, 1], [0, 1], [1, 0], [-1, 0], [-1, 0]],
+    },
+    BodyCase {
+        name: "empty-default",
+        source: "",
+        width: 90,
+        height: 20,
+        lines: [[0, 1], [0, 1], [1, 0], [-1, 0], [-1, 0], [-1, 0]],
+        text: [[0, 0], [0, 0], [0, 0], [-1, 0], [-1, 0], [-1, 0]],
+    },
+    BodyCase {
+        name: "large-page",
+        source: "AV\nTo\nlast",
+        width: 90,
+        height: 100,
+        lines: [[0, 3], [3, 0], [-1, 0], [-1, 0], [-1, 0], [-1, 0]],
+        text: [[0, 10], [10, 0], [-1, 0], [-1, 0], [-1, 0], [-1, 0]],
+    },
+];
+
+fn parsed(case: &BodyCase, padding: u32, font_span: bool) -> Document {
     parsed_with_dimensions(case, padding, font_span, None, &[])
 }
 
 fn parsed_with_dimensions(
-    case: &serde_json::Value,
+    case: &BodyCase,
     padding: u32,
     font_span: bool,
     default_dimensions: Option<(u32, u32)>,
     source_sections: &[[u32; 2]],
 ) -> Document {
-    let input = &case["input"];
-    let records = input["page_records"].as_array().unwrap();
-    let width = records[0][3].as_u64().unwrap() as u32;
-    let height = records[0][4].as_u64().unwrap() as u32;
-    let body = text_object(
-        input["source_utf8"].as_str().unwrap(),
-        width,
-        1000,
-        font_span,
-        source_sections,
-    );
+    let (width, height) = (case.width, case.height);
+    let body = text_object(case.source, width, 1000, font_span, source_sections);
     let title = text_object("", 0, 0, false, &[]);
     let mut note = [
         vec![0; 4],
@@ -197,7 +271,7 @@ fn parsed_with_dimensions(
             .unwrap();
         archive.write_all(&bytes).unwrap();
     }
-    for index in 0..records.len() {
+    for index in 0..case.lines.len() {
         let id = format!("body{index}");
         archive
             .start_file(
@@ -210,26 +284,14 @@ fn parsed_with_dimensions(
     crate::parse_bytes(&archive.finish().unwrap().into_inner()).unwrap()
 }
 
-fn captures() -> Vec<serde_json::Value> {
-    let capture: serde_json::Value = serde_json::from_slice(include_bytes!(
-        "../../../../../conformance/table-bodytext-page-ranges.json"
-    ))
-    .unwrap();
-    capture["cases"].as_array().unwrap().clone()
-}
-
 #[test]
 fn parsed_no_band_profile_retains_native_line_and_source_sections() {
     let fonts = FontBook::default();
-    let mut covered = 0;
-    for case in captures().into_iter().filter(|case| {
-        case["input"]["requested_font_size_bits"].is_null()
-            && case["input"]["requested_margin_bits"].is_null()
-    }) {
-        let document = parsed(&case, 0, false);
+    for case in BODY_CASES {
+        let document = parsed(case, 0, false);
         let original = serde_json::to_value(&document).unwrap();
         let source = document.metadata.note_text.as_ref().unwrap();
-        assert_eq!(source.text, case["input"]["source_utf8"].as_str().unwrap());
+        assert_eq!(source.text, case.source);
         assert!(source.spans.is_empty());
         assert!(source.text_sections.is_empty());
         assert_eq!(document.metadata.default_page_dimensions, None);
@@ -244,46 +306,27 @@ fn parsed_no_band_profile_retains_native_line_and_source_sections() {
                     .svg
             })
             .collect::<Vec<_>>();
-        assert_eq!(cache.plans.len(), 1, "{}", case["name"]);
+        assert_eq!(cache.plans.len(), 1, "{}", case.name);
         let plan = &cache.plans[0].1;
         let pages = plan
             .native_pages
             .as_ref()
-            .unwrap_or_else(|error| panic!("{}: {error:?}", case["name"]));
-        let expected = &case["stages"][0];
-        let section_pairs =
-            |sections: &[super::super::text::native_page_index::NativePageSection]| {
-                sections
-                    .iter()
-                    .map(|section| [section.start, section.count])
-                    .collect::<Vec<_>>()
-            };
-        assert_eq!(
-            serde_json::to_value(section_pairs(
-                &pages
-                    .sections
-                    .iter()
-                    .map(|page| page.lines)
-                    .collect::<Vec<_>>()
-            ))
-            .unwrap(),
-            expected["line_sections"],
-            "{}: lines",
-            case["name"]
-        );
-        assert_eq!(
-            serde_json::to_value(section_pairs(
-                &pages
-                    .sections
-                    .iter()
-                    .map(|page| page.text)
-                    .collect::<Vec<_>>()
-            ))
-            .unwrap(),
-            expected["text_sections"],
-            "{}: source",
-            case["name"]
-        );
+            .unwrap_or_else(|error| panic!("{}: {error:?}", case.name));
+        assert_eq!(pages.sections.len(), case.lines.len(), "{}", case.name);
+        for ((page, lines), text) in pages.sections.iter().zip(case.lines).zip(case.text) {
+            assert_eq!(
+                [page.lines.start, page.lines.count],
+                lines,
+                "{} line range",
+                case.name
+            );
+            assert_eq!(
+                [page.text.start, page.text.count],
+                text,
+                "{} source range",
+                case.name
+            );
+        }
         assert!(plan.layout.native_frame.is_none());
         for (index, svg) in cold.iter().enumerate() {
             let retained = cache
@@ -296,20 +339,15 @@ fn parsed_no_band_profile_retains_native_line_and_source_sections() {
             assert_eq!(*svg, fresh.svg);
         }
         assert_eq!(serde_json::to_value(&document).unwrap(), original);
-        covered += 1;
     }
-    assert_eq!(covered, 9);
 }
 
 #[test]
 fn parsed_padding_and_font_spans_preserve_fallback_source() {
-    let case = captures()
-        .into_iter()
-        .find(|case| case["name"] == "default-wide")
-        .unwrap();
+    let case = &BODY_CASES[0];
     let fonts = FontBook::default();
     for (padding, span) in [(1, false), (0, true)] {
-        let document = parsed(&case, padding, span);
+        let document = parsed(case, padding, span);
         let original = serde_json::to_value(&document).unwrap();
         let layout = crate::layout_document(&document);
         let mut cache = DocumentTextCache::default();
@@ -337,11 +375,8 @@ fn parsed_padding_and_font_spans_preserve_fallback_source() {
 
 #[test]
 fn parsed_default_page_dimensions_preserve_native_padding_bands() {
-    let case = captures()
-        .into_iter()
-        .find(|case| case["name"] == "default-wide")
-        .unwrap();
-    let document = parsed_with_dimensions(&case, 0, false, Some((360, 20)), &[]);
+    let case = &BODY_CASES[0];
+    let document = parsed_with_dimensions(case, 0, false, Some((360, 20)), &[]);
     let original = serde_json::to_value(&document).unwrap();
     let layout = crate::layout_document(&document);
     let fonts = FontBook::default();
@@ -350,7 +385,20 @@ fn parsed_default_page_dimensions_preserve_native_padding_bands() {
         .render_layout_page_svg(&document, &layout, 0, &RenderOptions::default(), &fonts)
         .unwrap();
     let plan = &cache.plans[0].1;
-    assert!(plan.exclusions.is_some());
+    let bands = plan.exclusions.as_ref().unwrap().line_bands();
+    let extents: Vec<_> = bands.iter().map(|band| (band.top, band.bottom)).collect();
+    assert_eq!(
+        extents,
+        [
+            (-10., 10.),
+            (10., 30.),
+            (30., 50.),
+            (50., 70.),
+            (70., 90.),
+            (90., 110.),
+            (110., 130.)
+        ]
+    );
     assert!(matches!(
         plan.native_pages,
         Err(NativePageIndexUnavailable::OutsideCertificate)
@@ -360,12 +408,9 @@ fn parsed_default_page_dimensions_preserve_native_padding_bands() {
 
 #[test]
 fn parsed_saved_page_sections_remain_separate_from_measured_page_ownership() {
-    let case = captures()
-        .into_iter()
-        .find(|case| case["name"] == "default-wide")
-        .unwrap();
-    let sections = vec![[0, 6]; case["input"]["page_records"].as_array().unwrap().len()];
-    let document = parsed_with_dimensions(&case, 0, false, None, &sections);
+    let case = &BODY_CASES[0];
+    let sections = vec![[0, 6]; case.lines.len()];
+    let document = parsed_with_dimensions(case, 0, false, None, &sections);
     let original = serde_json::to_value(&document).unwrap();
     let layout = crate::layout_document(&document);
     assert!(
@@ -463,11 +508,8 @@ fn parsed_saved_page_sections_remain_separate_from_measured_page_ownership() {
 fn parsed_no_band_pdf_reuses_page_selection_and_keeps_empty_pages_empty() {
     let fonts = FontBook::default();
     for name in ["default-wide", "leading-newline", "empty-default"] {
-        let case = captures()
-            .into_iter()
-            .find(|case| case["name"] == name)
-            .unwrap();
-        let document = parsed(&case, 0, false);
+        let case = BODY_CASES.iter().find(|case| case.name == name).unwrap();
+        let document = parsed(case, 0, false);
         let original = serde_json::to_value(&document).unwrap();
         let layout = crate::layout_document(&document);
         let mut cache = DocumentTextCache::default();

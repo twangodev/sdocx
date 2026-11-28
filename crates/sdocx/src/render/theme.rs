@@ -298,21 +298,22 @@ mod tests {
 
     #[test]
     fn colors_match_native_dark_theme() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../conformance/theme-colors.json"))
-                .unwrap();
-        for case in fixture["cases"].as_array().unwrap() {
-            let input = u32::from_str_radix(case["input"].as_str().unwrap(), 16).unwrap();
-            let expected = u32::from_str_radix(case["dark"].as_str().unwrap(), 16).unwrap();
+        for (input, expected) in [
+            (0x000000, 0xffffff),
+            (0xffffff, 0x000000),
+            (0x1a1a1a, 0xe5e5e5),
+            (0x555555, 0xaaaaaa),
+            (0x808080, 0x808080),
+            (0x205018, 0xb7e7af),
+            (0x3e1a75, 0xae8ae5),
+            (0x53f153, 0x0eac0e),
+        ] {
             let color = reverse_color(Color {
                 r: (input >> 16) as u8,
                 g: (input >> 8) as u8,
                 b: input as u8,
             });
-            let actual = (input & 0xff000000)
-                | u32::from(color.r) << 16
-                | u32::from(color.g) << 8
-                | u32::from(color.b);
+            let actual = u32::from(color.r) << 16 | u32::from(color.g) << 8 | u32::from(color.b);
             assert_eq!(actual, expected, "input {input:08x}");
         }
     }
