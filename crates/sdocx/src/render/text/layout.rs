@@ -1516,17 +1516,9 @@ fn try_layout_text_with_context(
         } else {
             width
         };
-        let previous = match context {
-            LayoutContext::Flow | LayoutContext::Capture => styled
-                .index
-                .paragraph_index(paragraph.content.start)
-                .and_then(|ordinal| ordinal.checked_sub(1))
-                .and_then(|ordinal| paragraph_layout(text_box, ordinal, settings).bullet),
-            LayoutContext::Frame => paragraph_number
-                .checked_sub(1)
-                .and_then(|previous| paragraph_layouts.get(previous))
-                .and_then(|layout| layout.bullet),
-        };
+        let previous = paragraph_layouts[..paragraph_number]
+            .last()
+            .and_then(|layout| layout.bullet);
         let next = paragraph_layouts
             .get(paragraph_number + 1)
             .and_then(|layout| layout.bullet);
@@ -2815,14 +2807,16 @@ mod tests {
             end_paragraph: 3,
             payload: 5.0_f32.to_le_bytes().to_vec(),
         });
-        let placed = measure(&content, &[]);
-        let flow = measure_with_context(&content, &[], LayoutContext::Flow);
-        close(placed.lines[0].baseline, 110.0);
-        close(flow.lines[0].baseline, 110.0);
-        close(placed.lines[1].baseline, 123.5);
-        close(flow.lines[1].baseline, 123.5);
-        close(placed.lines[2].baseline, 142.0);
-        close(flow.lines[2].baseline, 142.0);
+        for context in [
+            LayoutContext::Frame,
+            LayoutContext::Flow,
+            LayoutContext::Capture,
+        ] {
+            let plan = measure_with_context(&content, &[], context);
+            close(plan.lines[0].baseline, 110.0);
+            close(plan.lines[1].baseline, 123.5);
+            close(plan.lines[2].baseline, 142.0);
+        }
     }
 
     #[test]
