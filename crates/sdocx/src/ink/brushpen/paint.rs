@@ -396,10 +396,12 @@ mod native_canvas_tests {
         ));
         let (tiles, grain) = channels.split_at(7 * 48 * 48);
         let mut atlas = vec![0; 144 * 144];
-        for (index, tile) in tiles.chunks_exact(48 * 48).enumerate() {
+        let (tiles, _) = tiles.as_chunks::<{ 48 * 48 }>();
+        for (index, tile) in tiles.iter().enumerate() {
             let left = index % 3 * 48;
             let top = index / 3 * 48;
-            for (y, row) in tile.chunks_exact(48).enumerate() {
+            let (rows, _) = tile.as_chunks::<48>();
+            for (y, row) in rows.iter().enumerate() {
                 let begin = (top + y) * 144 + left;
                 atlas[begin..begin + 48].copy_from_slice(row);
             }

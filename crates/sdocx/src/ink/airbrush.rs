@@ -576,6 +576,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::excessive_precision,
+        reason = "use exact native sample coordinates"
+    )]
     fn v2_tool_motion_streams_match_native_drawing() {
         let points = [
             (128.453125, 128.515625),

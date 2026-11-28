@@ -1543,7 +1543,7 @@ mod tests {
     fn uncurved_strokes_preserve_native_direction_at_the_movement_threshold() {
         let mut stroke = serialized_stroke(NATIVE_PAYLOAD);
         stroke.rendering.as_mut().unwrap().properties.compressed = false;
-        let threshold = 0.000244140625_f32;
+        let threshold = 1.0_f32 / 4096.0;
         for (x, expected) in [
             (
                 0.,

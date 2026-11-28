@@ -203,7 +203,9 @@ mod tests {
         assert!(plan.work() >= 256 * 256);
         let pixels = plan.render(&vec![background; 256 * 256]).unwrap();
         let mut hash = Sha256::new();
-        for scanline in pixels.chunks_exact(256).rev() {
+        let (scanlines, remainder) = pixels.as_chunks::<256>();
+        assert!(remainder.is_empty());
+        for scanline in scanlines.iter().rev() {
             hash.update(scanline.as_flattened());
         }
         format!("{:x}", hash.finalize())

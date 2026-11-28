@@ -235,9 +235,8 @@ fn supplied_native_text_clips_survive_vector_pdf_transport() {
             "{}",
             case.name
         );
-        if case.pdf_bounds.is_some() {
+        if let Some(expected) = case.pdf_bounds {
             assert_eq!(clips.len(), 1, "{}", case.name);
-            let expected = case.pdf_bounds.unwrap();
             for (actual, expected) in clips[0].into_iter().zip(expected) {
                 let error = (actual - expected).abs();
                 assert!(
