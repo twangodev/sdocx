@@ -278,7 +278,13 @@ pub(super) fn prepare_selected_v1_stream(
     }
     let mut output = Vec::new();
     let mut redraw_line_ends = Vec::with_capacity(points.len() - 1);
+    #[cfg(test)]
     let mut redraw_line_rt = Vec::with_capacity(points.len() - 1);
+    let mut record_redraw_end = |callback_count, _rt_previous: P| {
+        redraw_line_ends.push(callback_count);
+        #[cfg(test)]
+        redraw_line_rt.push(_rt_previous);
+    };
     let mut rt_previous = *points.first()?;
     if !curve_enabled {
         for pair in points.windows(2) {
@@ -289,8 +295,7 @@ pub(super) fn prepare_selected_v1_stream(
             // explicit RT +344 update at 0x38f38–0x38f44.
             append_direct_point(&mut output, rt_previous, pair[1])?;
             rt_previous = pair[1];
-            redraw_line_ends.push(output.len());
-            redraw_line_rt.push(rt_previous);
+            record_redraw_end(output.len(), rt_previous);
         }
         let terminal_start = output.len();
         // The no-curve endPen line is zero length at the final source point;
@@ -329,8 +334,7 @@ pub(super) fn prepare_selected_v1_stream(
         };
         if delta.x < MIN_DELTA && delta.y < MIN_DELTA {
             // Native returns before updating +124 for this coordinate gate.
-            redraw_line_ends.push(output.len());
-            redraw_line_rt.push(rt_previous);
+            record_redraw_end(output.len(), rt_previous);
             continue;
         }
         let distance = current.sub(previous).len();
@@ -341,8 +345,7 @@ pub(super) fn prepare_selected_v1_stream(
                 // Native still updates +124 at the common return tail.
                 last_accepted = current;
                 previous = current;
-                redraw_line_ends.push(output.len());
-                redraw_line_rt.push(rt_previous);
+                record_redraw_end(output.len(), rt_previous);
                 continue;
             }
         } else {
@@ -354,8 +357,7 @@ pub(super) fn prepare_selected_v1_stream(
             needs_control = false;
             previous = current;
             last_accepted = current;
-            redraw_line_ends.push(output.len());
-            redraw_line_rt.push(rt_previous);
+            record_redraw_end(output.len(), rt_previous);
             continue;
         }
 
@@ -382,8 +384,7 @@ pub(super) fn prepare_selected_v1_stream(
         control = current;
         previous = current;
         last_accepted = current;
-        redraw_line_ends.push(output.len());
-        redraw_line_rt.push(rt_previous);
+        record_redraw_end(output.len(), rt_previous);
     }
 
     let terminal_start = output.len();
