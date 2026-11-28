@@ -90,7 +90,7 @@ pub struct MetricsOptions {
 }
 
 impl MetricsOptions {
-    pub(crate) fn is_ink(&self, pixel: [u8; 3]) -> bool {
+    fn is_ink(&self, pixel: [u8; 3]) -> bool {
         pixel
             .into_iter()
             .any(|channel| channel < 255 - self.ink_threshold)
@@ -122,86 +122,83 @@ pub fn measure(
     candidate: &RgbImage,
     options: MetricsOptions,
 ) -> Result<(PixelMetrics, RgbImage)> {
-    validate_matching_dimensions(reference, candidate)?;
-    let mut difference = RgbImage::blank(reference.width, reference.height, [0; 3]);
-    let metrics = measure_pixels(reference, candidate, options, Some(&mut difference));
-    Ok((metrics, difference))
-}
-
-pub(crate) fn measure_metrics(
-    reference: &RgbImage,
-    candidate: &RgbImage,
-    options: MetricsOptions,
-) -> Result<PixelMetrics> {
-    validate_matching_dimensions(reference, candidate)?;
-    Ok(measure_pixels(reference, candidate, options, None))
-}
-
-fn validate_matching_dimensions(reference: &RgbImage, candidate: &RgbImage) -> Result<()> {
     if (reference.width, reference.height) != (candidate.width, candidate.height) {
         return Err("pixel comparison requires matching dimensions".into());
     }
-    Ok(())
+    let mut difference = RgbImage::blank(reference.width, reference.height, [0; 3]);
+    let pixels = reference
+        .pixels
+        .iter()
+        .enumerate()
+        .map(|(i, &pixel)| (pixel, candidate.pixels[i]));
+    let metrics = measure_pixels(
+        (reference.width, reference.height),
+        pixels,
+        options,
+        |index, delta| {
+            difference.pixels[index] = delta.channel_errors.map(|error| error.saturating_mul(4));
+        },
+    );
+    Ok((metrics, difference))
 }
 
-fn measure_pixels(
-    reference: &RgbImage,
-    candidate: &RgbImage,
+pub(crate) struct PixelDifference {
+    channel_errors: [u8; 3],
+    pub(crate) reference_is_ink: bool,
+    pub(crate) candidate_is_ink: bool,
+}
+
+impl PixelDifference {
+    pub(crate) fn total_channel_error(&self) -> u64 {
+        self.channel_errors.into_iter().map(u64::from).sum()
+    }
+}
+
+pub(crate) fn measure_pixels(
+    size: (u32, u32),
+    pixels: impl ExactSizeIterator<Item = ([u8; 3], [u8; 3])>,
     options: MetricsOptions,
-    mut difference: Option<&mut RgbImage>,
+    mut record_difference: impl FnMut(usize, PixelDifference),
 ) -> PixelMetrics {
     let mut sum = 0u64;
     let mut changed = 0usize;
-    let mut ref_ink = vec![false; reference.pixels.len()];
-    let mut sdk_ink = vec![false; candidate.pixels.len()];
-    for i in 0..reference.pixels.len() {
-        let mut pixel_changed = false;
-        for channel in 0..3 {
-            let d = reference.pixels[i][channel].abs_diff(candidate.pixels[i][channel]);
-            sum += u64::from(d);
-            pixel_changed |= d > options.channel_threshold;
-            if let Some(image) = difference.as_deref_mut() {
-                image.pixels[i][channel] = d.saturating_mul(4);
-            }
-        }
-        changed += usize::from(pixel_changed);
-        ref_ink[i] = options.is_ink(reference.pixels[i]);
-        sdk_ink[i] = options.is_ink(candidate.pixels[i]);
+    let mut ref_ink = Vec::with_capacity(pixels.len());
+    let mut sdk_ink = Vec::with_capacity(pixels.len());
+    for (index, (reference, candidate)) in pixels.enumerate() {
+        let delta = PixelDifference {
+            channel_errors: std::array::from_fn(|channel| {
+                reference[channel].abs_diff(candidate[channel])
+            }),
+            reference_is_ink: options.is_ink(reference),
+            candidate_is_ink: options.is_ink(candidate),
+        };
+        sum += delta.total_channel_error();
+        changed += usize::from(
+            delta
+                .channel_errors
+                .iter()
+                .any(|&error| error > options.channel_threshold),
+        );
+        ref_ink.push(delta.reference_is_ink);
+        sdk_ink.push(delta.candidate_is_ink);
+        record_difference(index, delta);
     }
     let ref_count = ref_ink.iter().filter(|&&v| v).count();
     let sdk_count = sdk_ink.iter().filter(|&&v| v).count();
     let mut missing = 0;
     let mut extra = 0;
-    for y in 0..reference.height as i32 {
-        for x in 0..reference.width as i32 {
-            let i = (y as u32 * reference.width + x as u32) as usize;
-            if ref_ink[i]
-                && !dilated_contains(
-                    &sdk_ink,
-                    reference.width as i32,
-                    reference.height as i32,
-                    x,
-                    y,
-                    options.tolerance as i32,
-                )
-            {
+    for y in 0..size.1 as i32 {
+        for x in 0..size.0 as i32 {
+            let i = (y as u32 * size.0 + x as u32) as usize;
+            if ref_ink[i] && !dilated_contains(&sdk_ink, size, x, y, options.tolerance) {
                 missing += 1;
             }
-            if sdk_ink[i]
-                && !dilated_contains(
-                    &ref_ink,
-                    reference.width as i32,
-                    reference.height as i32,
-                    x,
-                    y,
-                    options.tolerance as i32,
-                )
-            {
+            if sdk_ink[i] && !dilated_contains(&ref_ink, size, x, y, options.tolerance) {
                 extra += 1;
             }
         }
     }
-    let n = reference.pixels.len().max(1) as f64;
+    let n = ref_ink.len().max(1) as f64;
     PixelMetrics {
         mean_absolute_rgb_error: sum as f64 / (3.0 * n) / 255.0,
         changed_pixel_fraction: changed as f64 / n,
@@ -220,7 +217,15 @@ fn measure_pixels(
     }
 }
 
-fn dilated_contains(mask: &[bool], width: i32, height: i32, x: i32, y: i32, radius: i32) -> bool {
+fn dilated_contains(
+    mask: &[bool],
+    (width, height): (u32, u32),
+    x: i32,
+    y: i32,
+    tolerance: u8,
+) -> bool {
+    let (width, height) = (width as i32, height as i32);
+    let radius = i32::from(tolerance);
     for dy in -radius..=radius {
         for dx in -radius..=radius {
             let xx = x + dx;
