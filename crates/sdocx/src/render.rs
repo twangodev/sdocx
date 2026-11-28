@@ -642,6 +642,11 @@ struct PreparedBodyPlan {
     native_query_layout: Option<text::NativePageLayout>,
 }
 
+enum BodyPlanSource<'a, Capture> {
+    Whole(&'a RichTextBox),
+    Capture(Capture),
+}
+
 impl PreparedBodyText {
     fn new(
         document: &Document,
@@ -653,13 +658,13 @@ impl PreparedBodyText {
     ) -> Option<Self> {
         let body = page.body_text_slice()?;
         let full_body = page.single_page_continuous_body(document);
-        let (text, source_range, first_page_index, last_page_index, detached) =
+        let (source, source_range, first_page_index, last_page_index, detached) =
             if let Some(text) = full_body {
                 let source_range = 0..text.text.chars().count();
-                (Cow::Borrowed(text), source_range, 0, 0, false)
+                (BodyPlanSource::Whole(text), source_range, 0, 0, false)
             } else if let Some(window) = body.capture_window.as_ref() {
                 (
-                    Cow::Owned(page.body_text_capture(document)?),
+                    BodyPlanSource::Capture(page.validated_body_capture(document)?),
                     window.source_range.clone(),
                     window.first_page_index,
                     window.requested_page_index,
@@ -671,7 +676,7 @@ impl PreparedBodyText {
             } else {
                 let reflow = body.reflow.as_ref()?;
                 (
-                    Cow::Borrowed(page.body_text_reflow_source(document)?),
+                    BodyPlanSource::Whole(page.body_text_reflow_source(document)?),
                     reflow.source_range.clone(),
                     reflow.first_page_index,
                     document.pages.len().checked_sub(1)?,
@@ -690,12 +695,11 @@ impl PreparedBodyText {
         let plan = if let Some((_, plan)) = cache.plans.iter().find(|(stored, _)| *stored == key) {
             Rc::clone(plan)
         } else {
-            let plan = Rc::new(PreparedBodyPlan::new(
-                document,
-                text.into_owned(),
-                &key,
-                renderer,
-            )?);
+            let text = match source {
+                BodyPlanSource::Whole(text) => text.clone(),
+                BodyPlanSource::Capture(capture) => capture(),
+            };
+            let plan = Rc::new(PreparedBodyPlan::new(document, text, &key, renderer)?);
             if cache.plans.len() == BODY_PLAN_CACHE_CAPACITY {
                 cache.plans.remove(0);
             }

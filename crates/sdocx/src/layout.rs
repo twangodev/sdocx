@@ -211,6 +211,14 @@ impl LayoutPage {
 
     /// Rebuild validated capture text from the authoritative document body.
     pub fn body_text_capture(&self, document: &Document) -> Option<RichTextBox> {
+        let capture = self.validated_body_capture(document)?;
+        Some(capture())
+    }
+
+    pub(crate) fn validated_body_capture<'a>(
+        &'a self,
+        document: &'a Document,
+    ) -> Option<impl FnOnce() -> RichTextBox + 'a> {
         let metadata = self.body_text_slice()?;
         if metadata.reflow.is_some() {
             return None;
@@ -228,17 +236,20 @@ impl LayoutPage {
         {
             return None;
         }
-        let ranges = self.validated_inspection_ranges(document, &index)?;
-        let mut capture = body.slice_indexed(&index, window.source_range.clone())?;
-        translate_continuing_objects(
-            &mut capture,
-            &index,
-            &window.source_range,
-            window.first_page_index,
-            &ranges,
-            &document.pages,
-        );
-        Some(capture)
+        let inspection_ranges = self.validated_inspection_ranges(document, &index)?;
+        let slice = text_slice::IndexedTextSlice::new(&index, window.source_range.clone())?;
+        Some(move || {
+            let mut capture = body.copy_indexed_slice(&index, slice);
+            translate_continuing_objects(
+                &mut capture,
+                &index,
+                &window.source_range,
+                window.first_page_index,
+                &inspection_ranges,
+                &document.pages,
+            );
+            capture
+        })
     }
 
     /// Retrieve the original body for measured pagination, never its inspection slice.
