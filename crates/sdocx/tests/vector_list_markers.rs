@@ -1,62 +1,18 @@
 #![cfg(feature = "render")]
 
-use sdocx::{
-    BoundingBox, Document, DocumentMetadata, Page, PageElement, RenderColorMode, RenderOptions,
-    RichTextBox, RichTextParagraph, RichTextParagraphType,
-};
+#[path = "support/list_marker.rs"]
+mod list_marker;
+
+use sdocx::{Document, RenderColorMode, RenderOptions};
 
 fn document(default_width: u32, marker: u32, indent: u32) -> Document {
-    let content = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: "item".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: vec![
-            RichTextParagraph {
-                kind: RichTextParagraphType::Bullet,
-                start_paragraph: 0,
-                end_paragraph: 1,
-                payload: [marker, 1, 0, 1]
-                    .into_iter()
-                    .flat_map(u32::to_le_bytes)
-                    .collect(),
-            },
-            RichTextParagraph {
-                kind: RichTextParagraphType::IndentLevel,
-                start_paragraph: 0,
-                end_paragraph: 1,
-                payload: [indent, 1].into_iter().flat_map(u32::to_le_bytes).collect(),
-            },
-        ],
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    };
-    Document {
-        pages: vec![Page {
-            uuid: "vector-list-markers".into(),
-            width: 1080,
-            height: 1527,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
-            objects: vec![PageElement::TextBox(content).into()],
-        }],
-        metadata: DocumentMetadata {
-            default_page_dimensions: Some((default_width, 1527)),
-            orientation: Some(0),
-            flow_page_padding: Some((10, 0)),
-            ..Default::default()
-        },
-    }
+    list_marker::document(
+        "vector-list-markers",
+        default_width,
+        10,
+        [marker, 1, 0, 1],
+        Some(indent),
+    )
 }
 
 fn modes(doc: &Document, color_mode: RenderColorMode) -> [sdocx::RenderedPage; 2] {
@@ -89,6 +45,7 @@ fn svg_decimal(value: f32) -> f64 {
 #[cfg(feature = "serde")]
 fn mixed_object_document(pixel_spacing: f32, alternate_family: bool) -> Document {
     use base64::Engine;
+    use sdocx::{PageElement, RichTextParagraph, RichTextParagraphType};
     let mut doc = document(360, 8, 0);
     doc.metadata.media_assets.push(sdocx::MediaAsset {
         name: "media/marker-object.png".into(), archive_id: None, mime_type: "image/png".into(),

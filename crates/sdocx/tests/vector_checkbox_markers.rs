@@ -1,59 +1,25 @@
 #![cfg(feature = "render")]
 
+#[path = "support/list_marker.rs"]
+mod list_marker;
+
 #[path = "support/svg.rs"]
 mod svg_support;
 use svg_support::{inherited_number, inherited_position, transformed_point};
 
 use sdocx::{
-    BoundingBox, Document, DocumentMetadata, Page, PageElement, PointMarkerTarget, RenderColorMode,
-    RenderOptions, RichTextBox, RichTextParagraph, RichTextParagraphType, RichTextSpan,
-    RichTextSpanType,
+    Document, PageElement, PointMarkerTarget, RenderColorMode, RenderOptions, RichTextBox,
+    RichTextParagraph, RichTextParagraphType, RichTextSpan, RichTextSpanType,
 };
 
 fn document(width: u32, checked: bool) -> Document {
-    let content = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: "item".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: vec![RichTextParagraph {
-            kind: RichTextParagraphType::Bullet,
-            start_paragraph: 0,
-            end_paragraph: 1,
-            payload: [2, 1, u32::from(checked), 1]
-                .into_iter()
-                .flat_map(u32::to_le_bytes)
-                .collect(),
-        }],
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    };
-    Document {
-        pages: vec![Page {
-            uuid: "vector-checkbox".into(),
-            width: 1080,
-            height: 1527,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
-            objects: vec![PageElement::TextBox(content).into()],
-        }],
-        metadata: DocumentMetadata {
-            default_page_dimensions: Some((width, 1527)),
-            orientation: Some(0),
-            flow_page_padding: Some((10, 0)),
-            ..Default::default()
-        },
-    }
+    list_marker::document(
+        "vector-checkbox",
+        width,
+        10,
+        [2, 1, u32::from(checked), 1],
+        None,
+    )
 }
 
 fn content(document: &mut Document) -> &mut RichTextBox {

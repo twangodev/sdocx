@@ -1,62 +1,18 @@
 #![cfg(feature = "render")]
 
-use sdocx::{
-    BoundingBox, Document, DocumentMetadata, Page, PageElement, RichTextBox, RichTextParagraph,
-    RichTextParagraphType,
-};
+#[path = "support/list_marker.rs"]
+mod list_marker;
+
+use sdocx::Document;
 
 fn document(default_width: u32, left: u32, marker: u32, indent: u32) -> Document {
-    let content = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: "item".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: vec![
-            RichTextParagraph {
-                kind: RichTextParagraphType::Bullet,
-                start_paragraph: 0,
-                end_paragraph: 1,
-                payload: [marker, 1, 0, 1]
-                    .into_iter()
-                    .flat_map(u32::to_le_bytes)
-                    .collect(),
-            },
-            RichTextParagraph {
-                kind: RichTextParagraphType::IndentLevel,
-                start_paragraph: 0,
-                end_paragraph: 1,
-                payload: [indent, 1].into_iter().flat_map(u32::to_le_bytes).collect(),
-            },
-        ],
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    };
-    Document {
-        pages: vec![Page {
-            uuid: "flow-marker".into(),
-            width: 1080,
-            height: 1527,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
-            objects: vec![PageElement::TextBox(content).into()],
-        }],
-        metadata: DocumentMetadata {
-            default_page_dimensions: Some((default_width, 1527)),
-            orientation: Some(0),
-            flow_page_padding: Some((left, 0)),
-            ..Default::default()
-        },
-    }
+    list_marker::document(
+        "flow-marker",
+        default_width,
+        left,
+        [marker, 1, 0, 1],
+        Some(indent),
+    )
 }
 
 fn assert_item_position(doc: &Document, expected: f64) {

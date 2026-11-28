@@ -1,58 +1,25 @@
 #![cfg(feature = "render")]
 
+#[path = "support/list_marker.rs"]
+mod list_marker;
+
 #[path = "support/svg.rs"]
 mod svg_support;
 use svg_support::svg_position;
 
 use sdocx::{
-    BoundingBox, Document, DocumentMetadata, Page, PageElement, RichTextBox, RichTextParagraph,
-    RichTextParagraphType, RichTextSpan, RichTextSpanType,
+    BoundingBox, Document, PageElement, RichTextBox, RichTextParagraph, RichTextParagraphType,
+    RichTextSpan, RichTextSpanType,
 };
 
 fn document(kind: u32, number: u32, initial: u32, width: u32) -> Document {
-    let content = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: "item".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: vec![RichTextParagraph {
-            kind: RichTextParagraphType::Bullet,
-            start_paragraph: 0,
-            end_paragraph: 1,
-            payload: [kind, number, 0, initial]
-                .into_iter()
-                .flat_map(u32::to_le_bytes)
-                .collect(),
-        }],
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    };
-    Document {
-        pages: vec![Page {
-            uuid: "numbered-list-markers".into(),
-            width: 1080,
-            height: 1527,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
-            objects: vec![PageElement::TextBox(content).into()],
-        }],
-        metadata: DocumentMetadata {
-            default_page_dimensions: Some((width, 1527)),
-            orientation: Some(0),
-            flow_page_padding: Some((10, 0)),
-            ..Default::default()
-        },
-    }
+    list_marker::document(
+        "numbered-list-markers",
+        width,
+        10,
+        [kind, number, 0, initial],
+        None,
+    )
 }
 
 fn content(doc: &mut Document) -> &mut RichTextBox {
