@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::archive_tail::{ArchiveReader, ArchiveTail};
 use crate::end_tag::{EndTagSource, StoredEndTag, parse_end_tag_bytes_with_limits};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, check_limit};
 use crate::formula::FormulaResources;
 use crate::image::decode_text_images;
 use crate::integrity::IntegrityVerifier;
@@ -371,13 +371,13 @@ fn index_archive_entries<R: Read + Seek>(
     for zip_index in 0..archive.len() {
         let entry = archive.by_index(zip_index)?;
         let size = entry.size();
-        check_u64_limit("archive entry size", limits.max_entry_size, size)?;
+        check_limit("archive entry size", limits.max_entry_size, size)?;
         total_size = total_size.checked_add(size).ok_or(Error::LimitExceeded {
             resource: "total uncompressed size",
             limit: limits.max_total_uncompressed_size,
             actual: u64::MAX,
         })?;
-        check_u64_limit(
+        check_limit(
             "total uncompressed size",
             limits.max_total_uncompressed_size,
             total_size,
@@ -428,13 +428,13 @@ fn read_zip_entry<R: Read>(
 ) -> Result<Vec<u8>> {
     let declared_size = entry.size();
     let name = entry.name().to_owned();
-    check_u64_limit("archive entry size", limits.max_entry_size, declared_size)?;
+    check_limit("archive entry size", limits.max_entry_size, declared_size)?;
     let mut data = Vec::new();
     entry
         .take(declared_size.saturating_add(1))
         .read_to_end(&mut data)?;
     let actual_size = u64::try_from(data.len()).unwrap_or(u64::MAX);
-    check_u64_limit("archive entry size", limits.max_entry_size, actual_size)?;
+    check_limit("archive entry size", limits.max_entry_size, actual_size)?;
     if actual_size != declared_size {
         return Err(Error::Format(format!(
             "archive entry {name}: decoded size {actual_size} differs from declared size {declared_size}"
@@ -463,26 +463,6 @@ fn is_protected_document<R: Read + Seek>(reader: &mut R) -> std::io::Result<bool
     Ok(tail
         .windows(PROTECTED_DOCUMENT_MARKER.len())
         .any(|window| window == PROTECTED_DOCUMENT_MARKER))
-}
-
-fn check_limit(resource: &'static str, limit: usize, actual: usize) -> Result<()> {
-    check_u64_limit(
-        resource,
-        u64::try_from(limit).unwrap_or(u64::MAX),
-        u64::try_from(actual).unwrap_or(u64::MAX),
-    )
-}
-
-fn check_u64_limit(resource: &'static str, limit: u64, actual: u64) -> Result<()> {
-    if actual > limit {
-        Err(Error::LimitExceeded {
-            resource,
-            limit,
-            actual,
-        })
-    } else {
-        Ok(())
-    }
 }
 
 fn parse_optional_end_tag(

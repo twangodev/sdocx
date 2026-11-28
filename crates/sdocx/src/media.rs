@@ -1,4 +1,5 @@
 use crate::binary::Reader;
+use crate::error::check_limit;
 use crate::{ArchiveResourceError, Error, ParseLimits, Result};
 use std::collections::{HashMap, HashSet};
 
@@ -164,13 +165,7 @@ pub fn parse_media_manifest_bytes_with_limits(
         ));
     }
     let count = usize::from(reader.read_u16("media count")?);
-    if count > limits.max_archive_entries {
-        return Err(Error::LimitExceeded {
-            resource: "media manifest entries",
-            limit: limits.max_archive_entries as u64,
-            actual: count as u64,
-        });
-    }
+    check_limit("media manifest entries", limits.max_archive_entries, count)?;
     let mut entries = Vec::with_capacity(count);
     for _ in 0..count {
         let size = reader.read_u32("media record size")? as usize;

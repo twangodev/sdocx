@@ -1,4 +1,5 @@
 use crate::binary::Reader;
+use crate::error::check_limit;
 use crate::frame::Frame;
 use crate::{BoundingBox, Error, ObjectMetadata, ObjectType, ParseLimits, Result, StoredObject};
 
@@ -128,13 +129,11 @@ pub(crate) fn checked_payload<'a>(
     let payload = object
         .payload(page_bytes)
         .ok_or_else(|| Error::Format("math payload is outside its page".into()))?;
-    if payload.len() as u64 > limits.max_entry_size {
-        return Err(Error::LimitExceeded {
-            resource: "math payload size",
-            limit: limits.max_entry_size,
-            actual: payload.len() as u64,
-        });
-    }
+    check_limit(
+        "math payload size",
+        limits.max_entry_size,
+        payload.len() as u64,
+    )?;
     Ok(payload)
 }
 
@@ -207,13 +206,7 @@ pub(crate) fn read_count(
 ) -> Result<usize> {
     let count = reader.read_u32("math entry count")? as usize;
     *entries += count as u64;
-    if *entries > limits.max_objects_per_page as u64 {
-        return Err(Error::LimitExceeded {
-            resource: "math entries",
-            limit: limits.max_objects_per_page as u64,
-            actual: *entries,
-        });
-    }
+    check_limit("math entries", limits.max_objects_per_page as u64, *entries)?;
     if count > reader.remaining() / minimum_record_size {
         return Err(Error::Format(
             "math entry count exceeds its bounded payload".into(),
@@ -300,12 +293,6 @@ fn parse_plot_metadata(payload: &[u8], limits: &ParseLimits) -> Result<PlotMetad
 pub(crate) fn read_latex(reader: &mut Reader<'_>, limits: &ParseLimits) -> Result<String> {
     let value = reader.read_utf8_u16("LaTeX")?;
     let units = value.encode_utf16().count();
-    if units > limits.max_text_characters {
-        return Err(Error::LimitExceeded {
-            resource: "text characters",
-            limit: limits.max_text_characters as u64,
-            actual: units as u64,
-        });
-    }
+    check_limit("text characters", limits.max_text_characters, units)?;
     Ok(value)
 }

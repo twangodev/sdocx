@@ -1,4 +1,4 @@
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, check_limit};
 
 /// Bounds-checked reader for Samsung's little-endian binary records.
 pub(crate) struct Reader<'a> {
@@ -156,13 +156,7 @@ impl<'a> Reader<'a> {
         field: &'static str,
         max_units: usize,
     ) -> Result<String> {
-        if unit_count > max_units {
-            return Err(Error::LimitExceeded {
-                resource: "text characters",
-                limit: u64::try_from(max_units).unwrap_or(u64::MAX),
-                actual: u64::try_from(unit_count).unwrap_or(u64::MAX),
-            });
-        }
+        check_limit("text characters", max_units, unit_count)?;
         let byte_count = unit_count
             .checked_mul(2)
             .ok_or_else(|| Error::Format(format!("{}: {field} length overflows", self.context)))?;

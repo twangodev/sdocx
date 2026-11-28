@@ -1,7 +1,7 @@
 use crate::ParseLimits;
 use crate::binary::Reader;
 use crate::end_tag::{EndTagSource, StoredEndTag};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, check_limit};
 use crate::frame::Mask;
 use crate::note::StoredNote;
 use crate::report::ParseReport;
@@ -553,18 +553,6 @@ fn reserve_declared_objects(
         limits.max_objects_per_page,
         *declared_objects,
     )
-}
-
-fn check_limit(resource: &'static str, limit: usize, actual: usize) -> Result<()> {
-    if actual > limit {
-        Err(Error::LimitExceeded {
-            resource,
-            limit: u64::try_from(limit).unwrap_or(u64::MAX),
-            actual: u64::try_from(actual).unwrap_or(u64::MAX),
-        })
-    } else {
-        Ok(())
-    }
 }
 
 #[cfg(test)]

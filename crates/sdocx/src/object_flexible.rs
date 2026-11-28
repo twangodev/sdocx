@@ -1,4 +1,5 @@
 use crate::binary::Reader;
+use crate::error::check_limit;
 use crate::{BoundingBox, Error, ObjectMetadata, ParseLimits, Point, Result};
 
 const RENDER_LAYER_FIELD: usize = 21;
@@ -182,13 +183,11 @@ impl ObjectFlexibleSource<'_> {
     }
 
     pub(crate) fn parse(&self, limits: &ParseLimits) -> Result<ObjectFlexibleMetadata> {
-        if self.trailing_data.len() as u64 > limits.max_entry_size {
-            return Err(Error::LimitExceeded {
-                resource: "object metadata size",
-                limit: limits.max_entry_size,
-                actual: self.trailing_data.len() as u64,
-            });
-        }
+        check_limit(
+            "object metadata size",
+            limits.max_entry_size,
+            self.trailing_data.len() as u64,
+        )?;
         ObjectFlexibleDecoder {
             limits,
             entries: 0,
@@ -376,13 +375,7 @@ impl ObjectFlexibleDecoder<'_> {
             .text_units
             .checked_add(count)
             .ok_or_else(|| Error::Format("object metadata: text count overflows".into()))?;
-        if total > self.limits.max_text_characters {
-            return Err(Error::LimitExceeded {
-                resource: "text characters",
-                limit: self.limits.max_text_characters as u64,
-                actual: total as u64,
-            });
-        }
+        check_limit("text characters", self.limits.max_text_characters, total)?;
         self.text_units = total;
         Ok(())
     }
@@ -397,13 +390,11 @@ impl ObjectFlexibleDecoder<'_> {
             .entries
             .checked_add(count)
             .ok_or_else(|| Error::Format("object metadata: entry count overflows".into()))?;
-        if total > self.limits.max_object_metadata_entries {
-            return Err(Error::LimitExceeded {
-                resource: "object metadata entries",
-                limit: self.limits.max_object_metadata_entries as u64,
-                actual: total as u64,
-            });
-        }
+        check_limit(
+            "object metadata entries",
+            self.limits.max_object_metadata_entries,
+            total,
+        )?;
         if count > reader.remaining() / minimum_size {
             return Err(Error::Format(
                 "object metadata: entry count exceeds its bounded payload".into(),

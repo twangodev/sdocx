@@ -1,5 +1,5 @@
 use crate::binary::Reader;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, check_limit};
 use crate::frame::{Frame, Mask};
 use crate::object::ObjectPlacement;
 use crate::table::{TableRecord, read_column_widths, read_sized_border};
@@ -99,13 +99,7 @@ pub fn parse_note_bytes(data: &[u8]) -> Result<StoredNote> {
 
 /// Parse an uncompressed `note.note` entry with explicit resource limits.
 pub fn parse_note_bytes_with_limits(data: &[u8], limits: &ParseLimits) -> Result<StoredNote> {
-    if data.len() as u64 > limits.max_entry_size {
-        return Err(Error::LimitExceeded {
-            resource: "note size",
-            limit: limits.max_entry_size,
-            actual: data.len() as u64,
-        });
-    }
+    check_limit("note size", limits.max_entry_size, data.len() as u64)?;
     let mut reader = Reader::new(data, "note header");
     let flexible_data_offset = reader.read_u32("flexible-data offset")?;
     let fixed_end = flexible_data_offset as usize;
@@ -989,18 +983,6 @@ fn open_next_object_frame<'a>(
     Err(Error::Format(format!(
         "{field} frame type {expected_data_type} was not found"
     )))
-}
-
-fn check_limit(resource: &'static str, limit: usize, actual: usize) -> Result<()> {
-    if actual > limit {
-        Err(Error::LimitExceeded {
-            resource,
-            limit: u64::try_from(limit).unwrap_or(u64::MAX),
-            actual: u64::try_from(actual).unwrap_or(u64::MAX),
-        })
-    } else {
-        Ok(())
-    }
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
 use crate::binary::Reader;
+use crate::error::check_limit;
 use crate::frame::Mask;
 use crate::{BoundingBox, Error, ParseLimits, Result};
 
@@ -149,13 +150,7 @@ pub(crate) fn read_column_widths(
     limits: &ParseLimits,
 ) -> Result<Vec<f32>> {
     let count = reader.read_u32("table column count")? as usize;
-    if count > limits.max_objects_per_page {
-        return Err(Error::LimitExceeded {
-            resource: "table columns",
-            limit: limits.max_objects_per_page as u64,
-            actual: count as u64,
-        });
-    }
+    check_limit("table columns", limits.max_objects_per_page, count)?;
     if count > reader.remaining() / 4 {
         return Err(Error::Format(
             "table column count exceeds its bounded payload".into(),

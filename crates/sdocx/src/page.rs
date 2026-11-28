@@ -1,6 +1,6 @@
 use crate::binary::Reader;
 use crate::decode::{decode_stroke, decode_stroke_after_base};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, check_limit};
 use crate::formula::FormulaResources;
 use crate::image::{decode_image, decode_text_images};
 use crate::media::MediaResolver;
@@ -493,18 +493,6 @@ fn parse_page_properties(data: &[u8], stored: &StoredPage, page: &mut Page) -> R
         });
     }
     Ok(())
-}
-
-fn check_limit(resource: &'static str, limit: usize, actual: usize) -> Result<()> {
-    if actual > limit {
-        Err(Error::LimitExceeded {
-            resource,
-            limit: u64::try_from(limit).unwrap_or(u64::MAX),
-            actual: u64::try_from(actual).unwrap_or(u64::MAX),
-        })
-    } else {
-        Ok(())
-    }
 }
 
 fn is_builtin_template_id(id: u32) -> bool {

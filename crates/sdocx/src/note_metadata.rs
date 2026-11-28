@@ -1,4 +1,5 @@
 use crate::binary::Reader;
+use crate::error::check_limit;
 use crate::{Error, ParseLimits, Result, StoredNote};
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -148,13 +149,7 @@ impl StoredNote {
         note_bytes: &[u8],
         limits: &ParseLimits,
     ) -> Result<NoteMetadata> {
-        if note_bytes.len() as u64 > limits.max_entry_size {
-            return Err(Error::LimitExceeded {
-                resource: "note size",
-                limit: limits.max_entry_size,
-                actual: note_bytes.len() as u64,
-            });
-        }
+        check_limit("note size", limits.max_entry_size, note_bytes.len() as u64)?;
         let payload_end = note_bytes
             .len()
             .checked_sub(32)
@@ -298,13 +293,11 @@ impl NoteMetadataDecoder<'_> {
             .entries
             .checked_add(count)
             .ok_or_else(|| Error::Format("note metadata: entry count overflows".into()))?;
-        if total > self.limits.max_note_metadata_entries {
-            return Err(Error::LimitExceeded {
-                resource: "note metadata entries",
-                limit: self.limits.max_note_metadata_entries as u64,
-                actual: total as u64,
-            });
-        }
+        check_limit(
+            "note metadata entries",
+            self.limits.max_note_metadata_entries,
+            total,
+        )?;
         if count > reader.remaining() / minimum_size {
             return Err(Error::Format(
                 "note metadata: entry count exceeds its bounded payload".into(),
