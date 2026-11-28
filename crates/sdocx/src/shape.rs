@@ -608,11 +608,7 @@ fn read_point(reader: &mut Reader<'_>) -> Result<[f64; 2]> {
 }
 
 fn finite_f32(reader: &mut Reader<'_>, field: &'static str) -> Result<f32> {
-    let value = reader.read_f32(field)?;
-    if !value.is_finite() {
-        return Err(Error::Format(format!("non-finite {field}")));
-    }
-    Ok(value)
+    reader.read_finite_f32(field, || format!("non-finite {field}"))
 }
 
 fn sized<'a>(reader: &mut Reader<'a>, field: &'static str) -> Result<&'a [u8]> {

@@ -2075,7 +2075,7 @@ fn matching_shape_rotation_is_not_mistaken_for_a_corner_radius() {
 
 #[test]
 fn type3_field7_transparency_is_parsed_without_hiding_unknown_fields() {
-    for value in [0.0_f32, 0.5, 1.0, -0.25, 1.25] {
+    for value in [0.0_f32, -0.0, 0.5, 1.0, -0.25, 1.25] {
         let parsed = parse_native_image(&image_with_transparency(7, value));
         let image = embedded_image(&parsed.note.as_ref().unwrap().body.object_spans[0]);
         assert_eq!(image.fill_effect_transparency.to_bits(), value.to_bits());
@@ -2103,7 +2103,10 @@ fn type3_field7_transparency_is_parsed_without_hiding_unknown_fields() {
             None,
             &[],
         );
-        assert!(sdocx::parse_bytes_detailed(&malformed).is_err());
+        let error = sdocx::parse_bytes_detailed(&malformed).unwrap_err();
+        assert!(
+            matches!(error, Error::Format(message) if message.ends_with(": image: non-finite image transparency"))
+        );
     }
 
     let unknown = parse_native_image(&image_with_fill(

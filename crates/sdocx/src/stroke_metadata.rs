@@ -368,11 +368,7 @@ fn partial_rectangle_count(base: &ObjectFlexibleSource<'_>) -> Result<usize> {
 }
 
 fn finite_float(reader: &mut Reader<'_>, field: &'static str) -> Result<f32> {
-    let value = reader.read_f32(field)?;
-    if !value.is_finite() {
-        return Err(Error::Format(format!("non-finite stroke {field}")));
-    }
-    Ok(value)
+    reader.read_finite_f32(field, || format!("non-finite stroke {field}"))
 }
 
 fn reserve_entries(

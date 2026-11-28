@@ -515,11 +515,16 @@ fn rejects_nonfinite_geometry_and_negative_or_nonfinite_widths() {
         payload.extend(frame(8, 0, &fixed, &[]));
         assert_format(8, &payload);
     }
-    for value in [-1.0_f32, f32::NAN, f32::INFINITY] {
+    for (value, expected) in [
+        (-1.0_f32, ": negative line width"),
+        (f32::NAN, ": non-finite line width"),
+        (f32::INFINITY, ": non-finite line width"),
+    ] {
         let mut payload = base(0.0);
         payload.extend(frame(6, 8, &base_fixed(), &sized(&style(value))));
         payload.extend(frame(7, 0, &shape_fixed(4, 0.0), &[]));
-        assert_format(7, &payload);
+        let error = sdocx::parse_bytes(&single(7, &payload)).unwrap_err();
+        assert!(matches!(error, Error::Format(message) if message.ends_with(expected)));
     }
 }
 

@@ -358,7 +358,16 @@ fn metadata_limits_apply_before_list_allocation_or_channel_access() {
 
 #[test]
 fn nonfinite_style_values_are_rejected_by_explicit_inspection() {
-    for bit in [3, 8, 13, 15, 17, 18, 20, 23] {
+    for (bit, expected) in [
+        (3, "invalid stroke pen size"),
+        (8, "non-finite stroke fixed width"),
+        (13, "non-finite stroke initial tolerance"),
+        (15, "non-finite stroke dash offset"),
+        (17, "non-finite stroke pen repeat distance"),
+        (18, "non-finite stroke particle size"),
+        (20, "non-finite stroke pattern scale"),
+        (23, "non-finite stroke rainbow offset"),
+    ] {
         for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let bytes = payload(
                 &[],
@@ -366,8 +375,9 @@ fn nonfinite_style_values_are_rejected_by_explicit_inspection() {
                 &value.to_le_bytes(),
                 None,
             );
+            let error = inspect(&bytes, &ParseLimits::default()).unwrap_err();
             assert!(
-                inspect(&bytes, &ParseLimits::default()).is_err(),
+                matches!(error, Error::Format(message) if message == expected),
                 "bit {bit}"
             );
         }

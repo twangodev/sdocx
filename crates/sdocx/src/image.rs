@@ -5,8 +5,8 @@ use crate::object::{ObjectBaseSource, read_bbox};
 use crate::report::ParseWarnings;
 use crate::shape::{NativePathCommand, read_shape_style, visit_path};
 use crate::{
-    BoundingBox, DiagnosticCode, Error, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
-    ObjectType, PlacedImage, Result, RichTextBox, RichTextObjectContent, ShapePaint,
+    BoundingBox, DiagnosticCode, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType,
+    PlacedImage, Result, RichTextBox, RichTextObjectContent, ShapePaint,
 };
 
 pub(crate) struct DecodedImage {
@@ -412,11 +412,7 @@ fn read_original_bbox(reader: &mut Reader<'_>) -> Result<BoundingBox> {
 }
 
 fn finite_f32(reader: &mut Reader<'_>, field: &'static str) -> Result<f32> {
-    let value = reader.read_f32(field)?;
-    if !value.is_finite() {
-        return Err(Error::Format(format!("image: non-finite {field}")));
-    }
-    Ok(value)
+    reader.read_finite_f32(field, || format!("image: non-finite {field}"))
 }
 
 fn skip_sized(reader: &mut Reader<'_>, field: &'static str) -> Result<()> {
