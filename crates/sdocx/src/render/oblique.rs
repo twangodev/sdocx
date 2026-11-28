@@ -43,28 +43,7 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
     }
 
     let filter = svg.definition::<Filter>();
-    let matrix = ColorMatrix::matrix([
-        0.,
-        0.,
-        0.,
-        0.,
-        f64::from(color.r) / 255.,
-        0.,
-        0.,
-        0.,
-        0.,
-        f64::from(color.g) / 255.,
-        0.,
-        0.,
-        0.,
-        0.,
-        f64::from(color.b) / 255.,
-        1.,
-        0.,
-        0.,
-        0.,
-        0.,
-    ]);
+    let matrix = ColorMatrix::color_with_red_as_alpha(color);
     let mut definitions = Definitions::new().add(
         SvgFilter::new(&filter)
             .region(x, y, width, height)

@@ -952,6 +952,18 @@ impl SvgFilter {
     }
 }
 impl ColorMatrix {
+    pub(super) fn color_with_red_as_alpha(color: crate::Color) -> Self {
+        let [r, g, b] = [color.r, color.g, color.b].map(|value| f64::from(value) / 255.);
+        #[rustfmt::skip]
+        let values = [
+            0., 0., 0., 0., r,
+            0., 0., 0., 0., g,
+            0., 0., 0., 0., b,
+            1., 0., 0., 0., 0.,
+        ];
+        Self::matrix(values)
+    }
+
     pub fn matrix(values: [f64; 20]) -> Self {
         let values = values
             .into_iter()

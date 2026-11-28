@@ -286,28 +286,7 @@ impl V14Plan {
             .add(Stop::new(0.25, ColorValue::WHITE))
             .add(Stop::new(0.75, ColorValue::WHITE))
             .add(Stop::new(1, ColorValue::gray(0.07)));
-        let matrix = ColorMatrix::matrix([
-            0.,
-            0.,
-            0.,
-            0.,
-            f64::from(self.color.r) / 255.,
-            0.,
-            0.,
-            0.,
-            0.,
-            f64::from(self.color.g) / 255.,
-            0.,
-            0.,
-            0.,
-            0.,
-            f64::from(self.color.b) / 255.,
-            1.,
-            0.,
-            0.,
-            0.,
-            0.,
-        ]);
+        let matrix = ColorMatrix::color_with_red_as_alpha(self.color);
         let mut definitions = Definitions::new().add(ramp).add(
             SvgFilter::new(&filter)
                 .region(x, y, width, height)
