@@ -482,7 +482,7 @@ mod tests {
     }
 
     fn assert_vector_buffer(
-        triangles: &[super::super::oblique::CoverageTriangle],
+        triangles: &[super::super::CoverageTriangle],
         case: &Value,
         phase: &str,
         case_name: &str,
@@ -490,10 +490,10 @@ mod tests {
         let actual: Vec<u8> = triangles
             .iter()
             .flat_map(|triangle| {
-                triangle.0.iter().flat_map(|vertex| {
+                triangle.vertices.iter().flat_map(|vertex| {
                     [
-                        vertex.position.x.to_bits().to_le_bytes(),
-                        vertex.position.y.to_bits().to_le_bytes(),
+                        vertex.x.to_bits().to_le_bytes(),
+                        vertex.y.to_bits().to_le_bytes(),
                         vertex.coverage.to_bits().to_le_bytes(),
                     ]
                     .into_iter()

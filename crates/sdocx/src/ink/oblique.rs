@@ -1,7 +1,8 @@
 //! Typed Oblique V4 saved-redraw geometry; production preparation remains gated.
 
 use super::path::{Cubic, P, Quad};
-use std::ops::Range;
+use super::{CoverageMesh, CoverageTriangle, CoverageVertex};
+use crate::BoundingBox;
 
 pub(super) const DEFAULT_K: f32 = f32::from_bits(0x3f35_04f3);
 // Defensive process budgets, not native admission thresholds.
@@ -42,25 +43,6 @@ impl<'a> ObliqueInput<'a> {
             runtime,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct CoverageVertex {
-    pub(super) position: P,
-    pub(super) coverage: f32,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct CoverageTriangle(pub(super) [CoverageVertex; 3]);
-
-/// Native callback triangles and boundaries, expressed in triangle units.
-#[derive(Clone, Debug)]
-pub(super) struct PreparedOblique {
-    pub(super) triangles: Vec<CoverageTriangle>,
-    /// Exclusive triangle count after each saved input-sample attempt.
-    pub(super) sample_ends: Vec<usize>,
-    /// Terminal endPen output, kept separate from saved-sample attribution.
-    pub(super) terminal: Range<usize>,
 }
 
 fn repeat_count(width: f32, length: f32) -> Option<usize> {
@@ -386,24 +368,40 @@ fn append_segment(
         return None;
     }
     for chunk in vertices.as_chunks::<3>().0 {
-        let convert = |v: [f32; 3]| CoverageVertex {
-            position: P { x: v[0], y: v[1] },
-            coverage: v[2],
-        };
-        triangles.push(CoverageTriangle([
-            convert(chunk[0]),
-            convert(chunk[1]),
-            convert(chunk[2]),
-        ]));
+        triangles.push(CoverageTriangle {
+            vertices: chunk.map(|[x, y, coverage]| CoverageVertex { x, y, coverage }),
+        });
     }
     Some(())
 }
 
-/// Native RTV1 triangle output plus source callback return boundaries.
-pub(super) struct PreparedAddPointStream {
-    pub(super) triangles: Vec<CoverageTriangle>,
-    pub(super) sample_ends: Vec<usize>,
-    pub(super) terminal_start: usize,
+fn coverage_mesh(
+    triangles: Vec<CoverageTriangle>,
+    sample_ends: Vec<usize>,
+    terminal_start: usize,
+) -> CoverageMesh {
+    let mut bounds: Option<BoundingBox> = None;
+    for vertex in triangles.iter().flat_map(|triangle| &triangle.vertices) {
+        let x = f64::from(vertex.x);
+        let y = f64::from(vertex.y);
+        let bounds = bounds.get_or_insert(BoundingBox {
+            x_min: x,
+            y_min: y,
+            x_max: x,
+            y_max: y,
+        });
+        bounds.x_min = bounds.x_min.min(x);
+        bounds.y_min = bounds.y_min.min(y);
+        bounds.x_max = bounds.x_max.max(x);
+        bounds.y_max = bounds.y_max.max(y);
+    }
+    CoverageMesh {
+        terminal_end: triangles.len(),
+        triangles,
+        sample_ends,
+        terminal_start,
+        bounds,
+    }
 }
 
 /// Run native RTV1 AddPoint geometry over a bounded V1 source callback stream.
@@ -413,7 +411,7 @@ pub(super) fn prepare_addpoint_stream_with_boundaries(
     runtime: ObliqueRuntime,
     sample_end_callbacks: &[usize],
     terminal_start_callback: usize,
-) -> Option<PreparedAddPointStream> {
+) -> Option<CoverageMesh> {
     if callbacks.len() > MAX_PATH_SAMPLES
         || sample_end_callbacks.windows(2).any(|w| w[0] > w[1])
         || sample_end_callbacks
@@ -457,11 +455,7 @@ pub(super) fn prepare_addpoint_stream_with_boundaries(
     if boundary_index != sample_end_callbacks.len() {
         return None;
     }
-    Some(PreparedAddPointStream {
-        triangles,
-        sample_ends,
-        terminal_start: terminal_start?,
-    })
+    Some(coverage_mesh(triangles, sample_ends, terminal_start?))
 }
 
 /// Exercise the native RTV1 AddPoint mesh kernel on an explicit callback
@@ -499,7 +493,7 @@ pub(super) fn prepare_addpoint_stream(
 /// Inputs outside the measured finite numeric domain or the documented
 /// allocation budget are rejected as `None` rather than producing partial
 /// geometry.
-pub(super) fn prepare(input: ObliqueInput<'_>) -> Option<PreparedOblique> {
+pub(super) fn prepare(input: ObliqueInput<'_>) -> Option<CoverageMesh> {
     if input.points.len() < 2
         || input.points.len() > MAX_INPUT_POINTS
         || input
@@ -552,12 +546,7 @@ pub(super) fn prepare(input: ObliqueInput<'_>) -> Option<PreparedOblique> {
             append_segment(&mut triangles, stored_size, input.runtime, pair[0], pair[1])?;
         }
     }
-    let terminal_end = triangles.len();
-    Some(PreparedOblique {
-        triangles,
-        sample_ends,
-        terminal: terminal_start..terminal_end,
-    })
+    Some(coverage_mesh(triangles, sample_ends, terminal_start))
 }
 
 #[cfg(test)]
@@ -613,15 +602,15 @@ mod tests {
             .collect()
     }
 
-    fn prepared_bits(prepared: &PreparedOblique) -> Vec<u32> {
+    fn prepared_bits(prepared: &CoverageMesh) -> Vec<u32> {
         prepared
             .triangles
             .iter()
             .flat_map(|triangle| {
-                triangle.0.iter().flat_map(|vertex| {
+                triangle.vertices.iter().flat_map(|vertex| {
                     [
-                        vertex.position.x.to_bits(),
-                        vertex.position.y.to_bits(),
+                        vertex.x.to_bits(),
+                        vertex.y.to_bits(),
                         vertex.coverage.to_bits(),
                     ]
                 })
@@ -652,7 +641,7 @@ mod tests {
         capture: &Value,
         phase: &str,
         id: &str,
-    ) -> PreparedOblique {
+    ) -> CoverageMesh {
         let prepared = prepare(input).unwrap();
         let actual = prepared_bits(&prepared);
         let native_hex = capture["phase_final_vectors"][phase]["vector_bytes"]
@@ -845,12 +834,12 @@ mod tests {
                 .collect();
             assert_eq!(actual_ends, expected_ends, "{id} saved sample boundaries");
             assert_eq!(
-                prepared.terminal.start * 3,
+                prepared.terminal_start * 3,
                 native["terminal_start_vector3"].as_u64().unwrap() as usize,
                 "{id} terminal start"
             );
             assert_eq!(
-                prepared.terminal.end * 3,
+                prepared.terminal_end * 3,
                 native["terminal_end_vector3"].as_u64().unwrap() as usize,
                 "{id} terminal end"
             );
@@ -879,9 +868,9 @@ mod tests {
                 .iter()
                 .flat_map(|triangle| {
                     triangle
-                        .0
+                        .vertices
                         .iter()
-                        .flat_map(|vertex| [vertex.position.x, vertex.position.y, vertex.coverage])
+                        .flat_map(|vertex| [vertex.x, vertex.y, vertex.coverage])
                 })
                 .zip(expected.as_chunks::<4>().0)
                 .enumerate()
@@ -1022,10 +1011,10 @@ mod tests {
                 .triangles
                 .iter()
                 .flat_map(|triangle| {
-                    triangle.0.iter().flat_map(|vertex| {
+                    triangle.vertices.iter().flat_map(|vertex| {
                         [
-                            vertex.position.x.to_bits(),
-                            vertex.position.y.to_bits(),
+                            vertex.x.to_bits(),
+                            vertex.y.to_bits(),
                             vertex.coverage.to_bits(),
                         ]
                     })

@@ -481,12 +481,10 @@ pub(crate) fn prepare_oblique_mesh(
     }
     let input_points = points
         .iter()
-        .map(|p| path::P {
-            x: p.x as f32,
-            y: p.y as f32,
-        })
+        .copied()
+        .map(path::P::from)
         .collect::<Vec<_>>();
-    let prepared = oblique::prepare(oblique::ObliqueInput::new(
+    oblique::prepare(oblique::ObliqueInput::new(
         &input_points,
         size,
         curve_enabled,
@@ -495,42 +493,7 @@ pub(crate) fn prepare_oblique_mesh(
             k: oblique::DEFAULT_K,
             inverse_scale,
         },
-    ))?;
-    let triangles = prepared
-        .triangles
-        .into_iter()
-        .map(|triangle| CoverageTriangle {
-            vertices: triangle.0.map(|vertex| CoverageVertex {
-                x: vertex.position.x,
-                y: vertex.position.y,
-                coverage: vertex.coverage,
-            }),
-        })
-        .collect::<Vec<_>>();
-    let mut bounds: Option<BoundingBox> = None;
-    for vertex in triangles.iter().flat_map(|triangle| triangle.vertices) {
-        let next = BoundingBox {
-            x_min: f64::from(vertex.x),
-            y_min: f64::from(vertex.y),
-            x_max: f64::from(vertex.x),
-            y_max: f64::from(vertex.y),
-        };
-        if let Some(old) = &mut bounds {
-            old.x_min = old.x_min.min(next.x_min);
-            old.y_min = old.y_min.min(next.y_min);
-            old.x_max = old.x_max.max(next.x_max);
-            old.y_max = old.y_max.max(next.y_max);
-        } else {
-            bounds = Some(next);
-        }
-    }
-    Some(CoverageMesh {
-        triangles,
-        sample_ends: prepared.sample_ends,
-        terminal_start: prepared.terminal.start,
-        terminal_end: prepared.terminal.end,
-        bounds,
-    })
+    ))
 }
 
 /// Geometry and paint shared by SVG and Canvas adapters. The compatibility
@@ -1189,42 +1152,7 @@ fn prepare_oblique_v1_mesh(
     if native.triangles.is_empty() {
         return None;
     }
-    let triangles = native
-        .triangles
-        .into_iter()
-        .map(|triangle| CoverageTriangle {
-            vertices: triangle.0.map(|vertex| CoverageVertex {
-                x: vertex.position.x,
-                y: vertex.position.y,
-                coverage: vertex.coverage,
-            }),
-        })
-        .collect::<Vec<_>>();
-    let mut bounds: Option<BoundingBox> = None;
-    for vertex in triangles.iter().flat_map(|triangle| triangle.vertices) {
-        let next = BoundingBox {
-            x_min: f64::from(vertex.x),
-            y_min: f64::from(vertex.y),
-            x_max: f64::from(vertex.x),
-            y_max: f64::from(vertex.y),
-        };
-        if let Some(old) = &mut bounds {
-            old.x_min = old.x_min.min(next.x_min);
-            old.y_min = old.y_min.min(next.y_min);
-            old.x_max = old.x_max.max(next.x_max);
-            old.y_max = old.y_max.max(next.y_max);
-        } else {
-            bounds = Some(next);
-        }
-    }
-    let terminal_end = triangles.len();
-    Some(CoverageMesh {
-        triangles,
-        sample_ends: native.sample_ends,
-        terminal_start: native.terminal_start,
-        terminal_end,
-        bounds,
-    })
+    Some(native)
 }
 
 /// ObjectStroke defaults missing StrokeType to zero and maps stored values >=3
