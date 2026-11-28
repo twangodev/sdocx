@@ -45,11 +45,11 @@ impl<'a> ObliqueInput<'a> {
     }
 }
 
-fn repeat_count(width: f32, length: f32) -> Option<usize> {
+pub(super) fn scaled_repeat_count(width: f32, length: f32) -> Option<f32> {
     if !width.is_finite() || !length.is_finite() || width < 0.0 || length < 0.0 {
         return None;
     }
-    let scaled = if width <= 5.0 {
+    Some(if width <= 5.0 {
         length * 0.5
     } else if width <= 10.0 {
         length / 3.0
@@ -65,7 +65,11 @@ fn repeat_count(width: f32, length: f32) -> Option<usize> {
         length / 9.0
     } else {
         length / 10.0
-    };
+    })
+}
+
+fn repeat_count(width: f32, length: f32) -> Option<usize> {
+    let scaled = scaled_repeat_count(width, length)?;
     let count = (scaled.trunc().max(2.0) as i32).saturating_add(10);
     let count = usize::try_from(count).ok()?;
     (count <= MAX_PATH_SAMPLES).then_some(count)

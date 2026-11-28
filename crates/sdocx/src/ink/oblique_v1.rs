@@ -5,6 +5,7 @@
 //! duplicate, alternating, and stress paths. It does not establish arbitrary
 //! stroke histories, input decoding, or renderer state.
 
+use super::oblique::scaled_repeat_count;
 use super::path::{P, Quad};
 
 const MAX_SAMPLES: usize = 1_000_000;
@@ -14,26 +15,7 @@ const SHORT_PATH_DEFAULT: f32 = 5.0;
 const TOOL1_SHORT_PATH: f32 = 50.0;
 
 fn repeat_count(size: f32, length: f32) -> Option<usize> {
-    if !size.is_finite() || !length.is_finite() || size < 0.0 || length < 0.0 {
-        return None;
-    }
-    let scaled = if size <= 5.0 {
-        length * 0.5
-    } else if size <= 10.0 {
-        length / 3.0
-    } else if size <= 15.0 {
-        length * 0.25
-    } else if size <= 20.0 {
-        length / 5.0
-    } else if size <= 30.0 {
-        length * 0.125
-    } else if size <= 40.0 {
-        length / 7.0
-    } else if size <= 55.0 {
-        length / 9.0
-    } else {
-        length / 10.0
-    };
+    let scaled = scaled_repeat_count(size, length)?;
     // Native converts the scaled value with FCVTZS into a signed W register.
     // Keep conversion overflow outside this bounded finite domain.
     if !scaled.is_finite() || scaled >= i32::MAX as f32 {
