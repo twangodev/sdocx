@@ -1,11 +1,9 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::text_index::{TextIndex, TextSource};
+use super::paint_selection::{SelectionError, index_selection, source_for_utf16};
+use crate::text_index::TextSource;
 
-const MAX_SOURCE_BYTES: usize = 262_144;
-const MAX_SOURCE_UTF16: usize = 65_536;
-const MAX_SELECTED_SCALARS: usize = 16_384;
 const MAX_WINDOWS: usize = 512;
 
 /// A native cache-word source view and its selected interval in paragraph coordinates.
@@ -62,35 +60,10 @@ pub enum PaintContextError {
 
 impl PaintContextWindows {
     pub fn new(source: &str, selected_utf16: Range<u32>) -> Result<Self, PaintContextError> {
-        if source.len() > MAX_SOURCE_BYTES {
-            return Err(PaintContextError::InputBudget);
-        }
-        let source_utf16 = source.encode_utf16().take(MAX_SOURCE_UTF16 + 1).count();
-        if source_utf16 > MAX_SOURCE_UTF16 {
-            return Err(PaintContextError::InputBudget);
-        }
-        if selected_utf16.start > selected_utf16.end || selected_utf16.end as usize > source_utf16 {
-            return Err(PaintContextError::InvalidRange);
-        }
-        let selected_scalars = source
-            .chars()
-            .scan(0_u32, |owner, character| {
-                let current = *owner;
-                *owner += character.len_utf16() as u32;
-                Some(current)
-            })
-            .filter(|owner| selected_utf16.contains(owner))
-            .take(MAX_SELECTED_SCALARS + 1)
-            .count();
-        if selected_scalars > MAX_SELECTED_SCALARS {
-            return Err(PaintContextError::InputBudget);
-        }
-        let index = TextIndex::new(source);
-        for endpoint in [selected_utf16.start, selected_utf16.end] {
-            index
-                .utf16_to_char(endpoint)
-                .ok_or(PaintContextError::InvalidRange)?;
-        }
+        let (index, _) = index_selection(source, &selected_utf16).map_err(|error| match error {
+            SelectionError::InputBudget => PaintContextError::InputBudget,
+            SelectionError::InvalidRange => PaintContextError::InvalidRange,
+        })?;
         let units: Vec<_> = source.encode_utf16().collect();
         let mut ranges = Vec::new();
         let mut position = selected_utf16.start as usize;
@@ -108,15 +81,11 @@ impl PaintContextWindows {
         for (context, selected) in ranges {
             let context_utf16 = context.start as u32..context.end as u32;
             let selected_utf16 = selected.start as u32..selected.end as u32;
-            let context_scalars = scalar_range(&index, &context_utf16)?;
-            let selected_scalars = scalar_range(&index, &selected_utf16)?;
             windows.push(PaintContextWindow {
                 paragraph: Arc::clone(&source),
-                context: index
-                    .source(context_scalars)
+                context: source_for_utf16(&index, &context_utf16)
                     .ok_or(PaintContextError::InvalidRange)?,
-                selected: index
-                    .source(selected_scalars)
+                selected: source_for_utf16(&index, &selected_utf16)
                     .ok_or(PaintContextError::InvalidRange)?,
             });
         }
@@ -136,15 +105,6 @@ impl PaintContextWindows {
     pub fn windows(&self) -> &[PaintContextWindow] {
         &self.windows
     }
-}
-
-fn scalar_range(index: &TextIndex, range: &Range<u32>) -> Result<Range<usize>, PaintContextError> {
-    Ok(index
-        .utf16_to_char(range.start)
-        .ok_or(PaintContextError::InvalidRange)?
-        ..index
-            .utf16_to_char(range.end)
-            .ok_or(PaintContextError::InvalidRange)?)
 }
 
 fn separator(unit: u16) -> bool {

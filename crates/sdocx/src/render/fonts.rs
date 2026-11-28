@@ -32,6 +32,7 @@ pub use paint_context::{PaintContextError, PaintContextWindow, PaintContextWindo
 
 mod paint_itemization;
 mod paint_layout;
+mod paint_selection;
 pub use paint_itemization::{PaintItemization, PaintItemizationError, PaintScriptChunk};
 mod paint_span;
 pub use paint_layout::{

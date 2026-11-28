@@ -2,12 +2,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::PaintSourceInfo;
+use super::paint_selection::{SelectionError, index_selection};
 use crate::render::harfrust;
-use crate::text_index::TextIndex;
 
-const MAX_SOURCE_BYTES: usize = 262_144;
-const MAX_SOURCE_UTF16: usize = 65_536;
-const MAX_SELECTED_SCALARS: usize = 16_384;
 const CONTEXT_SCALARS: usize = 5;
 const COMMON: [u8; 4] = *b"Zyyy";
 const INHERITED: [u8; 4] = *b"Zinh";
@@ -68,39 +65,15 @@ pub enum PaintItemizationError {
 
 impl PaintItemization {
     pub fn new(source: &str, range_utf16: Range<u32>) -> Result<Self, PaintItemizationError> {
-        if source.len() > MAX_SOURCE_BYTES {
-            return Err(PaintItemizationError::InputBudget);
-        }
-        let source_utf16 = source.encode_utf16().take(MAX_SOURCE_UTF16 + 1).count();
-        if source_utf16 > MAX_SOURCE_UTF16 {
-            return Err(PaintItemizationError::InputBudget);
-        }
-        if range_utf16.start > range_utf16.end || range_utf16.end as usize > source_utf16 {
-            return Err(PaintItemizationError::InvalidRange);
-        }
-        let selected_scalars = source
-            .chars()
-            .scan(0_u32, |owner, character| {
-                let current = *owner;
-                *owner += character.len_utf16() as u32;
-                Some(current)
-            })
-            .filter(|owner| range_utf16.contains(owner))
-            .take(MAX_SELECTED_SCALARS + 1)
-            .count();
-        if selected_scalars > MAX_SELECTED_SCALARS {
-            return Err(PaintItemizationError::InputBudget);
-        }
-        let index = TextIndex::new(source);
-        let start = index
-            .utf16_to_char(range_utf16.start)
-            .ok_or(PaintItemizationError::InvalidRange)?;
-        let end = index
-            .utf16_to_char(range_utf16.end)
-            .ok_or(PaintItemizationError::InvalidRange)?;
-        let selected = index.slice(start..end).unwrap();
+        let (index, selected) =
+            index_selection(source, &range_utf16).map_err(|error| match error {
+                SelectionError::InputBudget => PaintItemizationError::InputBudget,
+                SelectionError::InvalidRange => PaintItemizationError::InvalidRange,
+            })?;
+        let start = selected.characters().start;
+        let selected_text = &source[selected.bytes().clone()];
         let mut owner_utf16 = range_utf16.start;
-        let infos: Vec<_> = selected
+        let infos: Vec<_> = selected_text
             .chars()
             .map(|character| {
                 let info = PaintSourceInfo {
