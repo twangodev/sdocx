@@ -1,5 +1,6 @@
 // Run against a Node-target wasm-pack build: node pencil_translation.cjs /path/to/sdocx_wasm.js
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
 const sdk = require(path.resolve(process.argv[2]));
@@ -223,18 +224,22 @@ try {
   assert.equal(sha256(top2.pixels()), '27703590474923863ca71840923361136a95eb8694956e11f281afa60df6a640', 'native top2 translucent colored overlap');
 } finally { top2.free(); }
 
-const fountain = {
-  ...ramp,
-  rendering: {...ramp.rendering, pen_name: 'com.samsung.android.sdk.pen.pen.preload.FountainPen'},
-};
-for (const profile of ['FountainPenV14Host', 'FountainPenV14DirectHost']) {
+const fountainFixture = path.join(__dirname, '../../sdocx/tests/fixtures/native/itest_pens/fountain-v14.sdocx');
+const fountain = sdk.parse(fs.readFileSync(fountainFixture)).pages[0].objects[3].content.Stroke;
+
+// Native 64×64 RGBA readbacks in the row order returned by canvas.pixels().
+// Both paint a translucent blue stroke onto white. The viewports clip the left edge and a corner.
+for (const [profile, origin, pixels_per_unit, source_origin, nativeHash] of [
+  ['FountainPenV14Host', 'TopLeft', 1, [924, 1403], '82cc1ebf37374090cc508e01aeea47bb2e484203eead9a481f6e09b227639144'],
+  ['FountainPenV14DirectHost', 'BottomLeft', 2, [924, 1440], '9ae7904d301bfbbefc9179ad217e00dcfd56498473e0077631b5defa1ae445ed'],
+]) {
   const white = new Uint8Array(64 * 64 * 4).fill(255);
-  const canvas = new sdk.InkRasterCanvas({width: 64, height: 64, pixels_per_unit: 1, origin: 'TopLeft'}, white);
+  const canvas = new sdk.InkRasterCanvas({width: 64, height: 64, pixels_per_unit, origin}, white);
   try {
-    canvas.paint(fountain, {[profile]: {source_origin: [-8, -8], paint_argb: 0xff000000}});
+    canvas.paint(fountain, {[profile]: {source_origin, paint_argb: 0x8044aaee}});
     const painted = canvas.pixels();
-    assert.notDeepEqual(painted, white);
-    assert.throws(() => canvas.paint(fountain, {[profile]: {source_origin: [-2147483648, 0], paint_argb: 0xff000000}}));
+    assert.equal(sha256(painted), nativeHash, profile);
+    assert.throws(() => canvas.paint(fountain, {[profile]: {source_origin: [-2147483648, 0], paint_argb: 0x8044aaee}}));
     assert.deepEqual(canvas.pixels(), painted);
     assert.match(canvas.render_svg(), /<svg/);
     assert.equal(Buffer.from(canvas.to_png()).subarray(1, 4).toString(), 'PNG');

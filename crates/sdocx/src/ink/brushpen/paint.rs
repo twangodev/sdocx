@@ -378,6 +378,7 @@ mod tests {
 mod native_canvas_tests {
     use super::super::tests::serialized_stroke;
     use flate2::read::ZlibDecoder;
+    use sha2::{Digest, Sha256};
     use std::io::Read;
 
     fn inflate(bytes: &[u8]) -> Vec<u8> {
@@ -409,6 +410,97 @@ mod native_canvas_tests {
         (rgba_texture(&atlas), rgba_texture(grain))
     }
 
+    fn paint_native_frame(
+        stroke: &crate::Stroke,
+        rgb: [u8; 3],
+        atlas: &[u8],
+        grain: &[u8],
+    ) -> Vec<u8> {
+        let mut canvas = crate::InkRasterCanvas::new(
+            crate::InkRasterContext {
+                width: 321,
+                height: 228,
+                pixels_per_unit: 1,
+                origin: crate::InkRasterOrigin::TopLeft,
+            },
+            [0; 4],
+        )
+        .unwrap();
+        canvas
+            .paint_brushpen_glv10_host(
+                stroke,
+                crate::BrushPenPaintContext {
+                    screen_width: 1920,
+                    screen_height: 1080,
+                    projection: [
+                        0.006_230_529_4,
+                        0.,
+                        0.,
+                        0.,
+                        0.,
+                        0.008_771_93,
+                        0.,
+                        0.,
+                        0.,
+                        0.,
+                        -0.000_030_518_51,
+                        0.,
+                        -1.,
+                        -1.,
+                        0.,
+                        1.,
+                    ],
+                    rgb: rgb.map(|channel| f32::from(channel) / 255.0),
+                    grain_period: [321., 228.],
+                    grain_offset: [132.823_96, 211.381_33],
+                    num_tiles: 3.,
+                    atlas: crate::BrushPenTexture {
+                        width: 144,
+                        height: 144,
+                        rgba: atlas,
+                    },
+                    grain: crate::BrushPenTexture {
+                        width: 321,
+                        height: 228,
+                        rgba: grain,
+                    },
+                },
+            )
+            .unwrap();
+        // GL readback starts at the bottom row of the frame.
+        canvas
+            .pixels()
+            .rchunks_exact(321)
+            .flat_map(|row| row.as_flattened().iter().copied())
+            .collect()
+    }
+
+    #[test]
+    fn colored_pressure_stroke_matches_native_rgba_frame() {
+        let payload = include_bytes!("../../../tests/fixtures/native/ink_brush/brushpen-v10.bin");
+        let mut stroke = serialized_stroke(payload);
+        stroke.pen_width = 16.0;
+        stroke.points[2] = stroke.points[0];
+        for (pressure, captured) in stroke
+            .pressures
+            .iter_mut()
+            .zip([0.15, 0.35, 0.65, 0.9].into_iter().cycle())
+        {
+            *pressure = captured;
+        }
+        let style = &mut stroke.rendering.as_mut().unwrap().style;
+        style.pen_size = Some(16.0);
+        style.color_argb = Some(0xff2379d1);
+
+        let (atlas, grain) = native_textures();
+        let frame = paint_native_frame(&stroke, [35, 121, 209], &atlas, &grain);
+        // Native host capture from be5dc219:tools/brushpen-color-pressure/receipt.json.
+        assert_eq!(
+            format!("{:x}", Sha256::digest(frame)),
+            "554a378bc9c23ca9f710c45297616208f4ae9d41f682c33af217b4f56438f7be"
+        );
+    }
+
     #[test]
     fn serialized_strokes_paint_native_rgba_frames() {
         let (atlas, grain) = native_textures();
@@ -435,67 +527,7 @@ mod native_canvas_tests {
             ),
         ] {
             let stroke = serialized_stroke(payload);
-            let mut canvas = crate::InkRasterCanvas::new(
-                crate::InkRasterContext {
-                    width: 321,
-                    height: 228,
-                    pixels_per_unit: 1,
-                    origin: crate::InkRasterOrigin::TopLeft,
-                },
-                [0; 4],
-            )
-            .unwrap();
-            canvas
-                .paint_brushpen_glv10_host(
-                    &stroke,
-                    crate::BrushPenPaintContext {
-                        screen_width: 1920,
-                        screen_height: 1080,
-                        projection: [
-                            0.006_230_529_4,
-                            0.,
-                            0.,
-                            0.,
-                            0.,
-                            0.008_771_93,
-                            0.,
-                            0.,
-                            0.,
-                            0.,
-                            -0.000_030_518_51,
-                            0.,
-                            -1.,
-                            -1.,
-                            0.,
-                            1.,
-                        ],
-                        rgb: [0., 0., 0.],
-                        grain_period: [321., 228.],
-                        grain_offset: [132.823_96, 211.381_33],
-                        num_tiles: 3.,
-                        atlas: crate::BrushPenTexture {
-                            width: 144,
-                            height: 144,
-                            rgba: &atlas,
-                        },
-                        grain: crate::BrushPenTexture {
-                            width: 321,
-                            height: 228,
-                            rgba: &grain,
-                        },
-                    },
-                )
-                .unwrap();
-            let actual: Vec<u8> = canvas
-                .pixels()
-                .as_chunks::<321>()
-                .0
-                .iter()
-                .rev()
-                .flatten()
-                .flatten()
-                .copied()
-                .collect();
+            let actual = paint_native_frame(&stroke, [0; 3], &atlas, &grain);
             let expected = inflate(expected);
             assert_eq!(actual.len(), expected.len());
             let total_error: usize = actual
