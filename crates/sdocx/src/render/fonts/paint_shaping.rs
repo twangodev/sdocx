@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[cfg(test)]
 use sha2::{Digest, Sha256};
@@ -17,7 +17,7 @@ mod positioning_domain;
 
 pub use pieces::{PaintFeatureProfile, PaintMeasuredPiece, PaintPieceError, PaintTextRequest};
 
-use positioning_domain::PositioningDomain;
+use positioning_domain::{FacePositioning, PositioningDomain};
 
 const MAX_SOURCE_BYTES: usize = 262_144;
 const MAX_SOURCE_UTF16: u32 = 65_536;
@@ -168,7 +168,7 @@ impl PaintShapedRun {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum PaintShapeError {
     #[error(transparent)]
     Metrics(#[from] PaintMetricError),
@@ -194,6 +194,18 @@ pub enum PaintShapeError {
     AdvanceRange,
 }
 
+/// Shares one face's [`FacePositioning`] scan across all of its shapers.
+#[derive(Default)]
+pub(crate) struct FacePositioningCache(OnceLock<Result<Arc<FacePositioning>, PaintShapeError>>);
+
+impl FacePositioningCache {
+    fn get(&self, font: &FontRef<'_>) -> Result<Arc<FacePositioning>, PaintShapeError> {
+        self.0
+            .get_or_init(|| FacePositioning::scan(font).map(Arc::new))
+            .clone()
+    }
+}
+
 /// A reusable font/paint instance; raw glyph metrics are cached across shape calls.
 ///
 /// This backend shapes explicit script chunks. It does not select fonts, itemize
@@ -217,24 +229,29 @@ impl<'font> PaintShaper<'font> {
         index: u32,
         input: PaintMetricInput,
     ) -> Result<Self, PaintShapeError> {
-        Self::with_font_digest(bytes, index, input, Sha256::digest(bytes).into())
+        let digest = Sha256::digest(bytes).into();
+        Self::with_font_digest(
+            bytes,
+            index,
+            input,
+            digest,
+            &FacePositioningCache::default(),
+        )
     }
 
+    /// `positioning` must only ever be shared by shapers of this `bytes`/`index` face.
     pub(super) fn with_font_digest(
         bytes: &'font [u8],
         index: u32,
         input: PaintMetricInput,
         font_digest: [u8; 32],
+        positioning: &FacePositioningCache,
     ) -> Result<Self, PaintShapeError> {
         let metrics = PaintMetrics::new(bytes, index, input)?;
         let font = FontRef::from_index(bytes, index).map_err(|_| PaintMetricError::InvalidFont)?;
-        if device_tables::requires_device_positioning(&font)
-            .map_err(|_| PaintMetricError::InvalidFont)?
-        {
-            return Err(PaintShapeError::UnsupportedPositioningTables);
-        }
+        let positioning = positioning.get(&font)?;
         let scale = PaintShapeScale::new(input)?;
-        let domain = PositioningDomain::new(&font, input, scale)?;
+        let domain = PositioningDomain::new(positioning, scale);
         let data = ShaperData::new(&font);
         Ok(Self {
             font_identity: PaintFontIdentity {
