@@ -33,6 +33,8 @@ mod image_crop;
 mod images;
 #[cfg(feature = "pdf")]
 mod ink_canvas;
+#[cfg(test)]
+mod ink_properties;
 mod inkpen2_half_grid;
 mod inkpen2_preparation;
 use inkpen2_preparation::{prepare_inkpen2_internal, prepare_inkpen2_v1, prepare_inkpen2_v9};
@@ -56,7 +58,7 @@ mod pencil3;
 pub use pencil3::Pencil3PaperSampler;
 mod paint_diagnostic;
 pub use paint_diagnostic::{PaintDiagnostic, PaintDiagnosticKind, PaintRole};
-#[allow(clippy::all, dead_code, unused_imports, unexpected_cfgs)]
+#[allow(clippy::all, unexpected_cfgs)]
 mod harfrust;
 #[cfg(all(test, feature = "serde"))]
 mod inkpen2;
