@@ -1,4 +1,5 @@
 use crate::binary::Reader;
+use crate::error::check_limit;
 use crate::frame::Frame;
 use crate::{BoundingBox, Error, ObjectMetadata, ObjectType, ParseLimits, Result, StoredObject};
 
@@ -128,13 +129,11 @@ pub(crate) fn checked_payload<'a>(
     let payload = object
         .payload(page_bytes)
         .ok_or_else(|| Error::Format("math payload is outside its page".into()))?;
-    if payload.len() as u64 > limits.max_entry_size {
-        return Err(Error::LimitExceeded {
-            resource: "math payload size",
-            limit: limits.max_entry_size,
-            actual: payload.len() as u64,
-        });
-    }
+    check_limit(
+        "math payload size",
+        limits.max_entry_size,
+        payload.len() as u64,
+    )?;
     Ok(payload)
 }
 
@@ -154,24 +153,18 @@ fn parse_math_metadata(payload: &[u8], limits: &ParseLimits) -> Result<MathMetad
             formula_objects.push(flexible.read_bytes(size, "formula object")?.to_vec());
         }
     }
-    let margins = frame
-        .fields
-        .contains(1)
-        .then(|| {
-            let values = crate::object::read_bbox(&mut flexible)?;
-            Ok::<_, Error>(MathMargins {
-                left: values.x_min,
-                top: values.y_min,
-                right: values.x_max,
-                bottom: values.y_max,
-            })
+    let margins = frame.fields.read_if_present(1, || {
+        let values = crate::object::read_bbox(&mut flexible)?;
+        Ok(MathMargins {
+            left: values.x_min,
+            top: values.y_min,
+            right: values.x_max,
+            bottom: values.y_max,
         })
-        .transpose()?;
+    })?;
     let angle_type = frame
         .fields
-        .contains(2)
-        .then(|| flexible.read_u32("math angle type").map(Into::into))
-        .transpose()?;
+        .read_if_present(2, || flexible.read_u32("math angle type").map(Into::into))?;
     let mut connected_plot_uuids = Vec::new();
     if frame.fields.contains(3) {
         let count = read_count(&mut flexible, 2, &mut entries, limits)?;
@@ -190,12 +183,8 @@ fn parse_math_metadata(payload: &[u8], limits: &ParseLimits) -> Result<MathMetad
         property_mask: frame.properties.bytes().to_vec(),
         field_mask: frame.fields.bytes().to_vec(),
         fixed_trailing_data: frame.fixed.to_vec(),
-        flexible_trailing_data: flexible
-            .read_bytes(flexible.remaining(), "math flexible trailing data")?
-            .to_vec(),
-        trailing_data: reader
-            .read_bytes(reader.remaining(), "math trailing data")?
-            .to_vec(),
+        flexible_trailing_data: flexible.remaining_bytes().to_vec(),
+        trailing_data: reader.remaining_bytes().to_vec(),
     })
 }
 
@@ -207,13 +196,7 @@ pub(crate) fn read_count(
 ) -> Result<usize> {
     let count = reader.read_u32("math entry count")? as usize;
     *entries += count as u64;
-    if *entries > limits.max_objects_per_page as u64 {
-        return Err(Error::LimitExceeded {
-            resource: "math entries",
-            limit: limits.max_objects_per_page as u64,
-            actual: *entries,
-        });
-    }
+    check_limit("math entries", limits.max_objects_per_page as u64, *entries)?;
     if count > reader.remaining() / minimum_record_size {
         return Err(Error::Format(
             "math entry count exceeds its bounded payload".into(),
@@ -230,24 +213,16 @@ fn parse_plot_metadata(payload: &[u8], limits: &ParseLimits) -> Result<PlotMetad
     let mut flexible = Reader::new(frame.flexible, "plot flexible fields");
     let legacy_field_0 = frame
         .fields
-        .contains(0)
-        .then(|| flexible.read_u32("legacy plot field 0"))
-        .transpose()?;
+        .read_if_present(0, || flexible.read_u32("legacy plot field 0"))?;
     let coordinate_rect = frame
         .fields
-        .contains(1)
-        .then(|| crate::object::read_bbox(&mut flexible))
-        .transpose()?;
+        .read_if_present(1, || crate::object::read_bbox(&mut flexible))?;
     let coordinate_color = frame
         .fields
-        .contains(2)
-        .then(|| flexible.read_u32("plot coordinate color"))
-        .transpose()?;
+        .read_if_present(2, || flexible.read_u32("plot coordinate color"))?;
     let background_color = frame
         .fields
-        .contains(3)
-        .then(|| flexible.read_u32("plot background color"))
-        .transpose()?;
+        .read_if_present(3, || flexible.read_u32("plot background color"))?;
     let mut entries = 0;
     let mut graphs = Vec::new();
     if frame.fields.contains(4) {
@@ -274,9 +249,7 @@ fn parse_plot_metadata(payload: &[u8], limits: &ParseLimits) -> Result<PlotMetad
     }
     let angle_type = frame
         .fields
-        .contains(5)
-        .then(|| flexible.read_u32("plot angle type").map(Into::into))
-        .transpose()?;
+        .read_if_present(5, || flexible.read_u32("plot angle type").map(Into::into))?;
     Ok(PlotMetadata {
         base,
         legacy_field_0,
@@ -288,24 +261,14 @@ fn parse_plot_metadata(payload: &[u8], limits: &ParseLimits) -> Result<PlotMetad
         property_mask: frame.properties.bytes().to_vec(),
         field_mask: frame.fields.bytes().to_vec(),
         fixed_trailing_data: frame.fixed.to_vec(),
-        flexible_trailing_data: flexible
-            .read_bytes(flexible.remaining(), "plot flexible trailing data")?
-            .to_vec(),
-        trailing_data: reader
-            .read_bytes(reader.remaining(), "plot trailing data")?
-            .to_vec(),
+        flexible_trailing_data: flexible.remaining_bytes().to_vec(),
+        trailing_data: reader.remaining_bytes().to_vec(),
     })
 }
 
 pub(crate) fn read_latex(reader: &mut Reader<'_>, limits: &ParseLimits) -> Result<String> {
     let value = reader.read_utf8_u16("LaTeX")?;
     let units = value.encode_utf16().count();
-    if units > limits.max_text_characters {
-        return Err(Error::LimitExceeded {
-            resource: "text characters",
-            limit: limits.max_text_characters as u64,
-            actual: units as u64,
-        });
-    }
+    check_limit("text characters", limits.max_text_characters, units)?;
     Ok(value)
 }

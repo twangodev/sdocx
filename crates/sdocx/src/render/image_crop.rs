@@ -49,7 +49,8 @@ pub(crate) fn crop_rgb8_or_rgba8_png(source_bytes: &[u8], crop: [i32; 4]) -> Opt
 
     let width = usize::try_from(info.width).ok()?;
     let height = usize::try_from(info.height).ok()?;
-    let source_len = width.checked_mul(height)?.checked_mul(bytes_per_pixel)?;
+    let source_row_bytes = width.checked_mul(bytes_per_pixel)?;
+    let source_len = source_row_bytes.checked_mul(height)?;
     if width == 0 || height == 0 || source_len > MAX_CROP_DECODE_BYTES {
         return None;
     }
@@ -87,32 +88,21 @@ pub(crate) fn crop_rgb8_or_rgba8_png(source_bytes: &[u8], crop: [i32; 4]) -> Opt
     }
     reader.finish().ok()?;
 
-    let crop_width = right.checked_sub(left)?;
-    let crop_height = bottom.checked_sub(top)?;
-    let crop_len = crop_width
-        .checked_mul(crop_height)?
-        .checked_mul(bytes_per_pixel)?;
-    if crop_len > MAX_CROP_DECODE_BYTES {
-        return None;
+    let crop_width = right - left;
+    let crop_height = bottom - top;
+    let crop_row_bytes = crop_width * bytes_per_pixel;
+    let left_offset = left * bytes_per_pixel;
+    // The in-bounds crop fits the checked source length. Pack from top to
+    // bottom so each write leaves later source rows intact.
+    for (crop_y, source_y) in (top..bottom).enumerate() {
+        let source_start = source_y * source_row_bytes + left_offset;
+        let destination_start = crop_y * crop_row_bytes;
+        decoded.copy_within(
+            source_start..source_start + crop_row_bytes,
+            destination_start,
+        );
     }
-    let mut destination_byte_offset = 0_usize;
-    for y in top..bottom {
-        let row_start = y
-            .checked_mul(width)?
-            .checked_add(left)?
-            .checked_mul(bytes_per_pixel)?;
-        let row_end = row_start.checked_add(crop_width.checked_mul(bytes_per_pixel)?)?;
-        let destination_end = destination_byte_offset.checked_add(row_end - row_start)?;
-        decoded.get(row_start..row_end)?;
-        decoded.get(destination_byte_offset..destination_end)?;
-        decoded.copy_within(row_start..row_end, destination_byte_offset);
-        destination_byte_offset = destination_end;
-    }
-    if destination_byte_offset != crop_len {
-        return None;
-    }
-
-    decoded.truncate(crop_len);
+    decoded.truncate(crop_row_bytes * crop_height);
 
     let crop_width = u32::try_from(crop_width).ok()?;
     let crop_height = u32::try_from(crop_height).ok()?;
@@ -236,7 +226,7 @@ fn source_crop_placement(
         || bottom <= top
         || right as usize > source_width
         || bottom as usize > source_height
-        || !valid_bbox(displayed)
+        || !displayed.is_finite_nonempty()
     {
         return None;
     }
@@ -255,16 +245,7 @@ fn source_crop_placement(
         x_max: x_min + source_width * scale_x,
         y_max: y_min + source_height * scale_y,
     };
-    valid_bbox(placed).then_some(placed)
-}
-
-fn valid_bbox(bbox: BoundingBox) -> bool {
-    bbox.x_min.is_finite()
-        && bbox.y_min.is_finite()
-        && bbox.x_max.is_finite()
-        && bbox.y_max.is_finite()
-        && bbox.x_max > bbox.x_min
-        && bbox.y_max > bbox.y_min
+    placed.is_finite_nonempty().then_some(placed)
 }
 
 #[cfg(test)]

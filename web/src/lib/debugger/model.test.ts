@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { timeline, sampleAt, hexRows, type ReplayStroke } from './model';
+import { timeline, replayFrame, sampleAt, hexRows, type ReplayStroke } from './model';
 function stroke(
 	timestamps: number[],
 	milliseconds = true,
@@ -61,6 +61,37 @@ describe('stored stroke timeline', () => {
 		expect(timeline([stroke([99])])[0].times).toEqual([0]);
 		expect(sampleAt([], 10)).toBe(-1);
 	});
+	it('keeps the selected sample and the painted strokes in sync at timeline boundaries', () => {
+		const tracks = timeline([stroke([60, 70, 90]), stroke([0, 25])]);
+		for (const [position, completedTrackIndex, activeSampleIndex, selectedTrackIndex, selectedSampleIndex] of [
+			[-1, -1, -1, -1, -1],
+			[0, -1, 0, 0, 0],
+			[10, -1, 1, 0, 1],
+			[30, 0, -1, 0, 2],
+			[179, 0, -1, 0, 2],
+			[180, 0, 0, 1, 0],
+			[205, 1, -1, 1, 1],
+			[210, 1, -1, 1, 1]
+		]) {
+			expect(replayFrame(tracks, position)).toEqual({
+				position, partial: position < 205,
+				completedTrackIndex, activeSampleIndex, selectedTrackIndex, selectedSampleIndex
+			});
+		}
+		expect(replayFrame([], 0)).toMatchObject({
+			partial: false, completedTrackIndex: -1, activeSampleIndex: -1,
+			selectedTrackIndex: -1, selectedSampleIndex: -1
+		});
+		expect(replayFrame(timeline([stroke([]), stroke([99])]), 0)).toMatchObject({
+			partial: true, completedTrackIndex: 0, activeSampleIndex: -1,
+			selectedTrackIndex: 0, selectedSampleIndex: -1
+		});
+		expect(replayFrame([tracks[0], { ...tracks[1], start: 30, end: 30, times: [0] }], 30)).toMatchObject({
+			partial: false, completedTrackIndex: 1, activeSampleIndex: -1,
+			selectedTrackIndex: 0, selectedSampleIndex: 2
+		});
+	});
+
 	it('shows absolute hex offsets and printable ASCII without interpreting markup', () => {
 		expect(hexRows([60, 65, 0, 255], 4096)).toContain('00001000  3c 41 00 ff');
 		expect(hexRows([60, 65, 0, 255], 4096)).toContain('<A..');

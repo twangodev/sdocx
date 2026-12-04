@@ -39,18 +39,17 @@ sdocx-cli note.sdocx -o note.pdf
 ```
 
 Handwritten strokes and shapes stay vector; embedded photos remain raster.
-Export uses the document color mode and runs entirely locally. Roboto and
-Roboto Mono fonts are downloaded from this site's own static assets on the
-first PDF export, then embedded as subsets in the PDF. Characters outside
-these fonts' coverage may be missing. The CLI can use additional `--font` files.
-Generic font fallback can differ from the CLI's system fonts. Font provenance
-and licenses are in `static/pdf-fonts/`.
+Export uses the document color mode and runs entirely locally. The WASM build
+bundles [Roboto and Roboto Mono](../crates/sdocx/assets/fonts/README.md), and PDF
+export embeds subsets of the fonts it uses. Characters outside the bundled
+fonts' coverage may be missing. The CLI can load additional fonts with `--font`.
 
 The WASM API exposes `DocumentSession.add_pdf_font(bytes)` and
 `DocumentSession.render_pdf(pageIndex, colorMode)`. Pass `undefined` for all
 visible pages, or a zero-based index for one page; the result is a `Uint8Array`.
 For subsets, call `resolve_pages(selection)` and pass the returned indices to
-`render_pdf_pages(indices, colorMode)`. Supply TTF/OTF fonts before exporting typed text. WASM cannot load system fonts.
+`render_pdf_pages(indices, colorMode)`. To add a font, pass its TTF or OTF bytes to
+`add_pdf_font` before exporting.
 
 ## Development
 

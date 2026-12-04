@@ -1,3 +1,4 @@
+import { canvasToPng, loadImage, svgBlob } from '../svg-image';
 import { Zip, ZipPassThrough, strToU8 } from 'fflate';
 
 export function sanitizeStem(filename: string): string {
@@ -30,25 +31,19 @@ export function downloadBlob(blob: Blob, filename: string): void {
 async function imageFromBlob(blob: Blob): Promise<HTMLImageElement> {
 	const url = URL.createObjectURL(blob);
 	try {
-		const image = new Image();
-		await new Promise<void>((resolve, reject) => {
-			image.onload = () => resolve();
-			image.onerror = () => reject(new Error('The SVG page could not be rasterized.'));
-			image.src = url;
-		});
-		return image;
+		return await loadImage(url, 'The SVG page could not be rasterized.');
 	} finally {
 		URL.revokeObjectURL(url);
 	}
 }
 
 export async function svgToPng(svg: string, scale: 1 | 2): Promise<Blob> {
-	const svgBlob = new Blob([svg], { type: 'image/svg+xml' });
+	const blob = svgBlob(svg);
 	let source: ImageBitmap | HTMLImageElement;
 	try {
-		source = await createImageBitmap(svgBlob);
+		source = await createImageBitmap(blob);
 	} catch {
-		source = await imageFromBlob(svgBlob);
+		source = await imageFromBlob(blob);
 	}
 
 	try {
@@ -69,12 +64,7 @@ export async function svgToPng(svg: string, scale: 1 | 2): Promise<Blob> {
 		const context = canvas.getContext('2d');
 		if (!context) throw new Error('Canvas rendering is unavailable in this browser.');
 		context.drawImage(source, 0, 0, width, height);
-		return new Promise<Blob>((resolve, reject) => {
-			canvas.toBlob(
-				(blob) => (blob ? resolve(blob) : reject(new Error('PNG encoding failed.'))),
-				'image/png'
-			);
-		});
+		return canvasToPng(canvas, 'PNG encoding failed.');
 	} finally {
 		if ('close' in source && typeof source.close === 'function') source.close();
 	}

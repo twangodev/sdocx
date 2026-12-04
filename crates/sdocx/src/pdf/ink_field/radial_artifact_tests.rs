@@ -244,6 +244,8 @@ fn native_mask_form_ids(document: &Document) -> (ObjectId, ObjectId) {
                         return false;
                     };
                     soft_mask.get(b"G").and_then(Object::as_reference).ok() == Some(mask_id)
+                        && soft_mask.get(b"S").and_then(Object::as_name).ok()
+                            == Some(b"Luminosity".as_slice())
                 })
                 .then_some(*id)
         })
@@ -251,7 +253,7 @@ fn native_mask_form_ids(document: &Document) -> (ObjectId, ObjectId) {
     assert_eq!(
         outers.len(),
         1,
-        "one outer Form must reference the M mask Form"
+        "one outer Form must use the M mask Form as a luminosity mask"
     );
     (mask_id, outers[0])
 }

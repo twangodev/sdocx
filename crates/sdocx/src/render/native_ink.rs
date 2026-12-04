@@ -64,14 +64,7 @@ impl NativeInkRegistry {
         opacity: f64,
     ) -> Result<NativeInkId, &'static str> {
         let bounds = mesh.bounds.ok_or("native ink mesh has no bounds")?;
-        let [x_min, y_min, x_max, y_max] = [bounds.x_min, bounds.y_min, bounds.x_max, bounds.y_max];
-        if ![x_min, y_min, x_max, y_max, opacity]
-            .into_iter()
-            .all(f64::is_finite)
-            || x_max <= x_min
-            || y_max <= y_min
-            || !(0.0..=1.0).contains(&opacity)
-        {
+        if !bounds.is_finite_nonempty() || !(0.0..=1.0).contains(&opacity) {
             return Err("native ink has invalid bounds or opacity");
         }
         if mesh.triangles.is_empty()

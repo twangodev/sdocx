@@ -1,9 +1,15 @@
 #![cfg(feature = "render")]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[path = "support/svg_fonts.rs"]
 mod svg_fonts;
 
-use resvg::usvg;
 use sdocx::fonts::FontBook;
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, Page, PageElement, RenderedPage, RichTextBox,
@@ -22,26 +28,17 @@ const UNITS: f64 = 2048.0;
 
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 510.0,
-            y_max: 620.0,
-        },
-        rotation_degrees: None,
-        text: value.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
-        font_size: Some(SIZE as f32),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..text_fixture::plain_text(
+            value,
+            BoundingBox {
+                x_min: 10.0,
+                y_min: 20.0,
+                x_max: 510.0,
+                y_max: 620.0,
+            },
+            SIZE as f32,
+        )
     }
 }
 
@@ -103,38 +100,17 @@ struct Glyph {
     y: f64,
 }
 
-fn collect_glyphs(group: &usvg::Group, glyphs: &mut Vec<Glyph>) {
-    for node in group.children() {
-        match node {
-            usvg::Node::Group(group) => collect_glyphs(group, glyphs),
-            usvg::Node::Text(text) => {
-                for span in text.layouted() {
-                    for glyph in &span.positioned_glyphs {
-                        let transform = glyph.transform();
-                        glyphs.push(Glyph {
-                            id: glyph.id.0,
-                            text: glyph.text.clone(),
-                            x: f64::from(transform.tx),
-                            y: f64::from(transform.ty),
-                        });
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 fn glyphs_with_fonts(page: &RenderedPage, fonts: &FontBook) -> Vec<Glyph> {
-    let database = fonts.database();
-    let options = usvg::Options {
-        font_resolver: svg_fonts::font_resolver(&database),
-        fontdb: database,
-        ..Default::default()
-    };
-    let tree = usvg::Tree::from_str(&page.svg, &options).unwrap();
     let mut glyphs = Vec::new();
-    collect_glyphs(tree.root(), &mut glyphs);
+    svg_fonts::for_each_glyph(&page.svg, fonts, |_, glyph| {
+        let transform = glyph.transform();
+        glyphs.push(Glyph {
+            id: glyph.id.0,
+            text: glyph.text.clone(),
+            x: f64::from(transform.tx),
+            y: f64::from(transform.ty),
+        });
+    });
     glyphs
 }
 
@@ -550,13 +526,6 @@ fn positioned_latin_and_combining_text_remain_selectable_in_pdf() {
             .unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
         assert_eq!(pdf.extract_text(&[1]).unwrap().replace('\n', ""), source);
-        assert!(
-            !pdf.objects
-                .values()
-                .any(|object| object.as_stream().is_ok_and(|stream| stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))))
-        );
+        assert!(!pdf_objects::has_image_stream(&pdf));
     }
 }

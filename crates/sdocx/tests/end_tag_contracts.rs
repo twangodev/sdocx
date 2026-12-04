@@ -370,6 +370,34 @@ fn encryption_metadata_in_members_or_appended_records_prevents_partial_plaintext
 }
 
 #[test]
+fn archive_limits_run_after_appended_protection_and_before_member_protection() {
+    let protected = record(&fields_with_encryption(&encryption_blob()));
+    let options = ParseOptions {
+        limits: ParseLimits {
+            max_archive_entries: 0,
+            ..ParseLimits::default()
+        },
+        ..ParseOptions::default()
+    };
+
+    let mut appended = archive_with_comment(None, Vec::new());
+    appended.extend_from_slice(&protected);
+    assert!(matches!(
+        parse_bytes_detailed_with_options(&appended, &options),
+        Err(Error::ProtectedDocument)
+    ));
+
+    assert!(matches!(
+        parse_bytes_detailed_with_options(&archive(&protected), &options),
+        Err(Error::LimitExceeded {
+            resource: "archive entry count",
+            limit: 0,
+            actual: 2,
+        })
+    ));
+}
+
+#[test]
 fn malformed_encryption_appendices_produce_end_tag_diagnostics() {
     let mut bytes = archive(&record(&fields()));
     bytes.extend(record(&fields_with_encryption(&[0xff; 8])));

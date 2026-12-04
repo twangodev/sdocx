@@ -288,9 +288,7 @@ pub(in crate::render) fn paragraph_layout(
     settings: TextSettings,
 ) -> ParagraphLayout {
     let mut layout = ParagraphLayout::default();
-    for paragraph in text_box.paragraphs.iter().filter(|paragraph| {
-        paragraph.start_paragraph <= paragraph_index && paragraph.end_paragraph > paragraph_index
-    }) {
+    for paragraph in text_box.paragraph_attributes(paragraph_index) {
         match paragraph.kind {
             RichTextParagraphType::Alignment => layout.alignment = paragraph.alignment(),
             RichTextParagraphType::IndentLevel => {

@@ -1,3 +1,7 @@
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
 #[cfg(feature = "render")]
 #[path = "support/svg.rs"]
 mod svg_support;
@@ -426,14 +430,7 @@ fn positive_fractional_shape_extent_survives_vector_pdf_conversion() {
     assert!(operations.iter().any(|operation| {
         operation.operator == "w" && operation.operands[0].as_float().unwrap() > 0.0
     }));
-    assert!(!pdf.objects.values().any(|object| {
-        object.as_stream().is_ok_and(|stream| {
-            stream
-                .dict
-                .get(b"Subtype")
-                .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-        })
-    }));
+    assert!(!pdf_objects::has_image_stream(&pdf));
 }
 
 #[test]
@@ -515,11 +512,16 @@ fn rejects_nonfinite_geometry_and_negative_or_nonfinite_widths() {
         payload.extend(frame(8, 0, &fixed, &[]));
         assert_format(8, &payload);
     }
-    for value in [-1.0_f32, f32::NAN, f32::INFINITY] {
+    for (value, expected) in [
+        (-1.0_f32, ": negative line width"),
+        (f32::NAN, ": non-finite line width"),
+        (f32::INFINITY, ": non-finite line width"),
+    ] {
         let mut payload = base(0.0);
         payload.extend(frame(6, 8, &base_fixed(), &sized(&style(value))));
         payload.extend(frame(7, 0, &shape_fixed(4, 0.0), &[]));
-        assert_format(7, &payload);
+        let error = sdocx::parse_bytes(&single(7, &payload)).unwrap_err();
+        assert!(matches!(error, Error::Format(message) if message.ends_with(expected)));
     }
 }
 
@@ -1175,14 +1177,7 @@ fn dashed_outlines_remain_pdf_path_operations_without_new_images() {
         [28.0, 10.5, 3.5, 10.5, 3.5, 10.5]
     );
     assert_eq!(dashes.operands[1].as_float().unwrap(), 1.0);
-    assert!(
-        !pdf.objects
-            .values()
-            .any(|object| object.as_stream().is_ok_and(|stream| stream
-                .dict
-                .get(b"Subtype")
-                .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))))
-    );
+    assert!(!pdf_objects::has_image_stream(&pdf));
 }
 
 #[cfg(feature = "render")]
@@ -1410,6 +1405,44 @@ mod arrow_transport_tests {
         }
     }
 
+    #[test]
+    fn arrow_validation_uses_the_resolved_outline() {
+        use sdocx::PaintDiagnosticKind::{UnsupportedArrowGeometry, UnsupportedDashPattern};
+
+        for (paint, dash, expected) in [
+            (
+                ShapePaint::Solid(0x800000ff),
+                8,
+                Some(UnsupportedDashPattern),
+            ),
+            (ShapePaint::None, 8, None),
+            (
+                ShapePaint::Solid(0x000000ff),
+                3,
+                Some(UnsupportedArrowGeometry),
+            ),
+        ] {
+            let mut document = document(3.5, 1, 0);
+            let PageElement::Line(line) = document.pages[0].elements_mut().next().unwrap() else {
+                unreachable!()
+            };
+            line.style.begin_arrow = [6, 0];
+            line.style.paint = paint;
+            line.style.dash = dash;
+
+            let output = sdocx::render_document_svg(&document, &Default::default());
+            assert_eq!(
+                output[0]
+                    .paint_diagnostics
+                    .iter()
+                    .map(|issue| issue.kind)
+                    .collect::<Vec<_>>(),
+                expected.into_iter().collect::<Vec<_>>()
+            );
+            assert!(!output[0].svg.contains("<clipPath"));
+        }
+    }
+
     #[cfg(feature = "pdf")]
     #[test]
     fn arrow_cleanup_and_all_named_tips_remain_pdf_vectors_in_both_themes() {
@@ -1464,15 +1497,7 @@ mod arrow_transport_tests {
             );
             assert!(operations.iter().any(|operation| operation.operator == "f"));
             assert!(operations.iter().any(|operation| operation.operator == "S"));
-            assert!(
-                !pdf.objects
-                    .values()
-                    .any(|object| object
-                        .as_stream()
-                        .is_ok_and(|stream| stream.dict.get(b"Subtype").is_ok_and(|value| value
-                            .as_name()
-                            .is_ok_and(|name| name == b"Image"))))
-            );
+            assert!(!pdf_objects::has_image_stream(&pdf));
         }
     }
 
@@ -2240,6 +2265,16 @@ fn mutated_geometry_reports_invalid_paths_and_bounds_without_changing_source() {
         (vec![1, 0], false, GeometryDiagnosticKind::InvalidPath),
         (
             native_path(&[(1, &[f64::NAN, 0.0])]),
+            false,
+            GeometryDiagnosticKind::InvalidPath,
+        ),
+        (
+            native_path(&[(1, &[f64::MAX, 0.0]), (99, &[])]),
+            false,
+            GeometryDiagnosticKind::UnrepresentablePath,
+        ),
+        (
+            [native_path(&[(1, &[f64::MAX, 0.0])]), vec![0xff]].concat(),
             false,
             GeometryDiagnosticKind::InvalidPath,
         ),

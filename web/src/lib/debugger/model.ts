@@ -97,6 +97,50 @@ export function sampleAt(times: number[], elapsed: number): number {
 	}
 	return lo - 1;
 }
+
+export interface ReplayFrame {
+	position: number;
+	partial: boolean;
+	completedTrackIndex: number;
+	activeSampleIndex: number;
+	selectedTrackIndex: number;
+	selectedSampleIndex: number;
+}
+
+export function replayFrame(tracks: readonly Track[], position: number): ReplayFrame {
+	// Timeline tracks are ordered by their end time.
+	let first = 0;
+	let pastEnd = tracks.length;
+	while (first < pastEnd) {
+		const middle = first + Math.floor((pastEnd - first) / 2);
+		if (tracks[middle].end < position) first = middle + 1;
+		else pastEnd = middle;
+	}
+
+	// At a stroke's exact end, its last sample is still selected.
+	const next = tracks[first];
+	const selectedTrackIndex = next && next.start <= position ? first : first - 1;
+	const selected = tracks[selectedTrackIndex];
+	const selectedSampleIndex = selected ? sampleAt(selected.times, position - selected.start) : -1;
+
+	let completedTrackIndex = first - 1;
+	while (completedTrackIndex + 1 < tracks.length && tracks[completedTrackIndex + 1].end === position) {
+		completedTrackIndex++;
+	}
+	const activeTrackIndex = completedTrackIndex + 1;
+	const active = tracks[activeTrackIndex];
+	let activeSampleIndex = -1;
+	if (active && active.start <= position) {
+		activeSampleIndex = activeTrackIndex === selectedTrackIndex
+			? selectedSampleIndex : sampleAt(active.times, position - active.start);
+	}
+
+	return {
+		position, partial: position < (tracks.at(-1)?.end ?? 0),
+		completedTrackIndex, activeSampleIndex, selectedTrackIndex, selectedSampleIndex
+	};
+}
+
 export function hexRows(bytes: number[], offset: number): string {
 	const rows = [];
 	for (let i = 0; i < bytes.length; i += 16) {
@@ -122,8 +166,7 @@ export interface DebugPreview {
 	pageIndex: number;
 	sourcePage: number;
 	replay: Replay;
-	tracks: Track[];
-	position: number;
+	frame: ReplayFrame;
 	selectedOffset: number | null;
 	sampleIndex: number;
 	onSelect: (offset: number) => void;

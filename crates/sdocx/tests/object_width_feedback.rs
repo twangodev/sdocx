@@ -1,10 +1,19 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+use svg_geometry::inherited_position;
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, RenderedPage, RichTextBox, RichTextObjectContent, RichTextObjectSpan,
-    RichTextParagraph, RichTextParagraphType, RichTextSection, RichTextTable, RichTextTableCell,
-    RichTextTableRow,
+    RichTextParagraph, RichTextParagraphType, RichTextSection,
 };
 
 struct Fixture {
@@ -69,36 +78,12 @@ impl Fixture {
             end_paragraph: 1,
             payload: [1_u32.to_le_bytes(), 1.0_f32.to_le_bytes()].concat(),
         });
-        let table = RichTextTable {
-            style: serde_json::from_str(
-                r#"{"heading_column_enabled":false,"heading_row_enabled":false,
-                    "max_height_enabled":false,"metadata":{"property_mask":[],
-                    "field_mask":[],"fixed_trailing_data":[],"flexible_trailing_data":[]}}"#,
-            )
-            .unwrap(),
-            bbox: saved_bounds,
-            rotation_degrees: None,
-            column_widths: vec![self.column_width],
-            rows: vec![RichTextTableRow {
-                max_height: None,
-                min_height: None,
-                metadata: Default::default(),
-                index: 0,
-                height: 20.0 * self.density as f32,
-                cells: vec![RichTextTableCell {
-                    border: None,
-                    metadata: Default::default(),
-                    column_index: 0,
-                    row_span: 1,
-                    column_span: 1,
-                    background_color: 0,
-                    has_own_background_color: false,
-                    bbox: saved_bounds,
-                    editable: false,
-                    content: cell_text,
-                }],
-            }],
-        };
+        let table = table_fixture::single_cell_table(
+            saved_bounds,
+            self.column_width,
+            20.0 * self.density as f32,
+            cell_text,
+        );
         let mut body = text("A\u{fffc}B");
         body.text_sections.push(RichTextSection {
             start_utf16: 0,
@@ -142,23 +127,7 @@ impl Fixture {
 }
 
 fn text(source: &str) -> RichTextBox {
-    RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(10.0),
-        runs: vec![],
-        spans: vec![],
-        paragraphs: vec![],
-        object_spans: vec![],
-        text_sections: vec![],
-        margins: None,
-        gravity: None,
-    }
+    text_fixture::plain_text(source, BoundingBox::default(), 10.0)
 }
 
 fn modes(fixture: &Fixture) -> [RenderedPage; 2] {
@@ -179,30 +148,6 @@ fn close(actual: f64, expected: f64) {
         (actual - expected).abs() < 0.00001,
         "actual {actual}, expected {expected}"
     );
-}
-
-fn point(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
-    let coordinate = |key| {
-        node.ancestors()
-            .find_map(|ancestor| ancestor.attribute(key))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut point = (coordinate("x"), coordinate("y"));
-    for ancestor in node.ancestors() {
-        if let Some(value) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = value.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
-    point
 }
 
 struct Geometry {
@@ -235,7 +180,7 @@ fn geometry(page: &RenderedPage) -> Geometry {
         );
     }
     let glyph = |source| {
-        point(
+        inherited_position(
             xml.descendants()
                 .find(|node| node.has_tag_name("tspan") && node.text() == Some(source))
                 .unwrap(),
@@ -254,7 +199,7 @@ fn geometry(page: &RenderedPage) -> Geometry {
     Geometry {
         a: glyph("A"),
         b: glyph("B"),
-        table_x: point(rectangle).0,
+        table_x: inherited_position(rectangle).0,
         table_width: rectangle.attribute("width").unwrap().parse().unwrap(),
     }
 }
@@ -312,12 +257,12 @@ fn current_object_admission_uses_the_width_from_before_its_callback() {
                 .descendants()
                 .find(|node| node.has_tag_name("tspan") && node.text() == Some("AA"))
                 .unwrap();
-            close(point(prefix).0, 0.0);
+            close(inherited_position(prefix).0, 0.0);
             let preceding = xml
                 .descendants()
                 .find(|node| node.has_tag_name("tspan") && node.text() == Some("X"))
                 .unwrap();
-            assert!(point(prefix).1 > point(preceding).1);
+            assert!(inherited_position(prefix).1 > inherited_position(preceding).1);
             let table = xml
                 .descendants()
                 .find(|node| node.attribute("data-sdocx-object") == Some("table"))
@@ -329,7 +274,10 @@ fn current_object_admission_uses_the_width_from_before_its_callback() {
                         && node.attribute("fill").is_some_and(|fill| fill != "none")
                 })
                 .unwrap();
-            close(point(rectangle).0, (prefix_advance + 4.0).floor());
+            close(
+                inherited_position(rectangle).0,
+                (prefix_advance + 4.0).floor(),
+            );
             close(rectangle.attribute("width").unwrap().parse().unwrap(), 61.0);
         }
     }
@@ -543,7 +491,7 @@ fn selectable_geometry(page: RenderedPage) -> pdf_geometry::PdfGeometry {
         .descendants()
         .find(|node| node.has_tag_name("tspan") && node.text() == Some("T"))
         .unwrap();
-    let table_position = point(table_text);
+    let table_position = inherited_position(table_text);
     let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
     let pdf = pdf_geometry::read(&bytes, 96.0);
     assert_eq!(pdf.image_resources, 0);

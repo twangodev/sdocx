@@ -12,7 +12,7 @@ use crate::pdf::{PdfOptions, render_native_scene_pdf_for_test};
 use crate::render::RenderedScene;
 use crate::render::text::native::{NativeGlyph, NativeGlyphRun, NativeTextBlock, NativeTextPaint};
 use crate::render::text::native_cell_clip::NativeCellTextClipContext;
-use crate::render::vector::{FontFamily, Svg, TSpan, Text};
+use crate::render::vector::{FinishedRetainedScene, FontFamily, Svg, TSpan, Text};
 use crate::text_index::TextIndex;
 use crate::{Color, RenderedPage};
 
@@ -245,7 +245,7 @@ fn scoped_native_svg_clips_reach_retained_pdf_glyphs_and_restore_neighbors() {
         };
         assert_eq!(world, case.world_clip, "{}", case.name);
         let mut scene = Scene::new(Svg::new().width(300).height(capture.page_height));
-        scene.retain_text();
+        scene.retain_native_paint();
         let mut first = None;
         NativeRunClip::new(decision, offset)
             .unwrap()
@@ -253,14 +253,18 @@ fn scoped_native_svg_clips_reach_retained_pdf_glyphs_and_restore_neighbors() {
                 first = Some(carrier(scene, "A", 'V', &faces[0], [13.125, 43.375], 17.0));
             });
         let second = carrier(&mut scene, "B", 'M', &faces[1], [90.0, 100.0], 19.0);
-        let registry = scene.take_native_text();
-        let ink = scene.take_native_ink();
+        let FinishedRetainedScene {
+            svg,
+            text: registry,
+            ink,
+            ..
+        } = scene.finish_retained();
         let scene = RenderedScene {
             page: RenderedPage {
                 source_page_index: 0,
                 width: 300,
                 height: capture.page_height as u32,
-                svg: scene.finish(),
+                svg,
                 text_diagnostics: Vec::new(),
                 object_diagnostics: Vec::new(),
                 geometry_diagnostics: Vec::new(),
@@ -446,7 +450,7 @@ fn visual_italic_shear_cancels_only_its_carrier_inside_a_transformed_clip() {
         let fonts = FontBook::default();
         let face = fonts.resolve("Roboto", false, false).unwrap();
         let mut scene = Scene::new(Svg::new().width(300).height(300));
-        scene.retain_text();
+        scene.retain_native_paint();
         let clip = NativeCellTextClipContext::new([0., 0., 150., 150.], [0., 0.])
             .unwrap()
             .decide([-10., 10., 120., 200.])
@@ -477,14 +481,13 @@ fn visual_italic_shear_cancels_only_its_carrier_inside_a_transformed_clip() {
                 carrier(scene, "D", 'M', &face, [90., 100.], 19.);
             },
         );
-        let text = scene.take_native_text();
-        let ink = scene.take_native_ink();
+        let FinishedRetainedScene { svg, text, ink, .. } = scene.finish_retained();
         let scene = RenderedScene {
             page: RenderedPage {
                 source_page_index: 0,
                 width: 300,
                 height: 300,
-                svg: scene.finish(),
+                svg,
                 text_diagnostics: Vec::new(),
                 object_diagnostics: Vec::new(),
                 geometry_diagnostics: Vec::new(),

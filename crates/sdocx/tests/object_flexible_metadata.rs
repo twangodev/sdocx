@@ -5,6 +5,7 @@ use sdocx::{
     Error, ObjectBundleValue, ObjectFlexibleMetadata, ObjectLayoutType, ObjectMetadata,
     ParseLimits, Result, parse_stored_page_bytes,
 };
+use support::binary_records::frame_with_masks;
 
 fn utf8(value: &str) -> Vec<u8> {
     [
@@ -33,14 +34,7 @@ fn base(mask: &[u8], version: u32, flexible: &[u8]) -> ObjectMetadata {
             .flat_map(f64::to_le_bytes),
     );
     fixed.extend([0; 5]);
-    let offset = 13 + mask.len() + fixed.len();
-    let mut payload = ((offset + flexible.len()) as u32).to_le_bytes().to_vec();
-    payload.extend(0_i16.to_le_bytes());
-    payload.extend((offset as u32).to_le_bytes());
-    payload.extend([1, 8, mask.len() as u8]);
-    payload.extend(mask);
-    payload.extend(fixed);
-    payload.extend(flexible);
+    let mut payload = frame_with_masks(0, &[8], mask, &fixed, flexible);
     payload.extend([0; 256]);
     let bytes = support::page(&[vec![support::object(250, &payload, &[])]], 0, &[]);
     let page = parse_stored_page_bytes(&bytes).unwrap();

@@ -1,7 +1,7 @@
 use crate::ParseLimits;
 use crate::binary::Reader;
 use crate::end_tag::{EndTagSource, StoredEndTag};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, check_limit};
 use crate::frame::Mask;
 use crate::note::StoredNote;
 use crate::report::ParseReport;
@@ -363,9 +363,7 @@ pub fn parse_page_manifest_bytes_with_limits(
             integrity_hash,
         });
     }
-    let trailing_data = reader
-        .read_bytes(reader.remaining(), "manifest extension data")?
-        .to_vec();
+    let trailing_data = reader.remaining_bytes().to_vec();
 
     Ok(PageManifest {
         integrity_header,
@@ -452,9 +450,7 @@ fn parse_layer(
     let flags_1 = Mask::read(&mut fields)?.low_u32() as u8;
     let flags_2 = Mask::read(&mut fields)?.low_u32() as u8;
     let number = fields.read_u32("layer number")?;
-    let header_extra = fields
-        .read_bytes(fields.remaining(), "layer header extension")?
-        .to_vec();
+    let header_extra = fields.remaining_bytes().to_vec();
 
     let object_count = usize::try_from(reader.read_u32("layer object count")?)
         .map_err(|_| Error::Format("layer object count does not fit in memory".into()))?;
@@ -553,18 +549,6 @@ fn reserve_declared_objects(
         limits.max_objects_per_page,
         *declared_objects,
     )
-}
-
-fn check_limit(resource: &'static str, limit: usize, actual: usize) -> Result<()> {
-    if actual > limit {
-        Err(Error::LimitExceeded {
-            resource,
-            limit: u64::try_from(limit).unwrap_or(u64::MAX),
-            actual: u64::try_from(actual).unwrap_or(u64::MAX),
-        })
-    } else {
-        Ok(())
-    }
 }
 
 #[cfg(test)]

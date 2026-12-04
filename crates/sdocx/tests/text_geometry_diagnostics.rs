@@ -1,5 +1,16 @@
 #![cfg(feature = "render")]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
+#[cfg(feature = "serde")]
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, RenderedPage, RichTextBox, RichTextCodeBlock,
@@ -61,23 +72,7 @@ fn bounds() -> BoundingBox {
 }
 
 fn text() -> RichTextBox {
-    RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: "A\nB".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    }
+    text_fixture::plain_text("A\nB", BoundingBox::default(), 15.0)
 }
 
 fn malformed(metric: Metric, value: f32) -> RichTextBox {
@@ -163,36 +158,13 @@ fn shape(mut content: RichTextBox) -> PageElement {
 
 #[cfg(feature = "serde")]
 fn table(content: RichTextBox) -> PageElement {
-    let style = serde_json::from_str(r#"{
-        "heading_column_enabled": false, "heading_row_enabled": false, "max_height_enabled": false,
-        "metadata": {"property_mask": [], "field_mask": [], "fixed_trailing_data": [], "flexible_trailing_data": []}
-    }"#).unwrap();
     embedded(
-        RichTextObjectContent::Table(Box::new(sdocx::RichTextTable {
-            style,
-            bbox: bounds(),
-            rotation_degrees: None,
-            column_widths: vec![500.0],
-            rows: vec![sdocx::RichTextTableRow {
-                max_height: None,
-                min_height: None,
-                metadata: Default::default(),
-                index: 0,
-                height: 600.0,
-                cells: vec![sdocx::RichTextTableCell {
-                    border: None,
-                    metadata: Default::default(),
-                    column_index: 0,
-                    row_span: 1,
-                    column_span: 1,
-                    background_color: 0,
-                    has_own_background_color: false,
-                    bbox: bounds(),
-                    editable: false,
-                    content,
-                }],
-            }],
-        })),
+        RichTextObjectContent::Table(Box::new(table_fixture::single_cell_table(
+            bounds(),
+            500.0,
+            600.0,
+            content,
+        ))),
         ObjectType::Table,
     )
 }
@@ -432,15 +404,7 @@ fn recovered_text_geometry_remains_selectable_and_vector_in_pdf() {
                 pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
                 "AB"
             );
-            assert!(
-                !pdf.objects
-                    .values()
-                    .any(|object| object
-                        .as_stream()
-                        .is_ok_and(|stream| stream.dict.get(b"Subtype").is_ok_and(|value| value
-                            .as_name()
-                            .is_ok_and(|name| name == b"Image"))))
-            );
+            assert!(!pdf_objects::has_image_stream(&pdf));
         }
     }
 }

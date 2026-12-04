@@ -16,14 +16,15 @@ function strokeNode(index: number) {
 	};
 }
 
+const threePartStroke = {
+	stroke: { points: [{}, {}, {}, {}] },
+	geometry: { sample_ends: [0, 2, 2, 3] }
+} as ReplayStroke;
+
 it('reveals saved sample boundaries and restores full vectors after backward seeks', () => {
 	const nodes = [strokeNode(0), strokeNode(1)];
 	const root = { querySelectorAll: () => nodes } as unknown as SVGSVGElement;
-	const item = {
-		stroke: { points: [{}, {}, {}, {}] },
-		geometry: { sample_ends: [0, 2, 2, 3] }
-	} as ReplayStroke;
-	const replay = new ReplaySvg(root, { strokes: [item, item] } as Replay);
+	const replay = new ReplaySvg(root, { strokes: [threePartStroke, threePartStroke] } as Replay);
 	for (const [sample, count] of [[0, 0], [1, 2], [2, 2], [3, 3], [1, 2]]) {
 		replay.seek(-1, sample);
 		expect(nodes[0].parts.filter(p => p.style.display !== 'none')).toHaveLength(count);
@@ -38,6 +39,34 @@ it('reveals saved sample boundaries and restores full vectors after backward see
 	expect(nodes[1].attributes.d).toBe('M0,0h1M1,1h2M2,2h3');
 	replay.seek(1, -1);
 	expect(nodes.every(n => n.style.display === '' && n.attributes.d.length === 18)).toBe(true);
+});
+
+it('normalizes the SVG on the first seek and only visits strokes crossing the visible boundary after that', () => {
+	const nodes = [strokeNode(0), strokeNode(1), strokeNode(2)];
+	const styles = nodes.map((node) => node.style);
+	styles[0].display = 'none';
+	styles[2].display = 'inline';
+	const reads = [0, 0, 0];
+	nodes.forEach((node, index) => Object.defineProperty(node, 'style', {
+		get() {
+			reads[index]++;
+			return styles[index];
+		}
+	}));
+	const root = { querySelectorAll: () => nodes } as unknown as SVGSVGElement;
+	const replay = new ReplaySvg(root, { strokes: nodes.map(() => threePartStroke) } as Replay);
+	expect(styles.map(style => style.display)).toEqual(['none', '', 'inline']);
+
+	replay.seek(0, -1);
+	expect(styles.map(style => style.display)).toEqual(['', 'none', 'none']);
+	reads.fill(0);
+	replay.seek(0, -1);
+	expect(reads).toEqual([0, 0, 0]);
+	replay.seek(0, 0);
+	expect(reads).toEqual([0, 1, 0]);
+	replay.seek(-1, -1);
+	expect(reads).toEqual([1, 2, 0]);
+	expect(styles.map(style => style.display)).toEqual(['none', 'none', 'none']);
 });
 
 it('reveals captured InkPen V1 source-event prefixes with terminal suffix at the last sample', () => {

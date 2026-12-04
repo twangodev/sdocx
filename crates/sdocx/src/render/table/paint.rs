@@ -226,7 +226,7 @@ pub(in crate::render) fn render_table(
             if let Some(layout) = paint.layout {
                 let styled =
                     StyledText::new(&paint.cell.content, TextContext::Flow, renderer.settings);
-                let mut target = text::NativePaintTarget::new(svg.retains_text(), viewport)
+                let mut target = text::NativePaintTarget::new(svg.retains_native_paint(), viewport)
                     .with_cell(anchor_utf16, paint.native_text_placement);
                 target.conservative_clip = Some(clip);
                 paint_text_layout_with_target(

@@ -17,6 +17,21 @@ def replace_once(source, old, new):
     assert source.count(old) == 1, f'expected one source marker: {old!r}'
     return source.replace(old, new, 1)
 
+def install_baseline_sampler(repo, revision, dispatch):
+    def historical_source(path):
+        return subprocess.check_output(['git', 'show', f'{revision}:crates/sdocx/src/ink/{path}'], cwd=repo)
+
+    sampler = historical_source('montblanc_many.rs')
+    dispatch_source = dispatch.read_text()
+    if b'use super::cubic::Cubic;\n' in sampler and 'mod cubic;\n' not in dispatch_source:
+        # Keep the sampler bytes and their original numeric helper in this baseline copy.
+        cubic = dispatch.with_name('montblanc') / 'cubic.rs'
+        cubic.parent.mkdir(exist_ok=True)
+        cubic.write_bytes(historical_source('montblanc/cubic.rs'))
+        path_import = 'use super::path::{P, Quad};\n'
+        dispatch.write_text(replace_once(dispatch_source, path_import, path_import + 'mod cubic;\n'))
+    dispatch.with_name('montblanc_many.rs').write_bytes(sampler)
+
 work = Path(os.environ['MB_EXPORT_WORK']) if 'MB_EXPORT_WORK' in os.environ else Path(tempfile.mkdtemp(prefix='montblanc-independent-export-'))
 work.mkdir(exist_ok=True)
 print(f'Export work directory: {work}', flush=True)
@@ -56,13 +71,8 @@ if sys.argv[1] not in ('compare-only', 'verify'):
    shutil.copytree(root/'crates/sdocx',dest/'crates/sdocx')
    (dest/'Cargo.toml').write_text('[workspace]\nmembers=["crates/sdocx"]\nresolver="2"\n')
    (dest/'conformance').symlink_to(root/'conformance',target_is_directory=True)
-   f=dest/'crates/sdocx/src/ink/montblanc.rs'; s=f.read_text()
    if mode == 'baseline':
-    m=dest/'crates/sdocx/src/ink/montblanc_many.rs'
-    m.write_bytes(subprocess.check_output(['git','show',baseline_revision + ':crates/sdocx/src/ink/montblanc_many.rs'], cwd=root))
-   f.write_text(s)
-   if mode == 'candidate':
-    pass
+    install_baseline_sampler(root, baseline_revision, dest/'crates/sdocx/src/ink/montblanc.rs')
    package=dest/'tools/montblanc/many-point-public'; package.mkdir(parents=True)
    shutil.copy(root/'tools/montblanc/many-point-public/Cargo.toml',package/'Cargo.toml')
    shutil.copy(root/'tools/montblanc/many-point-public/Cargo.lock',package/'Cargo.lock')

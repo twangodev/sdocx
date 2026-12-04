@@ -1,10 +1,25 @@
 #![cfg(feature = "render")]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
+#[cfg(feature = "serde")]
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, RichTextBox, RichTextCodeBlock, RichTextObjectContent,
     RichTextObjectSpan,
 };
+use svg_geometry::svg_position;
 
 #[derive(Clone, Copy, Debug)]
 enum Context {
@@ -27,23 +42,7 @@ fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
 }
 
 fn text(value: &str) -> RichTextBox {
-    RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: value.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(20.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    }
+    text_fixture::plain_text(value, BoundingBox::default(), 20.0)
 }
 
 fn object(
@@ -105,36 +104,10 @@ fn shape(mut content: RichTextBox) -> PageElement {
 
 #[cfg(feature = "serde")]
 fn table(content: RichTextBox) -> PageElement {
-    let style = serde_json::from_str(r#"{
-        "heading_column_enabled": false, "heading_row_enabled": false, "max_height_enabled": false,
-        "metadata": {"property_mask": [], "field_mask": [], "fixed_trailing_data": [], "flexible_trailing_data": []}
-    }"#).unwrap();
     let frame = bounds(10.0, 0.0, 340.0, 700.0);
-    let table = RichTextObjectContent::Table(Box::new(sdocx::RichTextTable {
-        style,
-        bbox: frame,
-        rotation_degrees: None,
-        column_widths: vec![340.0],
-        rows: vec![sdocx::RichTextTableRow {
-            max_height: None,
-            min_height: None,
-            metadata: Default::default(),
-            index: 0,
-            height: 700.0,
-            cells: vec![sdocx::RichTextTableCell {
-                border: None,
-                metadata: Default::default(),
-                column_index: 0,
-                row_span: 1,
-                column_span: 1,
-                background_color: 0,
-                has_own_background_color: false,
-                bbox: frame,
-                editable: false,
-                content,
-            }],
-        }],
-    }));
+    let table = RichTextObjectContent::Table(Box::new(table_fixture::single_cell_table(
+        frame, 340.0, 700.0, content,
+    )));
     let mut flow = text("\u{fffc}");
     flow.object_spans.push(object(
         table,
@@ -200,30 +173,6 @@ fn document(
     }
 }
 
-fn point(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
-    let coordinate = |attribute| {
-        node.attribute(attribute)
-            .or_else(|| node.parent().unwrap().attribute(attribute))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut position = (coordinate("x"), coordinate("y"));
-    for ancestor in node.ancestors() {
-        if let Some(value) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = value.parse().unwrap();
-            position = (
-                transform.a * position.0 + transform.c * position.1 + transform.e,
-                transform.b * position.0 + transform.d * position.1 + transform.f,
-            );
-        }
-    }
-    position
-}
-
 #[derive(Debug, PartialEq)]
 struct Geometry {
     panel_position: (f64, f64),
@@ -253,7 +202,7 @@ fn geometry(svg: &str) -> Geometry {
         .find(|node| node.has_tag_name("rect"))
         .unwrap();
     let baseline = |value| {
-        point(
+        svg_position(
             xml.descendants()
                 .find(|node| node.has_tag_name("tspan") && node.text() == Some(value))
                 .unwrap(),
@@ -261,7 +210,7 @@ fn geometry(svg: &str) -> Geometry {
         .1
     };
     Geometry {
-        panel_position: point(panel),
+        panel_position: svg_position(panel),
         panel_height: panel.attribute("height").unwrap().parse().unwrap(),
         baselines: [baseline("A"), baseline("B"), baseline("C")],
     }
@@ -554,9 +503,9 @@ fn nested_child_height_feedback_reaches_the_following_outer_text() {
                     };
                     for (span, expected) in spans.into_iter().zip(expected) {
                         assert!(
-                            (point(span).1 - expected).abs() < 1e-8,
+                            (svg_position(span).1 - expected).abs() < 1e-8,
                             "actual {:?}, expected {expected}",
-                            point(span)
+                            svg_position(span)
                         );
                     }
                     let heights: Vec<_> = xml
@@ -649,13 +598,6 @@ fn remeasured_code_and_following_text_stay_selectable_in_vector_pdf() {
             pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
             "ABC"
         );
-        assert!(
-            !pdf.objects
-                .values()
-                .any(|object| object.as_stream().is_ok_and(|stream| stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))))
-        );
+        assert!(!pdf_objects::has_image_stream(&pdf));
     }
 }

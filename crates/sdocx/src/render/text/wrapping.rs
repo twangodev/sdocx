@@ -7,6 +7,7 @@ use crate::render::RenderTheme;
 use super::bidi::BidiError;
 use super::breaks::{BreakCandidate, BreakKind, ParagraphBreaks, break_candidates};
 use super::measurement::{MeasuredCluster, MeasurementError, ParagraphMeasurer};
+use super::native_wrap::NativeWrapWidths;
 use super::objects::{MeasuredObject, ObjectMeasurementContext};
 use super::{StyledText, TextRenderer};
 
@@ -151,6 +152,16 @@ impl WrappedLine {
             LineGeometry::Positioned { advance, .. } => Some(*advance),
             _ => None,
         }
+    }
+
+    pub(super) fn cluster_indices_for(&self, source: &Range<usize>) -> Range<usize> {
+        let first = self
+            .placements
+            .partition_point(|placement| placement.cluster.source.end <= source.start);
+        let end = self
+            .placements
+            .partition_point(|placement| placement.cluster.source.start < source.end);
+        first..end
     }
 
     pub fn text_position(&self, index: usize, canonical: bool) -> Option<LinePosition> {
@@ -529,6 +540,38 @@ struct JustificationEntry {
     weight: u32,
     leading_weight: u32,
     rank: usize,
+}
+
+fn native_slot_range(
+    styled: &StyledText<'_>,
+    origin_utf16: u32,
+    source: Range<usize>,
+) -> Result<Range<usize>, MeasurementError> {
+    let range = styled
+        .index
+        .source(source)
+        .ok_or(MeasurementError::InvalidRange)?;
+    let local = |offset: u32| {
+        offset
+            .checked_sub(origin_utf16)
+            .map(|offset| offset as usize)
+            .ok_or(MeasurementError::InvalidRange)
+    };
+    Ok(local(range.utf16().start)?..local(range.utf16().end)?)
+}
+
+fn native_wrap_widths(available: f64, full: f64) -> Result<NativeWrapWidths, MeasurementError> {
+    let width = |value| {
+        if value == f64::INFINITY {
+            Ok(f32::MAX)
+        } else {
+            native_geometry(value)
+        }
+    };
+    Ok(NativeWrapWidths {
+        available: width(available)?,
+        full: width(full)?,
+    })
 }
 
 fn native_geometry(value: f64) -> Result<f32, MeasurementError> {
@@ -2014,6 +2057,9 @@ mod tests {
         assert_eq!(line.placements.len(), 2);
         assert_eq!(line.placements[0].cluster.source, 0..1);
         assert_eq!(line.placements[1].cluster.source, 2..3);
+        assert_eq!(line.cluster_indices_for(&(0..2)), 0..1);
+        assert_eq!(line.cluster_indices_for(&(1..2)), 1..1);
+        assert_eq!(line.cluster_indices_for(&(1..3)), 1..2);
         assert_eq!(line.placements[1].x, letter_width + 40.0);
         assert_eq!(line.objects.len(), 1);
         assert_eq!(line.objects[0].object.source, 1..2);

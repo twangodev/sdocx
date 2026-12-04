@@ -464,14 +464,13 @@ fn production_typed_model_path_matches_native_saved_load_captures() {
             .unwrap();
         let flips = &case["flip_inputs"];
         let normalized = super::native_path::normalize_model_path(
-            &bytes,
+            &super::native_path::SavedModelPath::read(&bytes).unwrap(),
             bounds,
             float(case["angle_bits"].as_u64().unwrap() as u32),
             flips[0].as_u64().unwrap() != 0,
             flips[1].as_u64().unwrap() != 0,
             case["input_frame"].as_u64().unwrap() != 0,
         )
-        .unwrap()
         .unwrap_or_else(|| panic!("native path rejected case {}", case["name"]));
         assert_active_fields(
             &model_commands_bits(&normalized.commands),

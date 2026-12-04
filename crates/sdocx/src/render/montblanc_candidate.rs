@@ -302,7 +302,7 @@ fn shared_fill_preserves_individual_patch_opacity() {
 #[cfg(feature = "pdf")]
 #[test]
 fn repeated_prefix_matches_unshared_transformed_svg_and_native_pdf() {
-    use super::vector::{Data, Paint, Path, Scene, Styled, Svg};
+    use super::vector::{Data, FinishedRetainedScene, Paint, Path, Scene, Styled, Svg};
     let triangle = vec![
         [1., -1., 0.3, 0.3, 0.8],
         [9., -1., 0.7, 0.3, 0.8],
@@ -318,7 +318,7 @@ fn repeated_prefix_matches_unshared_transformed_svg_and_native_pdf() {
         vec![],
     ];
     let mut grouped = Scene::new(Svg::new().width(32).height(32));
-    grouped.retain_text();
+    grouped.retain_native_paint();
     assert!(render(
         &mut grouped,
         &buffers,
@@ -327,7 +327,7 @@ fn repeated_prefix_matches_unshared_transformed_svg_and_native_pdf() {
         1.0
     ));
     let mut separate = Scene::new(Svg::new().width(32).height(32));
-    separate.retain_text();
+    separate.retain_native_paint();
     for (points, alpha) in pieces(&buffers, 8, 1.0) {
         let mut data = Data::new().move_to((points[0][0], points[0][1]));
         for point in &points[1..] {
@@ -340,12 +340,14 @@ fn repeated_prefix_matches_unshared_transformed_svg_and_native_pdf() {
                 .fill_opacity(alpha),
         );
     }
-    let retained = |mut scene: Scene| {
-        let text = scene.take_native_text();
-        let ink = scene.take_native_ink();
-        let text_error = scene.take_native_text_error();
-        let svg = scene
-            .finish()
+    let retained = |scene: Scene| {
+        let FinishedRetainedScene {
+            svg,
+            text,
+            ink,
+            text_error,
+        } = scene.finish_retained();
+        let svg = svg
             .replacen('>', "><g transform=\"translate(5 4) scale(1.4)\">", 1)
             .replace("</svg>", "</g></svg>");
         super::RenderedScene {
@@ -392,7 +394,7 @@ fn repeated_prefix_matches_unshared_transformed_svg_and_native_pdf() {
 #[cfg(feature = "pdf")]
 #[test]
 fn captured_controls_shared_scene_exports() {
-    use super::vector::{Data, Paint, Path, Rectangle, Scene, Styled, Svg};
+    use super::vector::{Data, FinishedRetainedScene, Paint, Path, Rectangle, Scene, Styled, Svg};
     use std::io::Write;
     let output = std::env::var_os("SDOCX_MONTBLANC_CAPTURE_DIR").map(std::path::PathBuf::from);
     for (case, (name, end, pressure, width)) in [
@@ -444,7 +446,7 @@ fn captured_controls_shared_scene_exports() {
                 .all(|(_, alpha)| *alpha > 0.0 && *alpha <= 1.0)
         );
         let mut scene = Scene::new(Svg::new().width(256).height(256));
-        scene.retain_text();
+        scene.retain_native_paint();
         scene.push(
             Rectangle::new()
                 .width(256)
@@ -464,10 +466,12 @@ fn captured_controls_shared_scene_exports() {
                     .fill_opacity(alpha),
             );
         }
-        let text = scene.take_native_text();
-        let ink = scene.take_native_ink();
-        let text_error = scene.take_native_text_error();
-        let svg = scene.finish();
+        let FinishedRetainedScene {
+            svg,
+            text,
+            ink,
+            text_error,
+        } = scene.finish_retained();
         let retained = super::RenderedScene {
             page: super::RenderedPage {
                 source_page_index: 0,

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { svgBlob } from '$lib/svg-image';
 	import { Maximize, Minus, Plus } from '@lucide/svelte';
 	import IconButton from './IconButton.svelte';
 	import type { ColorMode, PageRenderReport, SvgRenderResult } from '$converter/protocol';
@@ -39,7 +40,7 @@
 		void render(page, mode, progress => { if (active) work = progress; }).then(result => {
 			if (!active) return;
 			work = pendingProgress('displaying');
-			ownedUrl = URL.createObjectURL(new Blob([result.svg], { type: 'image/svg+xml' }));
+			ownedUrl = URL.createObjectURL(svgBlob(result.svg));
 			url = ownedUrl;
 			reports = [pageReport(result)];
 		}).catch(cause => {

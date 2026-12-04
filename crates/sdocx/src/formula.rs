@@ -1,9 +1,11 @@
 use crate::binary::Reader;
 use crate::frame::Frame;
 use crate::math::{checked_payload, read_count, read_latex};
+use crate::object::ObjectBaseSource;
 use crate::{
-    ArchiveResourceContent, ArchiveResourceError, BoundingBox, DocumentMetadata, Error,
-    MathAngleType, ObjectMetadata, ObjectType, ParseLimits, Result, StoredObject, Stroke,
+    ArchiveResource, ArchiveResourceContent, ArchiveResourceError, ArchiveResourceResolver,
+    BoundingBox, DocumentMetadata, Error, MathAngleType, ObjectMetadata, ObjectType, ParseLimits,
+    Result, StoredObject, Stroke,
 };
 
 pub(crate) mod bounds;
@@ -165,20 +167,34 @@ impl From<u32> for FormulaLabelRelationKind {
 
 pub(crate) struct FormulaResources<'a> {
     metadata: &'a DocumentMetadata,
-    inferred: std::cell::OnceCell<crate::ArchiveResourceResolver<'a>>,
+    archive: std::cell::OnceCell<ArchiveResourceResolver<'a>>,
 }
 
 impl<'a> FormulaResources<'a> {
     pub(crate) fn new(metadata: &'a DocumentMetadata) -> Self {
         Self {
             metadata,
-            inferred: std::cell::OnceCell::new(),
+            archive: std::cell::OnceCell::new(),
         }
     }
 
-    fn inferred(&self) -> &crate::ArchiveResourceResolver<'a> {
-        self.inferred
-            .get_or_init(|| self.metadata.archive_resource_resolver())
+    fn resolve(
+        &self,
+        id: u32,
+    ) -> std::result::Result<Option<&'a ArchiveResource>, ArchiveResourceError> {
+        let archive = self
+            .archive
+            .get_or_init(|| self.metadata.archive_resource_resolver());
+        if self.metadata.media_manifest.is_none() {
+            return archive.resolve(id).map(|resolved| Some(resolved.resource));
+        }
+
+        let (name, _) = archive.bound_name(id)?;
+        // The media directory prefix alone represents an empty manifest filename.
+        if name == "media/" {
+            return Ok(None);
+        }
+        archive.resource_for_name(id, name).map(Some)
     }
 }
 
@@ -214,67 +230,34 @@ impl FormulaMetadata {
         let Some(media_id) = self.latex_image_media_id.filter(|id| *id >= 0) else {
             return FormulaRenderSelection::StrokeFallback;
         };
-        let resource = if let Some(manifest) = &metadata.media_manifest {
-            let mut entries = manifest
-                .entries
-                .iter()
-                .filter(|entry| entry.bind_id == media_id as u32);
-            let Some(entry) = entries.next() else {
-                return FormulaRenderSelection::StrokeFallback;
-            };
-            if entries.next().is_some() {
-                return FormulaRenderSelection::Unsupported(
-                    FormulaRenderUnsupported::AmbiguousImageBinding,
-                );
-            }
-            let name = format!("media/{}", entry.file_name);
-            if entry.file_name.is_empty() {
+        let resource = match resources.resolve(media_id as u32) {
+            Ok(Some(resource)) => resource,
+            Ok(None) | Err(ArchiveResourceError::UnboundId { .. }) => {
                 return FormulaRenderSelection::StrokeFallback;
             }
-            let mut resources = metadata
-                .archive_resources
-                .iter()
-                .filter(|resource| resource.name == name);
-            let Some(resource) = resources.next() else {
-                return if runtime_cache_available {
-                    FormulaRenderSelection::CachedImageSelected {
-                        result_rect: self.latex_result_rect,
-                    }
-                } else {
-                    FormulaRenderSelection::StrokeFallback
+            Err(ArchiveResourceError::MissingEntry { .. }) if !runtime_cache_available => {
+                return FormulaRenderSelection::StrokeFallback;
+            }
+            Err(ArchiveResourceError::MissingEntry { .. }) if metadata.media_manifest.is_some() => {
+                return FormulaRenderSelection::CachedImageSelected {
+                    result_rect: self.latex_result_rect,
                 };
-            };
-            if resources.next().is_some() {
+            }
+            Err(
+                ArchiveResourceError::AmbiguousBinding { .. }
+                | ArchiveResourceError::AmbiguousEntry { .. },
+            ) => {
                 return FormulaRenderSelection::Unsupported(
                     FormulaRenderUnsupported::AmbiguousImageBinding,
                 );
             }
-            resource
-        } else {
-            match resources.inferred().resolve(media_id as u32) {
-                Ok(resolved) => resolved.resource,
-                Err(ArchiveResourceError::UnboundId { .. }) => {
-                    return FormulaRenderSelection::StrokeFallback;
-                }
-                Err(ArchiveResourceError::MissingEntry { .. }) if !runtime_cache_available => {
-                    return FormulaRenderSelection::StrokeFallback;
-                }
-                Err(
-                    ArchiveResourceError::AmbiguousBinding { .. }
-                    | ArchiveResourceError::AmbiguousEntry { .. },
-                ) => {
-                    return FormulaRenderSelection::Unsupported(
-                        FormulaRenderUnsupported::AmbiguousImageBinding,
-                    );
-                }
-                Err(
-                    ArchiveResourceError::DataUnavailable { .. }
-                    | ArchiveResourceError::MissingEntry { .. },
-                ) => {
-                    return FormulaRenderSelection::Unsupported(
-                        FormulaRenderUnsupported::UnsupportedImageResource,
-                    );
-                }
+            Err(
+                ArchiveResourceError::DataUnavailable { .. }
+                | ArchiveResourceError::MissingEntry { .. },
+            ) => {
+                return FormulaRenderSelection::Unsupported(
+                    FormulaRenderUnsupported::UnsupportedImageResource,
+                );
             }
         };
         let (mime_type, data) = match &resource.content {
@@ -343,12 +326,9 @@ impl FormulaMetadata {
                 actual: bytes.len() as u64,
             });
         }
-        FormulaDecoder {
-            limits,
-            entries: 0,
-            strokes: 0,
-        }
-        .parse(bytes)
+        FormulaDecoder::new(limits, FormulaReadMode::Inspection)
+            .parse(bytes)
+            .map(|(metadata, _)| metadata)
     }
 }
 
@@ -365,18 +345,57 @@ impl StoredObject {
         let payload = checked_payload(self, page_bytes, ObjectType::Formula, limits)?;
         FormulaMetadata::parse_bytes_with_limits(payload, limits)
     }
+
+    pub(crate) fn validate_formula_and_count_strokes(
+        &self,
+        page_bytes: &[u8],
+        limits: &ParseLimits,
+    ) -> Result<usize> {
+        let payload = checked_payload(self, page_bytes, ObjectType::Formula, limits)?;
+        FormulaDecoder::new(limits, FormulaReadMode::Preflight)
+            .parse(payload)
+            .map(|(_, stroke_count)| stroke_count)
+    }
+
+    pub(crate) fn formula_for_page(
+        &self,
+        page_bytes: &[u8],
+        limits: &ParseLimits,
+    ) -> Result<FormulaMetadata> {
+        let payload = checked_payload(self, page_bytes, ObjectType::Formula, limits)?;
+        FormulaDecoder::new(limits, FormulaReadMode::Page)
+            .parse(payload)
+            .map(|(metadata, _)| metadata)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormulaReadMode {
+    Inspection,
+    Page,
+    Preflight,
 }
 
 struct FormulaDecoder<'a> {
     limits: &'a ParseLimits,
+    mode: FormulaReadMode,
     entries: u64,
     strokes: usize,
 }
 
-impl FormulaDecoder<'_> {
-    fn parse(mut self, payload: &[u8]) -> Result<FormulaMetadata> {
+impl<'a> FormulaDecoder<'a> {
+    fn new(limits: &'a ParseLimits, mode: FormulaReadMode) -> Self {
+        Self {
+            limits,
+            mode,
+            entries: 0,
+            strokes: 0,
+        }
+    }
+
+    fn parse(mut self, payload: &[u8]) -> Result<(FormulaMetadata, usize)> {
         let mut reader = Reader::new(payload, "formula object");
-        let base = ObjectMetadata::read(&mut reader)?;
+        let base = ObjectBaseSource::read(&mut reader)?;
         let frame = Frame::read(&mut reader)?;
         frame.expect_kind(11)?;
         let mut flexible = Reader::new(frame.flexible, "formula flexible fields");
@@ -387,41 +406,29 @@ impl FormulaDecoder<'_> {
         };
         let latex_result_rect = frame
             .fields
-            .contains(1)
-            .then(|| crate::object::read_bbox(&mut flexible))
-            .transpose()?;
-        let nine_patch_rect = frame
-            .fields
-            .contains(3)
-            .then(|| {
-                Ok::<_, Error>([
-                    flexible.read_i32("nine-patch left")?,
-                    flexible.read_i32("nine-patch top")?,
-                    flexible.read_i32("nine-patch right")?,
-                    flexible.read_i32("nine-patch bottom")?,
-                ])
-            })
-            .transpose()?;
+            .read_if_present(1, || crate::object::read_bbox(&mut flexible))?;
+        let nine_patch_rect = frame.fields.read_if_present(3, || {
+            Ok([
+                flexible.read_i32("nine-patch left")?,
+                flexible.read_i32("nine-patch top")?,
+                flexible.read_i32("nine-patch right")?,
+                flexible.read_i32("nine-patch bottom")?,
+            ])
+        })?;
         let latex_image_media_id = frame
             .fields
-            .contains(2)
-            .then(|| flexible.read_i32("formula image media ID"))
-            .transpose()?;
+            .read_if_present(2, || flexible.read_i32("formula image media ID"))?;
         let latex_result = if frame.fields.contains(4) {
             self.latex_list(&mut flexible)?
         } else {
             Vec::new()
         };
-        let angle_type = frame
-            .fields
-            .contains(5)
-            .then(|| flexible.read_u32("formula angle type").map(Into::into))
-            .transpose()?;
+        let angle_type = frame.fields.read_if_present(5, || {
+            flexible.read_u32("formula angle type").map(Into::into)
+        })?;
         let font_size = frame
             .fields
-            .contains(6)
-            .then(|| flexible.read_f32("formula font size"))
-            .transpose()?;
+            .read_if_present(6, || flexible.read_f32("formula font size"))?;
         let strokes = if frame.fields.contains(7) {
             self.stroke_list(&mut flexible)?
         } else {
@@ -432,36 +439,24 @@ impl FormulaDecoder<'_> {
         } else {
             Vec::new()
         };
-        let answer = frame
-            .fields
-            .contains(9)
-            .then(|| {
-                flexible.read_utf16_u16_without_null_sentinel(
-                    "formula answer",
-                    self.limits.max_text_characters,
-                )
-            })
-            .transpose()?;
+        let answer = frame.fields.read_if_present(9, || {
+            flexible.read_utf16_u16_without_null_sentinel(
+                "formula answer",
+                self.limits.max_text_characters,
+            )
+        })?;
         let answer_stroke_color = frame
             .fields
-            .contains(10)
-            .then(|| flexible.read_u32("formula answer stroke color"))
-            .transpose()?;
+            .read_if_present(10, || flexible.read_u32("formula answer stroke color"))?;
         let relative_original_formula_rect = frame
             .fields
-            .contains(11)
-            .then(|| crate::object::read_bbox(&mut flexible))
-            .transpose()?;
+            .read_if_present(11, || crate::object::read_bbox(&mut flexible))?;
         let relative_original_answer_rect = frame
             .fields
-            .contains(12)
-            .then(|| crate::object::read_bbox(&mut flexible))
-            .transpose()?;
+            .read_if_present(12, || crate::object::read_bbox(&mut flexible))?;
         let expression_type_raw = frame
             .fields
-            .contains(13)
-            .then(|| flexible.read_u32("formula expression type"))
-            .transpose()?;
+            .read_if_present(13, || flexible.read_u32("formula expression type"))?;
         let label_graphs = if frame.fields.contains(14) {
             self.label_graphs(&mut flexible)?
         } else {
@@ -472,8 +467,8 @@ impl FormulaDecoder<'_> {
         } else {
             Vec::new()
         };
-        Ok(FormulaMetadata {
-            base,
+        let metadata = FormulaMetadata {
+            base: base.into_owned(),
             has_trigonometry_calculation: frame.properties.contains(0),
             plottable: frame.properties.contains(1),
             latex,
@@ -492,16 +487,21 @@ impl FormulaDecoder<'_> {
             expression_type_raw,
             label_graphs,
             substitution_latex,
-            property_mask: frame.properties.bytes().to_vec(),
-            field_mask: frame.fields.bytes().to_vec(),
-            fixed_trailing_data: frame.fixed.to_vec(),
-            flexible_trailing_data: flexible
-                .read_bytes(flexible.remaining(), "formula flexible trailing data")?
-                .to_vec(),
-            trailing_data: reader
-                .read_bytes(reader.remaining(), "formula trailing data")?
-                .to_vec(),
-        })
+            property_mask: self.inspection_bytes(frame.properties.bytes()),
+            field_mask: self.inspection_bytes(frame.fields.bytes()),
+            fixed_trailing_data: self.inspection_bytes(frame.fixed),
+            flexible_trailing_data: self.inspection_bytes(flexible.remaining_bytes()),
+            trailing_data: self.inspection_bytes(reader.remaining_bytes()),
+        };
+        Ok((metadata, self.strokes))
+    }
+
+    fn inspection_bytes(&self, bytes: &[u8]) -> Vec<u8> {
+        if self.mode == FormulaReadMode::Inspection {
+            bytes.to_vec()
+        } else {
+            Vec::new()
+        }
     }
 
     fn count(&mut self, reader: &mut Reader<'_>, minimum_record_size: usize) -> Result<usize> {
@@ -534,20 +534,30 @@ impl FormulaDecoder<'_> {
                 actual: self.strokes as u64,
             });
         }
-        let mut strokes = Vec::with_capacity(count);
+        let retain_strokes = self.mode != FormulaReadMode::Preflight;
+        let mut strokes = Vec::with_capacity(if retain_strokes { count } else { 0 });
         for _ in 0..count {
             let size = reader.read_u32("formula stroke object size")? as usize;
             let data = reader.read_bytes(size, "formula stroke object")?;
             let mut base_reader = Reader::new(data, "formula stroke");
-            let base = ObjectMetadata::read(&mut base_reader)?;
+            let base = ObjectBaseSource::read(&mut base_reader)?;
             let frames = Reader::at(data, base_reader.position(), "stroke object")?;
-            let stroke =
-                crate::decode::decode_stroke_after_base(base.clone(), frames, self.limits)?;
-            strokes.push(FormulaStroke {
-                base,
-                stroke,
-                object_data: data.to_vec(),
-            });
+            if retain_strokes {
+                let base = base.into_owned();
+                let stroke =
+                    crate::decode::decode_stroke_after_base(base.clone(), frames, self.limits)?;
+                strokes.push(FormulaStroke {
+                    base,
+                    stroke,
+                    object_data: self.inspection_bytes(data),
+                });
+            } else {
+                crate::decode::validate_stroke_after_base(
+                    base.flexible_source(),
+                    frames,
+                    self.limits,
+                )?;
+            }
         }
         Ok(strokes)
     }
@@ -723,25 +733,6 @@ mod tests {
         }
     }
 
-    fn manifest_without_file() -> DocumentMetadata {
-        DocumentMetadata {
-            media_manifest: Some(MediaManifest {
-                format_version: 3002,
-                entries: vec![MediaManifestEntry {
-                    bind_id: 12,
-                    file_name: "latex@abc.png".to_owned(),
-                    sha256: None,
-                    reference_count: 1,
-                    modified_time_raw: 0,
-                    is_attached: false,
-                    trailing_data: Vec::new(),
-                }],
-                trailing_data: Vec::new(),
-            }),
-            ..DocumentMetadata::default()
-        }
-    }
-
     fn fallback_ids(
         selection: FormulaRenderSelection<'_>,
         formula: FormulaMetadata,
@@ -756,48 +747,48 @@ mod tests {
     }
 
     #[test]
-    fn formula_resources_prepare_inference_only_after_admission_and_reuse_it() {
-        let mut metadata = media_document();
-        let manifest_resources = FormulaResources::new(&metadata);
-        formula(Some(12)).select_render_source(&manifest_resources, false, Some(true));
-        assert!(manifest_resources.inferred.get().is_none());
-
-        metadata.media_manifest = None;
-        metadata.media_assets[0].name = "media/12@latex.png".into();
-        metadata.archive_resources[0].name = "media/12@latex.png".into();
-        let resources = FormulaResources::new(&metadata);
-        let mut hidden = formula(Some(12));
-        hidden.base.visible = false;
-        assert!(matches!(
-            hidden.select_render_source(&resources, false, Some(true)),
-            FormulaRenderSelection::Hidden
-        ));
-        for id in [None, Some(-1)] {
+    fn formula_resources_prepare_the_archive_index_only_after_admission_and_reuse_it() {
+        for inferred in [false, true] {
+            let mut metadata = media_document();
+            let resource_name = if inferred {
+                metadata.media_manifest = None;
+                metadata.media_assets[0].name = "media/12@latex.png".into();
+                metadata.archive_resources[0].name = "media/12@latex.png".into();
+                "media/12@latex.png"
+            } else {
+                "media/latex@abc.png"
+            };
+            let resources = FormulaResources::new(&metadata);
+            let mut hidden = formula(Some(12));
+            hidden.base.visible = false;
             assert!(matches!(
-                formula(id).select_render_source(&resources, false, Some(true)),
+                hidden.select_render_source(&resources, false, Some(true)),
+                FormulaRenderSelection::Hidden
+            ));
+            for id in [None, Some(-1)] {
+                assert!(matches!(
+                    formula(id).select_render_source(&resources, false, Some(true)),
+                    FormulaRenderSelection::StrokeFallback
+                ));
+            }
+            assert!(resources.archive.get().is_none());
+            let selected = formula(Some(12)).select_render_source(&resources, false, Some(true));
+            assert!(matches!(
+                selected,
+                FormulaRenderSelection::ImageSelected { resource_name: name, data: PNG, .. }
+                    if name == resource_name
+            ));
+            let prepared = resources.archive.get().unwrap();
+            assert!(matches!(
+                formula(Some(99)).select_render_source(&resources, true, Some(true)),
                 FormulaRenderSelection::StrokeFallback
             ));
+            assert!(matches!(
+                formula(Some(12)).select_render_source(&resources, true, Some(true)),
+                FormulaRenderSelection::CachedImageSelected { .. }
+            ));
+            assert!(std::ptr::eq(resources.archive.get().unwrap(), prepared));
         }
-        assert!(resources.inferred.get().is_none());
-        let selected = formula(Some(12)).select_render_source(&resources, false, Some(true));
-        assert!(matches!(
-            selected,
-            FormulaRenderSelection::ImageSelected {
-                resource_name: "media/12@latex.png",
-                data: PNG,
-                ..
-            }
-        ));
-        let prepared = resources.inferred.get().unwrap() as *const _;
-        assert!(matches!(
-            formula(Some(99)).select_render_source(&resources, true, Some(true)),
-            FormulaRenderSelection::StrokeFallback
-        ));
-        assert!(matches!(
-            formula(Some(12)).select_render_source(&resources, true, Some(true)),
-            FormulaRenderSelection::CachedImageSelected { .. }
-        ));
-        assert_eq!(resources.inferred.get().unwrap() as *const _, prepared);
     }
 
     #[test]
@@ -944,20 +935,73 @@ mod tests {
     #[test]
     fn path_gate_precedes_runtime_cache_and_cache_precedes_file_decode() {
         let value = formula(Some(12));
-        let metadata = manifest_without_file();
+        let mut metadata = media_document();
+        metadata.media_assets[0].name = "media/12@different.png".into();
+        metadata.archive_resources[0].name = "media/12@different.png".into();
+        let resources = FormulaResources::new(&metadata);
         assert!(matches!(
-            value.select_render_source(&FormulaResources::new(&metadata), false, None),
+            value.select_render_source(&resources, false, Some(true)),
             FormulaRenderSelection::StrokeFallback
         ));
         assert!(matches!(
-            value.select_render_source(&FormulaResources::new(&metadata), true, None),
+            value.select_render_source(&resources, true, None),
             FormulaRenderSelection::CachedImageSelected { .. }
         ));
 
         let unbound = formula(Some(404));
         assert!(matches!(
-            unbound.select_render_source(&FormulaResources::new(&metadata), true, None),
+            unbound.select_render_source(&resources, true, None),
             FormulaRenderSelection::StrokeFallback
+        ));
+    }
+
+    #[test]
+    fn explicit_empty_path_ignores_runtime_cache_but_duplicate_bind_ids_remain_ambiguous() {
+        let value = formula(Some(12));
+        let mut metadata = media_document();
+        metadata.media_manifest.as_mut().unwrap().entries[0]
+            .file_name
+            .clear();
+        for include_directory in [false, true] {
+            if include_directory {
+                metadata.archive_resources[0].name = "media/".into();
+            }
+            assert!(matches!(
+                value.select_render_source(&FormulaResources::new(&metadata), true, Some(true)),
+                FormulaRenderSelection::StrokeFallback
+            ));
+        }
+
+        let manifest = metadata.media_manifest.as_mut().unwrap();
+        manifest.entries.push(manifest.entries[0].clone());
+        assert!(matches!(
+            value.select_render_source(&FormulaResources::new(&metadata), true, Some(true)),
+            FormulaRenderSelection::Unsupported(FormulaRenderUnsupported::AmbiguousImageBinding)
+        ));
+    }
+
+    #[test]
+    fn explicit_duplicate_files_precede_the_cache_but_stale_assets_allow_it() {
+        let value = formula(Some(12));
+        let mut metadata = media_document();
+        metadata
+            .archive_resources
+            .push(metadata.archive_resources[0].clone());
+        assert!(matches!(
+            value.select_render_source(&FormulaResources::new(&metadata), true, Some(true)),
+            FormulaRenderSelection::Unsupported(FormulaRenderUnsupported::AmbiguousImageBinding)
+        ));
+
+        metadata.archive_resources.pop();
+        metadata.media_assets[0].name = "media/stale.png".into();
+        let resources = FormulaResources::new(&metadata);
+        assert!(matches!(
+            value.select_render_source(&resources, false, Some(true)),
+            FormulaRenderSelection::Unsupported(FormulaRenderUnsupported::StaleImageResource)
+        ));
+        assert!(matches!(
+            value.select_render_source(&resources, true, Some(false)),
+            FormulaRenderSelection::CachedImageSelected { .. }
         ));
     }
 }

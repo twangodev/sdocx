@@ -1,4 +1,4 @@
-import { sampleAt, timeline, type Replay, type ReplayStroke, type Stroke } from './model';
+import { replayFrame, timeline, type Replay, type ReplayStroke, type Stroke } from './model';
 
 /** Local replay state. It never issues inspection requests. */
 export class DebuggerPlayback {
@@ -11,6 +11,7 @@ export class DebuggerPlayback {
 	speed = $state(1);
 	tracks = $derived(timeline(this.replay?.strokes ?? []));
 	duration = $derived(this.tracks.at(-1)?.end ?? 0);
+	frame = $derived(replayFrame(this.tracks, this.position));
 
 	constructor(private readonly onStroke: (stroke: ReplayStroke) => void) {}
 
@@ -54,14 +55,14 @@ export class DebuggerPlayback {
 	}
 
 	private syncSample(): void {
-		const track = this.tracks.find((track) => this.position >= track.start && this.position <= track.end)
-			?? this.tracks.findLast((track) => track.end <= this.position);
+		const { selectedTrackIndex, selectedSampleIndex } = this.frame;
+		const track = this.tracks[selectedTrackIndex];
 		if (!track) return;
 		const item = this.replay?.strokes.find((stroke) => stroke.offset === track.offset);
 		if (this.selectedOffset !== track.offset && item) this.onStroke(item);
 		this.selectedOffset = track.offset;
 		this.selectedStroke = item?.stroke ?? null;
-		this.sampleIndex = sampleAt(track.times, this.position - track.start);
+		this.sampleIndex = selectedSampleIndex;
 	}
 
 	selectSample(index: number): void {

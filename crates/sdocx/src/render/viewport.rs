@@ -24,8 +24,8 @@ impl Viewport {
     }
 
     pub fn intersects(self, bounds: BoundingBox) -> bool {
-        valid_bounds(self.bounds)
-            && valid_bounds(bounds)
+        self.bounds.is_finite_nonempty()
+            && bounds.is_finite_nonempty()
             && bounds.x_min < self.bounds.x_max
             && bounds.x_max > self.bounds.x_min
             && self.overlaps_height(bounds.y_min, bounds.y_max)
@@ -51,7 +51,7 @@ impl Viewport {
     }
 
     pub fn body_visible(self, line: &WrappedLine, baseline: f64) -> bool {
-        if !baseline.is_finite() || line.source.is_empty() || !valid_bounds(self.bounds) {
+        if !baseline.is_finite() || line.source.is_empty() || !self.bounds.is_finite_nonempty() {
             return false;
         }
         let rejected = line
@@ -138,7 +138,7 @@ impl Viewport {
     }
 
     fn overlaps_height(self, top: f64, bottom: f64) -> bool {
-        valid_bounds(self.bounds)
+        self.bounds.is_finite_nonempty()
             && top.is_finite()
             && bottom.is_finite()
             && top < bottom
@@ -155,14 +155,6 @@ impl Viewport {
     fn unmeasured_visible(self, size: f64, baseline: f64) -> bool {
         size <= 0.0 || self.overlaps_height(baseline - size, baseline + size)
     }
-}
-
-fn valid_bounds(bounds: BoundingBox) -> bool {
-    [bounds.x_min, bounds.y_min, bounds.x_max, bounds.y_max]
-        .into_iter()
-        .all(f64::is_finite)
-        && bounds.x_min < bounds.x_max
-        && bounds.y_min < bounds.y_max
 }
 
 #[cfg(test)]

@@ -1,7 +1,8 @@
 //! Typed Oblique V4 saved-redraw geometry; production preparation remains gated.
 
-use super::path::{P, Quad};
-use std::ops::Range;
+use super::path::{Cubic, P, Quad};
+use super::{CoverageMesh, CoverageTriangle, CoverageVertex};
+use crate::BoundingBox;
 
 pub(super) const DEFAULT_K: f32 = f32::from_bits(0x3f35_04f3);
 // Defensive process budgets, not native admission thresholds.
@@ -44,30 +45,11 @@ impl<'a> ObliqueInput<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct CoverageVertex {
-    pub(super) position: P,
-    pub(super) coverage: f32,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) struct CoverageTriangle(pub(super) [CoverageVertex; 3]);
-
-/// Native callback triangles and boundaries, expressed in triangle units.
-#[derive(Clone, Debug)]
-pub(super) struct PreparedOblique {
-    pub(super) triangles: Vec<CoverageTriangle>,
-    /// Exclusive triangle count after each saved input-sample attempt.
-    pub(super) sample_ends: Vec<usize>,
-    /// Terminal endPen output, kept separate from saved-sample attribution.
-    pub(super) terminal: Range<usize>,
-}
-
-fn repeat_count(width: f32, length: f32) -> Option<usize> {
+pub(super) fn scaled_repeat_count(width: f32, length: f32) -> Option<f32> {
     if !width.is_finite() || !length.is_finite() || width < 0.0 || length < 0.0 {
         return None;
     }
-    let scaled = if width <= 5.0 {
+    Some(if width <= 5.0 {
         length * 0.5
     } else if width <= 10.0 {
         length / 3.0
@@ -83,7 +65,11 @@ fn repeat_count(width: f32, length: f32) -> Option<usize> {
         length / 9.0
     } else {
         length / 10.0
-    };
+    })
+}
+
+fn repeat_count(width: f32, length: f32) -> Option<usize> {
+    let scaled = scaled_repeat_count(width, length)?;
     let count = (scaled.trunc().max(2.0) as i32).saturating_add(10);
     let count = usize::try_from(count).ok()?;
     (count <= MAX_PATH_SAMPLES).then_some(count)
@@ -149,11 +135,10 @@ fn line_samples(start: P, end: P, width: f32, used: &mut usize) -> Option<Vec<P>
     Some(out)
 }
 
-fn cubic_samples(start: P, c1: P, c2: P, end: P, width: f32, used: &mut usize) -> Option<Vec<P>> {
-    let path = Cubic::new([start, c1, c2, end]);
+fn cubic_samples(path: &Cubic, end: P, width: f32, used: &mut usize) -> Option<Vec<P>> {
     // endPen's zero-length terminal cubic takes its endpoint fallback instead
     // of calling getPosTan (which has no subdivision records to search).
-    if path.length == 0.0 || path.segs.is_empty() {
+    if path.is_empty() {
         reserve_samples(used, 1)?;
         return Some(vec![end]);
     }
@@ -235,97 +220,13 @@ fn saved_redraw_paths(input: ObliqueInput<'_>) -> Option<(Vec<Vec<P>>, Vec<P>)> 
         if path.length == 0.0 {
             Some((saved, vec![end]))
         } else {
-            Some((
-                saved,
-                cubic_samples(
-                    start,
-                    control,
-                    control.mid(end),
-                    end,
-                    width,
-                    &mut used_samples,
-                )?,
-            ))
+            Some((saved, cubic_samples(&path, end, width, &mut used_samples)?))
         }
     } else {
         Some((
             saved,
             quadratic_samples(start, control, end, width, true, &mut used_samples)?,
         ))
-    }
-}
-
-struct Cubic {
-    p: [P; 4],
-    segs: Vec<(f32, u16)>,
-    length: f32,
-}
-
-impl Cubic {
-    fn new(p: [P; 4]) -> Self {
-        let mut path = Self {
-            p,
-            segs: Vec::new(),
-            length: 0.0,
-        };
-        path.split(p, 0, 32767);
-        path
-    }
-
-    fn split(&mut self, p: [P; 4], t0: u16, t1: u16) {
-        let line = |a: P, b: P, t: f32| P {
-            x: (b.x - a.x).mul_add(t, a.x),
-            y: (b.y - a.y).mul_add(t, a.y),
-        };
-        let one = line(p[0], p[3], f32::from_bits(0x3eaa_aaab));
-        let two = line(p[0], p[3], f32::from_bits(0x3f2a_aaab));
-        let dev1 = (p[1].x - one.x).abs().max((p[1].y - one.y).abs());
-        let dev2 = (p[2].x - two.x).abs().max((p[2].y - two.y).abs());
-        if t1 - t0 >= 1024 && (dev1 > 0.5 || dev2 > 0.5) {
-            let a = p[0].mid(p[1]);
-            let b = p[1].mid(p[2]);
-            let c = p[2].mid(p[3]);
-            let d = a.mid(b);
-            let e = b.mid(c);
-            let f = d.mid(e);
-            let t = (t0 + t1) / 2;
-            self.split([p[0], a, d, f], t0, t);
-            self.split([f, e, c, p[3]], t, t1);
-        } else {
-            let next = self.length + p[0].sub(p[3]).len();
-            if next > self.length {
-                self.length = next;
-                self.segs.push((next, t1));
-            }
-        }
-    }
-
-    fn at(&self, d: f32) -> P {
-        let i = self
-            .segs
-            .partition_point(|&(end, _)| end < d)
-            .min(self.segs.len() - 1);
-        let (start, t0) = if i == 0 { (0.0, 0) } else { self.segs[i - 1] };
-        let (end, t1) = self.segs[i];
-        let scale = f32::from_bits(0x3800_00fd);
-        let t0 = t0 as f32 * scale;
-        let t1 = t1 as f32 * scale;
-        let t = t0 + (d - start) * (t1 - t0) / (end - start);
-        let eval = |a: f32, b: f32, c: f32, e: f32| {
-            if t == 0.0 {
-                return a;
-            }
-            let x = (b - a).mul_add(t, a);
-            let y = (c - b).mul_add(t, b);
-            let z = (e - c).mul_add(t, c);
-            let q = (y - x).mul_add(t, x);
-            let r = (z - y).mul_add(t, y);
-            (r - q).mul_add(t, q)
-        };
-        P {
-            x: eval(self.p[0].x, self.p[1].x, self.p[2].x, self.p[3].x),
-            y: eval(self.p[0].y, self.p[1].y, self.p[2].y, self.p[3].y),
-        }
     }
 }
 
@@ -460,24 +361,40 @@ fn append_segment(
         return None;
     }
     for chunk in vertices.as_chunks::<3>().0 {
-        let convert = |v: [f32; 3]| CoverageVertex {
-            position: P { x: v[0], y: v[1] },
-            coverage: v[2],
-        };
-        triangles.push(CoverageTriangle([
-            convert(chunk[0]),
-            convert(chunk[1]),
-            convert(chunk[2]),
-        ]));
+        triangles.push(CoverageTriangle {
+            vertices: chunk.map(|[x, y, coverage]| CoverageVertex { x, y, coverage }),
+        });
     }
     Some(())
 }
 
-/// Native RTV1 triangle output plus source callback return boundaries.
-pub(super) struct PreparedAddPointStream {
-    pub(super) triangles: Vec<CoverageTriangle>,
-    pub(super) sample_ends: Vec<usize>,
-    pub(super) terminal_start: usize,
+fn coverage_mesh(
+    triangles: Vec<CoverageTriangle>,
+    sample_ends: Vec<usize>,
+    terminal_start: usize,
+) -> CoverageMesh {
+    let mut bounds: Option<BoundingBox> = None;
+    for vertex in triangles.iter().flat_map(|triangle| &triangle.vertices) {
+        let x = f64::from(vertex.x);
+        let y = f64::from(vertex.y);
+        let bounds = bounds.get_or_insert(BoundingBox {
+            x_min: x,
+            y_min: y,
+            x_max: x,
+            y_max: y,
+        });
+        bounds.x_min = bounds.x_min.min(x);
+        bounds.y_min = bounds.y_min.min(y);
+        bounds.x_max = bounds.x_max.max(x);
+        bounds.y_max = bounds.y_max.max(y);
+    }
+    CoverageMesh {
+        terminal_end: triangles.len(),
+        triangles,
+        sample_ends,
+        terminal_start,
+        bounds,
+    }
 }
 
 /// Run native RTV1 AddPoint geometry over a bounded V1 source callback stream.
@@ -487,7 +404,7 @@ pub(super) fn prepare_addpoint_stream_with_boundaries(
     runtime: ObliqueRuntime,
     sample_end_callbacks: &[usize],
     terminal_start_callback: usize,
-) -> Option<PreparedAddPointStream> {
+) -> Option<CoverageMesh> {
     if callbacks.len() > MAX_PATH_SAMPLES
         || sample_end_callbacks.windows(2).any(|w| w[0] > w[1])
         || sample_end_callbacks
@@ -531,11 +448,7 @@ pub(super) fn prepare_addpoint_stream_with_boundaries(
     if boundary_index != sample_end_callbacks.len() {
         return None;
     }
-    Some(PreparedAddPointStream {
-        triangles,
-        sample_ends,
-        terminal_start: terminal_start?,
-    })
+    Some(coverage_mesh(triangles, sample_ends, terminal_start?))
 }
 
 /// Exercise the native RTV1 AddPoint mesh kernel on an explicit callback
@@ -573,7 +486,7 @@ pub(super) fn prepare_addpoint_stream(
 /// Inputs outside the measured finite numeric domain or the documented
 /// allocation budget are rejected as `None` rather than producing partial
 /// geometry.
-pub(super) fn prepare(input: ObliqueInput<'_>) -> Option<PreparedOblique> {
+pub(super) fn prepare(input: ObliqueInput<'_>) -> Option<CoverageMesh> {
     if input.points.len() < 2
         || input.points.len() > MAX_INPUT_POINTS
         || input
@@ -626,12 +539,7 @@ pub(super) fn prepare(input: ObliqueInput<'_>) -> Option<PreparedOblique> {
             append_segment(&mut triangles, stored_size, input.runtime, pair[0], pair[1])?;
         }
     }
-    let terminal_end = triangles.len();
-    Some(PreparedOblique {
-        triangles,
-        sample_ends,
-        terminal: terminal_start..terminal_end,
-    })
+    Some(coverage_mesh(triangles, sample_ends, terminal_start))
 }
 
 #[cfg(test)]
@@ -687,15 +595,15 @@ mod tests {
             .collect()
     }
 
-    fn prepared_bits(prepared: &PreparedOblique) -> Vec<u32> {
+    fn prepared_bits(prepared: &CoverageMesh) -> Vec<u32> {
         prepared
             .triangles
             .iter()
             .flat_map(|triangle| {
-                triangle.0.iter().flat_map(|vertex| {
+                triangle.vertices.iter().flat_map(|vertex| {
                     [
-                        vertex.position.x.to_bits(),
-                        vertex.position.y.to_bits(),
+                        vertex.x.to_bits(),
+                        vertex.y.to_bits(),
                         vertex.coverage.to_bits(),
                     ]
                 })
@@ -726,7 +634,7 @@ mod tests {
         capture: &Value,
         phase: &str,
         id: &str,
-    ) -> PreparedOblique {
+    ) -> CoverageMesh {
         let prepared = prepare(input).unwrap();
         let actual = prepared_bits(&prepared);
         let native_hex = capture["phase_final_vectors"][phase]["vector_bytes"]
@@ -919,12 +827,12 @@ mod tests {
                 .collect();
             assert_eq!(actual_ends, expected_ends, "{id} saved sample boundaries");
             assert_eq!(
-                prepared.terminal.start * 3,
+                prepared.terminal_start * 3,
                 native["terminal_start_vector3"].as_u64().unwrap() as usize,
                 "{id} terminal start"
             );
             assert_eq!(
-                prepared.terminal.end * 3,
+                prepared.terminal_end * 3,
                 native["terminal_end_vector3"].as_u64().unwrap() as usize,
                 "{id} terminal end"
             );
@@ -953,9 +861,9 @@ mod tests {
                 .iter()
                 .flat_map(|triangle| {
                     triangle
-                        .0
+                        .vertices
                         .iter()
-                        .flat_map(|vertex| [vertex.position.x, vertex.position.y, vertex.coverage])
+                        .flat_map(|vertex| [vertex.x, vertex.y, vertex.coverage])
                 })
                 .zip(expected.as_chunks::<4>().0)
                 .enumerate()
@@ -1096,10 +1004,10 @@ mod tests {
                 .triangles
                 .iter()
                 .flat_map(|triangle| {
-                    triangle.0.iter().flat_map(|vertex| {
+                    triangle.vertices.iter().flat_map(|vertex| {
                         [
-                            vertex.position.x.to_bits(),
-                            vertex.position.y.to_bits(),
+                            vertex.x.to_bits(),
+                            vertex.y.to_bits(),
                             vertex.coverage.to_bits(),
                         ]
                     })
@@ -1289,7 +1197,8 @@ mod tests {
     fn zero_length_cubic_uses_native_terminal_endpoint_fallback() {
         let point = P { x: 17.0, y: 23.0 };
         let mut used = 0;
-        let samples = cubic_samples(point, point, point, point, 4.0, &mut used).unwrap();
+        let path = Cubic::new([point; 4]);
+        let samples = cubic_samples(&path, point, 4.0, &mut used).unwrap();
         assert_eq!(samples.len(), 1);
         assert_eq!(samples[0].x.to_bits(), point.x.to_bits());
         assert_eq!(samples[0].y.to_bits(), point.y.to_bits());

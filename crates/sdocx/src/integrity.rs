@@ -1,8 +1,9 @@
 use std::collections::{HashMap, VecDeque};
+use std::fmt::Display;
 
 use sha2::{Digest, Sha256};
 
-use crate::report::{DiagnosticCode, ParseReport};
+use crate::report::{DiagnosticCode, ParseReport, ParseWarnings};
 use crate::{Error, PageManifest, ParseLimits, Result, StoredNote, StoredObject, StoredPage};
 
 const PAGE_SIGNATURE: &[u8] = b"Page for SAMSUNG S-Pen SDK";
@@ -36,12 +37,19 @@ enum Scope {
 #[derive(Default)]
 pub(crate) struct IntegrityVerifier {
     summary: IntegrityReport,
-    diagnostics: ParseReport,
+    diagnostics: ParseWarnings,
     stored_note_hash: Option<[u8; 32]>,
     stored_page_hashes: HashMap<String, VecDeque<Option<[u8; 32]>>>,
 }
 
 impl IntegrityVerifier {
+    pub(crate) fn new(retain_warnings: bool) -> Self {
+        Self {
+            diagnostics: ParseWarnings::new(retain_warnings),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn verify_note(&mut self, data: &[u8], note: &StoredNote) {
         let Some((payload, stored)) = data.split_last_chunk::<32>() else {
             self.unavailable(Scope::Note, "note.note", "note hash trailer is absent");
@@ -80,7 +88,7 @@ impl IntegrityVerifier {
         for layer in &page.layers.layers {
             let mut layer_digest = Sha256::new();
             self.verify_objects(data, &layer.objects, entry, &mut layer_digest);
-            let label = format!("layer at 0x{:x}", layer.header_offset);
+            let label = format_args!("layer at 0x{:x}", layer.header_offset);
             match layer.metadata_with_limits(data, limits) {
                 Ok(metadata) => {
                     if let (Some(uuid), Some(modified_time)) =
@@ -90,7 +98,7 @@ impl IntegrityVerifier {
                         self.compare(
                             Scope::Layer,
                             entry,
-                            &label,
+                            label,
                             layer.integrity_trailer,
                             layer_digest.finalize().into(),
                         );
@@ -98,12 +106,14 @@ impl IntegrityVerifier {
                         self.unavailable(
                             Scope::Layer,
                             entry,
-                            format!("{label}: UUID or modification time is absent"),
+                            format_args!("{label}: UUID or modification time is absent"),
                         );
                     }
                 }
                 Err(error @ Error::LimitExceeded { .. }) => return Err(error),
-                Err(error) => self.unavailable(Scope::Layer, entry, format!("{label}: {error}")),
+                Err(error) => {
+                    self.unavailable(Scope::Layer, entry, format_args!("{label}: {error}"))
+                }
             }
             page_digest.update(layer.integrity_trailer);
         }
@@ -149,16 +159,18 @@ impl IntegrityVerifier {
         layer_digest: &mut Sha256,
     ) {
         for object in objects {
-            let label = format!("object at 0x{:x}", object.payload_offset);
+            let label = format_args!("object at 0x{:x}", object.payload_offset);
             match object.base_source(data) {
                 Ok(metadata) => self.compare(
                     Scope::Object,
                     entry,
-                    &label,
+                    label,
                     object.integrity_trailer,
                     identity_hash(metadata.uuid(), metadata.modified_time_raw()),
                 ),
-                Err(error) => self.unavailable(Scope::Object, entry, format!("{label}: {error}")),
+                Err(error) => {
+                    self.unavailable(Scope::Object, entry, format_args!("{label}: {error}"))
+                }
             }
             layer_digest.update(object.integrity_trailer);
             self.verify_objects(data, &object.children, entry, layer_digest);
@@ -192,12 +204,12 @@ impl IntegrityVerifier {
                     .get_mut(&record.page_id)
                     .and_then(VecDeque::pop_front)
                     .flatten();
-                let label = format!("page link at manifest index {index}");
+                let label = format_args!("page link at manifest index {index}");
                 if let Some(stored) = stored {
                     self.compare(
                         Scope::Manifest,
                         "pageIdInfo.dat",
-                        &label,
+                        label,
                         record.integrity_hash,
                         stored,
                     );
@@ -205,7 +217,7 @@ impl IntegrityVerifier {
                     self.unavailable(
                         Scope::Manifest,
                         "pageIdInfo.dat",
-                        format!("{label}: matching page hash is unavailable"),
+                        format_args!("{label}: matching page hash is unavailable"),
                     );
                 }
             }
@@ -216,7 +228,9 @@ impl IntegrityVerifier {
                 "manifest links cannot be checked because the manifest is absent",
             );
         }
-        report.diagnostics.extend(self.diagnostics.diagnostics);
+        report
+            .diagnostics
+            .extend(self.diagnostics.into_report().diagnostics);
         self.summary
     }
 
@@ -234,7 +248,7 @@ impl IntegrityVerifier {
         &mut self,
         scope: Scope,
         entry: &str,
-        label: &str,
+        label: impl Display,
         stored: [u8; 32],
         computed: [u8; 32],
     ) {
@@ -242,25 +256,23 @@ impl IntegrityVerifier {
             self.counts(scope).matched += 1;
         } else {
             self.counts(scope).mismatched += 1;
-            self.diagnostics.warning(
-                DiagnosticCode::IntegrityMismatch,
-                Some(entry.into()),
-                format!(
-                    "{label}: stored {}, computed {}",
-                    hex_hash(&stored),
-                    hex_hash(&computed)
-                ),
-            );
+            self.diagnostics
+                .warning(DiagnosticCode::IntegrityMismatch, Some(entry), || {
+                    format!(
+                        "{label}: stored {:x}, computed {:x}",
+                        sha2::digest::Output::<Sha256>::from(stored),
+                        sha2::digest::Output::<Sha256>::from(computed)
+                    )
+                });
         }
     }
 
-    fn unavailable(&mut self, scope: Scope, entry: &str, message: impl Into<String>) {
+    fn unavailable(&mut self, scope: Scope, entry: &str, message: impl Display) {
         self.counts(scope).unavailable += 1;
-        self.diagnostics.warning(
-            DiagnosticCode::IntegrityUnavailable,
-            Some(entry.into()),
-            message,
-        );
+        self.diagnostics
+            .warning(DiagnosticCode::IntegrityUnavailable, Some(entry), || {
+                message.to_string()
+            });
     }
 }
 
@@ -269,8 +281,4 @@ fn identity_hash(uuid: &str, modified_time: i64) -> [u8; 32] {
     digest.update(uuid.as_bytes());
     digest.update(modified_time.to_string().as_bytes());
     digest.finalize().into()
-}
-
-fn hex_hash(hash: &[u8; 32]) -> String {
-    hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }

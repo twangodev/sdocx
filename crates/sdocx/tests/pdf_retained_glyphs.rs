@@ -1,5 +1,8 @@
 #![cfg(feature = "pdf")]
 
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
 #[path = "support/pdf_geometry.rs"]
 mod pdf_geometry;
 
@@ -289,16 +292,7 @@ fn glyphs_at_dpi(bytes: &[u8], page_number: u32, dpi: f64) -> Vec<Glyph> {
             _ => {}
         }
     }
-    assert!(
-        !pdf.objects
-            .values()
-            .any(|object| object.as_stream().is_ok_and(|stream| {
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-            }))
-    );
+    assert!(!pdf_objects::has_image_stream(&pdf));
     result
 }
 

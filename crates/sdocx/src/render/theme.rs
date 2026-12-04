@@ -1,4 +1,4 @@
-use crate::{Color, DocumentMetadata, Page};
+use crate::{Color, DocumentMetadata, Page, Stroke};
 
 use super::{DEFAULT_INK_DARK_MODE, DEFAULT_INK_LIGHT_MODE, RenderColorMode};
 
@@ -105,6 +105,11 @@ impl RenderTheme {
         } else {
             color
         }
+    }
+
+    pub(super) fn stroke_foreground(self, stroke: &Stroke, saved_argb: u32) -> String {
+        let color = stroke.color.unwrap_or_else(|| super::argb_rgb(saved_argb));
+        self.foreground(Some(color))
     }
 
     pub(super) fn foreground(self, color: Option<Color>) -> String {

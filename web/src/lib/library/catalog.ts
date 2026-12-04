@@ -20,6 +20,10 @@ export class LibraryCatalog extends Dexie {
 		);
 	}
 
+	async queueAssetDeletes(names: string[]): Promise<void> {
+		await this.pendingDeletes.bulkPut(names.map((name) => ({ name })));
+	}
+
 	async snapshot(): Promise<LibrarySnapshot> {
 		return this.transaction(
 			'r',

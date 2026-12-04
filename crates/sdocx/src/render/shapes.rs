@@ -7,6 +7,7 @@ use super::{
     gradient,
 };
 use crate::Color;
+use crate::shape::native_path::{SavedModelPath, command_fits_f32, normalize_model_path};
 
 // Both shape and line writers serialize the drawing path in page coordinates,
 // including rotation. Reject an unsupported path as a whole, never draw a prefix.
@@ -38,47 +39,27 @@ fn native_svg_commands(
             .then_some(values)
     }
 
-    let mut prepared = Vec::new();
+    let mut data = Data::new();
     let mut contour_start = None;
     let mut after_close = false;
     for command in commands {
-        match command {
-            NativePathCommand::Move(point) => {
-                contour_start = Some(point);
-                after_close = false;
-                prepared.push(NativePathCommand::Move(point));
-            }
-            NativePathCommand::Close => {
-                if contour_start.is_some() && !after_close {
-                    prepared.push(NativePathCommand::Close);
-                    after_close = true;
-                }
-            }
-            draw @ (NativePathCommand::Line(_)
-            | NativePathCommand::Quadratic(_)
-            | NativePathCommand::Cubic(_)) => {
-                if after_close {
-                    prepared.push(NativePathCommand::Move(
-                        contour_start.expect("closed contour"),
-                    ));
-                    after_close = false;
-                } else if contour_start.is_none() {
-                    contour_start = Some([0.0, 0.0]);
-                    prepared.push(NativePathCommand::Move([0.0, 0.0]));
-                }
-                prepared.push(draw);
-            }
-            primitive @ (NativePathCommand::Arc(_) | NativePathCommand::Oval(_)) => {
-                prepared.push(primitive);
-            }
+        if matches!(
+            command,
+            NativePathCommand::Line(_)
+                | NativePathCommand::Quadratic(_)
+                | NativePathCommand::Cubic(_)
+        ) && (after_close || contour_start.is_none())
+        {
+            let [x, y] = *contour_start.get_or_insert([0.0, 0.0]);
+            data = data.move_to((x, y));
+            after_close = false;
         }
-    }
-    let mut data = Data::new();
-    for command in prepared {
         data = match command {
             NativePathCommand::Move(point) => {
                 let [x, y] =
                     coordinates(point).ok_or(GeometryDiagnosticKind::UnrepresentablePath)?;
+                contour_start = Some([x, y]);
+                after_close = false;
                 data.move_to((x, y))
             }
             NativePathCommand::Line(point) => {
@@ -96,7 +77,11 @@ fn native_svg_commands(
                     .ok_or(GeometryDiagnosticKind::UnrepresentablePath)?;
                 data.cubic_curve_to((x1, y1, x2, y2, x, y))
             }
-            NativePathCommand::Close => data.close(),
+            NativePathCommand::Close if contour_start.is_some() && !after_close => {
+                after_close = true;
+                data.close()
+            }
+            NativePathCommand::Close => continue,
             NativePathCommand::Arc(_) | NativePathCommand::Oval(_) => {
                 return Err(GeometryDiagnosticKind::UnsupportedPath);
             }
@@ -110,6 +95,7 @@ fn native_svg_commands(
 // path exactly; unsupported styles and nonmatching geometry use the fallback.
 fn matching_rotated_arc_sector(
     shape: &crate::NativeShape,
+    source: &SavedModelPath,
     commands: &[crate::shape::NativePathCommand],
     bounds: [f32; 4],
 ) -> Option<Data> {
@@ -120,16 +106,8 @@ fn matching_rotated_arc_sector(
     let [l, t, r, b] = bounds;
     let cx = (l + r) * 0.5;
     let cy = (t + b) * 0.5;
-    let mut base = crate::shape::native_path::normalize_model_path(
-        &shape.path_data,
-        bounds.map(f64::from),
-        0.,
-        false,
-        false,
-        true,
-    )
-    .ok()??
-    .commands;
+    let mut base =
+        normalize_model_path(source, bounds.map(f64::from), 0., false, false, true)?.commands;
     crate::shape::native_path::rotate_model_commands(&mut base, bounds, -shape.rotation_degrees);
     let angle = |p: [f64; 2]| {
         let x = p[0] as f32 - cx;
@@ -199,6 +177,7 @@ fn matching_rotated_arc_sector(
 
 fn matching_arc_sector(
     shape: &crate::NativeShape,
+    source: &SavedModelPath,
     commands: &[crate::shape::NativePathCommand],
     rotated_arc_sector_approximation: bool,
 ) -> Option<Data> {
@@ -221,8 +200,8 @@ fn matching_arc_sector(
     }
     let owner = shape.metadata.bbox;
     let drawn = shape.drawn_bbox;
-    let owner = [owner.x_min, owner.y_min, owner.x_max, owner.y_max].map(|x| x as f32);
-    let drawn = [drawn.x_min, drawn.y_min, drawn.x_max, drawn.y_max].map(|x| x as f32);
+    let owner = owner.f32_edges();
+    let drawn = drawn.f32_edges();
     if owner.iter().any(|x| !x.is_finite())
         || owner.map(f32::to_bits) != drawn.map(f32::to_bits)
         || shape
@@ -252,7 +231,7 @@ fn matching_arc_sector(
         if !rotated_arc_sector_approximation {
             return None;
         }
-        return matching_rotated_arc_sector(shape, commands, bounds);
+        return matching_rotated_arc_sector(shape, source, commands, bounds);
     }
     let mut angles = [0.0_f32; 2];
     for (angle, point) in angles.iter_mut().zip(&shape.control_points) {
@@ -319,13 +298,24 @@ fn prepare_shape_geometry(
     rotated_arc_sector_approximation: bool,
 ) -> Result<PreparedShapeGeometry, GeometryDiagnosticKind> {
     if !shape.path_data.is_empty() {
-        let (consumed, _) = crate::shape::visit_path(&shape.path_data, |_| {})
-            .map_err(|_| GeometryDiagnosticKind::InvalidPath)?;
+        let mut coordinates_fit = true;
+        let (consumed, _) = crate::shape::visit_path(&shape.path_data, |command| {
+            coordinates_fit = coordinates_fit && command_fits_f32(&command);
+        })
+        .map_err(|_| GeometryDiagnosticKind::InvalidPath)?;
         if consumed != shape.path_data.len() {
             return Err(GeometryDiagnosticKind::InvalidPath);
         }
-        let normalized = crate::shape::native_path::normalize_model_path(
-            &shape.path_data,
+        if !coordinates_fit {
+            return Err(GeometryDiagnosticKind::UnrepresentablePath);
+        }
+        if !shape.rotation_degrees.is_finite() {
+            return Err(GeometryDiagnosticKind::UnsupportedPath);
+        }
+        let source = SavedModelPath::read(&shape.path_data)
+            .map_err(|_| GeometryDiagnosticKind::InvalidPath)?;
+        let normalized = normalize_model_path(
+            &source,
             [
                 shape.geometry_bbox.x_min,
                 shape.geometry_bbox.y_min,
@@ -337,37 +327,14 @@ fn prepare_shape_geometry(
             shape.vertical_flip,
             true,
         )
-        .map_err(|_| GeometryDiagnosticKind::InvalidPath)?;
-        let Some(normalized) = normalized else {
-            let mut narrowed_finite = true;
-            crate::shape::visit_path(&shape.path_data, |command| {
-                use crate::shape::NativePathCommand;
-                let values: Vec<f64> = match command {
-                    NativePathCommand::Move([x, y]) | NativePathCommand::Line([x, y]) => {
-                        vec![x, y]
-                    }
-                    NativePathCommand::Quadratic([[x1, y1], [x, y]]) => vec![x1, y1, x, y],
-                    NativePathCommand::Cubic([[x1, y1], [x2, y2], [x, y]]) => {
-                        vec![x1, y1, x2, y2, x, y]
-                    }
-                    NativePathCommand::Arc(values) => values.to_vec(),
-                    NativePathCommand::Oval(values) => values.to_vec(),
-                    NativePathCommand::Close => Vec::new(),
-                };
-                narrowed_finite &= values.iter().all(|value| (*value as f32).is_finite());
-            })
-            .map_err(|_| GeometryDiagnosticKind::InvalidPath)?;
-            return Err(if narrowed_finite {
-                GeometryDiagnosticKind::UnsupportedPath
-            } else {
-                GeometryDiagnosticKind::UnrepresentablePath
-            });
-        };
+        .ok_or(GeometryDiagnosticKind::UnsupportedPath)?;
         let sector_fill = matching_arc_sector(
             shape,
+            &source,
             &normalized.commands,
             rotated_arc_sector_approximation,
         );
+        drop(source);
         return Ok(PreparedShapeGeometry::SavedPath {
             outline: native_svg_commands(normalized.commands)?,
             sector_fill,
@@ -478,13 +445,14 @@ pub(super) fn render_shape(
         PreparedShapeGeometry::Rectangle { body, .. } => (body.into(), false),
         PreparedShapeGeometry::Polygon { body, .. } => (body.into(), false),
     };
-    let mut style = shape_outline(
+    let mut style = prepare_outline(
         svg,
         &shape.style,
         outline,
         source_offset,
         &shape.metadata.uuid,
     )
+    .group
     .fill(if separated_fill { Paint::None } else { fill })
     .fill_opacity(decimal(opacity, 4));
     if let Some(rotation) = rotation {
@@ -527,14 +495,14 @@ pub(super) fn render_line(
         });
         (Paint::None, 0.0)
     });
-    let style = shape_outline(
+    let outline = prepare_outline(
         svg,
         &line.style,
         outline,
         source_offset,
         &line.metadata.uuid,
-    )
-    .fill(Paint::None);
+    );
+    let style = outline.group.fill(Paint::None);
     let body = if let Some(path) = path {
         style.add(Path::new().data(path))
     } else {
@@ -546,9 +514,9 @@ pub(super) fn render_line(
                 .y2(line.end[1]),
         )
     };
-    if !matches!(outline.0, Paint::None) && line.style.dash_pattern().is_ok() {
+    if let Some((paint, opacity)) = outline.active_stroke {
         match arrows::Plan::for_line(line) {
-            Ok(Some(arrows)) => arrows.render(svg, outline.0, outline.1, body),
+            Ok(Some(arrows)) => arrows.render(svg, paint, opacity, body),
             Ok(None) => svg.push(body),
             Err(()) => {
                 svg.report_paint_issue(PaintDiagnostic {
@@ -661,26 +629,33 @@ fn project_shape_paint(
     }
 }
 
-fn shape_outline(
+struct PreparedOutline {
+    group: Group,
+    active_stroke: Option<(Paint, f64)>,
+}
+
+fn prepare_outline(
     svg: &mut Scene,
     style: &crate::ShapeStyle,
-    (mut paint, opacity): (Paint, f64),
+    (paint, opacity): (Paint, f64),
     source_offset: Option<usize>,
     object_uuid: &str,
-) -> Group {
-    let dash = if matches!(paint, Paint::None) {
-        None
+) -> PreparedOutline {
+    let (dash, active_stroke) = if matches!(paint, Paint::None) {
+        (None, None)
     } else {
-        style.dash_pattern().unwrap_or_else(|()| {
-            svg.report_paint_issue(PaintDiagnostic {
-                source_offset,
-                object_uuid: object_uuid.into(),
-                role: PaintRole::Outline,
-                kind: PaintDiagnosticKind::UnsupportedDashPattern,
-            });
-            paint = Paint::None;
-            None
-        })
+        match style.dash_pattern() {
+            Ok(dash) => (dash, Some((paint, opacity))),
+            Err(()) => {
+                svg.report_paint_issue(PaintDiagnostic {
+                    source_offset,
+                    object_uuid: object_uuid.into(),
+                    role: PaintRole::Outline,
+                    kind: PaintDiagnosticKind::UnsupportedDashPattern,
+                });
+                (None, None)
+            }
+        }
     };
     let cap = match style.cap {
         1 => LineCap::Round,
@@ -698,13 +673,17 @@ fn shape_outline(
         0.0
     };
     let group = Group::new()
-        .stroke(paint)
+        .stroke(active_stroke.map_or(Paint::None, |(paint, _)| paint))
         .stroke_opacity(decimal(opacity, 4))
         .stroke_width(width)
         .line_cap(cap)
         .line_join(join);
-    match dash {
+    let group = match dash {
         Some(dash) => group.stroke_dash(dash.intervals(), dash.phase),
         None => group,
+    };
+    PreparedOutline {
+        group,
+        active_stroke,
     }
 }

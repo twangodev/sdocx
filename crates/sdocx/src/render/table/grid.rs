@@ -27,7 +27,7 @@ pub(super) enum TableGridError {
 pub(super) struct TableGrid {
     columns: usize,
     frame_owners: Vec<CellPosition>,
-    visible_cells: Vec<CellPosition>,
+    merged_visible_cells: Option<Vec<CellPosition>>,
 }
 
 impl TableGrid {
@@ -41,7 +41,7 @@ impl TableGrid {
             .checked_mul(columns)
             .filter(|&count| count <= MAX_GRID_CELLS)
             .ok_or(TableGridError::CellLimit)?;
-        let mut coverage = 0_usize;
+        let mut span_coverage = 0_usize;
         for (row_index, row) in table.rows.iter().enumerate() {
             if row.index as usize != row_index {
                 return Err(TableGridError::InvalidOrigin);
@@ -62,9 +62,9 @@ impl TableGrid {
                 {
                     return Err(TableGridError::InvalidSpan);
                 }
-                coverage = row_span
+                span_coverage = row_span
                     .checked_mul(column_span)
-                    .and_then(|area| coverage.checked_add(area))
+                    .and_then(|area| span_coverage.checked_add(area))
                     .filter(|&coverage| coverage <= MAX_SPAN_COVERAGE)
                     .ok_or(TableGridError::CoverageLimit)?;
             }
@@ -76,6 +76,14 @@ impl TableGrid {
                 column: index % columns,
             })
             .collect();
+        if span_coverage == count {
+            return Ok(Self {
+                columns,
+                frame_owners,
+                merged_visible_cells: None,
+            });
+        }
+
         let mut covered = vec![false; count];
         let mut visible_cells = Vec::new();
         for (row_index, row) in table.rows.iter().enumerate() {
@@ -102,12 +110,14 @@ impl TableGrid {
         Ok(Self {
             columns,
             frame_owners,
-            visible_cells,
+            merged_visible_cells: Some(visible_cells),
         })
     }
 
     pub fn visible_cells(&self) -> &[CellPosition] {
-        &self.visible_cells
+        self.merged_visible_cells
+            .as_deref()
+            .unwrap_or(&self.frame_owners)
     }
 
     pub fn frame_owner(&self, position: CellPosition) -> Option<CellPosition> {
@@ -123,10 +133,7 @@ impl TableGrid {
     }
 
     pub fn requires_merged_layout(&self) -> bool {
-        self.frame_owners
-            .iter()
-            .enumerate()
-            .any(|(index, owner)| owner.row * self.columns + owner.column != index)
+        self.merged_visible_cells.is_some()
     }
 }
 
@@ -209,6 +216,15 @@ mod tests {
                 case.name
             );
             assert_eq!(flatten(grid.visible_cells()), case.visible, "{}", case.name);
+            assert_eq!(
+                grid.requires_merged_layout(),
+                case.frame_owners
+                    .iter()
+                    .copied()
+                    .ne(0..case.rows * case.columns),
+                "{}",
+                case.name
+            );
             checked_positions += case.rows * case.columns;
         }
         assert_eq!(checked_positions, 2399);

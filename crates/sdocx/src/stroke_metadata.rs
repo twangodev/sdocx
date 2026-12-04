@@ -1,6 +1,7 @@
 use crate::binary::Reader;
 use crate::decode::StrokeChannels;
 use crate::frame::{Frame, Mask};
+use crate::object_flexible::ObjectFlexibleSource;
 use crate::{Error, ObjectMetadata, ObjectType, ParseLimits, Result, StoredObject};
 
 #[derive(Debug, Clone)]
@@ -39,6 +40,29 @@ pub struct StrokeProperties {
 }
 
 impl StrokeProperties {
+    #[cfg(feature = "render")]
+    pub(crate) fn matches_stylus_curve_source(self) -> bool {
+        matches!(
+            self,
+            Self {
+                compressed: true,
+                replay_only: false,
+                stylus_channels: true,
+                eraser: false,
+                fixed_width: false,
+                millisecond_timestamps: false,
+                top_layer_pen: false,
+                alpha_lock: false,
+                binary_added: false,
+                generated: false,
+                fixed_opacity: false,
+                rainbow_effect: false,
+                straighten: false,
+                reveal_mode: false,
+            }
+        )
+    }
+
     pub(crate) fn read(mask: Mask<'_>) -> Self {
         Self {
             compressed: mask.contains(0),
@@ -196,7 +220,8 @@ impl StoredObject {
         let frame = Frame::read(&mut reader)?;
         frame.expect_kind(1)?;
         let channels = StrokeChannels::read(&frame, limits)?;
-        let style = StrokeStyle::read(&frame, &base, limits)?;
+        let style =
+            StrokeStyle::read_with_retention::<true>(&frame, base.flexible_source(), limits)?;
         Ok(StrokeMetadata {
             base,
             properties: StrokeProperties::read(frame.properties),
@@ -211,6 +236,31 @@ impl StoredObject {
 }
 
 impl StrokeStyle {
+    #[cfg(feature = "render")]
+    pub(crate) fn has_default_source_modes(&self) -> bool {
+        self.size_level.unwrap_or(0) == 0
+            && self.stroke_type_raw.unwrap_or(0) == 0
+            && self.color_type_raw.unwrap_or(0) == 0
+            && self.line_type_raw.unwrap_or(0) == 0
+    }
+
+    #[cfg(feature = "render")]
+    pub(crate) fn has_only_basic_source_fields(&self) -> bool {
+        let basic_fields = Self {
+            legacy_pen_name_id: self.legacy_pen_name_id,
+            advanced_pen_setting_id: self.advanced_pen_setting_id,
+            pen_name_id: self.pen_name_id,
+            color_argb: self.color_argb,
+            pen_size: self.pen_size,
+            size_level: self.size_level,
+            stroke_type_raw: self.stroke_type_raw,
+            color_type_raw: self.color_type_raw,
+            line_type_raw: self.line_type_raw,
+            ..Self::default()
+        };
+        *self == basic_fields
+    }
+
     pub(crate) fn read_prefix<'a>(frame: &Frame<'a>) -> Result<(Self, Reader<'a>)> {
         let mut reader = Reader::new(frame.flexible, "stroke style");
         let mut style = Self::default();
@@ -233,9 +283,9 @@ impl StrokeStyle {
         Ok((style, reader))
     }
 
-    pub(crate) fn read(
+    pub(crate) fn read_with_retention<const RETAIN: bool>(
         frame: &Frame<'_>,
-        base: &ObjectMetadata,
+        base: ObjectFlexibleSource<'_>,
         limits: &ParseLimits,
     ) -> Result<Self> {
         let (mut style, mut reader) = Self::read_prefix(frame)?;
@@ -247,10 +297,13 @@ impl StrokeStyle {
             match bit {
                 4 => style.field_4_raw = Some(reader.read_u8("field 4")?),
                 5 => {
-                    let count = partial_rectangle_count(base)?;
+                    let count = partial_rectangle_count(&base)?;
                     reserve_entries(&reader, count, &mut entries, limits)?;
                     let bytes = reader.read_bytes(count * 4, "legacy partial rectangle data")?;
-                    style.legacy_partial_rectangle_data = Some(bytes.as_chunks::<4>().0.to_vec());
+                    if RETAIN {
+                        style.legacy_partial_rectangle_data =
+                            Some(bytes.as_chunks::<4>().0.to_vec());
+                    }
                 }
                 7 => style.pen_name_id = Some(reader.read_i32("pen name ID")?),
                 8 => style.fixed_width = Some(finite_float(&mut reader, "fixed width")?),
@@ -278,15 +331,17 @@ impl StrokeStyle {
                     let count = usize::from(reader.read_u16("gradient color count")?);
                     reserve_entries(&reader, count, &mut entries, limits)?;
                     let bytes = reader.read_bytes(count * 4, "gradient colors")?;
-                    style.gradient_colors_argb = Some(
-                        bytes
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .copied()
-                            .map(u32::from_le_bytes)
-                            .collect(),
-                    );
+                    if RETAIN {
+                        style.gradient_colors_argb = Some(
+                            bytes
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .copied()
+                                .map(u32::from_le_bytes)
+                                .collect(),
+                        );
+                    }
                 }
                 25 => style.color_type_raw = Some(reader.read_u16("color type")?),
                 _ => {
@@ -295,30 +350,25 @@ impl StrokeStyle {
                 }
             }
         }
-        style.trailing_data = reader.remaining_bytes().to_vec();
+        if RETAIN {
+            style.trailing_data = reader.remaining_bytes().to_vec();
+        }
         Ok(style)
     }
 }
 
-fn partial_rectangle_count(base: &ObjectMetadata) -> Result<usize> {
+fn partial_rectangle_count(base: &ObjectFlexibleSource<'_>) -> Result<usize> {
     if !base.field_mask.first().is_some_and(|mask| mask & 2 != 0) {
         return Ok(0);
     }
-    let mut reader = Reader::new(
-        &base.flexible_trailing_data,
-        "stroke base partial rectangles",
-    );
+    let mut reader = Reader::new(base.trailing_data, "stroke base partial rectangles");
     let count = usize::from(reader.read_u16("partial rectangle count")?);
     reader.skip(count * 16, "partial rectangles")?;
     Ok(count)
 }
 
 fn finite_float(reader: &mut Reader<'_>, field: &'static str) -> Result<f32> {
-    let value = reader.read_f32(field)?;
-    if !value.is_finite() {
-        return Err(Error::Format(format!("non-finite stroke {field}")));
-    }
-    Ok(value)
+    reader.read_finite_f32(field, || format!("non-finite stroke {field}"))
 }
 
 fn reserve_entries(

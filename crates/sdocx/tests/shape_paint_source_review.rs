@@ -1,11 +1,11 @@
-#[allow(dead_code)]
-#[path = "support/binary_records.rs"]
-mod binary_records;
 mod support;
 
-use binary_records::{frame, sized};
 use sdocx::{NativeShape, PageElement, ShapePaint, ShapePaintSource};
-use support::{archive, object, page};
+use support::{
+    archive,
+    binary_records::{frame, sized},
+    object, page,
+};
 
 fn bounds() -> Vec<u8> {
     [0.0_f64, 0.0, 100.0, 50.0]

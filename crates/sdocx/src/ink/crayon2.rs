@@ -11,7 +11,10 @@ mod material;
 #[cfg(feature = "render")]
 mod grid_test;
 
-use super::path::{P, Quad};
+use super::{
+    path::{P, Quad},
+    type3_random::Type3Random,
+};
 use std::fmt;
 
 const MAX_SOURCE_POINTS: usize = 65_536;
@@ -383,7 +386,7 @@ pub(crate) fn sample<'a, 'source>(
         drawpoint_count: 0,
         rng_call_count: 0,
         seed: Point::from(input.points[0]).x as i32 as u32,
-        rng: Type3::seeded(Point::from(input.points[0]).x as i32 as u32),
+        rng: Type3Random::from_unsigned_seed(Point::from(input.points[0]).x as i32 as u32),
         phase: Point::from(input.points[0]),
         phase_counter: 0,
         draw_line_counter: 0,
@@ -412,44 +415,6 @@ pub(crate) fn sample<'a, 'source>(
     Ok(core.output)
 }
 
-struct Type3 {
-    state: [u32; 31],
-    front: usize,
-    rear: usize,
-}
-impl Type3 {
-    fn seeded(seed: u32) -> Self {
-        let mut state = [0u32; 31];
-        state[0] = seed;
-        for i in 1..31 {
-            let previous = state[i - 1];
-            let mut next = 16_807i64 * i64::from(previous % 127_773)
-                - 2_836i64 * i64::from(previous / 127_773);
-            if next <= 0 {
-                next += 0x7fff_ffff;
-            }
-            state[i] = next as u32;
-        }
-        let mut rng = Self {
-            state,
-            front: 3,
-            rear: 0,
-        };
-        for _ in 0..310 {
-            rng.next();
-        }
-        rng
-    }
-    fn next(&mut self) -> u32 {
-        let sum = self.state[self.front].wrapping_add(self.state[self.rear]);
-        self.state[self.front] = sum;
-        let value = (sum >> 1) & 0x7fff_ffff;
-        self.front = (self.front + 1) % 31;
-        self.rear = (self.rear + 1) % 31;
-        value
-    }
-}
-
 struct Core<'a, 'source> {
     input: &'a SourceInput<'source>,
     profile: &'a NativeProfile,
@@ -457,7 +422,7 @@ struct Core<'a, 'source> {
     drawpoint_count: usize,
     rng_call_count: usize,
     seed: u32,
-    rng: Type3,
+    rng: Type3Random,
     phase: Point,
     phase_counter: u32,
     draw_line_counter: u32,
@@ -477,7 +442,7 @@ impl Core<'_, '_> {
         if self.drawpoint_count >= MAX_DRAWPOINT_INPUTS {
             return Err(Error::Limit("drawPoint input count"));
         }
-        self.rng = Type3::seeded(self.seed);
+        self.rng = Type3Random::from_unsigned_seed(self.seed);
         self.seed = ((self.seed as i32).wrapping_add(1) % NATIVE_SEED_MODULUS) as u32;
         let extent = self.input.size + 1.5;
         let divisor = extent as i32;
@@ -759,7 +724,7 @@ mod tests {
             drawpoint_count: 0,
             rng_call_count: MAX_RNG_CALLS - 1,
             seed: 0,
-            rng: Type3::seeded(0),
+            rng: Type3Random::from_unsigned_seed(0),
             phase: Point::from(points[0]),
             phase_counter: 0,
             draw_line_counter: 0,

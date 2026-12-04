@@ -1,12 +1,18 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/render_page.rs"]
+mod render_page;
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+
 use base64::Engine;
+use render_page::render;
 use sdocx::{
-    BoundingBox, Document, DocumentMetadata, LayoutDocument, MediaAsset,
-    ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType, Page, PlacedImage, RichTextBox,
-    RichTextObjectContent, RichTextObjectSpan, RichTextParagraph, RichTextParagraphType,
-    RichTextSection,
+    BoundingBox, Document, DocumentMetadata, MediaAsset, ObjectSpanLayoutConstraint,
+    ObjectSpanLayoutOption, ObjectType, Page, PlacedImage, RichTextBox, RichTextObjectContent,
+    RichTextObjectSpan, RichTextParagraph, RichTextParagraphType, RichTextSection,
 };
+use svg_geometry::svg_position;
 
 fn bounds(width: f64, height: f64) -> BoundingBox {
     BoundingBox {
@@ -70,52 +76,6 @@ fn document(
     }
 }
 
-fn render(
-    doc: &Document,
-    layout: &LayoutDocument,
-    page: usize,
-    replay: bool,
-    fonts: &sdocx::fonts::FontBook,
-) -> sdocx::RenderedPage {
-    if replay {
-        sdocx::render_layout_page_replay_svg_with_fonts(
-            doc,
-            layout,
-            page,
-            &Default::default(),
-            fonts,
-        )
-        .unwrap()
-    } else {
-        sdocx::render_layout_page_svg_with_fonts(doc, layout, page, &Default::default(), fonts)
-            .unwrap()
-    }
-}
-
-fn point(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
-    let coordinate = |attribute| {
-        node.attribute(attribute)
-            .or_else(|| node.parent().unwrap().attribute(attribute))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut point = (coordinate("x"), coordinate("y"));
-    for ancestor in node.ancestors() {
-        if let Some(transform) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = transform.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
-    point
-}
-
 fn assert_geometry(page: &sdocx::RenderedPage, lines: &[(&str, f64)], image_y: f64) {
     assert_eq!(page.source_page_index, 1);
     assert!(
@@ -141,7 +101,7 @@ fn assert_geometry(page: &sdocx::RenderedPage, lines: &[(&str, f64)], image_y: f
             .filter_map(|child| child.text())
             .collect();
         assert_eq!(source, expected);
-        let actual = point(
+        let actual = svg_position(
             node.descendants()
                 .find(|child| child.has_tag_name("tspan"))
                 .unwrap(),
@@ -157,7 +117,7 @@ fn assert_geometry(page: &sdocx::RenderedPage, lines: &[(&str, f64)], image_y: f
         .filter(|node| node.has_tag_name("image"))
         .collect();
     assert_eq!(images.len(), 1);
-    let actual = point(images[0]);
+    let actual = svg_position(images[0]);
     assert_eq!(actual.0, 0.0);
     assert!(
         (actual.1 - image_y).abs() < 1e-8,

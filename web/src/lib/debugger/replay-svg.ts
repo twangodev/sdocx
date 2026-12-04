@@ -33,6 +33,7 @@ export class ReplaySvg {
 	private strokes: SVGElement[];
 	private reveals = new Map<number, StrokeReveal>();
 	private active = -1;
+	private visibleCount?: number;
 
 	constructor(root: SVGSVGElement, private replay: Replay) {
 		this.strokes = [...root.querySelectorAll<SVGElement>('[data-replay-stroke]')]
@@ -47,10 +48,8 @@ export class ReplaySvg {
 		const active = complete + 1;
 		if (active !== this.active) this.reveals.get(this.active)?.show(Infinity);
 		this.active = active;
-		for (let i = 0; i < this.strokes.length; i++) {
-			const display = i <= complete || (i === active && sample >= 0) ? '' : 'none';
-			if (this.strokes[i].style.display !== display) this.strokes[i].style.display = display;
-		}
+		const visibleCount = Math.min(this.strokes.length, Math.max(0, active + (sample >= 0 ? 1 : 0)));
+		this.showFirstStrokes(visibleCount);
 		if (sample < 0 || active >= this.strokes.length) return;
 		let reveal = this.reveals.get(active);
 		if (!reveal) {
@@ -60,5 +59,16 @@ export class ReplaySvg {
 		const { stroke, geometry } = this.replay.strokes[active];
 		const count = geometry.sample_ends?.[sample] ?? Math.min(sample + 1, stroke.points.length);
 		reveal.show(count);
+	}
+
+	private showFirstStrokes(count: number) {
+		const first = Math.min(this.visibleCount ?? 0, count);
+		const end = Math.max(this.visibleCount ?? this.strokes.length, count);
+		for (let i = first; i < end; i++) {
+			const display = i < count ? '' : 'none';
+			const style = this.strokes[i].style;
+			if (style.display !== display) style.display = display;
+		}
+		this.visibleCount = count;
 	}
 }

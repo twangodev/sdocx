@@ -1,27 +1,10 @@
-use std::{ops::Range, path::PathBuf};
+use std::ops::Range;
 
 use sdocx::{PageElement, PageObjectContent, RichTextObjectContent, RichTextSpanType};
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use serde::de::IgnoredAny;
 
-#[derive(Deserialize)]
-struct Corpus {
-    version: u32,
-    fixtures: Vec<Fixture>,
-}
-
-#[derive(Deserialize)]
-struct Fixture {
-    id: String,
-    sdocx: Asset,
-    reference_pdf: Asset,
-}
-
-#[derive(Deserialize)]
-struct Asset {
-    path: PathBuf,
-    sha256: String,
-}
+#[path = "helpers/locked_corpus.rs"]
+mod corpus;
 
 fn utf16_offset(source: &str, scalar_offset: usize) -> usize {
     assert!(scalar_offset <= source.chars().count());
@@ -39,27 +22,20 @@ fn utf16_range(source: &str, scalars: &Range<usize>) -> Range<usize> {
 #[test]
 #[ignore = "requires the external Hugging Face compatibility corpus"]
 fn native_last_page_capture_retains_the_overlapping_section_and_code_separator_style() {
-    let corpus: Corpus =
-        serde_json::from_str(include_str!("../../../conformance/corpus.json")).unwrap();
-    assert_eq!(corpus.version, 1);
-    let fixture = corpus
+    let corpus::Fixture {
+        sdocx,
+        reference_pdf,
+        expected: _expectations,
+        ..
+    } = corpus::parse_manifest::<IgnoredAny>(corpus::MANIFEST)
+        .unwrap()
         .fixtures
         .into_iter()
         .find(|fixture| fixture.id == "01-basic-formatting")
         .unwrap();
-    let root = std::env::var_os("SDOCX_CORPUS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../hf"));
-    let source = std::fs::read(root.join(fixture.sdocx.path)).unwrap();
-    let pdf = std::fs::read(root.join(fixture.reference_pdf.path)).unwrap();
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&source)),
-        fixture.sdocx.sha256
-    );
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&pdf)),
-        fixture.reference_pdf.sha256
-    );
+    let root = corpus::corpus_root().expect("corpus directory; see conformance/README.md");
+    let (_, source) = sdocx.read_verified(&root).unwrap();
+    reference_pdf.read_verified(&root).unwrap();
     let document = sdocx::parse_bytes(&source).unwrap();
     let body = document.metadata.note_text.as_ref().unwrap();
     for index in [54, 57] {

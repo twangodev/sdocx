@@ -1,4 +1,6 @@
+use super::super::paint_selection::{MAX_SELECTED_SCALARS, MAX_SOURCE_BYTES, MAX_SOURCE_UTF16};
 use super::*;
+use crate::text_index::TextIndex;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 

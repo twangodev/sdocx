@@ -2,8 +2,8 @@
 //! The external capture-receipt audit and artifact exporter have been retired;
 //! the compact fixture retains the original producer and Mesa receipt identities.
 
-use super::super::vector::{ColorValue, Rectangle, Styled, Svg, ViewBox};
-use super::{Group, Paint, Scene, Transform, V16Plan, render};
+use super::super::vector::{ColorValue, FinishedRetainedScene, Rectangle, Styled, Svg, ViewBox};
+use super::{Group, Paint, PdfShading, Scene, Transform, V16Plan, inspect_retained_pdf, render};
 use crate::{Point, Stroke};
 use base64::Engine as _;
 use flate2::read::ZlibDecoder;
@@ -187,7 +187,7 @@ fn transformed_scene(prepared: &crate::ink::PreparedStroke<'_>) -> crate::render
     );
     // Use the SDK's retained-scene PDF path. Partial-coverage stamps remain
     // radial SVG gradients, without manufacturing native-ink markers.
-    scene.retain_text();
+    scene.retain_native_paint();
     // Native target clear color is premultiplied [.04,.08,.12,.4]; render the
     // same straight RGB/opacity as an SVG page background.
     scene.push(
@@ -208,9 +208,12 @@ fn transformed_scene(prepared: &crate::ink::PreparedStroke<'_>) -> crate::render
     scene.scope(Group::new().transformed(projection), |svg| {
         assert!(render(svg, prepared, false, None));
     });
-    let text = scene.take_native_text();
-    let ink = scene.take_native_ink();
-    let text_error = scene.take_native_text_error();
+    let FinishedRetainedScene {
+        svg,
+        text,
+        ink,
+        text_error,
+    } = scene.finish_retained();
     assert!(
         text_error.is_none(),
         "retained Fountain scene text state: {text_error:?}"
@@ -220,7 +223,7 @@ fn transformed_scene(prepared: &crate::ink::PreparedStroke<'_>) -> crate::render
         "partial-alpha Fountain stamps should remain SVG gradients"
     );
     crate::render::RenderedScene {
-        page: crate::RenderedPage::new(0, WIDTH, HEIGHT, scene.finish()),
+        page: crate::RenderedPage::new(0, WIDTH, HEIGHT, svg),
         text,
         ink,
         text_error,
@@ -313,33 +316,7 @@ fn frame_metrics(native: &[u8], rust: &[u8]) -> serde_json::Value {
 }
 
 fn vector_pdf(retained: &crate::render::RenderedScene) -> (Vec<u8>, usize, usize) {
-    let bytes =
-        crate::pdf::render_native_scene_pdf_for_test(retained, &crate::PdfOptions::default())
-            .expect("SDK retained-scene PDF writer exports Fountain SVG");
-    let pdf = lopdf::Document::load_mem(&bytes).expect("exported PDF parses");
-    assert_eq!(pdf.get_pages().len(), 1);
-    let mut image_count = 0;
-    let mut shading_count = 0;
-    for object in pdf.objects.values() {
-        if let Ok(stream) = object.as_stream() {
-            image_count += usize::from(
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .and_then(lopdf::Object::as_name)
-                    .ok()
-                    == Some(b"Image".as_slice()),
-            );
-        }
-        if let Ok(dict) = object.as_dict() {
-            shading_count += usize::from(
-                dict.get(b"ShadingType")
-                    .and_then(lopdf::Object::as_i64)
-                    .ok()
-                    == Some(3),
-            );
-        }
-    }
+    let (bytes, image_count, shading_count) = inspect_retained_pdf(retained, PdfShading::Radial);
     assert_eq!(
         image_count, 0,
         "captured partial-coverage output remains vector"

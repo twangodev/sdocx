@@ -138,6 +138,34 @@ fn gpos_capture() -> Capture {
     )
 }
 
+pub(crate) fn captured_layout_glyph(
+    id: u32,
+    owner_utf16: u32,
+    [x_advance, y_advance, x_offset, y_offset]: [i32; 4],
+    ink_bits: [u32; 4],
+) -> PaintShapedGlyph {
+    use crate::render::fonts::{PaintGlyphMetrics, PaintInkBounds};
+    let [left, top, right, bottom] = ink_bits.map(f32::from_bits);
+    PaintShapedGlyph {
+        id,
+        owner_utf16,
+        x_advance,
+        y_advance,
+        x_offset,
+        y_offset,
+        unsafe_to_break: false,
+        backend: PaintGlyphMetrics {
+            advance: 0.0,
+            ink: PaintInkBounds {
+                left,
+                top,
+                right,
+                bottom,
+            },
+        },
+    }
+}
+
 impl Case {
     fn paint(&self) -> PaintLayoutPaint {
         PaintLayoutPaint {
@@ -149,7 +177,7 @@ impl Case {
         }
     }
 
-    fn chunk_glyphs(&self) -> Vec<Vec<PaintLayoutGlyphInput>> {
+    fn chunk_glyphs(&self) -> Vec<Vec<PaintShapedGlyph>> {
         let mut bounds = self.callbacks.raw_skia_bounds_bits.iter();
         let glyphs = self
             .hb_calls
@@ -160,16 +188,13 @@ impl Case {
                     .infos
                     .iter()
                     .zip(&call.output.positions)
-                    .map(|(info, &[advance_x, advance_y, offset_x, offset_y])| {
-                        PaintLayoutGlyphInput {
-                            id: info.glyph_id,
-                            cluster_utf16: info.cluster,
-                            advance_x,
-                            advance_y,
-                            offset_x,
-                            offset_y,
-                            ink_bounds: bounds.next().unwrap().map(f32::from_bits),
-                        }
+                    .map(|(info, position)| {
+                        captured_layout_glyph(
+                            info.glyph_id,
+                            info.cluster,
+                            *position,
+                            *bounds.next().unwrap(),
+                        )
                     })
                     .collect()
             })
@@ -178,7 +203,7 @@ impl Case {
         glyphs
     }
 
-    fn glyphs(&self) -> Vec<PaintLayoutGlyphInput> {
+    fn glyphs(&self) -> Vec<PaintShapedGlyph> {
         let mut chunks = self.chunk_glyphs();
         assert_eq!(
             chunks.len(),
@@ -189,7 +214,7 @@ impl Case {
         chunks.pop().unwrap()
     }
 
-    fn chunks<'a>(&self, glyphs: &'a [Vec<PaintLayoutGlyphInput>]) -> Vec<PaintLayoutChunk<'a>> {
+    fn chunks<'a>(&self, glyphs: &'a [Vec<PaintShapedGlyph>]) -> Vec<PaintLayoutChunk<'a>> {
         self.hb_calls
             .iter()
             .zip(glyphs)
@@ -211,7 +236,7 @@ impl Case {
             .collect()
     }
 
-    fn chunk<'a>(&self, glyphs: &'a [PaintLayoutGlyphInput]) -> PaintLayoutChunk<'a> {
+    fn chunk<'a>(&self, glyphs: &'a [PaintShapedGlyph]) -> PaintLayoutChunk<'a> {
         PaintLayoutChunk {
             source: Arc::from(self.text_utf8.as_str()),
             source_utf16_length: self.text_utf8.encode_utf16().count() as u32,
@@ -395,13 +420,13 @@ fn native_shear_capture_distinguishes_fused_and_separate_rounding() {
         assert_eq!(glyphs.len(), case.shear_operations.len());
         for (glyph, operation) in glyphs.iter().zip(&case.shear_operations) {
             assert_eq!(
-                paint_units(glyph.offset_x).to_bits(),
+                paint_units(glyph.x_offset).to_bits(),
                 operation.offset_x_bits,
                 "{} native shear X input",
                 case.name
             );
             assert_eq!(
-                paint_units(glyph.offset_y).to_bits(),
+                paint_units(glyph.y_offset).to_bits(),
                 operation.offset_y_bits,
                 "{} native shear Y input",
                 case.name
@@ -486,8 +511,8 @@ fn captured_skew_and_utf16_owner_controls_detect_wrong_geometry() {
         .unwrap();
     let mut glyphs = supplementary.glyphs();
     for glyph in &mut glyphs {
-        if glyph.cluster_utf16 >= 3 {
-            glyph.cluster_utf16 -= 1;
+        if glyph.owner_utf16 >= 3 {
+            glyph.owner_utf16 -= 1;
         }
     }
     let changed = paint_layout(supplementary.paint(), &[supplementary.chunk(&glyphs)]).unwrap();
@@ -550,21 +575,21 @@ fn unsupported_profiles_and_invalid_geometry_are_explicit() {
     chunk.range_utf16 = 0..MAX_UTF16_ENTRIES as u32 + 1;
     expect(case.paint(), chunk, PaintLayoutError::LimitExceeded);
     let mut invalid = glyphs.clone();
-    invalid[0].cluster_utf16 = case.range_utf16[1];
+    invalid[0].owner_utf16 = case.range_utf16[1];
     expect(
         case.paint(),
         case.chunk(&invalid),
         PaintLayoutError::OwnerOutOfRange,
     );
     invalid = glyphs.clone();
-    invalid[0].advance_y = 1;
+    invalid[0].y_advance = 1;
     expect(
         case.paint(),
         case.chunk(&invalid),
         PaintLayoutError::UnsupportedVerticalAdvance,
     );
     invalid = glyphs.clone();
-    invalid[0].ink_bounds[0] = f32::INFINITY;
+    invalid[0].backend.ink.left = f32::INFINITY;
     expect(
         case.paint(),
         case.chunk(&invalid),

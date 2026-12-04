@@ -319,7 +319,7 @@ impl NativePaintDispatcher {
                         node.native_id(id)
                     }
                     Err(error) => {
-                        svg.reject_native_text(error.to_string());
+                        svg.reject_native_paint(error.to_string());
                         continue;
                     }
                 }

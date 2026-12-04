@@ -1,5 +1,12 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+use svg_geometry::inherited_position;
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, RenderedPage, RichTextBox, RichTextCodeBlock, RichTextObjectContent,
@@ -19,23 +26,7 @@ fn bounds(width: f64, height: f64) -> BoundingBox {
 }
 
 fn text(source: &str, font_size: f32) -> RichTextBox {
-    RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(font_size),
-        runs: vec![],
-        spans: vec![],
-        paragraphs: vec![],
-        object_spans: vec![],
-        text_sections: vec![],
-        margins: None,
-        gravity: None,
-    }
+    text_fixture::plain_text(source, BoundingBox::default(), font_size)
 }
 
 fn metadata(maximum_width: f32) -> Vec<u8> {
@@ -139,30 +130,6 @@ fn render(document: &Document, replay: bool) -> RenderedPage {
     page
 }
 
-fn point(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
-    let coordinate = |key| {
-        node.ancestors()
-            .find_map(|ancestor| ancestor.attribute(key))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut point = (coordinate("x"), coordinate("y"));
-    for ancestor in node.ancestors() {
-        if let Some(transform) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = transform.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
-    point
-}
-
 fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 0.0001, "{actual} != {expected}");
 }
@@ -171,7 +138,7 @@ fn assert_geometry(page: &RenderedPage, panel_width: f64, normal: bool) {
     let xml = roxmltree::Document::parse(&page.svg).unwrap();
     assert!(!xml.descendants().any(|node| node.has_tag_name("image")));
     let glyph = |source| {
-        point(
+        inherited_position(
             xml.descendants()
                 .find(|node| node.has_tag_name("tspan") && node.text() == Some(source))
                 .unwrap(),
@@ -196,7 +163,7 @@ fn assert_geometry(page: &RenderedPage, panel_width: f64, normal: bool) {
         .descendants()
         .find(|node| node.has_tag_name("rect") && node.attribute("fill") == Some("#efefef"))
         .unwrap();
-    assert!((point(panel).0 - (A_ADVANCE + 4.0)).abs() < 0.005);
+    assert!((inherited_position(panel).0 - (A_ADVANCE + 4.0)).abs() < 0.005);
     close(
         panel.attribute("width").unwrap().parse().unwrap(),
         panel_width,
@@ -227,7 +194,7 @@ fn assert_geometry(page: &RenderedPage, panel_width: f64, normal: bool) {
         expected
     );
     for (index, line) in body_lines.iter().enumerate() {
-        close(point(*line).1, 64.001 + index as f64 * 13.5);
+        close(inherited_position(*line).1, 64.001 + index as f64 * 13.5);
     }
 }
 

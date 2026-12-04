@@ -8,7 +8,7 @@ use svg::{
 mod font;
 mod path;
 mod values;
-pub(super) use path::{Data, ReplayPath, coordinate, polyline};
+pub(super) use path::{BoundedContours, Data, ReplayPath, coordinate, polyline};
 pub(super) use values::*;
 
 pub(super) struct Node {
@@ -160,12 +160,17 @@ pub(super) struct Scene {
     geometry_diagnostics: Vec<super::GeometryDiagnostic>,
     paint_diagnostics: Vec<super::PaintDiagnostic>,
     #[cfg(feature = "pdf")]
-    native_text: Option<super::text::native::NativeTextRegistry>,
-    #[cfg(feature = "pdf")]
-    native_ink: Option<super::native_ink::NativeInkRegistry>,
-    #[cfg(feature = "pdf")]
-    native_text_error: Option<String>,
+    native_paint: Option<NativePaint>,
 }
+
+#[cfg(feature = "pdf")]
+#[derive(Default)]
+struct NativePaint {
+    text: super::text::native::NativeTextRegistry,
+    ink: super::native_ink::NativeInkRegistry,
+    error: Option<String>,
+}
+
 #[cfg(feature = "pdf")]
 pub(super) struct FinishedRetainedScene {
     pub svg: String,
@@ -183,84 +188,75 @@ impl Scene {
             geometry_diagnostics: Vec::new(),
             paint_diagnostics: Vec::new(),
             #[cfg(feature = "pdf")]
-            native_text: None,
-            #[cfg(feature = "pdf")]
-            native_ink: None,
-            #[cfg(feature = "pdf")]
-            native_text_error: None,
+            native_paint: None,
         }
     }
     #[cfg(feature = "pdf")]
-    pub fn retain_text(&mut self) {
-        self.native_text = Some(Default::default());
-        self.native_ink = Some(Default::default());
+    pub fn retain_native_paint(&mut self) {
+        let error = self.native_paint.take().and_then(|paint| paint.error);
+        self.native_paint = Some(NativePaint {
+            error,
+            ..NativePaint::default()
+        });
     }
-    pub fn retains_text(&self) -> bool {
+    pub fn retains_native_paint(&self) -> bool {
         #[cfg(feature = "pdf")]
-        return self.native_text.is_some();
+        return self.native_paint.is_some();
         #[cfg(not(feature = "pdf"))]
         false
     }
     pub fn text_source(&mut self, draw: impl FnOnce(&mut Self)) {
         #[cfg(feature = "pdf")]
-        if let Some(text) = self.native_text.as_mut() {
-            text.enter_text_source();
+        if let Some(paint) = &mut self.native_paint {
+            paint.text.enter_text_source();
         }
         draw(self);
         #[cfg(feature = "pdf")]
-        if let Some(text) = self.native_text.as_mut() {
-            text.leave_text_source();
+        if let Some(paint) = &mut self.native_paint {
+            paint.text.leave_text_source();
         }
     }
     pub fn inline_text_object(&mut self, anchor: usize, draw: impl FnOnce(&mut Self)) {
         #[cfg(feature = "pdf")]
-        if let Some(text) = self.native_text.as_mut() {
-            text.enter_inline_object(anchor);
+        if let Some(paint) = &mut self.native_paint {
+            paint.text.enter_inline_object(anchor);
         }
         #[cfg(not(feature = "pdf"))]
         let _ = anchor;
         draw(self);
         #[cfg(feature = "pdf")]
-        if let Some(text) = self.native_text.as_mut() {
-            text.leave_inline_object();
+        if let Some(paint) = &mut self.native_paint {
+            paint.text.leave_inline_object();
         }
     }
     pub fn text_marker(&mut self, anchor: usize, draw: impl FnOnce(&mut Self)) {
         #[cfg(feature = "pdf")]
-        if let Some(text) = self.native_text.as_mut() {
-            text.enter_marker(anchor);
+        if let Some(paint) = &mut self.native_paint {
+            paint.text.enter_marker(anchor);
         }
         #[cfg(not(feature = "pdf"))]
         let _ = anchor;
         draw(self);
         #[cfg(feature = "pdf")]
-        if let Some(text) = self.native_text.as_mut() {
-            text.leave_marker();
+        if let Some(paint) = &mut self.native_paint {
+            paint.text.leave_marker();
         }
     }
     #[cfg(feature = "pdf")]
-    pub fn native_text(&mut self) -> &mut super::text::native::NativeTextRegistry {
-        self.native_text.as_mut().expect("retained text scene")
+    fn native_paint_mut(&mut self) -> &mut NativePaint {
+        self.native_paint.as_mut().expect("retained PDF scene")
     }
-    #[cfg(all(test, feature = "pdf"))]
-    pub fn take_native_text(&mut self) -> super::text::native::NativeTextRegistry {
-        self.native_text.take().expect("retained text scene")
+    #[cfg(feature = "pdf")]
+    pub fn native_text(&mut self) -> &mut super::text::native::NativeTextRegistry {
+        &mut self.native_paint_mut().text
     }
     #[cfg(feature = "pdf")]
     pub fn native_ink(&mut self) -> &mut super::native_ink::NativeInkRegistry {
-        self.native_ink.as_mut().expect("retained PDF scene")
-    }
-    #[cfg(all(test, feature = "pdf"))]
-    pub fn take_native_ink(&mut self) -> super::native_ink::NativeInkRegistry {
-        self.native_ink.take().expect("retained PDF scene")
+        &mut self.native_paint_mut().ink
     }
     #[cfg(feature = "pdf")]
-    pub fn reject_native_text(&mut self, message: String) {
-        self.native_text_error.get_or_insert(message);
-    }
-    #[cfg(all(test, feature = "pdf"))]
-    pub fn take_native_text_error(&mut self) -> Option<String> {
-        self.native_text_error.take()
+    pub fn reject_native_paint(&mut self, message: String) {
+        self.native_paint_mut().error.get_or_insert(message);
     }
     pub fn push(&mut self, node: impl Into<Node>) {
         let node = node.into();
@@ -303,13 +299,29 @@ impl Scene {
     }
     pub fn scope(&mut self, element: impl Container, draw: impl FnOnce(&mut Self)) {
         let element = element.into();
-        if !element.valid {
-            return;
+        if element.valid {
+            self.draw_in_container(element, draw);
         }
+    }
+    pub fn with_replay_stroke<R>(
+        &mut self,
+        replay_index: Option<usize>,
+        draw: impl FnOnce(&mut Self, bool) -> R,
+    ) -> R {
+        match replay_index {
+            Some(index) => {
+                let group = Group::new().replay_stroke(StrokeIndex(index));
+                self.draw_in_container(group.into(), |scene| draw(scene, true))
+            }
+            None => draw(self, false),
+        }
+    }
+    fn draw_in_container<R>(&mut self, element: Node, draw: impl FnOnce(&mut Self) -> R) -> R {
         self.elements.push(element);
-        draw(self);
+        let result = draw(self);
         let element = self.elements.pop().unwrap();
         self.push(element);
+        result
     }
     pub fn definition<K>(&mut self) -> Definition<K> {
         let id = self.next_id;
@@ -321,9 +333,11 @@ impl Scene {
     }
     #[cfg(feature = "pdf")]
     pub fn finish_retained(mut self) -> FinishedRetainedScene {
-        let text = self.native_text.take().expect("retained text scene");
-        let ink = self.native_ink.take().expect("retained PDF scene");
-        let text_error = self.native_text_error.take();
+        let NativePaint {
+            text,
+            ink,
+            error: text_error,
+        } = self.native_paint.take().expect("retained PDF scene");
         let svg = self.finish();
         FinishedRetainedScene {
             svg,
@@ -345,18 +359,18 @@ impl Scene {
 
 // Svg formatting whitespace must not enter preserved rich text and links.
 #[derive(Clone, Debug)]
-struct Inline(svg_element::Element);
-impl fmt::Display for Inline {
+struct Inline<T>(T);
+impl<T: SvgNode> fmt::Display for Inline<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        fmt::Display::fmt(&self.0, f)
     }
 }
-impl svg::node::NodeDefaultHash for Inline {
+impl<T: SvgNode> svg::node::NodeDefaultHash for Inline<T> {
     fn default_hash(&self, state: &mut std::collections::hash_map::DefaultHasher) {
         self.0.default_hash(state);
     }
 }
-impl SvgNode for Inline {
+impl<T: SvgNode + Clone> SvgNode for Inline<T> {
     fn get_name(&self) -> &str {
         self.0.get_name()
     }
@@ -649,16 +663,24 @@ impl Polygon {
         self
     }
 }
+pub(crate) fn embed_data_uri(prefix: &str, mime: &str, data: &[u8], suffix: &str) -> String {
+    let encoded_len = base64::encoded_len(data.len(), true).expect("base64 length overflow");
+    let mut output = String::with_capacity(
+        prefix.len() + "data:;base64,".len() + mime.len() + encoded_len + suffix.len(),
+    );
+    output.push_str(prefix);
+    output.push_str("data:");
+    output.push_str(mime);
+    output.push_str(";base64,");
+    base64::engine::general_purpose::STANDARD.encode_string(data, &mut output);
+    output.push_str(suffix);
+    output
+}
+
 impl Image {
     pub fn embedded(data: &[u8], mime: &str) -> Self {
         let mut node = Node::new(svg_element::Image::new());
-        node.attr(
-            "href",
-            format!(
-                "data:{mime};base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(data)
-            ),
-        );
+        node.attr("href", embed_data_uri("", mime, data, ""));
         Self(node)
     }
     pub fn stretched(mut self) -> Self {
@@ -814,16 +836,18 @@ impl EmbeddedFont {
         };
         let mut name = String::new();
         cssparser::serialize_string(family, &mut name).expect("writing a CSS string");
-        let bytes = base64::engine::general_purpose::STANDARD.encode(data);
         let slant = match style {
             fontdb::Style::Normal => "normal",
             fontdb::Style::Italic => "italic",
             fontdb::Style::Oblique => "oblique",
         };
-        let css = format!(
-            "@font-face{{font-family:{name};font-weight:{weight};font-style:{slant};src:url(\"data:{mime};base64,{bytes}\") format(\"{format}\")}}"
-        );
-        Ok(Self(Node::new(svg_element::Style::new(css))))
+        let mut stylesheet = svg_element::Style::new(format!(
+            "@font-face{{font-family:{name};font-weight:{weight};font-style:{slant};src:url(\""
+        ));
+        let data_uri = embed_data_uri("", mime, &data, "");
+        stylesheet.append(Inline(svg::node::Blob::new(data_uri)));
+        stylesheet.append(svg::node::Text::new(format!("\") format(\"{format}\")}}")));
+        Ok(Self(Node::new(stylesheet)))
     }
 }
 impl Anchor {
@@ -928,6 +952,18 @@ impl SvgFilter {
     }
 }
 impl ColorMatrix {
+    pub(super) fn color_with_red_as_alpha(color: crate::Color) -> Self {
+        let [r, g, b] = [color.r, color.g, color.b].map(|value| f64::from(value) / 255.);
+        #[rustfmt::skip]
+        let values = [
+            0., 0., 0., 0., r,
+            0., 0., 0., 0., g,
+            0., 0., 0., 0., b,
+            1., 0., 0., 0., 0.,
+        ];
+        Self::matrix(values)
+    }
+
     pub fn matrix(values: [f64; 20]) -> Self {
         let values = values
             .into_iter()

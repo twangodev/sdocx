@@ -89,6 +89,14 @@ pub struct MetricsOptions {
     pub tolerance: u8,
 }
 
+impl MetricsOptions {
+    pub(crate) fn is_ink(&self, pixel: [u8; 3]) -> bool {
+        pixel
+            .into_iter()
+            .any(|channel| channel < 255 - self.ink_threshold)
+    }
+}
+
 impl Default for MetricsOptions {
     fn default() -> Self {
         Self {
@@ -114,34 +122,10 @@ pub fn measure(
     candidate: &RgbImage,
     options: MetricsOptions,
 ) -> Result<(PixelMetrics, RgbImage)> {
-    validate_matching_dimensions(reference, candidate)?;
-    let mut difference = RgbImage::blank(reference.width, reference.height, [0; 3]);
-    let metrics = measure_pixels(reference, candidate, options, Some(&mut difference));
-    Ok((metrics, difference))
-}
-
-pub(crate) fn measure_metrics(
-    reference: &RgbImage,
-    candidate: &RgbImage,
-    options: MetricsOptions,
-) -> Result<PixelMetrics> {
-    validate_matching_dimensions(reference, candidate)?;
-    Ok(measure_pixels(reference, candidate, options, None))
-}
-
-fn validate_matching_dimensions(reference: &RgbImage, candidate: &RgbImage) -> Result<()> {
     if (reference.width, reference.height) != (candidate.width, candidate.height) {
         return Err("pixel comparison requires matching dimensions".into());
     }
-    Ok(())
-}
-
-fn measure_pixels(
-    reference: &RgbImage,
-    candidate: &RgbImage,
-    options: MetricsOptions,
-    mut difference: Option<&mut RgbImage>,
-) -> PixelMetrics {
+    let mut difference = RgbImage::blank(reference.width, reference.height, [0; 3]);
     let mut sum = 0u64;
     let mut changed = 0usize;
     let mut ref_ink = vec![false; reference.pixels.len()];
@@ -149,70 +133,82 @@ fn measure_pixels(
     for i in 0..reference.pixels.len() {
         let mut pixel_changed = false;
         for channel in 0..3 {
-            let d = reference.pixels[i][channel].abs_diff(candidate.pixels[i][channel]);
-            sum += u64::from(d);
-            pixel_changed |= d > options.channel_threshold;
-            if let Some(image) = difference.as_deref_mut() {
-                image.pixels[i][channel] = d.saturating_mul(4);
-            }
+            let error = reference.pixels[i][channel].abs_diff(candidate.pixels[i][channel]);
+            sum += u64::from(error);
+            pixel_changed |= error > options.channel_threshold;
+            difference.pixels[i][channel] = error.saturating_mul(4);
         }
         changed += usize::from(pixel_changed);
-        ref_ink[i] = reference.pixels[i].into_iter().min().unwrap() < 255 - options.ink_threshold;
-        sdk_ink[i] = candidate.pixels[i].into_iter().min().unwrap() < 255 - options.ink_threshold;
+        ref_ink[i] = options.is_ink(reference.pixels[i]);
+        sdk_ink[i] = options.is_ink(candidate.pixels[i]);
     }
-    let ref_count = ref_ink.iter().filter(|&&v| v).count();
-    let sdk_count = sdk_ink.iter().filter(|&&v| v).count();
+    let (reference_coverage, candidate_coverage) = ink_coverage(
+        &ref_ink,
+        &sdk_ink,
+        (reference.width, reference.height),
+        options.tolerance,
+    );
+    let pixel_count = reference.pixels.len().max(1) as f64;
+    let metrics = PixelMetrics {
+        mean_absolute_rgb_error: sum as f64 / (3.0 * pixel_count) / 255.0,
+        changed_pixel_fraction: changed as f64 / pixel_count,
+        reference_ink_pixels: reference_coverage.pixels,
+        sdk_ink_pixels: candidate_coverage.pixels,
+        missing_ink_fraction: reference_coverage.unmatched_fraction,
+        extra_ink_fraction: candidate_coverage.unmatched_fraction,
+    };
+    Ok((metrics, difference))
+}
+
+pub(crate) struct InkCoverage {
+    pub(crate) pixels: usize,
+    pub(crate) unmatched_fraction: f64,
+}
+
+impl InkCoverage {
+    fn from_mask(mask: &[bool], unmatched_pixels: i32) -> Self {
+        let pixels = mask.iter().filter(|&&ink| ink).count();
+        Self {
+            pixels,
+            unmatched_fraction: unmatched_pixels as f64 / pixels.max(1) as f64,
+        }
+    }
+}
+
+pub(crate) fn ink_coverage(
+    ref_ink: &[bool],
+    sdk_ink: &[bool],
+    size: (u32, u32),
+    tolerance: u8,
+) -> (InkCoverage, InkCoverage) {
     let mut missing = 0;
     let mut extra = 0;
-    for y in 0..reference.height as i32 {
-        for x in 0..reference.width as i32 {
-            let i = (y as u32 * reference.width + x as u32) as usize;
-            if ref_ink[i]
-                && !dilated_contains(
-                    &sdk_ink,
-                    reference.width as i32,
-                    reference.height as i32,
-                    x,
-                    y,
-                    options.tolerance as i32,
-                )
-            {
+    for y in 0..size.1 as i32 {
+        for x in 0..size.0 as i32 {
+            let i = (y as u32 * size.0 + x as u32) as usize;
+            if ref_ink[i] && !dilated_contains(sdk_ink, size, x, y, tolerance) {
                 missing += 1;
             }
-            if sdk_ink[i]
-                && !dilated_contains(
-                    &ref_ink,
-                    reference.width as i32,
-                    reference.height as i32,
-                    x,
-                    y,
-                    options.tolerance as i32,
-                )
-            {
+            if sdk_ink[i] && !dilated_contains(ref_ink, size, x, y, tolerance) {
                 extra += 1;
             }
         }
     }
-    let n = reference.pixels.len().max(1) as f64;
-    PixelMetrics {
-        mean_absolute_rgb_error: sum as f64 / (3.0 * n) / 255.0,
-        changed_pixel_fraction: changed as f64 / n,
-        reference_ink_pixels: ref_count,
-        sdk_ink_pixels: sdk_count,
-        missing_ink_fraction: if ref_count == 0 {
-            0.0
-        } else {
-            missing as f64 / ref_count as f64
-        },
-        extra_ink_fraction: if sdk_count == 0 {
-            0.0
-        } else {
-            extra as f64 / sdk_count as f64
-        },
-    }
+    (
+        InkCoverage::from_mask(ref_ink, missing),
+        InkCoverage::from_mask(sdk_ink, extra),
+    )
 }
 
-fn dilated_contains(mask: &[bool], width: i32, height: i32, x: i32, y: i32, radius: i32) -> bool {
+fn dilated_contains(
+    mask: &[bool],
+    (width, height): (u32, u32),
+    x: i32,
+    y: i32,
+    tolerance: u8,
+) -> bool {
+    let (width, height) = (width as i32, height as i32);
+    let radius = i32::from(tolerance);
     for dy in -radius..=radius {
         for dx in -radius..=radius {
             let xx = x + dx;

@@ -92,7 +92,9 @@ fn native_drawn_bounds_use_physical_edges_without_color_gating_and_f32_expansion
             table.rows[0].cells[0].column_span = 3;
         }
         assert_eq!(
-            table_border_widths(&table).map(|width| (width as f32).to_bits()),
+            TableBorderWidths::measure(&table)
+                .edges
+                .map(|width| (width as f32).to_bits()),
             case.native_drawn_widths.unwrap().map(f32::to_bits),
             "{} physical widths",
             case.name

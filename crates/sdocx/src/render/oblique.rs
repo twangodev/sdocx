@@ -19,7 +19,7 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
     let Some(bounds) = mesh.bounds else {
         return false;
     };
-    let Some(color) = parse_rgb(&paint.color) else {
+    let Some(color) = super::parse_hex_rgb(&paint.color) else {
         return false;
     };
     if mesh.triangles.is_empty()
@@ -43,28 +43,7 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
     }
 
     let filter = svg.definition::<Filter>();
-    let matrix = ColorMatrix::matrix([
-        0.,
-        0.,
-        0.,
-        0.,
-        f64::from(color.0) / 255.,
-        0.,
-        0.,
-        0.,
-        0.,
-        f64::from(color.1) / 255.,
-        0.,
-        0.,
-        0.,
-        0.,
-        f64::from(color.2) / 255.,
-        1.,
-        0.,
-        0.,
-        0.,
-        0.,
-    ]);
+    let matrix = ColorMatrix::color_with_red_as_alpha(color);
     let mut definitions = Definitions::new().add(
         SvgFilter::new(&filter)
             .region(x, y, width, height)
@@ -96,17 +75,17 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
     }
 
     #[cfg(feature = "pdf")]
-    if svg.retains_text() && paint.opacity == 0.0 {
+    if svg.retains_native_paint() && paint.opacity == 0.0 {
         // A fully transparent field has no PDF-visible contribution; omit it
         // before the usvg tree can prune its carrier ID.
         return true;
     }
 
     #[cfg(feature = "pdf")]
-    let native_ink_id = if svg.retains_text() {
+    let native_ink_id = if svg.retains_native_paint() {
         match svg
             .native_ink()
-            .register(mesh, [color.0, color.1, color.2], paint.opacity)
+            .register(mesh, [color.r, color.g, color.b], paint.opacity)
         {
             Ok(id) => Some(id),
             Err(_) => return false,
@@ -264,15 +243,6 @@ fn replay_sample(mesh: &CoverageMesh, triangle: usize, original_count: usize) ->
     }
     let source_boundary = mesh.sample_ends.partition_point(|end| *end <= triangle);
     source_boundary.saturating_add(1).min(original_count - 1)
-}
-
-fn parse_rgb(text: &str) -> Option<(u8, u8, u8)> {
-    let hex = text.strip_prefix('#')?;
-    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let value = u32::from_str_radix(hex, 16).ok()?;
-    Some(((value >> 16) as u8, (value >> 8) as u8, value as u8))
 }
 
 #[cfg(test)]
@@ -442,9 +412,9 @@ mod tests {
             support: crate::InkSupport::Reconstructed,
         };
         let mut svg = Scene::new(super::super::vector::Svg::new());
-        svg.retain_text();
+        svg.retain_native_paint();
         assert!(render(&mut svg, &paint, false));
-        assert!(svg.take_native_ink().is_empty());
+        assert!(svg.native_ink().is_empty());
         assert!(!svg.finish().contains("filter"));
     }
 }

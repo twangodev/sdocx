@@ -125,37 +125,11 @@ impl ReplayPath {
         }
     }
 
-    /// Append an internally generated, already validated SVG path segment.
-    /// This is used by bounded vector candidates that need native f64-derived
-    /// coordinates rather than `Data`'s f32 command storage.
-    pub(in crate::render) fn push_serialized(
-        &mut self,
-        part: &str,
-        replay: bool,
-        max_bytes: usize,
-    ) -> bool {
-        if part.is_empty()
-            || !part
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || b"MLZmlz.,-+ eE".contains(&byte))
-            || self
-                .data
-                .len()
-                .checked_add(part.len())
-                .is_none_or(|len| len > max_bytes)
-        {
-            return false;
+    pub(in crate::render) fn bounded_contours(&mut self, replay: bool) -> BoundedContours<'_> {
+        BoundedContours {
+            bytes: self.data.len(),
+            output: Some((self, replay)),
         }
-        self.data.push_str(part);
-        if replay {
-            self.lengths.push(self.data.len());
-        }
-        true
-    }
-
-    #[cfg(test)]
-    pub(in crate::render) fn serialized_len(&self) -> usize {
-        self.data.len()
     }
     pub fn finish(self) -> Path {
         let mut path = Path::new();
@@ -163,6 +137,46 @@ impl ReplayPath {
         path.0.attr("d", self.data);
         replay_lengths(&mut path.0, &self.lengths);
         path
+    }
+}
+
+pub(in crate::render) struct BoundedContours<'a> {
+    bytes: usize,
+    output: Option<(&'a mut ReplayPath, bool)>,
+}
+
+impl BoundedContours<'_> {
+    pub(in crate::render) fn measure() -> Self {
+        Self {
+            bytes: 0,
+            output: None,
+        }
+    }
+
+    pub(in crate::render) fn append(&mut self, contour: &str) -> Option<()> {
+        const MAX_PATH_BYTES: usize = 8 * 1024 * 1024;
+        let end = self.bytes.checked_add(contour.len())?;
+        if end > MAX_PATH_BYTES
+            || contour.is_empty()
+            || !contour
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || b"MLZmlz.,-+ eE".contains(&byte))
+        {
+            return None;
+        }
+        self.bytes = end;
+        if let Some((path, replay)) = &mut self.output {
+            path.data.push_str(contour);
+            if *replay {
+                path.lengths.push(end);
+            }
+        }
+        Some(())
+    }
+
+    #[cfg(test)]
+    pub(in crate::render) fn serialized_len(&self) -> usize {
+        self.bytes
     }
 }
 
@@ -204,4 +218,37 @@ pub fn coordinate(value: f64, places: usize) -> f32 {
     decimal(value, places)
         .and_then(|value| value.text().parse().ok())
         .unwrap_or(f32::NAN)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measured_and_emitted_contours_share_the_exact_eight_mib_limit() {
+        const LIMIT: usize = 8 * 1024 * 1024;
+        let almost_full = format!("M0,0{}", " ".repeat(LIMIT - 5));
+        let check = |mut contours: BoundedContours<'_>| {
+            assert!(contours.append("").is_none());
+            assert!(contours.append("Mnan,0").is_none());
+            assert!(contours.append(&almost_full).is_some());
+            assert_eq!(contours.bytes, LIMIT - 1);
+            assert!(contours.append("Z").is_some());
+            assert!(contours.append("Z").is_none());
+            assert_eq!(contours.bytes, LIMIT);
+        };
+        check(BoundedContours::measure());
+        for replay in [false, true] {
+            let mut path = ReplayPath::default();
+            check(path.bounded_contours(replay));
+            assert_eq!(path.data.len(), LIMIT);
+            assert!(path.data.starts_with(&almost_full));
+            assert!(path.data.ends_with('Z'));
+            if replay {
+                assert_eq!(path.lengths, [LIMIT - 1, LIMIT]);
+            } else {
+                assert!(path.lengths.is_empty());
+            }
+        }
+    }
 }

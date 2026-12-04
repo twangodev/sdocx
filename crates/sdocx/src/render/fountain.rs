@@ -286,28 +286,7 @@ impl V14Plan {
             .add(Stop::new(0.25, ColorValue::WHITE))
             .add(Stop::new(0.75, ColorValue::WHITE))
             .add(Stop::new(1, ColorValue::gray(0.07)));
-        let matrix = ColorMatrix::matrix([
-            0.,
-            0.,
-            0.,
-            0.,
-            f64::from(self.color.r) / 255.,
-            0.,
-            0.,
-            0.,
-            0.,
-            f64::from(self.color.g) / 255.,
-            0.,
-            0.,
-            0.,
-            0.,
-            f64::from(self.color.b) / 255.,
-            1.,
-            0.,
-            0.,
-            0.,
-            0.,
-        ]);
+        let matrix = ColorMatrix::color_with_red_as_alpha(self.color);
         let mut definitions = Definitions::new().add(ramp).add(
             SvgFilter::new(&filter)
                 .region(x, y, width, height)
@@ -441,7 +420,7 @@ fn v14_native_addpoint_record(
     crate::ink::fountain_v14::addpoint_record(point, radius, direction, output_scale)
 }
 
-fn valid_v14_scale(scale: f32) -> bool {
+pub(super) fn valid_v14_scale(scale: f32) -> bool {
     if !scale.is_finite() || scale <= 0.0 || scale > 1_000_000.0 {
         return false;
     }
@@ -605,20 +584,13 @@ impl V16Plan {
                 let x_max = f64::from(x) + f64::from(extent_x);
                 let y_min = f64::from(y) - f64::from(extent_y);
                 let y_max = f64::from(y) + f64::from(extent_y);
-                field_bounds = Some(match field_bounds {
-                    Some(bounds) => crate::BoundingBox {
-                        x_min: bounds.x_min.min(x_min),
-                        y_min: bounds.y_min.min(y_min),
-                        x_max: bounds.x_max.max(x_max),
-                        y_max: bounds.y_max.max(y_max),
-                    },
-                    None => crate::BoundingBox {
-                        x_min,
-                        y_min,
-                        x_max,
-                        y_max,
-                    },
-                });
+                let stamp = crate::BoundingBox {
+                    x_min,
+                    y_min,
+                    x_max,
+                    y_max,
+                };
+                field_bounds = Some(field_bounds.map_or(stamp, |bounds| bounds.union(stamp)));
             }
             stamps.push(V16Stamp {
                 x,
@@ -692,9 +664,9 @@ impl V16Plan {
         // [0, 1]. The existing SVG gradient uses the same unit radial domain.
         // Keep partial-width circles in retained PDF scenes because PDF
         // gradient conversion preserves their legacy circle boundary better.
-        let native_quad_geometry = self.native_quad_geometry(paint, svg.retains_text());
+        let native_quad_geometry = self.native_quad_geometry(paint, svg.retains_native_paint());
         #[cfg(feature = "pdf")]
-        let native_ink_id = if svg.retains_text() {
+        let native_ink_id = if svg.retains_native_paint() {
             (paint.fountain_v17_rgb.is_some()
                 || paint.opacity == 1.0
                 || (self.inverse_scale == 1.0
@@ -788,7 +760,7 @@ impl V16Plan {
                     // SVG shape antialiasing would multiply that field again
                     // near a small quad's boundary. Keep retained PDF paint on
                     // its existing representation and sampling path.
-                    let quad = if svg.retains_text() {
+                    let quad = if svg.retains_native_paint() {
                         quad
                     } else {
                         quad.crisp_edges()
@@ -816,6 +788,8 @@ fn parse_rgb(value: &str) -> Option<crate::Color> {
 
 #[cfg(all(test, feature = "serde"))]
 mod tests {
+    #[cfg(feature = "pdf")]
+    use super::super::vector::FinishedRetainedScene;
     use super::super::vector::Svg;
     use super::*;
     use crate::{BoundingBox, Point, Stroke};
@@ -2181,11 +2155,9 @@ mod tests {
         };
         let render_retained = |paint: &PreparedStroke<'_>| {
             let mut scene = Scene::new(Svg::new().width(64).height(64));
-            scene.retain_text();
+            scene.retain_native_paint();
             assert!(render(&mut scene, paint, false, None));
-            let text = scene.take_native_text();
-            let ink = scene.take_native_ink();
-            let svg = scene.finish();
+            let FinishedRetainedScene { svg, text, ink, .. } = scene.finish_retained();
             (svg, ink, text)
         };
 
@@ -2501,9 +2473,9 @@ mod tests {
 
         let invalid = make_paint(1.01, None);
         let mut invalid_scene = Scene::new(Svg::new().width(64).height(64));
-        invalid_scene.retain_text();
+        invalid_scene.retain_native_paint();
         assert!(!render(&mut invalid_scene, &invalid, false, None));
-        assert!(invalid_scene.take_native_ink().is_empty());
+        assert!(invalid_scene.native_ink().is_empty());
     }
 
     #[cfg(feature = "pdf")]
@@ -2530,13 +2502,11 @@ mod tests {
             paint.fountain_v17_rgb = Some(vec![[0.25, 0.5, 0.75]; count]);
             let mut scene = Scene::new(Svg::new().width(64).height(64));
             if retained {
-                scene.retain_text();
+                scene.retain_native_paint();
             }
             assert!(render(&mut scene, &paint, false, None));
             if retained {
-                let ink = scene.take_native_ink();
-                let text = scene.take_native_text();
-                let svg = scene.finish();
+                let FinishedRetainedScene { svg, text, ink, .. } = scene.finish_retained();
                 return (svg, ink, text);
             }
             (
@@ -2862,13 +2832,14 @@ mod tests {
                 &mut svg,
                 stroke,
                 crate::RenderTheme::for_canvas(false),
-                None,
+                crate::render::PageStrokeTarget::Canonical {
+                    page_size: [64, 64],
+                    replay_index: None,
+                    slice: None,
+                },
                 &mut calligraphy_session,
-                true,
-                [64, 64],
                 &crate::render::BrushPolicy::new(&options),
                 &budgets,
-                None,
             );
             let svg = svg.finish();
             assert!(!svg.contains("<image"));
@@ -2929,3 +2900,49 @@ mod capture_artifacts;
 #[cfg(all(test, feature = "serde", feature = "pdf"))]
 #[path = "fountain_v16_as18_capture_artifacts.rs"]
 mod as18_v16_capture_artifacts;
+
+#[cfg(all(test, feature = "serde", feature = "pdf"))]
+enum PdfShading {
+    Function = 1,
+    Radial = 3,
+}
+
+#[cfg(all(test, feature = "serde", feature = "pdf"))]
+fn inspect_retained_pdf(
+    retained: &crate::render::RenderedScene,
+    shading: PdfShading,
+) -> (Vec<u8>, usize, usize) {
+    let bytes =
+        crate::pdf::render_native_scene_pdf_for_test(retained, &crate::PdfOptions::default())
+            .expect("retained Fountain scene exports to PDF");
+    let pdf = lopdf::Document::load_mem(&bytes).expect("exported Fountain PDF parses");
+    assert_eq!(pdf.get_pages().len(), 1);
+    let mut images = 0;
+    let mut shadings = 0;
+    let shading_type = shading as i64;
+
+    for object in pdf.objects.values() {
+        match object {
+            lopdf::Object::Stream(stream) => {
+                images += usize::from(
+                    stream
+                        .dict
+                        .get(b"Subtype")
+                        .and_then(lopdf::Object::as_name)
+                        .ok()
+                        == Some(b"Image".as_slice()),
+                );
+            }
+            lopdf::Object::Dictionary(dict) => {
+                shadings += usize::from(
+                    dict.get(b"ShadingType")
+                        .and_then(lopdf::Object::as_i64)
+                        .ok()
+                        == Some(shading_type),
+                );
+            }
+            _ => {}
+        }
+    }
+    (bytes, images, shadings)
+}

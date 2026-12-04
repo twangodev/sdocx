@@ -1,29 +1,19 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, RichTextBox, RichTextObjectContent, RichTextObjectSpan, RichTextParagraph,
-    RichTextParagraphType, RichTextSection, RichTextTable, RichTextTableCell, RichTextTableRow,
+    RichTextParagraphType, RichTextSection,
 };
 
 fn text(source: &str) -> RichTextBox {
-    RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(10.0),
-        runs: vec![],
-        spans: vec![],
-        paragraphs: vec![],
-        object_spans: vec![],
-        text_sections: vec![],
-        margins: None,
-        gravity: None,
-    }
+    text_fixture::plain_text(source, BoundingBox::default(), 10.0)
 }
 
 fn document(constraint: ObjectSpanLayoutConstraint, percent: f32) -> Document {
@@ -42,36 +32,7 @@ fn document(constraint: ObjectSpanLayoutConstraint, percent: f32) -> Document {
         end_paragraph: 1,
         payload: [1_u32.to_le_bytes(), percent.to_le_bytes()].concat(),
     });
-    let table = RichTextTable {
-        style: serde_json::from_str(
-            r#"{"heading_column_enabled":false,"heading_row_enabled":false,
-                "max_height_enabled":false,"metadata":{"property_mask":[],
-                "field_mask":[],"fixed_trailing_data":[],"flexible_trailing_data":[]}}"#,
-        )
-        .unwrap(),
-        bbox: bounds,
-        rotation_degrees: None,
-        column_widths: vec![200.0],
-        rows: vec![RichTextTableRow {
-            max_height: None,
-            min_height: None,
-            metadata: Default::default(),
-            index: 0,
-            height: 100.0,
-            cells: vec![RichTextTableCell {
-                border: None,
-                metadata: Default::default(),
-                column_index: 0,
-                row_span: 1,
-                column_span: 1,
-                background_color: 0,
-                has_own_background_color: false,
-                bbox: bounds,
-                editable: false,
-                content: empty,
-            }],
-        }],
-    };
+    let table = table_fixture::single_cell_table(bounds, 200.0, 100.0, empty);
     let mut body = text("\u{fffc}\nEnd");
     body.text_sections.push(RichTextSection {
         start_utf16: 0,

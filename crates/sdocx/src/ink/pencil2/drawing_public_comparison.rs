@@ -1,8 +1,9 @@
-use super::prepare_stroke;
-use crate::{
-    BoundingBox, Color, InkRasterCanvas, InkRasterContext, InkRasterInverseScale, InkRasterOrigin,
-    Point, Stroke, StrokeRendering, StrokeStyle,
+use super::drawing_controls::{
+    bottom_up_channel_differences, decode_bottom_up_rgba, pressure_ramp_stroke,
 };
+use super::prepare_stroke;
+use crate::{InkRasterCanvas, InkRasterContext, InkRasterInverseScale, InkRasterOrigin};
+
 fn compare(
     translation: [f32; 2],
     offset: [f32; 2],
@@ -14,38 +15,7 @@ fn compare(
         "test_assets/drawing/public-replay/drawing-native-target-translated-receipt.json"
     ))
     .unwrap();
-    let mut style = serde_json::to_value(StrokeStyle::default()).unwrap();
-    for (k, v) in [
-        ("pen_size", serde_json::json!(2.)),
-        ("color_argb", serde_json::json!(0x80336699u32)),
-        ("size_level", serde_json::json!(0)),
-        ("stroke_type_raw", serde_json::json!(0)),
-        ("color_type_raw", serde_json::json!(0)),
-    ] {
-        style[k] = v;
-    }
-    let props = serde_json::json!({"compressed":true,"stylus_channels":true,"replay_only":false,"eraser":false,"fixed_width":false,"millisecond_timestamps":false,"top_layer_pen":false,"alpha_lock":false,"binary_added":false,"generated":false,"fixed_opacity":false,"rainbow_effect":false,"straighten":false,"reveal_mode":false});
-    let rendering:StrokeRendering=serde_json::from_value(serde_json::json!({"metadata":null,"pen_name":"com.samsung.android.sdk.pen.pen.preload.Pencil2","advanced_settings":"14;","tool_type_raw":2,"properties":props,"style":style})).unwrap();
-    let s = Stroke {
-        bbox: BoundingBox::default(),
-        points: vec![
-            Point { x: 0., y: 0. },
-            Point { x: 10., y: 0. },
-            Point { x: 20., y: 0. },
-            Point { x: 30., y: 10. },
-        ],
-        pressures: vec![0.25, 0.5, 0.75, 1.],
-        tilts: vec![0.4; 4],
-        orientations: vec![0.; 4],
-        timestamps: vec![10, 20, 30, 40],
-        color: Some(Color {
-            r: 0x33,
-            g: 0x66,
-            b: 0x99,
-        }),
-        pen_width: 2.,
-        rendering: Some(rendering),
-    };
+    let s = pressure_ramp_stroke();
     let records = prepare_stroke(&s, 1.).unwrap();
     let actual: String = records
         .iter()
@@ -97,27 +67,8 @@ fn compare(
     .unwrap();
     c.paint_pencil2_with_grain_offset(&s, InkRasterInverseScale::One, translation, offset)
         .unwrap();
-    use std::io::Read;
-    let mut raw = Vec::new();
-    flate2::read::ZlibDecoder::new(frame)
-        .read_to_end(&mut raw)
-        .unwrap();
-    let mut diff = 0;
-    let mut max = 0;
-    let mut sum = 0u64;
-    for (i, p) in c.pixels().iter().enumerate() {
-        let x = i % 192;
-        let y = i / 192;
-        let n = &raw[((191 - y) * 192 + x) * 4..][..4];
-        for k in 0..4 {
-            let d = p[k].abs_diff(n[k]);
-            if d != 0 {
-                diff += 1;
-                max = max.max(d);
-                sum += u64::from(d)
-            }
-        }
-    }
+    let raw = decode_bottom_up_rgba(frame);
+    let (diff, max, sum) = bottom_up_channel_differences(c.pixels(), &raw);
     assert!(
         diff <= usize::from(origin == InkRasterOrigin::TopLeft && scale == 1) && max <= 1,
         "{origin:?} scale {scale}: diff={diff} max={max} sum={sum}"
@@ -132,7 +83,6 @@ fn compare(
 fn drawing_public_comparison() {
     use base64::Engine as _;
     use sha2::{Digest, Sha256};
-    use std::io::Read as _;
 
     let identity: serde_json::Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/pencil2-offset-lifecycle-native.json"
@@ -149,10 +99,7 @@ fn drawing_public_comparison() {
                 .unwrap(),
         )
         .unwrap();
-    let mut raw = Vec::new();
-    flate2::read::ZlibDecoder::new(frame.as_slice())
-        .read_to_end(&mut raw)
-        .unwrap();
+    let raw = decode_bottom_up_rgba(&frame);
     assert_eq!(raw.len(), 192 * 192 * 4);
     assert_eq!(
         format!("{:x}", Sha256::digest(&raw)),

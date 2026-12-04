@@ -1,5 +1,5 @@
 use crate::binary::Reader;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, check_limit};
 use crate::frame::{Frame, Mask};
 use crate::object::ObjectPlacement;
 use crate::table::{TableRecord, read_column_widths, read_sized_border};
@@ -99,13 +99,7 @@ pub fn parse_note_bytes(data: &[u8]) -> Result<StoredNote> {
 
 /// Parse an uncompressed `note.note` entry with explicit resource limits.
 pub fn parse_note_bytes_with_limits(data: &[u8], limits: &ParseLimits) -> Result<StoredNote> {
-    if data.len() as u64 > limits.max_entry_size {
-        return Err(Error::LimitExceeded {
-            resource: "note size",
-            limit: limits.max_entry_size,
-            actual: data.len() as u64,
-        });
-    }
+    check_limit("note size", limits.max_entry_size, data.len() as u64)?;
     let mut reader = Reader::new(data, "note header");
     let flexible_data_offset = reader.read_u32("flexible-data offset")?;
     let fixed_end = flexible_data_offset as usize;
@@ -149,9 +143,7 @@ pub fn parse_note_bytes_with_limits(data: &[u8], limits: &ParseLimits) -> Result
 
     Ok(StoredNote {
         fixed_data_end: reader.position(),
-        fixed_trailing_data: reader
-            .read_bytes(reader.remaining(), "fixed trailing data")?
-            .to_vec(),
+        fixed_trailing_data: reader.remaining_bytes().to_vec(),
         header: StoredNoteHeader {
             integrity_offset: flexible_data_offset,
             header_constant_1: properties.byte_count(),
@@ -221,11 +213,8 @@ pub(crate) fn parse_page_text_box(data: &[u8], limits: &ParseLimits) -> Result<D
             .unsupported
             .push("text box border or extension settings");
     }
-    while reader.remaining() != 0 {
-        Frame::read(&mut reader)?;
-        if !decoded.unsupported.contains(&"additional text box frames") {
-            decoded.unsupported.push("additional text box frames");
-        }
+    if Frame::skip_extensions(&mut reader)? {
+        decoded.unsupported.push("additional text box frames");
     }
     Ok(decoded)
 }
@@ -264,11 +253,9 @@ fn parse_text_frames(
     } else {
         TextCommon::default()
     };
-    let text_area_type = shape_text
-        .fields
-        .contains(1)
-        .then(|| flexible.read_u8("text area type").map(TextAreaType::from))
-        .transpose()?;
+    let text_area_type = shape_text.fields.read_if_present(1, || {
+        flexible.read_u8("text area type").map(TextAreaType::from)
+    })?;
     let mut unsupported = Vec::new();
     if text_area_type.is_some_and(|area| area != TextAreaType::Margin) {
         unsupported.push("text area layout");
@@ -530,20 +517,12 @@ fn parse_text_style_spans(
     };
     for _ in 0..span_count {
         let record_size = usize::from(reader.read_u16("style span size")?);
-        if record_size < 16 {
-            return Err(Error::Format(format!(
-                "{context}: style span size {record_size} is smaller than 16"
-            )));
-        }
-        let record_bytes = reader.read_bytes(record_size, "style span")?;
-        let mut record = Reader::new(record_bytes, context);
+        let mut record = reader.read_record("style span", record_size, 16)?;
         let kind = RichTextSpanType::from(record.read_u32("style span type")?);
         let start_utf16 = record.read_u32("style span start")?;
         let end_utf16 = record.read_u32("style span end")?;
         let interval_type = SpanIntervalType::from(record.read_u32("style span interval type")?);
-        let payload = record
-            .read_bytes(record.remaining(), "style span payload")?
-            .to_vec();
+        let payload = record.remaining_bytes().to_vec();
         spans.push(RichTextSpan {
             kind,
             start_utf16,
@@ -572,19 +551,11 @@ fn parse_text_paragraphs(
     let mut paragraphs = Vec::with_capacity(paragraph_count);
     for _ in 0..paragraph_count {
         let record_size = usize::from(reader.read_u16("paragraph size")?);
-        if record_size < 12 {
-            return Err(Error::Format(format!(
-                "{context}: paragraph size {record_size} is smaller than 12"
-            )));
-        }
-        let record_bytes = reader.read_bytes(record_size, "paragraph")?;
-        let mut record = Reader::new(record_bytes, context);
+        let mut record = reader.read_record("paragraph", record_size, 12)?;
         let kind = RichTextParagraphType::from(record.read_u32("paragraph type")?);
         let start_paragraph = record.read_u32("paragraph start")?;
         let end_paragraph = record.read_u32("paragraph end")?;
-        let payload = record
-            .read_bytes(record.remaining(), "paragraph payload")?
-            .to_vec();
+        let payload = record.remaining_bytes().to_vec();
         paragraphs.push(RichTextParagraph {
             kind,
             start_paragraph,
@@ -629,13 +600,7 @@ fn parse_object_spans(
     for _ in 0..count {
         let span_size = usize::try_from(reader.read_u32("object span size")?)
             .map_err(|_| Error::Format(format!("{context}: object span size is too large")))?;
-        if span_size < 20 {
-            return Err(Error::Format(format!(
-                "{context}: object span size {span_size} is smaller than 20"
-            )));
-        }
-        let span_bytes = reader.read_bytes(span_size, "object span")?;
-        let mut span = Reader::new(span_bytes, context);
+        let mut span = reader.read_record("object span", span_size, 20)?;
         let object_size = usize::try_from(span.read_u32("object span object size")?)
             .map_err(|_| Error::Format(format!("{context}: embedded object size is too large")))?;
         if object_size > span_size - 20 {
@@ -754,14 +719,10 @@ fn parse_table_object(
 
     let min_column_width = frame
         .fields
-        .contains(0)
-        .then(|| flexible.read_f32("table minimum column width"))
-        .transpose()?;
+        .read_if_present(0, || flexible.read_f32("table minimum column width"))?;
     let min_row_height = frame
         .fields
-        .contains(1)
-        .then(|| flexible.read_f32("table minimum row height"))
-        .transpose()?;
+        .read_if_present(1, || flexible.read_f32("table minimum row height"))?;
 
     let column_widths = if frame.fields.contains(2) {
         read_column_widths(&mut flexible, limits)?
@@ -799,54 +760,34 @@ fn parse_table_object(
         min_row_height,
         content_bbox: frame
             .fields
-            .contains(4)
-            .then(|| crate::object::read_bbox(&mut flexible))
-            .transpose()?,
+            .read_if_present(4, || crate::object::read_bbox(&mut flexible))?,
         border: frame
             .fields
-            .contains(5)
-            .then(|| read_sized_border(&mut flexible))
-            .transpose()?,
-        auto_fit: frame
-            .fields
-            .contains(6)
-            .then(|| flexible.read_u8("table auto-fit mode").map(Into::into))
-            .transpose()?,
+            .read_if_present(5, || read_sized_border(&mut flexible))?,
+        auto_fit: frame.fields.read_if_present(6, || {
+            flexible.read_u8("table auto-fit mode").map(Into::into)
+        })?,
         min_column_widths: frame
             .fields
-            .contains(7)
-            .then(|| read_column_widths(&mut flexible, limits))
-            .transpose()?,
+            .read_if_present(7, || read_column_widths(&mut flexible, limits))?,
         max_column_widths: frame
             .fields
-            .contains(8)
-            .then(|| read_column_widths(&mut flexible, limits))
-            .transpose()?,
+            .read_if_present(8, || read_column_widths(&mut flexible, limits))?,
         max_height: frame
             .fields
-            .contains(9)
-            .then(|| flexible.read_f32("table maximum height"))
-            .transpose()?,
+            .read_if_present(9, || flexible.read_f32("table maximum height"))?,
         max_width: frame
             .fields
-            .contains(10)
-            .then(|| flexible.read_f32("table maximum width"))
-            .transpose()?,
+            .read_if_present(10, || flexible.read_f32("table maximum width"))?,
         default_cell_border: frame
             .fields
-            .contains(11)
-            .then(|| read_sized_border(&mut flexible))
-            .transpose()?,
+            .read_if_present(11, || read_sized_border(&mut flexible))?,
         heading_background_color: frame
             .fields
-            .contains(12)
-            .then(|| flexible.read_u32("table heading background color"))
-            .transpose()?,
-        default_cell_background_color: frame
-            .fields
-            .contains(13)
-            .then(|| flexible.read_u32("table default cell background color"))
-            .transpose()?,
+            .read_if_present(12, || flexible.read_u32("table heading background color"))?,
+        default_cell_background_color: frame.fields.read_if_present(13, || {
+            flexible.read_u32("table default cell background color")
+        })?,
         metadata: TableRecord {
             properties: frame.properties,
             fields: frame.fields,
@@ -894,14 +835,10 @@ fn parse_table_row(
         (
             record
                 .fields
-                .contains(9)
-                .then(|| record.flexible.read_f32("table row maximum height"))
-                .transpose()?,
+                .read_if_present(9, || record.flexible.read_f32("table row maximum height"))?,
             record
                 .fields
-                .contains(1)
-                .then(|| record.flexible.read_f32("table row minimum height"))
-                .transpose()?,
+                .read_if_present(1, || record.flexible.read_f32("table row minimum height"))?,
         )
     };
     Ok(RichTextTableRow {
@@ -942,9 +879,7 @@ fn parse_table_cell(
     )?;
     let border = record
         .fields
-        .contains(0)
-        .then(|| read_sized_border(&mut record.flexible))
-        .transpose()?;
+        .read_if_present(0, || read_sized_border(&mut record.flexible))?;
     let has_own_background_color = record.properties.contains(0);
     Ok(RichTextTableCell {
         border,
@@ -992,18 +927,6 @@ fn open_next_object_frame<'a>(
     Err(Error::Format(format!(
         "{field} frame type {expected_data_type} was not found"
     )))
-}
-
-fn check_limit(resource: &'static str, limit: usize, actual: usize) -> Result<()> {
-    if actual > limit {
-        Err(Error::LimitExceeded {
-            resource,
-            limit: u64::try_from(limit).unwrap_or(u64::MAX),
-            actual: u64::try_from(actual).unwrap_or(u64::MAX),
-        })
-    } else {
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -1469,7 +1392,10 @@ mod tests {
         let mut cell = table_record(&table_cell_fixed(), &[1], &[0, 0, 0, 0, 1], &[0xaa]);
         parse_table_cell(&cell, &ParseLimits::default(), "test cell", 0).unwrap();
         cell[..4].copy_from_slice(&0_u32.to_le_bytes());
-        assert!(parse_table_cell(&cell, &ParseLimits::default(), "test cell", 0).is_err());
+        assert!(
+            matches!(parse_table_cell(&cell, &ParseLimits::default(), "test cell", 0),
+            Err(crate::Error::Format(message)) if message == "test cell: table flexible-data offset is outside its record")
+        );
         for length in 0..12 {
             assert!(
                 parse_table_cell(&cell[..length], &ParseLimits::default(), "test cell", 0).is_err()

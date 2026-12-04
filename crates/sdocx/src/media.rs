@@ -1,6 +1,8 @@
 use crate::binary::Reader;
+use crate::error::check_limit;
 use crate::{ArchiveResourceError, Error, ParseLimits, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::hash::Hash;
 
 pub(crate) struct MediaResolver {
     bindings: HashMap<u32, std::result::Result<usize, ImageMediaError>>,
@@ -18,84 +20,87 @@ pub(crate) enum ImageMediaError {
 }
 
 pub(crate) struct MediaBindings {
-    names: HashMap<u32, std::result::Result<String, ArchiveResourceError>>,
+    names: HashMap<u32, Option<String>>,
     inferred: bool,
 }
 
 impl MediaBindings {
-    pub(crate) fn new(manifest: Option<&MediaManifest>, names: &HashSet<&str>) -> Self {
-        let records: Vec<_> = if let Some(manifest) = manifest {
-            manifest
-                .entries
-                .iter()
-                .map(|entry| (entry.bind_id, format!("media/{}", entry.file_name)))
-                .collect()
-        } else {
-            names
-                .iter()
-                .filter(|name| name.starts_with("media/"))
-                .filter_map(|name| media_archive_id(name).map(|id| (id, (*name).to_owned())))
-                .collect()
+    pub(crate) fn new<'a>(
+        manifest: Option<&MediaManifest>,
+        names: impl Iterator<Item = &'a str>,
+    ) -> Self {
+        let names = match manifest {
+            Some(manifest) => index_unique_values(
+                manifest
+                    .entries
+                    .iter()
+                    .map(|entry| (entry.bind_id, format!("media/{}", entry.file_name))),
+            ),
+            None => index_unique_values(
+                names
+                    .filter(|name| name.starts_with("media/"))
+                    .filter_map(|name| media_archive_id(name).map(|id| (id, name.to_owned()))),
+            ),
         };
-        let mut bindings = HashMap::new();
-        for (id, name) in records {
-            let resolved = if names.contains(name.as_str()) {
-                Ok(name)
-            } else {
-                Err(ArchiveResourceError::MissingEntry { id, name })
-            };
-            match bindings.entry(id) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(resolved);
-                }
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    *entry.get_mut() = Err(ArchiveResourceError::AmbiguousBinding { id });
-                }
-            }
-        }
         Self {
-            names: bindings,
+            names,
             inferred: manifest.is_none(),
         }
     }
 
-    pub(crate) fn resolve(
+    pub(crate) fn bound_name(
         &self,
         id: u32,
     ) -> std::result::Result<(&str, bool), ArchiveResourceError> {
         match self.names.get(&id) {
-            Some(Ok(name)) => Ok((name, self.inferred)),
-            Some(Err(error)) => Err(error.clone()),
+            Some(Some(name)) => Ok((name, self.inferred)),
+            Some(None) => Err(ArchiveResourceError::AmbiguousBinding { id }),
             None => Err(ArchiveResourceError::UnboundId { id }),
         }
     }
 }
 
+pub(crate) fn index_unique_values<K: Eq + Hash, V>(
+    entries: impl Iterator<Item = (K, V)>,
+) -> HashMap<K, Option<V>> {
+    let mut index = HashMap::new();
+    for (key, value) in entries {
+        index
+            .entry(key)
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(value));
+    }
+    index
+}
+
 impl MediaResolver {
     pub(crate) fn new(
-        manifest: Option<&MediaManifest>,
+        archive_bindings: MediaBindings,
         assets: &[crate::MediaAsset],
-        names: &HashSet<&str>,
+        entry_exists: impl Fn(&str) -> bool,
     ) -> Self {
         let mut bindings = HashMap::new();
-        let indexes: HashMap<_, _> = assets
+        let asset_indexes: HashMap<_, _> = assets
             .iter()
             .enumerate()
             .map(|(i, asset)| (asset.name.as_str(), i))
             .collect();
-        let source = MediaBindings::new(manifest, names);
-        for (id, name) in source.names {
-            let resolved = name.map_err(ImageMediaError::Binding).and_then(|name| {
-                indexes
+        for (id, name) in archive_bindings.names {
+            let resolved = match name {
+                None => Err(ArchiveResourceError::AmbiguousBinding { id }.into()),
+                Some(name) if !entry_exists(&name) => {
+                    Err(ArchiveResourceError::MissingEntry { id, name }.into())
+                }
+                Some(name) => asset_indexes
                     .get(name.as_str())
                     .copied()
-                    .ok_or(ImageMediaError::UnsupportedAsset { id, name })
-            });
+                    .ok_or(ImageMediaError::UnsupportedAsset { id, name }),
+            };
             bindings.insert(id, resolved);
         }
         Self {
             bindings,
-            inferred: manifest.is_none(),
+            inferred: archive_bindings.inferred,
         }
     }
 
@@ -168,13 +173,7 @@ pub fn parse_media_manifest_bytes_with_limits(
         ));
     }
     let count = usize::from(reader.read_u16("media count")?);
-    if count > limits.max_archive_entries {
-        return Err(Error::LimitExceeded {
-            resource: "media manifest entries",
-            limit: limits.max_archive_entries as u64,
-            actual: count as u64,
-        });
-    }
+    check_limit("media manifest entries", limits.max_archive_entries, count)?;
     let mut entries = Vec::with_capacity(count);
     for _ in 0..count {
         let size = reader.read_u32("media record size")? as usize;
@@ -197,9 +196,7 @@ pub fn parse_media_manifest_bytes_with_limits(
         let reference_count = record.read_u16("reference count")?;
         let modified_time_raw = record.read_i64("modification timestamp")?;
         let is_attached = record.read_u8("attached flag")? != 0;
-        let trailing_data = record
-            .read_bytes(record.remaining(), "media record extensions")?
-            .to_vec();
+        let trailing_data = record.remaining_bytes().to_vec();
         entries.push(MediaManifestEntry {
             bind_id,
             file_name,
@@ -216,8 +213,6 @@ pub fn parse_media_manifest_bytes_with_limits(
     Ok(MediaManifest {
         format_version,
         entries,
-        trailing_data: reader
-            .read_bytes(reader.remaining(), "manifest extensions")?
-            .to_vec(),
+        trailing_data: reader.remaining_bytes().to_vec(),
     })
 }

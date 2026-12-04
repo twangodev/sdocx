@@ -7,6 +7,31 @@ use std::ops::Range;
 use crate::RichTextBox;
 use crate::text_index::TextIndex;
 
+pub(super) struct IndexedTextSlice<'a> {
+    text: &'a str,
+    characters: Range<usize>,
+    utf16: Range<u32>,
+    paragraphs: Range<u32>,
+    length_utf16: i32,
+}
+
+impl<'a> IndexedTextSlice<'a> {
+    pub(super) fn new(index: &TextIndex<'a>, characters: Range<usize>) -> Option<Self> {
+        let text = index.slice(characters.clone())?;
+        let utf16 = index.char_to_utf16(characters.start)?..index.char_to_utf16(characters.end)?;
+        let length_utf16 = i32::try_from(utf16.end.checked_sub(utf16.start)?).ok()?;
+        let first_paragraph = index.paragraph_index(characters.start)?;
+        let past_last_paragraph = index.paragraph_index(characters.end)?.checked_add(1)?;
+        Some(Self {
+            text,
+            characters,
+            utf16,
+            paragraphs: first_paragraph..past_last_paragraph,
+            length_utf16,
+        })
+    }
+}
+
 impl RichTextBox {
     /// Return a logical character-indexed slice with intersecting style records rebased.
     /// Font carets at either boundary retain their original interval policy.
@@ -15,11 +40,14 @@ impl RichTextBox {
     }
 
     pub(super) fn slice_indexed(&self, index: &TextIndex<'_>, range: Range<usize>) -> Option<Self> {
-        let text = index.slice(range.clone())?;
-        let start_utf16 = index.char_to_utf16(range.start)?;
-        let end_utf16 = index.char_to_utf16(range.end)?;
-        let paragraph_range = paragraph_range_for_chars(index, range.clone())?;
+        Some(self.copy_indexed_slice(index, IndexedTextSlice::new(index, range)?))
+    }
 
+    pub(super) fn copy_indexed_slice(
+        &self,
+        index: &TextIndex<'_>,
+        slice: IndexedTextSlice<'_>,
+    ) -> Self {
         let runs = self
             .runs
             .iter()
@@ -27,11 +55,11 @@ impl RichTextBox {
                 if run.start >= run.end || run.end > index.len() {
                     return None;
                 }
-                let start = run.start.max(range.start);
-                let end = run.end.min(range.end);
+                let start = run.start.max(slice.characters.start);
+                let end = run.end.min(slice.characters.end);
                 (start < end).then(|| crate::types::RichTextRun {
-                    start: start - range.start,
-                    end: end - range.start,
+                    start: start - slice.characters.start,
+                    end: end - slice.characters.start,
                     bold: run.bold,
                     italic: run.italic,
                 })
@@ -40,18 +68,18 @@ impl RichTextBox {
         let spans = self
             .spans
             .iter()
-            .filter_map(|span| slice_span(span, index, start_utf16..end_utf16))
+            .filter_map(|span| slice_span(span, index, slice.utf16.clone()))
             .collect();
         let paragraphs = self
             .paragraphs
             .iter()
             .filter_map(|paragraph| {
-                let start = paragraph.start_paragraph.max(paragraph_range.start);
-                let end = paragraph.end_paragraph.min(paragraph_range.end);
+                let start = paragraph.start_paragraph.max(slice.paragraphs.start);
+                let end = paragraph.end_paragraph.min(slice.paragraphs.end);
                 (start < end).then(|| {
                     let mut paragraph = paragraph.clone();
-                    paragraph.start_paragraph = start - paragraph_range.start;
-                    paragraph.end_paragraph = end - paragraph_range.start;
+                    paragraph.start_paragraph = start - slice.paragraphs.start;
+                    paragraph.end_paragraph = end - slice.paragraphs.start;
                     paragraph
                 })
             })
@@ -61,21 +89,21 @@ impl RichTextBox {
             .iter()
             .filter_map(|object_span| {
                 let index = u32::try_from(object_span.text_index_utf16).ok()?;
-                (index >= start_utf16 && index < end_utf16).then(|| {
+                slice.utf16.contains(&index).then(|| {
                     let mut object_span = object_span.clone();
                     object_span.text_index_utf16 =
-                        i32::try_from(index - start_utf16).unwrap_or(i32::MAX);
+                        i32::try_from(index - slice.utf16.start).unwrap_or(i32::MAX);
                     object_span
                 })
             })
             .collect();
 
-        let text = text.to_string();
+        let text = slice.text.to_owned();
         let text_sections = vec![crate::types::RichTextSection {
             start_utf16: 0,
-            length_utf16: i32::try_from(end_utf16.checked_sub(start_utf16)?).ok()?,
+            length_utf16: slice.length_utf16,
         }];
-        Some(Self {
+        Self {
             text_area_type: self.text_area_type,
             bbox: self.bbox,
             rotation_degrees: self.rotation_degrees,
@@ -91,7 +119,7 @@ impl RichTextBox {
             text_sections,
             margins: self.margins,
             gravity: self.gravity,
-        })
+        }
     }
 }
 
@@ -118,14 +146,4 @@ fn slice_span(
         span.end_utf16 = end - range.start;
         span
     })
-}
-
-fn paragraph_range_for_chars(index: &TextIndex<'_>, range: Range<usize>) -> Option<Range<u32>> {
-    let first = index.paragraph_index(range.start)?;
-    let count = index
-        .native_paragraphs()
-        .skip(usize::try_from(first).ok()?)
-        .take_while(|paragraph| paragraph.physical.start <= range.end)
-        .count();
-    Some(first..first.checked_add(u32::try_from(count).ok()?)?)
 }

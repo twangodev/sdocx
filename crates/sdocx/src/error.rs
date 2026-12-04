@@ -34,3 +34,18 @@ pub enum Error {
 
 /// A specialized `Result` type for sdocx operations.
 pub type Result<T> = std::result::Result<T, Error>;
+
+pub(crate) fn check_limit<T>(resource: &'static str, limit: T, actual: T) -> Result<()>
+where
+    T: Ord + TryInto<u64>,
+{
+    if actual > limit {
+        Err(Error::LimitExceeded {
+            resource,
+            limit: limit.try_into().unwrap_or(u64::MAX),
+            actual: actual.try_into().unwrap_or(u64::MAX),
+        })
+    } else {
+        Ok(())
+    }
+}

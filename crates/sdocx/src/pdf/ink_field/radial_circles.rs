@@ -4,6 +4,7 @@
 //! This preserves fractional RGB and saved stroke opacity in an isolated
 //! transparency Form; smaller stamps stay on the original SVG radial field.
 
+use super::radial_pdf_number;
 use std::fmt::Write as _;
 
 pub(crate) type PdfRadialCircleRecord = [f32; 9];
@@ -78,9 +79,9 @@ pub(crate) fn compile(
             writeln!(
                 content,
                 "q /GS0 gs {} {} {} rg",
-                pdf_number(f64::from(red)),
-                pdf_number(f64::from(green)),
-                pdf_number(f64::from(blue)),
+                radial_pdf_number(f64::from(red)),
+                radial_pdf_number(f64::from(green)),
+                radial_pdf_number(f64::from(blue)),
             )
             .expect("writing to String cannot fail");
             write_ellipse(&mut content, cx, cy, rx, ry);
@@ -102,85 +103,58 @@ pub(crate) fn compile(
 fn write_ellipse(content: &mut String, cx: f64, cy: f64, rx: f64, ry: f64) {
     let kx = rx * KAPPA;
     let ky = ry * KAPPA;
-    write!(content, "{} {} m ", pdf_number(cx + rx), pdf_number(cy))
-        .expect("writing to String cannot fail");
     write!(
         content,
-        "{} {} {} {} {} {} c ",
-        pdf_number(cx + rx),
-        pdf_number(cy + ky),
-        pdf_number(cx + kx),
-        pdf_number(cy + ry),
-        pdf_number(cx),
-        pdf_number(cy + ry),
+        "{} {} m ",
+        radial_pdf_number(cx + rx),
+        radial_pdf_number(cy)
     )
     .expect("writing to String cannot fail");
     write!(
         content,
         "{} {} {} {} {} {} c ",
-        pdf_number(cx - kx),
-        pdf_number(cy + ry),
-        pdf_number(cx - rx),
-        pdf_number(cy + ky),
-        pdf_number(cx - rx),
-        pdf_number(cy),
+        radial_pdf_number(cx + rx),
+        radial_pdf_number(cy + ky),
+        radial_pdf_number(cx + kx),
+        radial_pdf_number(cy + ry),
+        radial_pdf_number(cx),
+        radial_pdf_number(cy + ry),
     )
     .expect("writing to String cannot fail");
     write!(
         content,
         "{} {} {} {} {} {} c ",
-        pdf_number(cx - rx),
-        pdf_number(cy - ky),
-        pdf_number(cx - kx),
-        pdf_number(cy - ry),
-        pdf_number(cx),
-        pdf_number(cy - ry),
+        radial_pdf_number(cx - kx),
+        radial_pdf_number(cy + ry),
+        radial_pdf_number(cx - rx),
+        radial_pdf_number(cy + ky),
+        radial_pdf_number(cx - rx),
+        radial_pdf_number(cy),
     )
     .expect("writing to String cannot fail");
     write!(
         content,
         "{} {} {} {} {} {} c ",
-        pdf_number(cx + kx),
-        pdf_number(cy - ry),
-        pdf_number(cx + rx),
-        pdf_number(cy - ky),
-        pdf_number(cx + rx),
-        pdf_number(cy),
+        radial_pdf_number(cx - rx),
+        radial_pdf_number(cy - ky),
+        radial_pdf_number(cx - kx),
+        radial_pdf_number(cy - ry),
+        radial_pdf_number(cx),
+        radial_pdf_number(cy - ry),
+    )
+    .expect("writing to String cannot fail");
+    write!(
+        content,
+        "{} {} {} {} {} {} c ",
+        radial_pdf_number(cx + kx),
+        radial_pdf_number(cy - ry),
+        radial_pdf_number(cx + rx),
+        radial_pdf_number(cy - ky),
+        radial_pdf_number(cx + rx),
+        radial_pdf_number(cy),
     )
     .expect("writing to String cannot fail");
     content.push_str("h\n");
-}
-
-fn pdf_number(value: f64) -> String {
-    if value == 0.0 {
-        return "0".into();
-    }
-    let scientific = format!("{value:.17e}");
-    let (mantissa, exponent) = scientific
-        .split_once('e')
-        .expect("scientific formatter emits an exponent");
-    let exponent = exponent.parse::<i32>().expect("integer exponent");
-    let negative = mantissa.starts_with('-');
-    let digits = mantissa
-        .trim_start_matches('-')
-        .chars()
-        .filter(|character| *character != '.')
-        .collect::<String>();
-    let point = 1 + exponent;
-    let fixed = if point <= 0 {
-        format!("0.{}{}", "0".repeat((-point) as usize), digits)
-    } else if point as usize >= digits.len() {
-        format!("{}{}", digits, "0".repeat(point as usize - digits.len()))
-    } else {
-        let point = point as usize;
-        format!("{}.{}", &digits[..point], &digits[point..])
-    };
-    let fixed = if fixed.contains('.') {
-        fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
-    } else {
-        fixed
-    };
-    if negative { format!("-{fixed}") } else { fixed }
 }
 
 #[cfg(test)]

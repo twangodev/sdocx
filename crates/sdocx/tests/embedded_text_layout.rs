@@ -1,5 +1,12 @@
 #![cfg(feature = "render")]
 
+#[cfg(feature = "serde")]
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, ObjectSpanLayoutConstraint,
     ObjectSpanLayoutOption, ObjectType, Page, PageElement, RichTextBox, RichTextCodeBlock,
@@ -102,39 +109,16 @@ fn code(title: RichTextBox, body: RichTextBox) -> RichTextObjectContent {
 
 #[cfg(feature = "serde")]
 fn table(content: RichTextBox, cell_width: f64) -> RichTextObjectContent {
-    let style = serde_json::from_str(r#"{
-        "heading_column_enabled": false, "heading_row_enabled": false, "max_height_enabled": false,
-        "metadata": {"property_mask": [], "field_mask": [], "fixed_trailing_data": [], "flexible_trailing_data": []}
-    }"#).unwrap();
     let cell_bounds = BoundingBox {
         x_max: 20.0 + cell_width,
         ..bounds()
     };
-    RichTextObjectContent::Table(Box::new(sdocx::RichTextTable {
-        style,
-        bbox: cell_bounds,
-        rotation_degrees: None,
-        column_widths: vec![cell_width as f32],
-        rows: vec![sdocx::RichTextTableRow {
-            max_height: None,
-            min_height: None,
-            metadata: Default::default(),
-            index: 0,
-            height: 400.0,
-            cells: vec![sdocx::RichTextTableCell {
-                border: None,
-                metadata: Default::default(),
-                column_index: 0,
-                row_span: 1,
-                column_span: 1,
-                background_color: 0,
-                has_own_background_color: false,
-                bbox: cell_bounds,
-                editable: false,
-                content,
-            }],
-        }],
-    }))
+    RichTextObjectContent::Table(Box::new(table_fixture::single_cell_table(
+        cell_bounds,
+        cell_width as f32,
+        400.0,
+        content,
+    )))
 }
 
 fn render(content: RichTextObjectContent) -> String {
@@ -368,19 +352,13 @@ fn lines(svg: &str) -> Vec<(String, f64, f64)> {
                 .and_then(|child| child.attribute("y"))
                 .or_else(|| node.attribute("y"))
                 .unwrap();
-            let mut point = (
-                node.attribute("x").unwrap().parse::<f64>().unwrap(),
-                y.parse::<f64>().unwrap(),
+            let point = svg_geometry::transformed_point(
+                node,
+                (
+                    node.attribute("x").unwrap().parse::<f64>().unwrap(),
+                    y.parse::<f64>().unwrap(),
+                ),
             );
-            for ancestor in node.ancestors() {
-                if let Some(value) = ancestor.attribute("transform") {
-                    let transform: svgtypes::Transform = value.parse().unwrap();
-                    point = (
-                        transform.a * point.0 + transform.c * point.1 + transform.e,
-                        transform.b * point.0 + transform.d * point.1 + transform.f,
-                    );
-                }
-            }
             (value, point.0, point.1)
         })
         .collect()

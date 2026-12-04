@@ -1,4 +1,52 @@
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, check_limit};
+
+pub(crate) struct MetadataEntryBudget {
+    used: usize,
+    limit: usize,
+    resource: &'static str,
+    context: &'static str,
+}
+
+impl MetadataEntryBudget {
+    pub(crate) fn note(limits: &crate::ParseLimits) -> Self {
+        Self {
+            used: 0,
+            limit: limits.max_note_metadata_entries,
+            resource: "note metadata entries",
+            context: "note metadata",
+        }
+    }
+
+    pub(crate) fn object(limits: &crate::ParseLimits) -> Self {
+        Self {
+            used: 0,
+            limit: limits.max_object_metadata_entries,
+            resource: "object metadata entries",
+            context: "object metadata",
+        }
+    }
+
+    pub(crate) fn reserve(
+        &mut self,
+        reader: &Reader<'_>,
+        count: usize,
+        minimum_size: usize,
+    ) -> Result<()> {
+        let total = self
+            .used
+            .checked_add(count)
+            .ok_or_else(|| Error::Format(format!("{}: entry count overflows", self.context)))?;
+        check_limit(self.resource, self.limit, total)?;
+        if count > reader.remaining() / minimum_size {
+            return Err(Error::Format(format!(
+                "{}: entry count exceeds its bounded payload",
+                self.context
+            )));
+        }
+        self.used = total;
+        Ok(())
+    }
+}
 
 /// Bounds-checked reader for Samsung's little-endian binary records.
 pub(crate) struct Reader<'a> {
@@ -73,6 +121,18 @@ impl<'a> Reader<'a> {
         Ok(f32::from_le_bytes(self.read_array(field)?))
     }
 
+    pub(crate) fn read_finite_f32(
+        &mut self,
+        field: &'static str,
+        nonfinite_message: impl FnOnce() -> String,
+    ) -> Result<f32> {
+        let value = self.read_f32(field)?;
+        if !value.is_finite() {
+            return Err(Error::Format(nonfinite_message()));
+        }
+        Ok(value)
+    }
+
     pub(crate) fn read_f64(&mut self, field: &'static str) -> Result<f64> {
         Ok(f64::from_le_bytes(self.read_array(field)?))
     }
@@ -94,6 +154,21 @@ impl<'a> Reader<'a> {
         })?;
         self.position = end;
         Ok(bytes)
+    }
+
+    pub(crate) fn read_record(
+        &mut self,
+        field: &'static str,
+        size: usize,
+        minimum_size: usize,
+    ) -> Result<Self> {
+        if size < minimum_size {
+            return Err(Error::Format(format!(
+                "{}: {field} size {size} is smaller than {minimum_size}",
+                self.context
+            )));
+        }
+        Ok(Self::new(self.read_bytes(size, field)?, self.context))
     }
 
     pub(crate) fn skip(&mut self, length: usize, field: &'static str) -> Result<()> {
@@ -156,13 +231,7 @@ impl<'a> Reader<'a> {
         field: &'static str,
         max_units: usize,
     ) -> Result<String> {
-        if unit_count > max_units {
-            return Err(Error::LimitExceeded {
-                resource: "text characters",
-                limit: u64::try_from(max_units).unwrap_or(u64::MAX),
-                actual: u64::try_from(unit_count).unwrap_or(u64::MAX),
-            });
-        }
+        check_limit("text characters", max_units, unit_count)?;
         let byte_count = unit_count
             .checked_mul(2)
             .ok_or_else(|| Error::Format(format!("{}: {field} length overflows", self.context)))?;
@@ -201,6 +270,39 @@ fn decode_utf16(bytes: &[u8], context: &'static str, field: &'static str) -> Res
 #[cfg(test)]
 mod tests {
     use super::{Reader, decode_utf16};
+
+    #[test]
+    fn finite_f32_preserves_bits_and_reports_errors_at_the_read_position() {
+        for bits in [0, 0x8000_0000, 1, f32::MAX.to_bits(), f32::MIN.to_bits()] {
+            let bytes = bits.to_le_bytes();
+            let mut reader = Reader::new(&bytes, "style");
+            let value = reader
+                .read_finite_f32("width", || panic!("finite width"))
+                .unwrap();
+            assert_eq!(value.to_bits(), bits);
+            assert_eq!(reader.position(), 4);
+        }
+
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let bytes = value.to_le_bytes();
+            let mut reader = Reader::new(&bytes, "style");
+            let error = reader
+                .read_finite_f32("width", || "non-finite width".into())
+                .unwrap_err();
+            assert_eq!(error.to_string(), "format error: non-finite width");
+            assert_eq!(reader.position(), 4);
+        }
+
+        let mut truncated = Reader::at(&[0; 4], 1, "style").unwrap();
+        let error = truncated
+            .read_finite_f32("width", || panic!("short read"))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "format error: style: truncated width at offset 0x1 (need 4 bytes, have 3)"
+        );
+        assert_eq!(truncated.position(), 1);
+    }
 
     #[test]
     fn reports_the_field_and_offset_for_truncated_data() {

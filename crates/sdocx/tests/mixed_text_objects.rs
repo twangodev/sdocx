@@ -1,5 +1,12 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+use svg_geometry::{node_or_parent_number, svg_position};
+
 use base64::Engine;
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, MediaAsset, ObjectSpanLayoutConstraint,
@@ -110,31 +117,6 @@ fn span<'a>(xml: &'a roxmltree::Document<'a>, value: &str) -> roxmltree::Node<'a
         .unwrap_or_else(|| panic!("missing {value:?}"))
 }
 
-fn position(node: roxmltree::Node<'_, '_>, attribute: &str) -> f64 {
-    node.attribute(attribute)
-        .or_else(|| node.parent().unwrap().attribute(attribute))
-        .unwrap()
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap()
-}
-
-fn image_position(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
-    let mut point = (position(node, "x"), position(node, "y"));
-    for ancestor in node.ancestors() {
-        if let Some(value) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = value.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
-    point
-}
-
 #[test]
 fn inline_image_uses_pinned_neighbor_advances_and_native_mixed_baseline() {
     let a_advance = 1305.0_f32 / 100.0;
@@ -144,15 +126,15 @@ fn inline_image_uses_pinned_neighbor_advances_and_native_mixed_baseline() {
         assert!(page.object_diagnostics.is_empty());
         assert_eq!(selectable(&page.svg), "AB");
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
-        assert_eq!(position(span(&xml, "A"), "x"), 10.0);
-        assert_eq!(position(span(&xml, "B"), "x"), 61.05);
-        assert_eq!(position(span(&xml, "A"), "y"), 100.001);
-        assert_eq!(position(span(&xml, "B"), "y"), 100.001);
+        assert_eq!(node_or_parent_number(span(&xml, "A"), "x"), 10.0);
+        assert_eq!(node_or_parent_number(span(&xml, "B"), "x"), 61.05);
+        assert_eq!(node_or_parent_number(span(&xml, "A"), "y"), 100.001);
+        assert_eq!(node_or_parent_number(span(&xml, "B"), "y"), 100.001);
         let image = xml
             .descendants()
             .find(|node| node.has_tag_name("image"))
             .unwrap();
-        assert_eq!(image_position(image), (image_left, 0.001));
+        assert_eq!(svg_position(image), (image_left, 0.001));
         assert_eq!(
             image.attribute("width").unwrap().parse::<f64>().unwrap(),
             30.0
@@ -172,8 +154,8 @@ fn wrapping_accounts_for_the_object_width_and_preserves_text_neighbors() {
         for page in modes(&doc) {
             assert_eq!(selectable(&page.svg), "AB");
             let xml = roxmltree::Document::parse(&page.svg).unwrap();
-            assert_eq!(position(span(&xml, "A"), "y"), 100.001);
-            assert_eq!(position(span(&xml, "B"), "y"), suffix_baseline);
+            assert_eq!(node_or_parent_number(span(&xml, "A"), "y"), 100.001);
+            assert_eq!(node_or_parent_number(span(&xml, "B"), "y"), suffix_baseline);
             assert_eq!(
                 xml.descendants()
                     .filter(|node| node.has_tag_name("image"))
@@ -203,13 +185,13 @@ fn block_objects_force_separate_lines_and_apply_native_symmetric_margin_units() 
             .descendants()
             .find(|node| node.has_tag_name("image"))
             .unwrap();
-        let (image_left, image_top) = image_position(image);
-        let prefix_y = position(span(&xml, "A"), "y");
-        let suffix_y = position(span(&xml, "B"), "y");
+        let (image_left, image_top) = svg_position(image);
+        let prefix_y = node_or_parent_number(span(&xml, "A"), "y");
+        let suffix_y = node_or_parent_number(span(&xml, "B"), "y");
         assert!(prefix_y < image_top);
         assert!(image_top + 100.0 < suffix_y);
         assert_eq!(image_left, 10.0);
-        assert_eq!(position(span(&xml, "B"), "x"), 10.0);
+        assert_eq!(node_or_parent_number(span(&xml, "B"), "x"), 10.0);
         output.push((image_top, suffix_y));
     }
     assert_eq!(output[1].0 - output[0].0, 10.0);
@@ -255,7 +237,7 @@ fn anchor_only_styles_do_not_inflate_text_or_draw_spurious_decorations() {
         for value in ["A", "B"] {
             let node = span(&xml, value);
             assert_eq!(node.attribute("font-size"), Some("20.00"));
-            assert_eq!(position(node, "y"), 100.00104);
+            assert_eq!(node_or_parent_number(node, "y"), 100.00104);
         }
         assert_eq!(span(&xml, "B").attribute("fill"), Some("#ff0000"));
         assert!(
@@ -310,7 +292,7 @@ fn last_stored_duplicate_selects_its_own_geometry_without_consuming_neighbor_tex
                 .unwrap(),
             60.0
         );
-        assert_eq!(position(span(&xml, "B"), "x"), 91.05);
+        assert_eq!(node_or_parent_number(span(&xml, "B"), "x"), 91.05);
     }
 }
 
@@ -376,8 +358,8 @@ fn local_styles_remain_on_both_sides_of_the_object_and_end_at_the_next_line() {
             })
         }));
         assert_eq!(span(&xml, "C").attribute("font-style"), None);
-        assert_eq!(position(span(&xml, "B"), "x"), 59.74);
-        assert_eq!(position(span(&xml, "C"), "y"), 127.70099);
+        assert_eq!(node_or_parent_number(span(&xml, "B"), "x"), 59.74);
+        assert_eq!(node_or_parent_number(span(&xml, "C"), "y"), 127.70099);
     }
 }
 
@@ -484,36 +466,8 @@ fn shape_and_table_text_keep_mixed_source_and_images() {
         "fill": "None", "pen_name_id": null, "pen_settings_id": null, "text": placed,
     }))
     .unwrap();
-    let style = serde_json::from_str(r#"{
-        "heading_column_enabled": false, "heading_row_enabled": false, "max_height_enabled": false,
-        "metadata": {"property_mask": [], "field_mask": [], "fixed_trailing_data": [], "flexible_trailing_data": []}
-    }"#).unwrap();
     let frame = bounds(10.0, 0.0, 340.0, 700.0);
-    let table = sdocx::RichTextTable {
-        style,
-        bbox: frame,
-        rotation_degrees: None,
-        column_widths: vec![340.0],
-        rows: vec![sdocx::RichTextTableRow {
-            max_height: None,
-            min_height: None,
-            metadata: Default::default(),
-            index: 0,
-            height: 700.0,
-            cells: vec![sdocx::RichTextTableCell {
-                border: None,
-                metadata: Default::default(),
-                column_index: 0,
-                row_span: 1,
-                column_span: 1,
-                background_color: 0,
-                has_own_background_color: false,
-                bbox: frame,
-                editable: false,
-                content: mixed(),
-            }],
-        }],
-    };
+    let table = table_fixture::single_cell_table(frame, 340.0, 700.0, mixed());
     let table = embedded(
         RichTextObjectContent::Table(Box::new(table)),
         ObjectType::Table,
@@ -533,8 +487,8 @@ fn shape_and_table_text_keep_mixed_source_and_images() {
                 .descendants()
                 .find(|node| node.has_tag_name("image"))
                 .unwrap();
-            assert_eq!(position(image, "width"), 30.0);
-            assert_eq!(position(image, "height"), 100.0);
+            assert_eq!(node_or_parent_number(image, "width"), 30.0);
+            assert_eq!(node_or_parent_number(image, "height"), 100.0);
             assert!(
                 !xml.descendants()
                     .any(|node| node.has_tag_name("foreignObject"))

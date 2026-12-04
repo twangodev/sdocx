@@ -1,12 +1,13 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 use std::sync::Arc;
 
 use rustybuzz::ttf_parser::{RawFace, Tag};
 use sdocx::fonts::{FontBook, fontdb};
-use sdocx::{
-    BoundingBox, Document, Page, PageElement, RichTextBox, TextDiagnostic, TextDiagnosticKind,
-};
+use sdocx::{BoundingBox, Document, Page, PageElement, TextDiagnostic, TextDiagnosticKind};
 
 const FONT: &[u8] = include_bytes!("../assets/fonts/Roboto-Regular.ttf");
 
@@ -59,23 +60,7 @@ fn render(bytes: Vec<u8>) -> sdocx::RenderedPage {
         x_max: 290.0,
         y_max: 190.0,
     };
-    let text = RichTextBox {
-        text_area_type: None,
-        bbox: bounds,
-        rotation_degrees: None,
-        text: "Font validation".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(20.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    };
+    let text = text_fixture::plain_text("Font validation", bounds, 20.0);
     let document = Document {
         metadata: Default::default(),
         pages: vec![Page {

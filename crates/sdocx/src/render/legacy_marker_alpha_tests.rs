@@ -175,13 +175,14 @@ fn legacy_marker_argb_alpha_survives_svg_and_pdf() {
             &mut scene,
             &stroke,
             RenderTheme::for_canvas(false),
-            None,
+            PageStrokeTarget::Canonical {
+                page_size: [1920, 1080],
+                replay_index: None,
+                slice: None,
+            },
             &mut crate::ink::calligraphy::CalligraphySession::new(),
-            true,
-            [1920, 1080],
             &BrushPolicy::new(&options),
             &budgets,
-            None,
         );
         let svg = scene.finish();
         let alpha = match case {

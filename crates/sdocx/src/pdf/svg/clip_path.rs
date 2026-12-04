@@ -2,10 +2,10 @@ use krilla::geom::{Path, PathBuilder};
 use krilla::mask::{Mask, MaskType};
 use krilla::paint::FillRule;
 use krilla::surface::Surface;
-use usvg::tiny_skia_path::{PathSegment, Transform};
+use usvg::tiny_skia_path::Transform;
 
 use super::util::{UsvgTransformExt, convert_fill_rule};
-use super::{ProcessContext, group};
+use super::{ProcessContext, group, path::append_path};
 
 /// Render a clip path into a surface.
 pub(super) fn render(
@@ -105,39 +105,10 @@ fn extend_segments_from_group(
         match child {
             usvg::Node::Path(path) => {
                 if path.is_visible() {
-                    path.data().segments().for_each(|segment| match segment {
-                        PathSegment::MoveTo(mut p) => {
-                            transform.map_point(&mut p);
-                            path_builder.move_to(p.x, p.y);
-                        }
-                        PathSegment::LineTo(mut p) => {
-                            transform.map_point(&mut p);
-                            path_builder.line_to(p.x, p.y)
-                        }
-                        PathSegment::QuadTo(p1, p2) => {
-                            let mut points = [p1, p2];
-                            transform.map_points(&mut points);
-                            path_builder.quad_to(
-                                points[0].x,
-                                points[0].y,
-                                points[1].x,
-                                points[1].y,
-                            );
-                        }
-                        PathSegment::CubicTo(p1, p2, p3) => {
-                            let mut points = [p1, p2, p3];
-                            transform.map_points(&mut points);
-                            path_builder.cubic_to(
-                                points[0].x,
-                                points[0].y,
-                                points[1].x,
-                                points[1].y,
-                                points[2].x,
-                                points[2].y,
-                            );
-                        }
-                        PathSegment::Close => path_builder.close(),
-                    })
+                    append_path(path_builder, path, |mut point| {
+                        transform.map_point(&mut point);
+                        point
+                    });
                 }
             }
             usvg::Node::Group(group) => {

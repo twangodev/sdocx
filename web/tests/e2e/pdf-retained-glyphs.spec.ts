@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { PDFDocument, PDFHexString, PDFObjectParser, PDFRawStream, PDFString, decodePDFRawStream } from 'pdf-lib';
+import { PDFDocument, PDFHexString, PDFObjectParser, PDFString } from 'pdf-lib';
+import { pdfObjectText } from '../fixtures/pdf-objects';
 import { expect, test } from '../fixtures/browser';
 import { retainedPdfNote, retainedSource } from '../fixtures/retained-pdf-note';
 
@@ -63,10 +64,9 @@ for (const styled of [false, true]) {
 		expect(download.suggestedFilename()).toBe('retained-arabic.pdf');
 		const pdf = await PDFDocument.load(await readFile((await download.path())!));
 		expect(pdf.getPageCount()).toBe(1);
-		const objects = pdf.context.enumerateIndirectObjects().map(([, value]) => value);
-		const dictionaries = objects.map(value => value instanceof PDFRawStream ? value.dict.toString() : value.toString()).join('\n');
-		const contents = objects.filter((value): value is PDFRawStream => value instanceof PDFRawStream)
-			.map(stream => Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1')).join('\n');
+		const objects = pdfObjectText(pdf);
+		const dictionaries = objects.dictionaries();
+		const contents = objects.decodedStreams();
 		expect(dictionaries).toContain('/FontFile2');
 		expect(dictionaries).toContain('/ToUnicode');
 		expect(dictionaries).toContain('/StructTreeRoot');

@@ -55,12 +55,7 @@ impl<'a> MaxAtlas<'a> {
             return Err("InkPen2 MAX atlas record count exceeds its staged range".into());
         }
         let bounds = ink.bounds;
-        if ![bounds.x_min, bounds.y_min, bounds.x_max, bounds.y_max]
-            .into_iter()
-            .all(f64::is_finite)
-            || bounds.x_max <= bounds.x_min
-            || bounds.y_max <= bounds.y_min
-        {
+        if !bounds.is_finite_nonempty() {
             return Err("InkPen2 MAX atlas bounds are invalid".into());
         }
         let mut max_radius = [0.0_f64; 2];

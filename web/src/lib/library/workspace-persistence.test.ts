@@ -1,6 +1,5 @@
 import 'fake-indexeddb/auto';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ConverterClientPort } from '$converter/client';
 import { LibraryWorkspace } from './workspace.svelte';
 import { ImportProcessor } from './import-processor';
 
@@ -32,10 +31,11 @@ for (const restart of [false, true]) {
 		vi.spyOn(workspace.service.assets, 'write').mockImplementation(async (name, contents) => {
 			writing.resolve(); await release.promise; assets.set(name, contents);
 		});
-		const client: ConverterClientPort = {
+		const client = {
 			load: vi.fn().mockResolvedValue({ pageCount: 0, inspection: {} }),
-			inspect: vi.fn(), renderPage: vi.fn(), exportPdf: vi.fn(), resolvePages: vi.fn(),
-			exportJson: vi.fn(), dispose: vi.fn(), cancel: vi.fn(), destroy: vi.fn()
+			renderPage: vi.fn(),
+			dispose: vi.fn(),
+			destroy: vi.fn()
 		};
 		let saveError: string | null = null;
 		Object.defineProperty(workspace, 'importer', { value: new ImportProcessor(async (prepared) => {

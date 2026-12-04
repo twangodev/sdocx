@@ -1,6 +1,6 @@
 use crate::ParseLimits;
 use crate::binary::Reader;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, check_limit};
 
 pub(crate) const END_TAG_SIGNATURE: &[u8] = b"Document for S-Pen SDK";
 
@@ -85,9 +85,7 @@ impl StoredEndTag {
             salt: read_blob(&mut reader, "salt")?,
             initialization_vector: read_blob(&mut reader, "initialization vector")?,
             wrapped_key: read_blob(&mut reader, "wrapped key")?,
-            trailing_data: reader
-                .read_bytes(reader.remaining(), "trailing data")?
-                .to_vec(),
+            trailing_data: reader.remaining_bytes().to_vec(),
         }))
     }
 }
@@ -97,13 +95,7 @@ pub fn parse_end_tag_bytes(data: &[u8]) -> Result<StoredEndTag> {
 }
 
 pub fn parse_end_tag_bytes_with_limits(data: &[u8], limits: &ParseLimits) -> Result<StoredEndTag> {
-    if data.len() as u64 > limits.max_entry_size {
-        return Err(Error::LimitExceeded {
-            resource: "end tag size",
-            limit: limits.max_entry_size,
-            actual: data.len() as u64,
-        });
-    }
+    check_limit("end tag size", limits.max_entry_size, data.len() as u64)?;
     let mut record = Reader::new(data, "end tag");
     let declared_size = usize::from(record.read_u16("record size")?);
     if declared_size != record.remaining() {
@@ -170,9 +162,7 @@ pub fn parse_end_tag_bytes_with_limits(data: &[u8], limits: &ParseLimits) -> Res
         read_string_units(r, units, u32::MAX, "application custom data", limits)
     })?
     .flatten();
-    tag.trailing_data = reader
-        .read_bytes(reader.remaining(), "trailing data")?
-        .to_vec();
+    tag.trailing_data = reader.remaining_bytes().to_vec();
     Ok(tag)
 }
 

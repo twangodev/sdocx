@@ -1,15 +1,25 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+use svg_geometry::inherited_position;
+
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[path = "support/svg_fonts.rs"]
 mod svg_fonts;
 
 use base64::Engine;
-use resvg::usvg;
+use sdocx::fonts::FontBook;
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, MediaAsset, ObjectDiagnosticKind,
     ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType, Page, PageElement, PlacedImage,
     RenderedPage, RichTextBox, RichTextCodeBlock, RichTextObjectContent, RichTextObjectSpan,
-    RichTextParagraph, RichTextParagraphType, RichTextTable, RichTextTableCell, RichTextTableRow,
+    RichTextParagraph, RichTextParagraphType,
 };
 
 fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
@@ -23,21 +33,8 @@ fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
 
 fn text(source: &str, density: u32) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: source.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
-        font_size: Some(45.0 / density as f32),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..text_fixture::plain_text(source, BoundingBox::default(), 45.0 / density as f32)
     }
 }
 
@@ -88,39 +85,9 @@ fn table(anchor: i32, child: RichTextBox) -> RichTextObjectSpan {
     let frame = bounds(-31.0, -19.0, 600.0, 180.0);
     object(
         anchor,
-        RichTextObjectContent::Table(Box::new(RichTextTable {
-            style: serde_json::from_str(
-                r#"{
-            "heading_column_enabled": false, "heading_row_enabled": false,
-            "max_height_enabled": false,
-            "metadata": {"property_mask": [], "field_mask": [],
-                "fixed_trailing_data": [], "flexible_trailing_data": []}
-        }"#,
-            )
-            .unwrap(),
-            bbox: frame,
-            rotation_degrees: None,
-            column_widths: vec![600.0],
-            rows: vec![RichTextTableRow {
-                max_height: None,
-                min_height: None,
-                metadata: Default::default(),
-                index: 0,
-                height: 180.0,
-                cells: vec![RichTextTableCell {
-                    border: None,
-                    metadata: Default::default(),
-                    column_index: 0,
-                    row_span: 1,
-                    column_span: 1,
-                    background_color: 0,
-                    has_own_background_color: false,
-                    bbox: frame,
-                    editable: false,
-                    content: child,
-                }],
-            }],
-        })),
+        RichTextObjectContent::Table(Box::new(table_fixture::single_cell_table(
+            frame, 600.0, 180.0, child,
+        ))),
     )
 }
 
@@ -166,30 +133,6 @@ fn source(svg: &str) -> String {
         .collect()
 }
 
-fn point(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
-    let coordinate = |key| {
-        node.ancestors()
-            .find_map(|ancestor| ancestor.attribute(key))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut point = (coordinate("x"), coordinate("y"));
-    for ancestor in node.ancestors() {
-        if let Some(value) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = value.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
-    point
-}
-
 #[derive(Debug)]
 struct Glyph {
     text: String,
@@ -197,38 +140,17 @@ struct Glyph {
     y: f64,
 }
 
-fn collect_glyphs(group: &usvg::Group, glyphs: &mut Vec<Glyph>) {
-    for node in group.children() {
-        match node {
-            usvg::Node::Group(group) => collect_glyphs(group, glyphs),
-            usvg::Node::Text(text) => {
-                for layout in text.layouted() {
-                    for glyph in &layout.positioned_glyphs {
-                        let transform = text.abs_transform().pre_concat(glyph.transform());
-                        glyphs.push(Glyph {
-                            text: glyph.text.clone(),
-                            x: f64::from(transform.tx),
-                            y: f64::from(transform.ty),
-                        });
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 fn glyphs(page: &RenderedPage) -> Vec<Glyph> {
-    let database = sdocx::fonts::FontBook::default().database();
-    let options = usvg::Options {
-        font_resolver: svg_fonts::font_resolver(&database),
-        fontdb: database,
-        ..Default::default()
-    };
-    let tree = usvg::Tree::from_str(&page.svg, &options).unwrap();
-    let mut output = Vec::new();
-    collect_glyphs(tree.root(), &mut output);
-    output
+    let mut glyphs = Vec::new();
+    svg_fonts::for_each_glyph(&page.svg, &FontBook::default(), |text, glyph| {
+        let transform = text.abs_transform().pre_concat(glyph.transform());
+        glyphs.push(Glyph {
+            text: glyph.text.clone(),
+            x: f64::from(transform.tx),
+            y: f64::from(transform.ty),
+        });
+    });
+    glyphs
 }
 
 fn glyph<'a>(glyphs: &'a [Glyph], character: &str) -> &'a Glyph {
@@ -260,14 +182,17 @@ fn inline_images_follow_native_visual_order_and_context_specific_margins() {
                     let actual = glyphs(&page);
                     let origin = glyph(&actual, "A").x;
                     let margin = if flow { 4.0 * f64::from(density) } else { 0.0 };
-                    close(point(image).0, origin + 58.64501953125 + margin);
+                    close(
+                        inherited_position(image).0,
+                        origin + 58.64501953125 + margin,
+                    );
                     close(glyph(&actual, "C").x, origin + 29.35546875);
                     close(
                         glyph(&actual, "B").x,
                         origin + 78.64501953125 + 2.0 * margin,
                     );
                     close(glyph(&actual, "D").x, origin + 106.66015625 + 2.0 * margin);
-                    close(point(image).1 + 12.0, glyph(&actual, "A").y);
+                    close(inherited_position(image).1 + 12.0, glyph(&actual, "A").y);
                     assert_eq!(source(&page.svg), "A\u{202e}BC\u{202c}D");
                     assert!(
                         page.object_diagnostics.is_empty(),
@@ -311,8 +236,14 @@ fn multiple_images_reverse_visually_while_retaining_logical_child_order() {
                 let actual = glyphs(&page);
                 let origin = glyph(&actual, "A").x;
                 let margin = if flow { 4.0 * f64::from(density) } else { 0.0 };
-                close(point(images[1]).0, origin + 58.64501953125 + margin);
-                close(point(images[0]).0, origin + 88.64501953125 + 3.0 * margin);
+                close(
+                    inherited_position(images[1]).0,
+                    origin + 58.64501953125 + margin,
+                );
+                close(
+                    inherited_position(images[0]).0,
+                    origin + 88.64501953125 + 3.0 * margin,
+                );
                 close(
                     glyph(&actual, "B").x,
                     origin + 108.64501953125 + 4.0 * margin,
@@ -340,7 +271,7 @@ fn wrapping_filters_objects_into_the_retained_paragraph_order() {
             .unwrap();
         let actual = glyphs(&page);
         let first = glyph(&actual, "A");
-        close(point(image).0, first.x + 29.35546875);
+        close(inherited_position(image).0, first.x + 29.35546875);
         close(glyph(&actual, "B").x, first.x + 49.35546875);
         close(glyph(&actual, "C").x, first.x);
         close(glyph(&actual, "D").x, first.x + 29.28955078125);
@@ -374,7 +305,7 @@ fn justification_expands_visual_spaces_without_expanding_object_margins() {
             let origin = glyph(&actual, "A").x;
             close(glyph(&actual, "C").x, origin + 29.35546875);
             close(
-                point(image).0,
+                inherited_position(image).0,
                 origin + 58.64501953125 + if flow { 4.0 } else { 0.0 },
             );
             close(glyph(&actual, "B").x, origin + 242.4755859375);
@@ -405,7 +336,7 @@ fn nested_code_and_table_frames_keep_zero_inline_margins() {
                         .unwrap();
                     let actual = glyphs(&page);
                     let origin = glyph(&actual, "A").x;
-                    close(point(image).0, origin + 58.64501953125);
+                    close(inherited_position(image).0, origin + 58.64501953125);
                     close(glyph(&actual, "B").x, origin + 78.64501953125);
                     close(glyph(&actual, "C").x, origin + 29.35546875);
                     assert_eq!(source(&page.svg), "A\u{202e}BC\u{202c}D");

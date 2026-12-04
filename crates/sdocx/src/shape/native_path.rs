@@ -1,4 +1,4 @@
-use super::{NativePathCommand, visit_path};
+use super::{NativePathCommand, scan_path};
 use crate::Result;
 
 const OVAL_DIAGONAL: f32 = f32::from_bits(0x3f35_04f3);
@@ -8,7 +8,7 @@ const MODEL_LINK_EPSILON: f64 = 0.0005;
 const MODEL_PI: f64 = f64::from_bits(0x4009_21fb_5444_2d18);
 
 /// The common Model loader's derived path and orientation after normalizing a
-/// saved shape path. `source` remains the original WDoc byte stream.
+/// saved shape path.
 pub(crate) struct ModelPath {
     #[cfg_attr(not(feature = "render"), allow(dead_code))]
     pub(crate) commands: Vec<NativePathCommand>,
@@ -18,34 +18,39 @@ pub(crate) struct ModelPath {
     pub(crate) vertical_flip: bool,
 }
 
-/// Parse and normalize the ordinary saved-shape route through Model's common
-/// loader. `input_frame` is true for paths read from a saved WDoc shape.
-/// Unknown verbs, malformed counts, unrepresentable helper inputs, and
-/// trailing bytes reject the whole path.
+pub(crate) struct SavedModelPath {
+    commands: Vec<NativePathCommand>,
+    complete_nonempty: bool,
+}
+
+impl SavedModelPath {
+    pub(crate) fn read(data: &[u8]) -> Result<Self> {
+        let mut commands = Vec::new();
+        let scanned = scan_path(data, |command| commands.push(command))?;
+        Ok(Self {
+            commands,
+            complete_nonempty: scanned.commands.is_complete_nonempty()
+                && scanned.bytes_consumed == data.len(),
+        })
+    }
+}
+
+/// Normalize the ordinary saved-shape route through Model's common loader.
+/// `input_frame` is true for paths read from a saved WDoc shape.
 pub(crate) fn normalize_model_path(
-    data: &[u8],
+    source: &SavedModelPath,
     bounds: [f64; 4],
     angle: f32,
     mut horizontal_flip: bool,
     mut vertical_flip: bool,
     input_frame: bool,
-) -> Result<Option<ModelPath>> {
-    if !angle.is_finite() {
-        return Ok(None);
+) -> Option<ModelPath> {
+    if !source.complete_nonempty || !angle.is_finite() {
+        return None;
     }
-    let mut source = Vec::new();
-    let (consumed, _) = visit_path(data, |command| source.push(command))?;
-    if data.len() < 4 {
-        return Ok(None);
-    }
-    let declared = u32::from_le_bytes(data[..4].try_into().expect("four-byte count")) as usize;
-    if declared == 0 || source.len() != declared || consumed != data.len() {
-        return Ok(None);
-    }
-
-    let mut commands = Vec::with_capacity(source.len());
+    let mut commands = Vec::with_capacity(source.commands.len());
     let mut previous_source = None;
-    for command in source {
+    for &command in &source.commands {
         let can_link = previous_source.is_some_and(|previous| {
             !matches!(
                 previous,
@@ -56,7 +61,7 @@ pub(crate) fn normalize_model_path(
             NativePathCommand::Arc(values) => {
                 let values = values.map(|value| value as f32);
                 if values.iter().any(|value| !value.is_finite()) {
-                    return Ok(None);
+                    return None;
                 }
                 let left = values[0];
                 let top = values[1];
@@ -71,7 +76,7 @@ pub(crate) fn normalize_model_path(
                 let points =
                     match super::model_arc::expand([left, top, right, bottom, values[4], sweep]) {
                         Some(points) if !points.is_empty() => points,
-                        _ => return Ok(None),
+                        _ => return None,
                     };
                 let full_turn = raw_sweep.to_bits() == 360.0f32.to_bits();
                 let allow_link = can_link && !commands.is_empty();
@@ -80,7 +85,7 @@ pub(crate) fn normalize_model_path(
             NativePathCommand::Oval(values) => {
                 let [x1, y1, x2, y2] = values.map(|value| value as f32);
                 if ![x1, y1, x2, y2].into_iter().all(f32::is_finite) {
-                    return Ok(None);
+                    return None;
                 }
                 let left = x1.min(x2);
                 let top = y1.min(y2);
@@ -95,20 +100,17 @@ pub(crate) fn normalize_model_path(
                     MODEL_FULL_TURN,
                 ]) {
                     Some(points) if !points.is_empty() => points,
-                    _ => return Ok(None),
+                    _ => return None,
                 };
                 append_model_arc(&mut commands, points, true, false);
             }
-            command => match narrow_model_command(command) {
-                Some(command) => commands.push(command),
-                None => return Ok(None),
-            },
+            command => commands.push(narrow_model_command(command)?),
         }
         previous_source = Some(command);
     }
     let mut normalized_bounds = bounds.map(|value| value as f32);
     if !normalized_bounds.iter().all(|value| value.is_finite()) {
-        return Ok(None);
+        return None;
     }
     if normalized_bounds[0] > normalized_bounds[2] {
         normalized_bounds.swap(0, 2);
@@ -123,13 +125,13 @@ pub(crate) fn normalize_model_path(
     }
     rotate_model_commands(&mut commands, normalized_bounds, angle);
     if !commands.iter().all(model_command_finite) {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(ModelPath {
+    Some(ModelPath {
         commands,
         horizontal_flip,
         vertical_flip,
-    }))
+    })
 }
 
 fn append_model_arc(
@@ -205,14 +207,22 @@ fn narrow_model_command(command: NativePathCommand) -> Option<NativePathCommand>
 }
 
 fn model_command_finite(command: &NativePathCommand) -> bool {
-    let finite = |point: &[f64; 2]| point.iter().all(|value| (*value as f32).is_finite());
-    match command {
-        NativePathCommand::Move(point) | NativePathCommand::Line(point) => finite(point),
-        NativePathCommand::Quadratic(points) => points.iter().all(finite),
-        NativePathCommand::Cubic(points) => points.iter().all(finite),
-        NativePathCommand::Close => true,
-        NativePathCommand::Arc(_) | NativePathCommand::Oval(_) => false,
-    }
+    !matches!(
+        command,
+        NativePathCommand::Arc(_) | NativePathCommand::Oval(_)
+    ) && command_fits_f32(command)
+}
+
+pub(crate) fn command_fits_f32(command: &NativePathCommand) -> bool {
+    let coordinates: &[f64] = match command {
+        NativePathCommand::Move(point) | NativePathCommand::Line(point) => point,
+        NativePathCommand::Quadratic(points) => points.as_flattened(),
+        NativePathCommand::Cubic(points) => points.as_flattened(),
+        NativePathCommand::Arc(values) => values,
+        NativePathCommand::Oval(values) => values,
+        NativePathCommand::Close => &[],
+    };
+    coordinates.iter().all(|&value| (value as f32).is_finite())
 }
 
 pub(crate) fn rotate_model_commands(
@@ -257,38 +267,26 @@ pub(crate) fn visit_drawing_path(
     data: &[u8],
     mut visitor: impl FnMut(NativePathCommand),
 ) -> Result<(usize, bool)> {
-    if data.len() < 4 {
-        return visit_path(data, visitor);
-    }
-    let declared = u32::from_le_bytes(data[..4].try_into().expect("four-byte count")) as usize;
-    let mut visited = 0usize;
-    let mut supported = true;
-    let mut emit = |command| visitor(command);
-    let (consumed, _) = visit_path(data, |command| {
-        visited += 1;
-        match command {
-            NativePathCommand::Oval(bounds) => {
-                if let Some(commands) = oval_commands(bounds) {
-                    for command in commands {
-                        emit(command);
-                    }
-                } else {
-                    supported = false;
-                }
+    let mut every_expansion_supported = true;
+    let path = scan_path(data, |command| match command {
+        NativePathCommand::Oval(bounds) => {
+            if let Some(commands) = oval_commands(bounds) {
+                commands.into_iter().for_each(&mut visitor);
+            } else {
+                every_expansion_supported = false;
             }
-            NativePathCommand::Arc(values) => {
-                if let Some(commands) = super::native_arc::expand(values) {
-                    for command in commands {
-                        emit(command);
-                    }
-                } else {
-                    supported = false;
-                }
-            }
-            _ => emit(command),
         }
+        NativePathCommand::Arc(values) => {
+            if let Some(commands) = super::native_arc::expand(values) {
+                commands.into_iter().for_each(&mut visitor);
+            } else {
+                every_expansion_supported = false;
+            }
+        }
+        _ => visitor(command),
     })?;
-    Ok((consumed, supported && declared != 0 && visited == declared))
+    let supported = path.commands.is_complete_nonempty() && every_expansion_supported;
+    Ok((path.bytes_consumed, supported))
 }
 
 fn oval_commands(bounds: [f64; 4]) -> Option<[NativePathCommand; 10]> {

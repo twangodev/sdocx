@@ -289,23 +289,16 @@ pub(super) fn prepare_inkpen2_internal(
     }
     let mut sample_ends = output.sample_ends;
     *sample_ends.last_mut()? = output.terminal.end;
-    let mut bounds: Option<BoundingBox> = None;
-    for [cx, cy, rx, ry, ..] in &output.vertices {
-        let current = BoundingBox {
+    let bounds = output
+        .vertices
+        .iter()
+        .map(|[cx, cy, rx, ry, ..]| BoundingBox {
             x_min: f64::from(*cx) - f64::from(*rx),
             y_min: f64::from(*cy) - f64::from(*ry),
             x_max: f64::from(*cx) + f64::from(*rx),
             y_max: f64::from(*cy) + f64::from(*ry),
-        };
-        if let Some(old) = &mut bounds {
-            old.x_min = old.x_min.min(current.x_min);
-            old.y_min = old.y_min.min(current.y_min);
-            old.x_max = old.x_max.max(current.x_max);
-            old.y_max = old.y_max.max(current.y_max);
-        } else {
-            bounds = Some(current);
-        }
-    }
+        })
+        .reduce(BoundingBox::union);
     let source_color = stroke.color.or(Some(argb_rgb(argb)));
     let color = if active_rainbow {
         // The native palette supplies each stamp's RGB. Keep the saved base

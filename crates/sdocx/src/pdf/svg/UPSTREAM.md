@@ -21,6 +21,8 @@ The unused OpenType SVG-glyph callback and its private convenience entry points
 are omitted.
 
 Clip-rule collection appends into one shared buffer across nested groups and text.
+Painted paths and simple clipping paths share the SVG-to-PDF segment conversion.
+Clipping applies the accumulated transform to each control point and endpoint.
 
 `LICENSE_APACHE`, `LICENSE_MIT`, and `NOTICE.md` are copied from the same commit
 of <https://github.com/LaurenzV/krilla>. Upstream attributes the SVG converter to

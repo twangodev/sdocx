@@ -1310,12 +1310,12 @@ bounded in the [output support table](../rendering-support.md#output-and-verific
 
 Image admission remains a separate boundary in PDF export.
 Archive image admission owns bytes by filename extension without decoding them.
-The [PDF resolver](../../crates/sdocx/src/pdf.rs) decodes the PNG frame within a
-64 MiB decoded-buffer limit. For Rust document scenes it also records
-embedded-data resolution failure and checks
-raster-image constructor admission and positive dimensions before usvg can omit
-the image silently. The bundled [image converter](../../crates/sdocx/src/pdf/svg/image.rs)
-propagates constructor rejection through its
+The [PDF resolver](../../crates/sdocx/src/pdf.rs) validates PNG dimensions and
+decodes the frame within a 64 MiB buffer limit. For Rust document scenes it also
+records embedded-data resolution failures and checks constructor admission and
+positive dimensions for other raster formats before usvg can omit the image.
+The bundled [image converter](../../crates/sdocx/src/pdf/svg/image.rs) constructs
+PDF images at draw time and propagates constructor rejection through its
 [caller](../../crates/sdocx/src/pdf/svg/group.rs) under the document exporter's strict
 setting. These confirmed failures return `PdfError::InvalidImage`, rather than a
 successful PDF with the rejected image missing. JPEG/WebP constructor admission
@@ -1353,7 +1353,8 @@ completed exports keep their captured theme. Debugger background/replay requests
 still return only SVG and default ink color. The
 [render-report contract](../svg-rendering.md#render-diagnostics) records these
 scopes and compatibility boundaries. The
-[CLI](../../crates/sdocx-cli/src/main.rs) also reports render diagnostics.
+[CLI warning reporter](../../crates/sdocx-cli/src/render_warnings.rs) also reports
+render diagnostics.
 
 ### Historical MagicPen vector experiments
 

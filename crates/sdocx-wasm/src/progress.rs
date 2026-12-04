@@ -2,10 +2,13 @@ use sdocx::Progress;
 use serde::Serialize;
 use wasm_bindgen::JsValue;
 
-pub(crate) fn observer(callback: &js_sys::Function) -> impl FnMut(Progress) + '_ {
+pub(crate) fn observer(callback: Option<&js_sys::Function>) -> impl FnMut(Progress) + '_ {
     let mut previous: Option<Progress> = None;
     let mut last_sent = f64::NEG_INFINITY;
     move |progress| {
+        let Some(callback) = callback else {
+            return;
+        };
         let now = js_sys::Date::now();
         let transition = previous.is_none_or(|previous| {
             previous.stage != progress.stage || previous.total != progress.total

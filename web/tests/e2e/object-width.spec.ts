@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { zipSync } from 'fflate';
-import { PDFDocument, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
+import { PDFDocument } from 'pdf-lib';
+import { pdfObjectText } from '../fixtures/pdf-objects';
 import { expect, test } from '../fixtures/browser';
-import { join, zero, u16, u32, f32, f64, frame } from '../fixtures/wdoc';
+import { join, zero, u16, u32, f32, f64, frame, lengthPrefixedUtf16, objectBase, singleLayerPage } from '../fixtures/wdoc';
 
 interface WidthCase {
 	width: number;
@@ -22,12 +23,7 @@ const cases: WidthCase[] = [
 	{ width: 70, constraint: 2, bX: 0, wrapped: true }
 ];
 
-const utf16 = (value: string) => join(u16(value.length), Buffer.from(value, 'utf16le'));
 const record = (fixed: Buffer) => join(u32(0), Buffer.from([1, 0, 1, 0]), fixed);
-
-function base(bbox: number[]) {
-	return frame(0, 1, join(u32(5500), u16(2), Buffer.from('tx'), zero(8), ...bbox.map(f64), zero(5)), f32(0));
-}
 
 function text(source: string, objectSpans = zero(8), cell = false) {
 	const label = Buffer.from(source, 'utf16le');
@@ -38,14 +34,14 @@ function text(source: string, objectSpans = zero(8), cell = false) {
 	const paragraphs = cell ? join(u32(1), u16(20), ...[4, 0, 0, 1].map(u32), f32(1)) : u32(0);
 	const sections = source ? join(u16(1), u32(0), u32(source.length)) : u16(0);
 	const common = join(u32(source.length), label, u32(spans.length), ...spans, paragraphs, zero(16), zero(1), sections, objectSpans);
-	return join(base([0, 0, 0, 0]), frame(6, 0), frame(7, 1, zero(0), join(u32(common.length), common)));
+	return join(objectBase('tx', [0, 0, 0, 0]), frame(6, 0), frame(7, 1, zero(0), join(u32(common.length), common)));
 }
 
 function table() {
 	const content = text('T', zero(8), true);
 	const cell = record(join(...[0, 1, 1, 0].map(u32), ...[0, 0, 20, 20].map(f64), zero(1), u32(content.length), content));
 	const row = record(join(f32(20), u32(0), u32(1), u32(cell.length), cell));
-	return join(base([0, 0, 20, 20]), frame(22, 12, zero(0), join(u32(1), f32(60), u32(1), u32(row.length), row), 4));
+	return join(objectBase('tx', [0, 0, 20, 20]), frame(22, 12, zero(0), join(u32(1), f32(60), u32(1), u32(row.length), row), 4));
 }
 
 function flowNote(example: WidthCase) {
@@ -53,17 +49,13 @@ function flowNote(example: WidthCase) {
 	const objectSpans = join(u32(1), u32(0), u32(1), u32(object.length + 20), u32(object.length), u32(22), object, u32(1), u32(1), u32(example.constraint));
 	const title = text('');
 	const body = text('A\ufffcB', objectSpans);
-	const fixedNote = join(zero(4), Buffer.from([1, 0, 1, 0]), u32(5500), utf16('width'), u32(12), zero(16), ...[example.width, 500, 0, 0, 4000].map(u32), u32(title.length), title, u32(body.length), body, u32(360), u32(500));
+	const fixedNote = join(zero(4), Buffer.from([1, 0, 1, 0]), u32(5500), lengthPrefixedUtf16('width'), u32(12), zero(16), ...[example.width, 500, 0, 0, 4000].map(u32), u32(title.length), title, u32(body.length), body, u32(360), u32(500));
 	fixedNote.writeUInt32LE(fixedNote.length, 0);
-	const note = join(fixedNote, utf16('Samsung Notes'));
-	const header = join(zero(8), Buffer.from([1, 0, 5]), zero(5), ...[0, example.width, 500, 0, 0].map(u32), utf16('width'), zero(8), u32(5500), u32(4000));
-	header.writeUInt32LE(header.length, 0);
-	header.writeUInt32LE(header.length, 4);
-	const layer = join(u32(20), zero(4), Buffer.from([2, 2, 0, 3, 0, 0, 0]), zero(5), u32(0), zero(32));
-	const tag = join(u32(5500), utf16('width'), zero(8), u32(0), utf16(''), u32(example.width), f32(500), utf16('Samsung Notes'), u32(4), u32(4), utf16(''), u32(4000), zero(8), u32(0), u16(0), Buffer.from('Document for S-Pen SDK'));
+	const note = join(fixedNote, lengthPrefixedUtf16('Samsung Notes'));
+	const tag = join(u32(5500), lengthPrefixedUtf16('width'), zero(8), u32(0), lengthPrefixedUtf16(''), u32(example.width), f32(500), lengthPrefixedUtf16('Samsung Notes'), u32(4), u32(4), lengthPrefixedUtf16(''), u32(4000), zero(8), u32(0), u16(0), Buffer.from('Document for S-Pen SDK'));
 	return zipSync({
 		'note.note': join(note, createHash('sha256').update(note).digest()),
-		'width.page': join(header, u16(1), u16(0), layer, zero(32), Buffer.from('Page for SAMSUNG S-Pen SDK')),
+		'width.page': singleLayerPage('width', example.width, 500),
 		'end_tag.bin': join(u16(tag.length), tag)
 	});
 }
@@ -128,10 +120,9 @@ test('native Flow uses prepared table width for following text and wrapping', as
 		expect(result.imageCount).toBe(0);
 		const pdf = await PDFDocument.load(new Uint8Array(result.pdf));
 		expect(pdf.getPageCount()).toBe(1);
-		const objects = pdf.context.enumerateIndirectObjects().map(([, value]) => value);
-		const dictionaries = objects.map(value => value instanceof PDFRawStream ? value.dict.toString() : value.toString()).join('\n');
-		const contents = objects.filter((value): value is PDFRawStream => value instanceof PDFRawStream)
-			.map(stream => Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1')).join('\n');
+		const objects = pdfObjectText(pdf);
+		const dictionaries = objects.dictionaries();
+		const contents = objects.decodedStreams();
 		expect(dictionaries).toContain('/FontFile2');
 		expect(dictionaries).toContain('/ToUnicode');
 		expect(dictionaries).not.toMatch(/\/Subtype \/Image\b/);

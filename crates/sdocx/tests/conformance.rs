@@ -1,34 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::Component;
 
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
-const MANIFEST: &str = include_str!("../../../conformance/corpus.json");
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Manifest {
-    version: u32,
-    fixtures: Vec<Fixture>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Fixture {
-    id: String,
-    sdocx: Asset,
-    reference_pdf: Asset,
-    expected: Expectations,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Asset {
-    path: PathBuf,
-    sha256: String,
-}
+#[path = "helpers/locked_corpus.rs"]
+mod corpus;
+use corpus::{MANIFEST, Manifest, corpus_root, parse_manifest};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,11 +56,8 @@ struct PageObjectExpectations {
     lines: Option<usize>,
 }
 
-fn read_manifest(json: &str) -> Result<Manifest, String> {
-    let manifest: Manifest = serde_json::from_str(json).map_err(|error| error.to_string())?;
-    if manifest.version != 1 || manifest.fixtures.is_empty() {
-        return Err("manifest must use version 1 and contain fixtures".into());
-    }
+fn read_manifest(json: &str) -> Result<Manifest<Expectations>, String> {
+    let manifest: Manifest<Expectations> = parse_manifest(json)?;
     let mut ids = HashSet::new();
     for fixture in &manifest.fixtures {
         if fixture.id.is_empty()
@@ -144,28 +118,6 @@ fn read_manifest(json: &str) -> Result<Manifest, String> {
         }
     }
     Ok(manifest)
-}
-
-fn corpus_root() -> PathBuf {
-    std::env::var_os("SDOCX_CORPUS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../hf"))
-}
-
-fn verified_asset(root: &Path, asset: &Asset) -> Result<PathBuf, String> {
-    let path = root
-        .join(&asset.path)
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    if !path.starts_with(root) {
-        return Err(format!("{} is outside the corpus", asset.path.display()));
-    }
-    let bytes = fs::read(&path).map_err(|error| error.to_string())?;
-    let actual = format!("{:x}", Sha256::digest(bytes));
-    if actual != asset.sha256 {
-        return Err(format!("{}: SHA-256 mismatch", asset.path.display()));
-    }
-    Ok(path)
 }
 
 fn check_count(label: &str, actual: usize, expected: Option<usize>) -> Result<(), String> {
@@ -546,13 +498,15 @@ fn manifest_rejects_unknown_fields_duplicates_and_invalid_metadata() {
 #[test]
 #[ignore = "requires the external Hugging Face compatibility corpus"]
 fn external_corpus_matches_locked_expectations() {
-    let root = corpus_root()
-        .canonicalize()
-        .expect("corpus directory; see conformance/README.md");
+    let root = corpus_root().expect("corpus directory; see conformance/README.md");
     for fixture in read_manifest(MANIFEST).unwrap().fixtures {
-        let path = verified_asset(&root, &fixture.sdocx)
+        let (path, _) = fixture
+            .sdocx
+            .read_verified(&root)
             .unwrap_or_else(|error| panic!("{}: {error}", fixture.id));
-        let _reference = verified_asset(&root, &fixture.reference_pdf)
+        let (_reference, _) = fixture
+            .reference_pdf
+            .read_verified(&root)
             .unwrap_or_else(|error| panic!("{}: {error}", fixture.id));
         #[cfg(feature = "pdf")]
         {
@@ -576,14 +530,15 @@ fn external_corpus_matches_locked_expectations() {
 #[cfg(feature = "render")]
 #[ignore = "requires the external Hugging Face compatibility corpus"]
 fn image_fixture_renders_all_embedded_images_on_their_reference_pages() {
-    let root = corpus_root().canonicalize().unwrap();
+    let root = corpus_root().unwrap();
     let fixture = read_manifest(MANIFEST)
         .unwrap()
         .fixtures
         .into_iter()
         .find(|fixture| fixture.id == "03-image-placement")
         .unwrap();
-    let document = sdocx::parse(verified_asset(&root, &fixture.sdocx).unwrap()).unwrap();
+    let (path, _) = fixture.sdocx.read_verified(&root).unwrap();
+    let document = sdocx::parse(path).unwrap();
     let rendered = sdocx::render_document_svg(&document, &sdocx::RenderOptions::default());
     assert_eq!(rendered.len(), 3);
     assert_eq!(
@@ -691,14 +646,15 @@ fn image_fixture_renders_all_embedded_images_on_their_reference_pages() {
 #[cfg(feature = "render")]
 #[ignore = "requires the external Hugging Face compatibility corpus"]
 fn shapes_fixture_preserves_calibration_samples_and_renders_native_geometry() {
-    let root = corpus_root().canonicalize().unwrap();
+    let root = corpus_root().unwrap();
     let fixture = read_manifest(MANIFEST)
         .unwrap()
         .fixtures
         .into_iter()
         .find(|fixture| fixture.id == "02-shapes-and-dot-calibration")
         .unwrap();
-    let document = sdocx::parse(verified_asset(&root, &fixture.sdocx).unwrap()).unwrap();
+    let (path, _) = fixture.sdocx.read_verified(&root).unwrap();
+    let document = sdocx::parse(path).unwrap();
     assert_eq!(document.pages.len(), 2);
     assert_eq!(
         document.metadata.default_page_dimensions,

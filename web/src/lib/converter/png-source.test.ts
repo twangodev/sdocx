@@ -71,4 +71,5 @@ it('retains the HTML image fallback and revokes its temporary URL', async () => 
 	await expect(svgToPng('<svg/>', 1)).resolves.toBe(png);
 	expect(drawImage).toHaveBeenCalledWith(image, 0, 0, 12, 24);
 	expect(revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:fallback');
+	expect(revokeUrl).toHaveBeenCalledBefore(drawImage);
 });

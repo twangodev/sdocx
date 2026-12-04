@@ -434,7 +434,8 @@ pub struct RenderOptions {
     #[cfg_attr(feature = "serde", serde(default))]
     pub montblanc_profile: Option<MontblancRenderProfile>,
     /// Assert a fresh drawable and two output pixels per page unit for Montblanc.
-    /// For 10–11 points, sizes 0.5–2 are admitted; for 12–20 points, only size 1.5 is admitted.
+    /// This scale caps the input at 24 points and requires a pen width of 0.5–2.5
+    /// for 10–24 points. The sampler applies additional input limits at both scales.
     /// Combining this with a Montblanc profile, or using unsupported inputs,
     /// falls back to generic paint.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -457,4 +458,11 @@ pub struct RenderOptions {
     /// Native display profile used to size point-list artwork.
     #[cfg_attr(feature = "serde", serde(default))]
     pub point_marker_target: PointMarkerTarget,
+}
+
+impl RenderOptions {
+    pub(super) fn fountain_v16_output_scale(&self) -> Option<f32> {
+        let scale = self.fountain_v16_output_scale_profile?.pixels_per_page_unit;
+        crate::ink::fountain_v16_inverse_scale(scale).map(|_| scale)
+    }
 }

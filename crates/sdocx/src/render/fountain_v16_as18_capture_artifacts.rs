@@ -3,8 +3,8 @@
 //! preparation and paint plan; captured native AddPoint upload records and the
 //! native Mesa frame remain explicit external evidence.
 
-use super::super::vector::{Group, Scene, Styled, Svg, Transform, ViewBox};
-use super::{V16Plan, render};
+use super::super::vector::{FinishedRetainedScene, Group, Scene, Styled, Svg, Transform, ViewBox};
+use super::{PdfShading, V16Plan, inspect_retained_pdf, render};
 use crate::{Color, Point, Stroke};
 use flate2::read::ZlibDecoder;
 use sha2::{Digest, Sha256};
@@ -766,7 +766,7 @@ fn retained_scene(
                 1,
             )),
     );
-    scene.retain_text();
+    scene.retain_native_paint();
     // Matrix/viewport evidence maps source pixels directly to GL framebuffer
     // pixels. glReadPixels begins at lower-left, so SVG applies one Y reversal.
     scene.scope(
@@ -775,9 +775,12 @@ fn retained_scene(
             assert!(render(svg, prepared, false, None));
         },
     );
-    let text = scene.take_native_text();
-    let mut ink = scene.take_native_ink();
-    let text_error = scene.take_native_text_error();
+    let FinishedRetainedScene {
+        mut svg,
+        text,
+        mut ink,
+        text_error,
+    } = scene.finish_retained();
     assert!(
         text_error.is_none(),
         "retained V16 scene text state: {text_error:?}"
@@ -802,7 +805,6 @@ fn retained_scene(
         // production admits full-coverage circles for ordinary V16 color.
         ink = Default::default();
     }
-    let mut svg = scene.finish();
     if preserve_legacy_circle_geometry {
         svg = circle_geometry_svg(&svg, 76);
     }
@@ -830,20 +832,23 @@ fn retained_scene_with_default_ink(
                 1,
             )),
     );
-    scene.retain_text();
+    scene.retain_native_paint();
     scene.scope(
         Group::new().transformed(Transform::matrix_unrounded(svg_transform)),
         |svg| assert!(render(svg, prepared, false, None)),
     );
-    let text = scene.take_native_text();
-    let ink = scene.take_native_ink();
-    let text_error = scene.take_native_text_error();
+    let FinishedRetainedScene {
+        svg,
+        text,
+        ink,
+        text_error,
+    } = scene.finish_retained();
     assert!(
         text_error.is_none(),
         "retained V16 scene text state: {text_error:?}"
     );
     crate::render::RenderedScene {
-        page: crate::RenderedPage::new(0, WIDTH, HEIGHT, scene.finish()),
+        page: crate::RenderedPage::new(0, WIDTH, HEIGHT, svg),
         text,
         ink,
         text_error,
@@ -869,7 +874,7 @@ fn retained_scene_with_direct_type4_ink(
                 1,
             )),
     );
-    scene.retain_text();
+    scene.retain_native_paint();
     let id = scene
         .native_ink()
         .register_radial(records, bounds, saved_alpha, false)
@@ -880,16 +885,19 @@ fn retained_scene_with_direct_type4_ink(
             .transformed(Transform::matrix_unrounded(svg_transform)),
         |svg| assert!(render(svg, prepared, false, None)),
     );
-    let text = scene.take_native_text();
-    let ink = scene.take_native_ink();
-    let text_error = scene.take_native_text_error();
+    let FinishedRetainedScene {
+        svg,
+        text,
+        ink,
+        text_error,
+    } = scene.finish_retained();
     assert!(
         text_error.is_none(),
         "Type 4 experiment text state: {text_error:?}"
     );
     assert_eq!(ink.len(), 1, "exactly one experimental Type 4 field");
     crate::render::RenderedScene {
-        page: crate::RenderedPage::new(0, WIDTH, HEIGHT, scene.finish()),
+        page: crate::RenderedPage::new(0, WIDTH, HEIGHT, svg),
         text,
         ink,
         text_error,
@@ -918,33 +926,7 @@ fn type4_function_programs(pdf_bytes: &[u8]) -> Vec<Vec<u8>> {
 }
 
 fn type4_vector_pdf_summary(retained: &crate::render::RenderedScene) -> (Vec<u8>, usize, usize) {
-    let bytes =
-        crate::pdf::render_native_scene_pdf_for_test(retained, &crate::PdfOptions::default())
-            .expect("experimental DirectSourceOver scene exports to PDF");
-    let pdf = lopdf::Document::load_mem(&bytes).expect("Type 4 experiment PDF parses");
-    assert_eq!(pdf.get_pages().len(), 1);
-    let mut images = 0;
-    let mut type1_shadings = 0;
-    for object in pdf.objects.values() {
-        if let Ok(stream) = object.as_stream() {
-            images += usize::from(
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .and_then(lopdf::Object::as_name)
-                    .ok()
-                    == Some(b"Image".as_slice()),
-            );
-        }
-        if let Ok(dict) = object.as_dict() {
-            type1_shadings += usize::from(
-                dict.get(b"ShadingType")
-                    .and_then(lopdf::Object::as_i64)
-                    .ok()
-                    == Some(1),
-            );
-        }
-    }
+    let (bytes, images, type1_shadings) = inspect_retained_pdf(retained, PdfShading::Function);
     assert_eq!(images, 0, "Type 4 candidate remains vector");
     assert!(
         type1_shadings > 0,
@@ -1062,66 +1044,14 @@ fn alpha_support_metrics(native: &[u8], rendered: &[u8]) -> serde_json::Value {
 }
 
 fn vector_pdf(retained: &crate::render::RenderedScene) -> (Vec<u8>, usize, usize) {
-    let bytes =
-        crate::pdf::render_native_scene_pdf_for_test(retained, &crate::PdfOptions::default())
-            .expect("retained V16 scene exports to PDF");
-    let pdf = lopdf::Document::load_mem(&bytes).expect("PDF parses");
-    assert_eq!(pdf.get_pages().len(), 1);
-    let mut images = 0;
-    let mut shadings = 0;
-    for object in pdf.objects.values() {
-        if let Ok(stream) = object.as_stream() {
-            images += usize::from(
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .and_then(lopdf::Object::as_name)
-                    .ok()
-                    == Some(b"Image".as_slice()),
-            );
-        }
-        if let Ok(dict) = object.as_dict() {
-            shadings += usize::from(
-                dict.get(b"ShadingType")
-                    .and_then(lopdf::Object::as_i64)
-                    .ok()
-                    == Some(3),
-            );
-        }
-    }
+    let (bytes, images, shadings) = inspect_retained_pdf(retained, PdfShading::Radial);
     assert_eq!(images, 0, "candidate PDF remains vector");
     assert!(shadings > 0, "V16 radial coverage stays as PDF shading");
     (bytes, images, shadings)
 }
 
 fn vector_pdf_summary(retained: &crate::render::RenderedScene) -> (Vec<u8>, usize, usize) {
-    let bytes =
-        crate::pdf::render_native_scene_pdf_for_test(retained, &crate::PdfOptions::default())
-            .expect("retained partial-alpha V16 scene exports to PDF");
-    let pdf = lopdf::Document::load_mem(&bytes).expect("partial-alpha PDF parses");
-    assert_eq!(pdf.get_pages().len(), 1);
-    let mut images = 0;
-    let mut radial_shadings = 0;
-    for object in pdf.objects.values() {
-        if let Ok(stream) = object.as_stream() {
-            images += usize::from(
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .and_then(lopdf::Object::as_name)
-                    .ok()
-                    == Some(b"Image".as_slice()),
-            );
-        }
-        if let Ok(dict) = object.as_dict() {
-            radial_shadings += usize::from(
-                dict.get(b"ShadingType")
-                    .and_then(lopdf::Object::as_i64)
-                    .ok()
-                    == Some(3),
-            );
-        }
-    }
+    let (bytes, images, radial_shadings) = inspect_retained_pdf(retained, PdfShading::Radial);
     assert_eq!(images, 0, "partial-alpha comparison PDF stays vector");
     (bytes, images, radial_shadings)
 }

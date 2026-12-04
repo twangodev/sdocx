@@ -33,6 +33,12 @@ pub struct PaintInkBounds {
     pub bottom: f32,
 }
 
+impl PaintInkBounds {
+    pub(super) fn edges(self) -> [f32; 4] {
+        [self.left, self.top, self.right, self.bottom]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaintGlyphMetrics {
     pub advance: f32,

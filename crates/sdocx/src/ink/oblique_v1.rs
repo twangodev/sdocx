@@ -5,6 +5,7 @@
 //! duplicate, alternating, and stress paths. It does not establish arbitrary
 //! stroke histories, input decoding, or renderer state.
 
+use super::oblique::scaled_repeat_count;
 use super::path::{P, Quad};
 
 const MAX_SAMPLES: usize = 1_000_000;
@@ -14,26 +15,7 @@ const SHORT_PATH_DEFAULT: f32 = 5.0;
 const TOOL1_SHORT_PATH: f32 = 50.0;
 
 fn repeat_count(size: f32, length: f32) -> Option<usize> {
-    if !size.is_finite() || !length.is_finite() || size < 0.0 || length < 0.0 {
-        return None;
-    }
-    let scaled = if size <= 5.0 {
-        length * 0.5
-    } else if size <= 10.0 {
-        length / 3.0
-    } else if size <= 15.0 {
-        length * 0.25
-    } else if size <= 20.0 {
-        length / 5.0
-    } else if size <= 30.0 {
-        length * 0.125
-    } else if size <= 40.0 {
-        length / 7.0
-    } else if size <= 55.0 {
-        length / 9.0
-    } else {
-        length / 10.0
-    };
+    let scaled = scaled_repeat_count(size, length)?;
     // Native converts the scaled value with FCVTZS into a signed W register.
     // Keep conversion overflow outside this bounded finite domain.
     if !scaled.is_finite() || scaled >= i32::MAX as f32 {
@@ -43,56 +25,50 @@ fn repeat_count(size: f32, length: f32) -> Option<usize> {
     (count <= MAX_SAMPLES).then_some(count)
 }
 
-/// Return the `getPosTan` positions emitted by one native V1 redrawLine path.
-/// The caller's endpoint `drawPoint` is separate and intentionally omitted.
-fn quadratic_path_samples(
-    start: P,
-    control: P,
-    end: P,
-    size: f32,
-    emission_budget: usize,
-) -> Option<Vec<P>> {
-    let path = Quad::new(start, control, end);
-    if path.length == 0.0 || !path.length.is_finite() {
-        return None;
-    }
-    let count = repeat_count(size, path.length)?;
-    if count > emission_budget {
-        return None;
-    }
-    let step = path.length / count as f32;
-    let mut distance = 0.0_f32;
-    let mut samples = Vec::with_capacity(count);
-    for _ in 0..count {
-        samples.push(path.at(distance));
-        distance += step;
-    }
-    Some(samples)
+enum SamplePhase {
+    Redraw,
+    Terminal,
 }
 
-fn quadratic_terminal_samples(
+impl SamplePhase {
+    fn distances(
+        self,
+        size: f32,
+        length: f32,
+        emission_budget: usize,
+    ) -> Option<impl ExactSizeIterator<Item = f32>> {
+        let repeats = repeat_count(size, length)?;
+        let samples = match self {
+            Self::Redraw => repeats,
+            Self::Terminal => repeats.checked_add(1)?,
+        };
+        if samples > emission_budget {
+            return None;
+        }
+        let step = length / repeats as f32;
+        let mut distance = 0.0;
+        Some((0..samples).map(move |_| {
+            let current = distance;
+            distance += step;
+            current
+        }))
+    }
+}
+
+fn quadratic_samples(
     start: P,
     control: P,
     end: P,
     size: f32,
+    phase: SamplePhase,
     emission_budget: usize,
 ) -> Option<Vec<P>> {
     let path = Quad::new(start, control, end);
-    if path.length == 0.0 || !path.length.is_finite() {
+    if path.length == 0.0 {
         return None;
     }
-    let count = repeat_count(size, path.length)?;
-    if count.checked_add(1)? > emission_budget {
-        return None;
-    }
-    let step = path.length / count as f32;
-    let mut distance = 0.0_f32;
-    let mut samples = Vec::with_capacity(count + 1);
-    for _ in 0..=count {
-        samples.push(path.at(distance));
-        distance += step;
-    }
-    Some(samples)
+    let distances = phase.distances(size, path.length, emission_budget)?;
+    Some(distances.map(|distance| path.at(distance)).collect())
 }
 
 fn line_path_samples(start: P, end: P, size: f32, emission_budget: usize) -> Option<Vec<P>> {
@@ -105,19 +81,13 @@ fn line_path_samples(start: P, end: P, size: f32, emission_budget: usize) -> Opt
     if length == 0.0 {
         return Some(Vec::new());
     }
-    let count = repeat_count(size, length)?;
-    if count > emission_budget {
-        return None;
-    }
-    let step = length / count as f32;
+    let distances = SamplePhase::Redraw.distances(size, length, emission_budget)?;
     let scale = 32767.0_f32 * f32::from_bits(0x3800_00fd);
-    let mut distance = 0.0_f32;
-    let mut samples = Vec::with_capacity(count);
-    for _ in 0..count {
-        samples.push(start.lerp(end, distance * scale / length));
-        distance += step;
-    }
-    Some(samples)
+    Some(
+        distances
+            .map(|distance| start.lerp(end, distance * scale / length))
+            .collect(),
+    )
 }
 
 struct Cubic {
@@ -208,18 +178,12 @@ fn cubic_terminal_samples(
     if path.length == 0.0 || !path.length.is_finite() || path.segments.is_empty() {
         return None;
     }
-    let count = repeat_count(size, path.length)?;
-    if count.checked_add(1)? > emission_budget {
-        return None;
+    let distances = SamplePhase::Terminal.distances(size, path.length, emission_budget)?;
+    let mut samples = Vec::with_capacity(distances.len());
+    for distance in distances {
+        samples.push(path.at(distance)?);
     }
-    let step = path.length / count as f32;
-    let mut out = Vec::with_capacity(count + 1);
-    let mut distance = 0.0_f32;
-    for _ in 0..=count {
-        out.push(path.at(distance)?);
-        distance += step;
-    }
-    Some(out)
+    Some(samples)
 }
 
 fn append_sampled_path(
@@ -296,7 +260,13 @@ pub(super) fn prepare_selected_v1_stream(
     }
     let mut output = Vec::new();
     let mut redraw_line_ends = Vec::with_capacity(points.len() - 1);
+    #[cfg(test)]
     let mut redraw_line_rt = Vec::with_capacity(points.len() - 1);
+    let mut record_redraw_end = |callback_count, _rt_previous: P| {
+        redraw_line_ends.push(callback_count);
+        #[cfg(test)]
+        redraw_line_rt.push(_rt_previous);
+    };
     let mut rt_previous = *points.first()?;
     if !curve_enabled {
         for pair in points.windows(2) {
@@ -307,8 +277,7 @@ pub(super) fn prepare_selected_v1_stream(
             // explicit RT +344 update at 0x38f38–0x38f44.
             append_direct_point(&mut output, rt_previous, pair[1])?;
             rt_previous = pair[1];
-            redraw_line_ends.push(output.len());
-            redraw_line_rt.push(rt_previous);
+            record_redraw_end(output.len(), rt_previous);
         }
         let terminal_start = output.len();
         // The no-curve endPen line is zero length at the final source point;
@@ -347,8 +316,7 @@ pub(super) fn prepare_selected_v1_stream(
         };
         if delta.x < MIN_DELTA && delta.y < MIN_DELTA {
             // Native returns before updating +124 for this coordinate gate.
-            redraw_line_ends.push(output.len());
-            redraw_line_rt.push(rt_previous);
+            record_redraw_end(output.len(), rt_previous);
             continue;
         }
         let distance = current.sub(previous).len();
@@ -359,8 +327,7 @@ pub(super) fn prepare_selected_v1_stream(
                 // Native still updates +124 at the common return tail.
                 last_accepted = current;
                 previous = current;
-                redraw_line_ends.push(output.len());
-                redraw_line_rt.push(rt_previous);
+                record_redraw_end(output.len(), rt_previous);
                 continue;
             }
         } else {
@@ -372,14 +339,20 @@ pub(super) fn prepare_selected_v1_stream(
             needs_control = false;
             previous = current;
             last_accepted = current;
-            redraw_line_ends.push(output.len());
-            redraw_line_rt.push(rt_previous);
+            record_redraw_end(output.len(), rt_previous);
             continue;
         }
 
         let endpoint = control.mid(current);
         let path_budget = MAX_SAMPLES.checked_sub(output.len())?.checked_sub(1)?;
-        let path_samples = quadratic_path_samples(start, control, endpoint, size, path_budget)?;
+        let path_samples = quadratic_samples(
+            start,
+            control,
+            endpoint,
+            size,
+            SamplePhase::Redraw,
+            path_budget,
+        )?;
         append_sampled_path(&mut output, &mut rt_previous, path_samples.iter().copied())?;
         // The saved V1 redraw loop passes the endpoint flag to each
         // redrawLine call. This direct endpoint AddPoint does not update RT
@@ -393,8 +366,7 @@ pub(super) fn prepare_selected_v1_stream(
         control = current;
         previous = current;
         last_accepted = current;
-        redraw_line_ends.push(output.len());
-        redraw_line_rt.push(rt_previous);
+        record_redraw_end(output.len(), rt_previous);
     }
 
     let terminal_start = output.len();
@@ -414,7 +386,14 @@ pub(super) fn prepare_selected_v1_stream(
         append_sampled_path(
             &mut output,
             &mut rt_previous,
-            quadratic_terminal_samples(start, control, *points.last()?, size, terminal_budget)?,
+            quadratic_samples(
+                start,
+                control,
+                *points.last()?,
+                size,
+                SamplePhase::Terminal,
+                terminal_budget,
+            )?,
         )?;
     }
     (output.len() <= MAX_SAMPLES).then_some(V1CallbackStream {
@@ -482,7 +461,7 @@ mod tests {
     }
 
     fn assert_vector_buffer(
-        triangles: &[super::super::oblique::CoverageTriangle],
+        triangles: &[super::super::CoverageTriangle],
         case: &Value,
         phase: &str,
         case_name: &str,
@@ -490,10 +469,10 @@ mod tests {
         let actual: Vec<u8> = triangles
             .iter()
             .flat_map(|triangle| {
-                triangle.0.iter().flat_map(|vertex| {
+                triangle.vertices.iter().flat_map(|vertex| {
                     [
-                        vertex.position.x.to_bits().to_le_bytes(),
-                        vertex.position.y.to_bits().to_le_bytes(),
+                        vertex.x.to_bits().to_le_bytes(),
+                        vertex.y.to_bits().to_le_bytes(),
                         vertex.coverage.to_bits().to_le_bytes(),
                     ]
                     .into_iter()

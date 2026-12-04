@@ -1,5 +1,5 @@
-use super::cubic::Cubic;
 use super::*;
+use crate::ink::path::Cubic;
 enum Curve {
     Q(Quad),
     C(Cubic),

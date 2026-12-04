@@ -3,7 +3,7 @@
 //! Numeric contracts are pinned to synthetic native Drawing fixtures. Saved-source
 //! admission and intrinsic-atlas paint live in the renderer adapter.
 
-use super::path::{P, Quad};
+use super::path::{Cubic, P, Quad};
 
 /// Hard work limits for callers that admit saved source into this sampler.
 pub const MAX_SOURCE_EVENTS: usize = 65_536;
@@ -33,85 +33,13 @@ pub struct BoundedSample {
     pub sample_ends: Vec<usize>,
 }
 
-struct Cubic {
-    p: [P; 4],
-    segments: Vec<(f32, u16)>,
-    length: f32,
-}
-
-impl Cubic {
-    fn new(p: [P; 4]) -> Self {
-        let mut path = Self {
-            p,
-            segments: Vec::new(),
-            length: 0.0,
-        };
-        path.split(p, 0, 32767);
-        path
-    }
-
-    fn split(&mut self, p: [P; 4], t0: u16, t1: u16) {
-        let line = |a: P, b: P, t: f32| P {
-            x: (b.x - a.x).mul_add(t, a.x),
-            y: (b.y - a.y).mul_add(t, a.y),
-        };
-        let one = line(p[0], p[3], f32::from_bits(0x3eaa_aaab));
-        let two = line(p[0], p[3], f32::from_bits(0x3f2a_aaab));
-        let dev1 = (p[1].x - one.x).abs().max((p[1].y - one.y).abs());
-        let dev2 = (p[2].x - two.x).abs().max((p[2].y - two.y).abs());
-        if t1 - t0 >= 1024 && (dev1 > 0.5 || dev2 > 0.5) {
-            let a = p[0].mid(p[1]);
-            let b = p[1].mid(p[2]);
-            let c = p[2].mid(p[3]);
-            let d = a.mid(b);
-            let e = b.mid(c);
-            let f = d.mid(e);
-            let t = (t0 + t1) / 2;
-            self.split([p[0], a, d, f], t0, t);
-            self.split([f, e, c, p[3]], t, t1);
-        } else {
-            let next = self.length + p[0].sub(p[3]).len();
-            if next > self.length {
-                self.length = next;
-                self.segments.push((next, t1));
-            }
-        }
-    }
-
-    fn parameter(&self, d: f32) -> f32 {
-        // getPosTan clamps the requested path distance to [0, getLength()]
-        // before its segment lookup (Base 0xbd408–0xbd41c). The endPen loop
-        // can advance one ULP beyond the path length after its final sample.
-        let d = d.clamp(0.0, self.length);
-        let i = self
-            .segments
-            .partition_point(|&(end, _)| end < d)
-            .min(self.segments.len() - 1);
-        let (start, t0) = if i == 0 {
-            (0.0, 0)
-        } else {
-            self.segments[i - 1]
-        };
-        let (end, t1) = self.segments[i];
-        let scale = f32::from_bits(0x3800_00fd);
-        let t0 = t0 as f32 * scale;
-        let t1 = t1 as f32 * scale;
-        t0 + (d - start) * (t1 - t0) / (end - start)
-    }
-
-    fn at(&self, d: f32) -> P {
-        let t = self.parameter(d);
-        let line = |a: f32, b: f32, t| (b - a).mul_add(t, a);
-        let x0 = line(self.p[0].x, self.p[1].x, t);
-        let x1 = line(self.p[1].x, self.p[2].x, t);
-        let x2 = line(self.p[2].x, self.p[3].x, t);
-        let y0 = line(self.p[0].y, self.p[1].y, t);
-        let y1 = line(self.p[1].y, self.p[2].y, t);
-        let y2 = line(self.p[2].y, self.p[3].y, t);
-        let x = line(line(x0, x1, t), line(x1, x2, t), t);
-        let y = line(line(y0, y1, t), line(y1, y2, t), t);
-        P { x, y }
-    }
+fn cubic_at(points: [P; 4], distance: f32) -> P {
+    let path = Cubic::new(points);
+    // getPosTan clamps distance to [0, getLength()] before its segment lookup
+    // (Base 0xbd408–0xbd41c). The endPen loop can advance beyond the length.
+    let t = path.parameter(distance.clamp(0.0, path.length));
+    // ChineseBrush evaluates even t == 0, which can change a signed zero.
+    path.evaluate_at_parameter(t)
 }
 
 #[derive(Clone, Copy)]
@@ -142,7 +70,7 @@ impl Path {
                 }
             }
             Self::Quad(a, b, c) => Quad::new(a, b, c).at(d),
-            Self::Cubic(p) => Cubic::new(p).at(d),
+            Self::Cubic(p) => cubic_at(p, d),
         }
     }
 }
@@ -827,6 +755,25 @@ mod tests {
     use super::*;
     use serde_json::Value;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn cubic_clamps_distance_and_evaluates_the_start() {
+        let path = Path::Cubic([
+            P { x: -0.0, y: 0.0 },
+            P { x: 1.0, y: 0.75 },
+            P { x: 2.0, y: 0.0 },
+            P { x: 3.0, y: 0.0 },
+        ]);
+        for distance in [-1.0, 0.0] {
+            assert_eq!(path.at(distance).x.to_bits(), 0.0_f32.to_bits());
+        }
+        let length = path.length();
+        let next = f32::from_bits(length.to_bits() + 1);
+        let end = path.at(length);
+        let clamped = path.at(next);
+        assert_eq!(clamped.x.to_bits(), end.x.to_bits());
+        assert_eq!(clamped.y.to_bits(), end.y.to_bits());
+    }
 
     fn words(hex: &str) -> Vec<u32> {
         hex.as_bytes()

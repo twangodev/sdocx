@@ -91,7 +91,7 @@ fn observe_with_fonts(content: &RichTextBox, fonts: &FontBook) -> RetainedLine {
             .filter(|pair| !Arc::ptr_eq(&pair[0].cluster.run, &pair[1].cluster.run))
             .count();
     let mut scene = Scene::new(Svg::new());
-    scene.retain_text();
+    scene.retain_native_paint();
     render_retained_line(
         &mut scene,
         &styled,

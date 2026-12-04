@@ -1,5 +1,17 @@
 #![cfg(feature = "render")]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
+#[cfg(feature = "serde")]
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+
+#[cfg(any(feature = "pdf", feature = "serde"))]
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+
 use base64::Engine;
 use sdocx::fonts::{FontBook, fontdb};
 use sha2::{Digest, Sha256};
@@ -106,36 +118,12 @@ fn hyperlink(start: u32, end: u32) -> RichTextSpan {
 
 #[cfg(feature = "serde")]
 fn table(content: RichTextBox) -> RichTextObjectContent {
-    use sdocx::{RichTextTable, RichTextTableCell, RichTextTableRow};
-    let style = serde_json::from_str(r#"{
-        "heading_column_enabled": false, "heading_row_enabled": false, "max_height_enabled": false,
-        "metadata": {"property_mask": [], "field_mask": [], "fixed_trailing_data": [], "flexible_trailing_data": []}
-    }"#).unwrap();
-    RichTextObjectContent::Table(Box::new(RichTextTable {
-        style,
-        bbox: bounds(),
-        rotation_degrees: None,
-        column_widths: vec![1600.0],
-        rows: vec![RichTextTableRow {
-            max_height: None,
-            min_height: None,
-            metadata: Default::default(),
-            index: 0,
-            height: 400.0,
-            cells: vec![RichTextTableCell {
-                border: None,
-                metadata: Default::default(),
-                column_index: 0,
-                row_span: 1,
-                column_span: 1,
-                background_color: 0,
-                has_own_background_color: false,
-                bbox: bounds(),
-                editable: false,
-                content,
-            }],
-        }],
-    }))
+    RichTextObjectContent::Table(Box::new(table_fixture::single_cell_table(
+        bounds(),
+        1600.0,
+        400.0,
+        content,
+    )))
 }
 
 fn document(context: Context, mut content: RichTextBox) -> Document {
@@ -720,13 +708,16 @@ fn modern_composition_flags_preserve_native_styling_in_every_text_context() {
             );
             let inspected = PdfComposition::read(&retained.bytes);
             inspected.assert_source("A B C D", &context);
-            let colors = inspected.fill_colors;
-            for expected in [[37, 37, 37], [52, 101, 120]] {
-                assert!(
-                    colors.contains(&expected),
-                    "{context}: retained PDF lost {expected:?}: {colors:?}"
-                );
-            }
+            inspected.assert_background(
+                &[[37; 3]],
+                Some(([37; 3], 25.0 / 255.0, svg_rectangle_bounds(*tag_background))),
+                &context,
+            );
+            assert!(
+                inspected.fill_colors.contains(&[52, 101, 120]),
+                "{context}: retained PDF lost the ordinary background: {:?}",
+                inspected.fill_colors
+            );
         }
     }
 }
@@ -1047,29 +1038,21 @@ fn add_composition_image_asset(document: &mut Document) {
     });
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(feature = "pdf", feature = "serde"))]
 fn svg_style_point(node: roxmltree::Node<'_, '_>) -> [f64; 2] {
-    let coordinate = |name| {
-        node.ancestors()
-            .find_map(|node| node.attribute(name))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut point = [coordinate("x"), coordinate("y")];
-    for ancestor in node.ancestors() {
-        if let Some(transform) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = transform.parse().unwrap();
-            point = [
-                transform.a * point[0] + transform.c * point[1] + transform.e,
-                transform.b * point[0] + transform.d * point[1] + transform.f,
-            ];
-        }
-    }
-    point
+    let (x, y) = svg_geometry::inherited_position(node);
+    [x, y]
+}
+
+#[cfg(feature = "pdf")]
+fn svg_rectangle_bounds(node: roxmltree::Node<'_, '_>) -> [f64; 4] {
+    let [x, y] = svg_style_point(node);
+    [
+        x,
+        y,
+        node.attribute("width").unwrap().parse().unwrap(),
+        node.attribute("height").unwrap().parse().unwrap(),
+    ]
 }
 
 #[cfg(feature = "serde")]
@@ -1192,7 +1175,7 @@ fn composing_tag_object_bands_use_the_measured_object_line() {
                     )
                     .unwrap();
                     let pdf = PdfComposition::read(&retained.bytes);
-                    pdf.assert_object_background(
+                    pdf.assert_background(
                         &[[37; 3]],
                         (context != "Flow").then_some((
                             [37; 3],
@@ -1303,25 +1286,9 @@ fn mixed_object_backgrounds_survive_transparent_glyph_overwrites_in_widget_conte
             )
             .unwrap();
             let pdf = PdfComposition::read(&retained.bytes);
-            let expected = (context == "Table").then(|| {
-                let band = bands[0];
-                let point = svg_style_point(band);
-                (
-                    [37; 3],
-                    25.0 / 255.0,
-                    [
-                        point[0],
-                        point[1],
-                        band.attribute("width").unwrap().parse().unwrap(),
-                        band.attribute("height").unwrap().parse().unwrap(),
-                    ],
-                )
-            });
-            pdf.assert_object_background(
-                &[[17, 34, 51], [18, 52, 86], [37; 3]],
-                expected,
-                &context,
-            );
+            let expected = (context == "Table")
+                .then(|| ([37; 3], 25.0 / 255.0, svg_rectangle_bounds(bands[0])));
+            pdf.assert_background(&[[17, 34, 51], [18, 52, 86], [37; 3]], expected, &context);
             assert_eq!(pdf.source, "AB", "{context}: selectable source");
             assert_eq!(pdf.image_resources, 1, "{context}: image preserved");
             for glyph in &pdf.text_positions {
@@ -1469,26 +1436,15 @@ fn object_backgrounds_keep_converter_guards_and_span_overwrite_order() {
                 } else {
                     widget_color
                 };
-                pdf.assert_object_background(
+                pdf.assert_background(
                     &[[17, 34, 51], [18, 52, 86], [37; 3]],
                     expected.map(|color| {
-                        let band = bands[0];
-                        let point = svg_style_point(band);
                         let (rgb, alpha) = match color {
                             "#112233" => ([17, 34, 51], 1.0),
                             "#252525" => ([37; 3], 25.0 / 255.0),
                             _ => unreachable!(),
                         };
-                        (
-                            rgb,
-                            alpha,
-                            [
-                                point[0],
-                                point[1],
-                                band.attribute("width").unwrap().parse().unwrap(),
-                                band.attribute("height").unwrap().parse().unwrap(),
-                            ],
-                        )
+                        (rgb, alpha, svg_rectangle_bounds(bands[0]))
                     }),
                     &format!("{context}: {name}"),
                 );
@@ -1936,7 +1892,7 @@ struct PdfRectangle {
 
 #[cfg(feature = "pdf")]
 impl PdfComposition {
-    fn assert_object_background(
+    fn assert_background(
         &self,
         colors: &[[u8; 3]],
         expected: Option<([u8; 3], f64, [f64; 4])>,
@@ -1956,7 +1912,7 @@ impl PdfComposition {
             let rectangle = backgrounds[0];
             assert_eq!(
                 rectangle.fill_color, color,
-                "{context}: retained ordinary background"
+                "{context}: painted background color"
             );
             assert!(
                 (rectangle.opacity - opacity).abs() < 0.00001,
@@ -3302,17 +3258,7 @@ fn mixed_styles_remain_selectable_vector_text_with_bundled_roboto() {
                     .is_ok_and(|dict| dict.has(b"FontFile2") || dict.has(b"FontFile3"))),
                 "{context:?}"
             );
-            assert!(
-                !pdf.objects
-                    .values()
-                    .any(|object| object.as_stream().is_ok_and(|stream| {
-                        stream
-                            .dict
-                            .get(b"Subtype")
-                            .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-                    })),
-                "{context:?}"
-            );
+            assert!(!pdf_objects::has_image_stream(&pdf), "{context:?}");
         }
     }
 }

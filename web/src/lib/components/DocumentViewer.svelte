@@ -99,7 +99,7 @@
 				{#if url}
 					{@const overlay =
 						debugPreview?.pageIndex === index ? debugPreview : null}
-					{@const replaying = !!overlay && overlay.position < (overlay.tracks.at(-1)?.end ?? 0)}
+					{@const replaying = overlay?.frame.partial ?? false}
 					<div
 						class="viewer-page relative max-w-full"
 						class:w-full={!zoom.pageFit}
@@ -121,8 +121,7 @@
 						{#if overlay}
 							<ReplayOverlay
 								replay={overlay.replay}
-								tracks={overlay.tracks}
-								position={overlay.position}
+								frame={overlay.frame}
 								selectedOffset={overlay.selectedOffset}
 								sampleIndex={overlay.sampleIndex}
 								onselect={overlay.onSelect}

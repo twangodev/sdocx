@@ -7,10 +7,10 @@ use super::vector::{
     ColorValue, Definitions, Gradient, Group, Image, LinearGradient, Mask, Paint, Rectangle,
     ReplayPart, Scene, Stop, StrokeIndex, Styled, SvgMask, Transform, Use,
 };
-use crate::{Color, Stroke, ink::airbrush};
-use std::io::Cursor;
+use crate::ink::{airbrush, host_raster::linear_coeff};
+use crate::{Color, Stroke};
 
-use super::RenderTheme;
+use super::{AirBrushRenderProfile, RenderTheme, argb_rgb};
 
 const PATTERN_R8: &[u8; 96 * 96] = include_bytes!("airbrush_assets/airbrush-pattern.r8");
 const MAX_STAMPS: usize = 32_768;
@@ -40,7 +40,7 @@ struct TriangleCoverage {
 }
 
 #[derive(Debug)]
-pub(crate) struct Prepared {
+pub(super) struct Prepared {
     coverage: Vec<[TriangleCoverage; 2]>,
     atlas_to_page: Vec<[[f64; 6]; 2]>,
     sample_ends: Vec<usize>,
@@ -53,27 +53,37 @@ pub(crate) struct Prepared {
     image_side: f64,
 }
 
-pub(crate) enum SourcePreparation {
-    Empty,
-    Paint(Box<Prepared>),
-}
-
-pub(crate) fn prepare(stroke: &Stroke, theme: RenderTheme, viewport: [u32; 2]) -> Option<Prepared> {
-    match prepare_source(stroke, theme, viewport, airbrush::SavedVersion::V2)? {
-        SourcePreparation::Paint(paint) => Some(*paint),
-        SourcePreparation::Empty => None,
-    }
-}
-
-pub(crate) fn prepare_source(
+pub(super) fn try_render(
+    scene: &mut Scene,
     stroke: &Stroke,
     theme: RenderTheme,
     viewport: [u32; 2],
-    version: airbrush::SavedVersion,
-) -> Option<SourcePreparation> {
+    profile: AirBrushRenderProfile,
+    replay_index: Option<usize>,
+) -> bool {
     if viewport.contains(&0) {
-        return None;
+        return false;
     }
+    let version = match profile {
+        AirBrushRenderProfile::SavedV1 => airbrush::SavedVersion::V1,
+        AirBrushRenderProfile::SavedV2 => airbrush::SavedVersion::V2,
+    };
+    let Some(source) = bounded_saved_source(stroke, version) else {
+        return false;
+    };
+    if source.rows.is_empty() {
+        // Native stationary V1 controls leave the target unchanged.
+        // Applying that result to other admitted empty V1 streams is an extrapolation.
+        return version == airbrush::SavedVersion::V1;
+    }
+    prepare_paint(source, stroke.color, theme, viewport)
+        .is_some_and(|paint| render(scene, &paint, replay_index))
+}
+
+fn bounded_saved_source(
+    stroke: &Stroke,
+    version: airbrush::SavedVersion,
+) -> Option<airbrush::SavedOutput> {
     let source_bytes = stroke
         .points
         .len()
@@ -85,12 +95,15 @@ pub(crate) fn prepare_source(
     if source_bytes > MAX_SOURCE_BYTES {
         return None;
     }
-    let source = airbrush::saved_from_stroke(stroke, version)?;
-    if source.rows.is_empty() {
-        // The native host-Mesa stationary controls leave the target unchanged.
-        // Applying this to other admitted empty V1 streams is an extrapolation.
-        return (version == airbrush::SavedVersion::V1).then_some(SourcePreparation::Empty);
-    }
+    airbrush::saved_from_stroke(stroke, version)
+}
+
+pub(super) fn prepare_paint(
+    source: airbrush::SavedOutput,
+    stroke_color: Option<Color>,
+    theme: RenderTheme,
+    viewport: [u32; 2],
+) -> Option<Prepared> {
     if source.rows.len() > MAX_STAMPS {
         return None;
     }
@@ -104,16 +117,7 @@ pub(crate) fn prepare_source(
 
     let native_argb = source.native_argb;
     let alpha = (native_argb >> 24) as u8;
-    let native_rgb = [
-        (native_argb >> 16) as u8,
-        (native_argb >> 8) as u8,
-        native_argb as u8,
-    ];
-    let source_color = stroke.color.unwrap_or(Color {
-        r: native_rgb[0],
-        g: native_rgb[1],
-        b: native_rgb[2],
-    });
+    let source_color = stroke_color.unwrap_or_else(|| argb_rgb(native_argb));
     let resolved = theme.foreground_color(source_color);
     let rgb = [resolved.r, resolved.g, resolved.b];
 
@@ -161,7 +165,7 @@ pub(crate) fn prepare_source(
             rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], pixel_alpha]);
         }
     }
-    let png = encode_png_rgba(edge, edge, &rgba)?;
+    let png = crate::ink_raster::encode_rgba8_png(edge, edge, &rgba).ok()?;
     if png.len() > MAX_PNG_BYTES {
         return None;
     }
@@ -181,7 +185,7 @@ pub(crate) fn prepare_source(
         .iter()
         .map(|row| native_uv_source_to_page(*row, half, viewport, pad_texels))
         .collect::<Option<Vec<_>>>()?;
-    Some(SourcePreparation::Paint(Box::new(Prepared {
+    Some(Prepared {
         coverage,
         sample_ends: source.sample_ends,
         terminal: source.terminal,
@@ -192,10 +196,10 @@ pub(crate) fn prepare_source(
         image_y: 0.0,
         image_side,
         atlas_to_page,
-    })))
+    })
 }
 
-pub(crate) fn render(scene: &mut Scene, prepared: &Prepared, replay_index: Option<usize>) -> bool {
+fn render(scene: &mut Scene, prepared: &Prepared, replay_index: Option<usize>) -> bool {
     let mut stamp_masks = Vec::new();
     if stamp_masks
         .try_reserve_exact(prepared.coverage.len())
@@ -364,27 +368,11 @@ fn orient_strip_triangles(quad: NativeQuad) -> Option<[NativeTriangle; 2]> {
 // Captured Mesa setup_variant_0: keep separate binary32 operations and its
 // half-pixel origin. Replacing this with an ideal affine loses nearest-cell ties.
 fn mesa_linear_plane(p: [[f32; 2]; 3], a: [f32; 3]) -> Option<UvPlane> {
-    let [p0, p1, p2] = p;
-    let [a0, a1, a2] = a;
-    let dx01 = p0[0] - p1[0];
-    let dy01 = p0[1] - p1[1];
-    let dx20 = p2[0] - p0[0];
-    let dy20 = p2[1] - p0[1];
-    let area = dx01 * dy20 - dy01 * dx20;
-    if area == 0.0 || !area.is_finite() {
+    let plane = linear_coeff(p.map(|[x, y]| (x, y)), a);
+    if plane.signed_area == 0.0 || !plane.signed_area.is_finite() {
         return None;
     }
-    let ooa = 1.0 / area;
-    let dy20ooa = dy20 * ooa;
-    let dy01ooa = dy01 * ooa;
-    let dx20ooa = dx20 * ooa;
-    let dx01ooa = dx01 * ooa;
-    let da01 = a0 - a1;
-    let da20 = a2 - a0;
-    let dx = da01 * dy20ooa - da20 * dy01ooa;
-    let dy = da20 * dx01ooa - da01 * dx20ooa;
-    let centered = dx * (p0[0] - 0.5) + dy * (p0[1] - 0.5);
-    let origin = a0 - centered;
+    let (origin, dx, dy) = plane.coefficients;
     (origin.is_finite() && dx.is_finite() && dy.is_finite()).then_some(UvPlane { origin, dx, dy })
 }
 
@@ -522,23 +510,6 @@ fn native_texel_alpha(r8: u8, native_alpha: u8) -> u8 {
     let sampled = f32::from_bits(normalized.to_bits() & !0x1fff);
     let input_alpha = f32::from(native_alpha) / 255.0;
     ((sampled * input_alpha) * 255.0).round_ties_even() as u8
-}
-
-fn encode_png_rgba(width: u32, height: u32, pixels: &[u8]) -> Option<Vec<u8>> {
-    let expected = usize::try_from(width.checked_mul(height)?.checked_mul(4)?).ok()?;
-    if pixels.len() != expected {
-        return None;
-    }
-    let mut encoded = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(Cursor::new(&mut encoded), width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().ok()?;
-        writer.write_image_data(pixels).ok()?;
-        writer.finish().ok()?;
-    }
-    Some(encoded)
 }
 
 #[cfg(test)]

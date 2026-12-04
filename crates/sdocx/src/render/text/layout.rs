@@ -450,11 +450,7 @@ fn prepare_object(
 
     let object_renderer = renderer.for_object_source(placement.object.source.clone());
     if placement.object.context == ObjectMeasurementContext::Body
-        && matches!(
-            span.layout_constraint,
-            crate::ObjectSpanLayoutConstraint::OverPages
-                | crate::ObjectSpanLayoutConstraint::OverPagesOverlapPadding
-        )
+        && span.layout_constraint.allows_page_spanning()
         && matches!(span.content.as_ref(), Some(crate::RichTextObjectContent::CodeBlock(code))
             if code.rotation_degrees.is_some_and(|rotation| rotation != 0.0))
     {
@@ -501,20 +497,13 @@ fn prepare_object(
     match &prepared {
         Ok(prepared) => {
             let height = prepared.height();
-            if matches!(
-                span.layout_constraint,
-                crate::ObjectSpanLayoutConstraint::OverPages
-                    | crate::ObjectSpanLayoutConstraint::OverPagesOverlapPadding
-            ) && (height as f32 - placement.object.height as f32).abs() > 0.001_f32
+            if span.layout_constraint.allows_page_spanning()
+                && (height as f32 - placement.object.height as f32).abs() > 0.001_f32
             {
                 placement.object.height = height;
             }
             if placement.object.context == super::ObjectMeasurementContext::Body
-                && matches!(
-                    span.layout_constraint,
-                    crate::ObjectSpanLayoutConstraint::OverPages
-                        | crate::ObjectSpanLayoutConstraint::OverPagesOverlapPadding
-                )
+                && span.layout_constraint.allows_page_spanning()
             {
                 match placement.object.callback_width_limit(
                     span,
@@ -1439,9 +1428,7 @@ fn try_layout_text_with_context(
     let mut paragraphs = styled.index.display_paragraphs().collect::<Vec<_>>();
     if paragraphs.is_empty()
         && styled.index.is_empty()
-        && paragraph_layout(text_box, 0, settings)
-            .bullet
-            .is_some_and(|bullet| !matches!(bullet.kind, BulletType::None | BulletType::Other(_)))
+        && text_box.has_supported_bullet(0)
         && let Some(paragraph) = styled.index.native_paragraphs().next()
     {
         paragraphs.push(Paragraph {
@@ -1516,17 +1503,9 @@ fn try_layout_text_with_context(
         } else {
             width
         };
-        let previous = match context {
-            LayoutContext::Flow | LayoutContext::Capture => styled
-                .index
-                .paragraph_index(paragraph.content.start)
-                .and_then(|ordinal| ordinal.checked_sub(1))
-                .and_then(|ordinal| paragraph_layout(text_box, ordinal, settings).bullet),
-            LayoutContext::Frame => paragraph_number
-                .checked_sub(1)
-                .and_then(|previous| paragraph_layouts.get(previous))
-                .and_then(|layout| layout.bullet),
-        };
+        let previous = paragraph_layouts[..paragraph_number]
+            .last()
+            .and_then(|layout| layout.bullet);
         let next = paragraph_layouts
             .get(paragraph_number + 1)
             .and_then(|layout| layout.bullet);
@@ -2815,14 +2794,16 @@ mod tests {
             end_paragraph: 3,
             payload: 5.0_f32.to_le_bytes().to_vec(),
         });
-        let placed = measure(&content, &[]);
-        let flow = measure_with_context(&content, &[], LayoutContext::Flow);
-        close(placed.lines[0].baseline, 110.0);
-        close(flow.lines[0].baseline, 110.0);
-        close(placed.lines[1].baseline, 123.5);
-        close(flow.lines[1].baseline, 123.5);
-        close(placed.lines[2].baseline, 142.0);
-        close(flow.lines[2].baseline, 142.0);
+        for context in [
+            LayoutContext::Frame,
+            LayoutContext::Flow,
+            LayoutContext::Capture,
+        ] {
+            let plan = measure_with_context(&content, &[], context);
+            close(plan.lines[0].baseline, 110.0);
+            close(plan.lines[1].baseline, 123.5);
+            close(plan.lines[2].baseline, 142.0);
+        }
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use super::super::paint_selection::{MAX_SELECTED_SCALARS, MAX_SOURCE_BYTES, MAX_SOURCE_UTF16};
 use super::*;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -284,6 +285,17 @@ fn invalid_ranges_and_budgets_fail_before_owned_source_or_index_allocation() {
     assert_eq!(
         PaintItemization::new(&source, 0..MAX_SELECTED_SCALARS as u32 + 1),
         Err(PaintItemizationError::InputBudget)
+    );
+
+    let astral_tail = "a".repeat(MAX_SELECTED_SCALARS) + "😀";
+    let end = MAX_SELECTED_SCALARS as u32;
+    assert_eq!(
+        PaintItemization::new(&astral_tail, 0..end + 1),
+        Err(PaintItemizationError::InputBudget)
+    );
+    assert_eq!(
+        PaintItemization::new(&astral_tail, 0..end + 3),
+        Err(PaintItemizationError::InvalidRange)
     );
 }
 

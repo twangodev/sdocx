@@ -58,10 +58,6 @@ fn captured_input(paint: &Paint) -> PaintMetricInput {
     }
 }
 
-fn ink_bits(ink: PaintInkBounds) -> [u32; 4] {
-    [ink.left, ink.top, ink.right, ink.bottom].map(f32::to_bits)
-}
-
 fn compare_capture(bytes: &[u8], hash: &str, expected: [usize; 3]) {
     assert_eq!(format!("{:x}", Sha256::digest(bytes)), hash);
     let capture: Capture = serde_json::from_slice(bytes).unwrap();
@@ -106,7 +102,7 @@ fn compare_capture(bytes: &[u8], hash: &str, expected: [usize; 3]) {
                 case.name
             );
             assert_eq!(
-                ink_bits(glyph.ink),
+                glyph.ink.edges().map(f32::to_bits),
                 ink,
                 "{} glyph {glyph_id} ink",
                 case.name
@@ -320,7 +316,7 @@ fn inkless_space_and_zero_advance_marks_remain_distinct() {
         .glyph(face.shape(buffer, &[]).unwrap().glyphs[0].id)
         .unwrap();
     assert!(space.advance > 0.0);
-    assert_eq!(ink_bits(space.ink), [0; 4]);
+    assert_eq!(space.ink.edges().map(f32::to_bits), [0; 4]);
     let mark = metrics.glyph(434).unwrap();
     assert_eq!(mark.advance, 0.0);
     assert!(mark.ink.right > mark.ink.left);

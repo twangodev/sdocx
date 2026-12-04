@@ -1,11 +1,17 @@
 #![cfg(feature = "render")]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[path = "support/svg_fonts.rs"]
 mod svg_fonts;
 
 use std::sync::Arc;
 
-use resvg::usvg;
 use sdocx::fonts::{FontBook, fontdb};
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, Page, PageElement, RenderedPage, RichTextBox,
@@ -13,28 +19,16 @@ use sdocx::{
 };
 
 fn text(value: &str) -> RichTextBox {
-    RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox {
+    text_fixture::plain_text(
+        value,
+        BoundingBox {
             x_min: 10.0,
             y_min: 20.0,
             x_max: 510.0,
             y_max: 620.0,
         },
-        rotation_degrees: None,
-        text: value.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(45.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    }
+        45.0,
+    )
 }
 
 fn render(mut content: RichTextBox, flow: bool, fonts: &FontBook) -> RenderedPage {
@@ -70,38 +64,17 @@ struct Glyph {
     x: f32,
 }
 
-fn collect_glyphs(group: &usvg::Group, output: &mut Vec<Glyph>) {
-    for node in group.children() {
-        match node {
-            usvg::Node::Group(group) => collect_glyphs(group, output),
-            usvg::Node::Text(text) => {
-                for span in text.layouted() {
-                    for glyph in &span.positioned_glyphs {
-                        output.push(Glyph {
-                            text: glyph.text.clone(),
-                            id: glyph.id.0,
-                            font: glyph.font,
-                            x: glyph.transform().tx,
-                        });
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 fn glyphs(page: &RenderedPage, fonts: &FontBook) -> Vec<Glyph> {
-    let database = fonts.database();
-    let options = usvg::Options {
-        font_resolver: svg_fonts::font_resolver(&database),
-        fontdb: database,
-        ..Default::default()
-    };
-    let tree = usvg::Tree::from_str(&page.svg, &options).unwrap();
-    let mut output = Vec::new();
-    collect_glyphs(tree.root(), &mut output);
-    output
+    let mut glyphs = Vec::new();
+    svg_fonts::for_each_glyph(&page.svg, fonts, |_, glyph| {
+        glyphs.push(Glyph {
+            text: glyph.text.clone(),
+            id: glyph.id.0,
+            font: glyph.font,
+            x: glyph.transform().tx,
+        });
+    });
+    glyphs
 }
 
 fn source(page: &RenderedPage) -> String {
@@ -282,13 +255,6 @@ fn coverage_fallback_preserves_selectable_vector_text_in_pdf() {
             .unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
         assert_eq!(pdf.extract_text(&[1]).unwrap().replace('\n', ""), source);
-        assert!(!pdf.objects.values().any(|object| {
-            object.as_stream().is_ok_and(|stream| {
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-            })
-        }));
+        assert!(!pdf_objects::has_image_stream(&pdf));
     }
 }

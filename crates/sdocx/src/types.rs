@@ -461,6 +461,24 @@ pub struct RichTextBox {
     pub gravity: Option<u8>,
 }
 
+impl RichTextBox {
+    pub(crate) fn paragraph_attributes(
+        &self,
+        ordinal: u32,
+    ) -> impl DoubleEndedIterator<Item = &RichTextParagraph> {
+        self.paragraphs.iter().filter(move |attribute| {
+            (attribute.start_paragraph..attribute.end_paragraph).contains(&ordinal)
+        })
+    }
+
+    pub(crate) fn has_supported_bullet(&self, ordinal: u32) -> bool {
+        self.paragraph_attributes(ordinal)
+            .rfind(|attribute| attribute.kind == RichTextParagraphType::Bullet)
+            .and_then(RichTextParagraph::bullet)
+            .is_some_and(|bullet| !matches!(bullet.kind, BulletType::None | BulletType::Other(_)))
+    }
+}
+
 /// An object embedded into flowing text at a UTF-16 text index.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -603,6 +621,13 @@ pub enum ObjectSpanLayoutConstraint {
     OverPagesOverlapPadding,
     OverPages,
     Other(u32),
+}
+
+#[cfg(feature = "render")]
+impl ObjectSpanLayoutConstraint {
+    pub(crate) const fn allows_page_spanning(self) -> bool {
+        matches!(self, Self::OverPages | Self::OverPagesOverlapPadding)
+    }
 }
 
 impl From<u32> for ObjectSpanLayoutConstraint {

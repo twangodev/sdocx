@@ -56,6 +56,42 @@ describe('ConverterWorkerSession generations', () => {
 		expect(newerSession.dispose).not.toHaveBeenCalled();
 	});
 
+	it('leaves the active session in place for older load and dispose requests', async () => {
+		const session = fakeSession('current');
+		const createSession = vi.fn(async () => session);
+		const worker = new ConverterWorkerSession(vi.fn(), createSession);
+		await worker.handle({ id: 1, generation: 2, type: 'load', bytes: new ArrayBuffer(1) });
+
+		await expect(worker.handle({ id: 2, generation: 1, type: 'dispose' })).resolves.toBeNull();
+		await expect(
+			worker.handle({ id: 3, generation: 1, type: 'load', bytes: new ArrayBuffer(1) })
+		).rejects.toThrow('Document load was superseded.');
+		await expect(worker.handle({ id: 4, generation: 2, type: 'inspect' })).resolves.toEqual({ label: 'current' });
+		expect(createSession).toHaveBeenCalledOnce();
+		expect(session.dispose).not.toHaveBeenCalled();
+	});
+
+	it('advances the generation and detaches the old session even when disposal throws', async () => {
+		const session = fakeSession('old');
+		session.dispose.mockImplementationOnce(() => { throw new Error('dispose failed'); });
+		const replacement = fakeSession('replacement');
+		const createSession = vi.fn().mockResolvedValueOnce(session).mockResolvedValueOnce(replacement);
+		const worker = new ConverterWorkerSession(vi.fn(), createSession);
+		await worker.handle({ id: 1, generation: 1, type: 'load', bytes: new ArrayBuffer(1) });
+
+		await expect(
+			worker.handle({ id: 2, generation: 2, type: 'load', bytes: new ArrayBuffer(1) })
+		).rejects.toThrow('dispose failed');
+		await expect(worker.handle({ id: 3, generation: 1, type: 'inspect' })).rejects.toThrow('Document load was superseded.');
+		await expect(worker.handle({ id: 4, generation: 2, type: 'inspect' })).rejects.toThrow('Load a document');
+		expect(createSession).toHaveBeenCalledOnce();
+
+		await expect(
+			worker.handle({ id: 5, generation: 2, type: 'load', bytes: new ArrayBuffer(1) })
+		).resolves.toEqual(replacement.summary());
+		expect(session.dispose).toHaveBeenCalledOnce();
+	});
+
 	it('disposes a session that finishes after a newer close', async () => {
 		const pending = deferred<ReturnType<typeof fakeSession>>();
 		const worker = new ConverterWorkerSession(vi.fn(), () => pending.promise);

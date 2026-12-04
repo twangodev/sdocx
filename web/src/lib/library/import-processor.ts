@@ -29,8 +29,10 @@ type SaveDocument = (
 	collectionId?: string
 ) => Promise<{ document: LibraryDocument; duplicate: boolean }>;
 
+type ImportClient = Pick<ConverterClientPort, 'load' | 'renderPage' | 'dispose' | 'destroy'>;
+
 interface ImportRun {
-	client?: ConverterClientPort;
+	client?: ImportClient;
 	cancelled: boolean;
 }
 
@@ -40,7 +42,7 @@ export class ImportProcessor {
 
 	constructor(
 		private readonly save: SaveDocument,
-		private readonly createClient: (onProgress: ProgressListener) => ConverterClientPort = (onProgress) => new ConverterClient(onProgress),
+		private readonly createClient: (onProgress: ProgressListener) => ImportClient = (onProgress) => new ConverterClient(onProgress),
 		private readonly thumbnail: (svg: string) => Promise<Blob> = createThumbnail
 	) {}
 

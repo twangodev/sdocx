@@ -3,7 +3,7 @@
 //! Inputs distinguish saved history from drawable state retained by the
 //! reused native object. Model admission is kept separate from numeric replay.
 
-use super::path::{P, Quad};
+use super::path::{Cubic, P, Quad};
 
 const MAX_MODEL_POINTS: usize = 65_536;
 const MAX_MODEL_ADD_POINTS: usize = 100_000;
@@ -562,12 +562,7 @@ fn terminal_end_pen_vectors_bounded(
     };
     let path = if state.nib.movement_armed {
         let midpoint = midpoint?;
-        TerminalPath::Cubic(TerminalCubic::new([
-            state.start,
-            state.control,
-            midpoint,
-            endpoint,
-        ]))
+        TerminalPath::Cubic(Cubic::new([state.start, state.control, midpoint, endpoint]))
     } else {
         TerminalPath::Quadratic(Quad::new(state.start, state.control, endpoint))
     };
@@ -610,7 +605,7 @@ fn terminal_end_pen_vectors_bounded(
 
 enum TerminalPath {
     Quadratic(Quad),
-    Cubic(TerminalCubic),
+    Cubic(Cubic),
 }
 
 impl TerminalPath {
@@ -624,97 +619,8 @@ impl TerminalPath {
     fn at(&self, distance: f32) -> Option<P> {
         match self {
             Self::Quadratic(path) if path.length > 0.0 => Some(path.at(distance)),
-            Self::Cubic(path) if !path.segments.is_empty() => Some(path.at(distance)),
+            Self::Cubic(path) if !path.is_empty() => Some(path.at(distance)),
             _ => None,
-        }
-    }
-}
-
-/// Base SmPath cubic subdivision used by GLV1 endPen.
-struct TerminalCubic {
-    points: [P; 4],
-    segments: Vec<(f32, u16)>,
-    length: f32,
-}
-
-impl TerminalCubic {
-    fn new(points: [P; 4]) -> Self {
-        let mut path = Self {
-            points,
-            segments: Vec::new(),
-            length: 0.0,
-        };
-        path.split(points, 0, 32767);
-        path
-    }
-
-    fn split(&mut self, p: [P; 4], t0: u16, t1: u16) {
-        let line = |a: P, b: P, t: f32| P {
-            x: (b.x - a.x).mul_add(t, a.x),
-            y: (b.y - a.y).mul_add(t, a.y),
-        };
-        let one = line(p[0], p[3], f32::from_bits(0x3eaa_aaab));
-        let two = line(p[0], p[3], f32::from_bits(0x3f2a_aaab));
-        let deviation_one = (p[1].x - one.x).abs().max((p[1].y - one.y).abs());
-        let deviation_two = (p[2].x - two.x).abs().max((p[2].y - two.y).abs());
-        if t1 - t0 >= 1024 && (deviation_one > 0.5 || deviation_two > 0.5) {
-            let a = p[0].mid(p[1]);
-            let b = p[1].mid(p[2]);
-            let c = p[2].mid(p[3]);
-            let d = a.mid(b);
-            let e = b.mid(c);
-            let f = d.mid(e);
-            let t = (t0 + t1) / 2;
-            self.split([p[0], a, d, f], t0, t);
-            self.split([f, e, c, p[3]], t, t1);
-        } else {
-            let next = self.length + p[0].sub(p[3]).len();
-            if next > self.length {
-                self.length = next;
-                self.segments.push((next, t1));
-            }
-        }
-    }
-
-    fn at(&self, distance: f32) -> P {
-        let index = self
-            .segments
-            .partition_point(|&(end, _)| end < distance)
-            .min(self.segments.len() - 1);
-        let (start, t0) = if index == 0 {
-            (0.0, 0)
-        } else {
-            self.segments[index - 1]
-        };
-        let (end, t1) = self.segments[index];
-        let scale = f32::from_bits(0x3800_00fd);
-        let t0 = t0 as f32 * scale;
-        let t1 = t1 as f32 * scale;
-        let t = t0 + (distance - start) * (t1 - t0) / (end - start);
-        let eval = |a: f32, b: f32, c: f32, d: f32| {
-            if t == 0.0 {
-                return a;
-            }
-            let x = (b - a).mul_add(t, a);
-            let y = (c - b).mul_add(t, b);
-            let z = (d - c).mul_add(t, c);
-            let q = (y - x).mul_add(t, x);
-            let r = (z - y).mul_add(t, y);
-            (r - q).mul_add(t, q)
-        };
-        P {
-            x: eval(
-                self.points[0].x,
-                self.points[1].x,
-                self.points[2].x,
-                self.points[3].x,
-            ),
-            y: eval(
-                self.points[0].y,
-                self.points[1].y,
-                self.points[2].y,
-                self.points[3].y,
-            ),
         }
     }
 }

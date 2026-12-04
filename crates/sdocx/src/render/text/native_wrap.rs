@@ -165,6 +165,13 @@ pub(super) struct NativeWrapWidths {
     pub full: f32,
 }
 
+impl NativeWrapWidths {
+    pub const UNBOUNDED: Self = Self {
+        available: f32::MAX,
+        full: f32::MAX,
+    };
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct NativeBlock {
     pub range_utf16_inclusive: RangeInclusive<usize>,
@@ -174,33 +181,18 @@ pub(super) struct NativeBlock {
     pub encountered_object_metric: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum NativeHorizontalAlignment {
-    Start,
-    Right,
-    Center,
-}
-
-impl NativeHorizontalAlignment {
-    fn offset(self, available: f32, measured: f32) -> Result<f32, NativeWrapError> {
-        let remaining = finite(available - measured)?;
-        if remaining <= 0.0 {
-            return Ok(0.0);
-        }
-        Ok(match self {
-            Self::Start => 0.0,
-            Self::Right => remaining,
-            Self::Center => remaining * 0.5,
-        })
-    }
-}
-
 impl NativeBlock {
+    pub fn exclusive_end_utf16(&self, origin_utf16: u32) -> Option<u32> {
+        u32::try_from(*self.range_utf16_inclusive.end() + 1)
+            .ok()?
+            .checked_add(origin_utf16)
+    }
+
     pub fn aligned_origin(
         &self,
         left: f32,
         available: f32,
-        alignment: NativeHorizontalAlignment,
+        alignment: Option<crate::ParagraphAlignment>,
     ) -> Result<f32, NativeWrapError> {
         if ![left, available, self.width]
             .into_iter()
@@ -209,10 +201,21 @@ impl NativeBlock {
         {
             return Err(NativeWrapError::InvalidGeometry);
         }
-        let block_left = alignment.offset(available, self.width)?;
+        let offset_for_width = |measured| -> Result<f32, NativeWrapError> {
+            let remaining = finite(available - measured)?;
+            if remaining <= 0.0 {
+                return Ok(0.0);
+            }
+            Ok(match alignment {
+                Some(crate::ParagraphAlignment::Right) => remaining,
+                Some(crate::ParagraphAlignment::Center) => remaining * 0.5,
+                _ => 0.0,
+            })
+        };
+        let block_left = offset_for_width(self.width)?;
         let block_right = finite(self.width + block_left)?;
         let translated_width = finite(block_right - block_left)?;
-        finite(left + alignment.offset(available, translated_width)?)
+        finite(left + offset_for_width(translated_width)?)
     }
 
     pub fn justification_share(&self, available: f32) -> Result<f32, NativeWrapError> {

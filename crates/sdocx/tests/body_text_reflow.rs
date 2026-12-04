@@ -1,9 +1,20 @@
 #![cfg(feature = "render")]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
+#[path = "support/render_page.rs"]
+mod render_page;
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+
+use render_page::render;
 use sdocx::{
-    BoundingBox, Document, DocumentMetadata, LayoutDocument, Page, PageElement, PageObjectContent,
-    RichTextBox, RichTextSection,
+    BoundingBox, Document, DocumentMetadata, Page, PageElement, PageObjectContent, RichTextBox,
+    RichTextSection,
 };
+use svg_geometry::svg_position;
 
 const SOURCE: &str = "AAAAAAAAAAAAAAAA";
 
@@ -59,28 +70,6 @@ fn document(sections: &[(i32, i32)]) -> Document {
     }
 }
 
-fn render(
-    doc: &Document,
-    layout: &LayoutDocument,
-    page: usize,
-    replay: bool,
-    fonts: &sdocx::fonts::FontBook,
-) -> sdocx::RenderedPage {
-    if replay {
-        sdocx::render_layout_page_replay_svg_with_fonts(
-            doc,
-            layout,
-            page,
-            &Default::default(),
-            fonts,
-        )
-        .unwrap()
-    } else {
-        sdocx::render_layout_page_svg_with_fonts(doc, layout, page, &Default::default(), fonts)
-            .unwrap()
-    }
-}
-
 fn source(svg: &str) -> String {
     roxmltree::Document::parse(svg)
         .unwrap()
@@ -116,26 +105,7 @@ fn assert_page_source(page: &sdocx::RenderedPage, physical_index: usize, expecte
         span.attribute("font-size").unwrap().parse::<f64>().unwrap(),
         10.0
     );
-    let coordinate = |attribute| {
-        span.attribute(attribute)
-            .or_else(|| span.parent().unwrap().attribute(attribute))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut point = (coordinate("x"), coordinate("y"));
-    for ancestor in span.ancestors() {
-        if let Some(transform) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = transform.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
+    let point = svg_position(span);
     // Four native 13.5px lines cross successive ±10px bands on 40px pages:
     // global baselines 20/60/100/140 become the same local baseline 20.
     assert_eq!(point, (0.0, 20.0));
@@ -336,13 +306,6 @@ fn measured_reflow_pdf_keeps_each_page_selectable_without_hidden_source_duplicat
                 .replace(['\n', ' '], ""),
             SOURCE
         );
-        assert!(
-            !pdf.objects
-                .values()
-                .any(|object| object.as_stream().is_ok_and(|stream| stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))))
-        );
+        assert!(!pdf_objects::has_image_stream(&pdf));
     }
 }

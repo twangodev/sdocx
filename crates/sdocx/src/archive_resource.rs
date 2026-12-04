@@ -1,6 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use crate::media::MediaBindings;
+use crate::media::{MediaBindings, index_unique_values};
 use crate::{DocumentMetadata, MediaAsset};
 
 /// A retained file from the archive's `media/` directory, independent of rendering support.
@@ -71,17 +71,18 @@ pub struct ArchiveResourceResolver<'a> {
 
 impl<'a> ArchiveResourceResolver<'a> {
     pub(crate) fn new(metadata: &'a DocumentMetadata) -> Self {
-        let mut resources = HashMap::new();
-        for resource in &metadata.archive_resources {
-            resources
-                .entry(resource.name.as_str())
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some(resource));
-        }
-        let names: HashSet<_> = resources.keys().copied().collect();
+        let resources = index_unique_values(
+            metadata
+                .archive_resources
+                .iter()
+                .map(|resource| (resource.name.as_str(), resource)),
+        );
         Self {
             metadata,
-            bindings: MediaBindings::new(metadata.media_manifest.as_ref(), &names),
+            bindings: MediaBindings::new(
+                metadata.media_manifest.as_ref(),
+                resources.keys().copied(),
+            ),
             resources,
         }
     }
@@ -89,15 +90,8 @@ impl<'a> ArchiveResourceResolver<'a> {
     /// Resolve a raw archive bind ID. Callers must validate signed object references
     /// and sentinel meanings before requesting source lookup.
     pub fn resolve(&self, id: u32) -> Result<ResolvedArchiveResource<'a>, ArchiveResourceError> {
-        let (name, inferred) = self.bindings.resolve(id)?;
-        let resource = self.resources.get(name).copied().ok_or_else(|| {
-            ArchiveResourceError::DataUnavailable {
-                name: name.to_owned(),
-            }
-        })?;
-        let resource = resource.ok_or_else(|| ArchiveResourceError::AmbiguousEntry {
-            name: name.to_owned(),
-        })?;
+        let (name, inferred) = self.bound_name(id)?;
+        let resource = self.resource_for_name(id, name)?;
         let data = resource.data(&self.metadata.media_assets).ok_or_else(|| {
             ArchiveResourceError::DataUnavailable {
                 name: name.to_owned(),
@@ -108,6 +102,27 @@ impl<'a> ArchiveResourceResolver<'a> {
             data,
             inferred,
         })
+    }
+
+    pub(crate) fn bound_name(&self, id: u32) -> Result<(&str, bool), ArchiveResourceError> {
+        self.bindings.bound_name(id)
+    }
+
+    pub(crate) fn resource_for_name(
+        &self,
+        id: u32,
+        name: &str,
+    ) -> Result<&'a ArchiveResource, ArchiveResourceError> {
+        match self.resources.get(name).copied() {
+            Some(Some(resource)) => Ok(resource),
+            Some(None) => Err(ArchiveResourceError::AmbiguousEntry {
+                name: name.to_owned(),
+            }),
+            None => Err(ArchiveResourceError::MissingEntry {
+                id,
+                name: name.to_owned(),
+            }),
+        }
     }
 }
 

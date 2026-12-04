@@ -1,7 +1,8 @@
 use super::super::vector::{Rectangle, Styled, Svg};
 use super::*;
 use crate::{
-    GradientStopSource, NativeLine, PaintFloat32, ShapePaint, ShapePaintSource, ShapeStyle,
+    BoundingBox, GradientStopSource, NativeLine, PaintFloat32, ShapePaint, ShapePaintSource,
+    ShapeStyle,
 };
 
 const RECT: [f32; 4] = [10.25, 20.5, 310.25, 70.5];
@@ -1086,6 +1087,31 @@ fn ascending_line_source_projects_the_native_descending_copy_as_red() {
     line.style.paint = ShapePaint::Gradient;
     line.style.paint_source = Some(ShapePaintSource::Color(ascending.clone()));
     assert_eq!(Plan::for_line(&line, &ascending).unwrap().stops, projected);
+}
+
+#[test]
+fn descending_equal_color_pair_keeps_linear_stops_and_radial_fallback() {
+    let mut source = radial_line_source();
+    for (stop, position) in source.stops.iter_mut().zip([0.5_f32, 0.75]) {
+        stop.argb = 0xff12_3456;
+        stop.position = PaintFloat32::from_bits(position.to_bits());
+    }
+    let line = test_line();
+    assert_eq!(
+        Plan::for_line(&line, &source).map(|plan| plan.stops),
+        Err(PaintDiagnosticKind::InvalidGradient)
+    );
+    source.gradient_type = 0;
+    let linear = Plan::for_line(&line, &source).unwrap();
+    assert!(linear.stops.iter().all(|stop| stop.argb == 0xff12_3456));
+    assert_eq!(
+        linear
+            .stops
+            .iter()
+            .map(|stop| stop.offset)
+            .collect::<Vec<_>>(),
+        [0.0, 0.5, 0.5, 1.0]
+    );
 }
 
 #[test]

@@ -126,7 +126,7 @@ pub(super) fn paint_line_objects(
     renderer: &TextRenderer<'_>,
     viewport: Option<Viewport>,
 ) {
-    let canonical = svg.retains_text();
+    let canonical = svg.retains_native_paint();
     let advance = line.advance_for_paint(canonical).unwrap_or(line.advance);
     let left = left + text::line_alignment_offset(advance, available_width, alignment);
     for (index, placement) in line.objects.iter().enumerate() {
@@ -206,7 +206,7 @@ pub(super) fn paint_line_objects(
                                     entry, prepared,
                                 ))
                             });
-                        table::prepare_table_clone_drawing_with_native_entry(
+                        table::prepare_table_clone_drawing(
                             table,
                             span.layout_constraint,
                             target,
@@ -397,12 +397,7 @@ fn render_embedded_object(
     match object.content.as_ref() {
         Some(RichTextObjectContent::Image(image)) => {
             let drawn = images::image_drawn_bbox(image);
-            if ![drawn.x_min, drawn.y_min, drawn.x_max, drawn.y_max]
-                .iter()
-                .all(|value| value.is_finite())
-                || drawn.x_max <= drawn.x_min
-                || drawn.y_max <= drawn.y_min
-            {
+            if !drawn.is_finite_nonempty() {
                 return None;
             }
             svg.scope(
@@ -468,11 +463,10 @@ fn render_embedded_object(
 
 fn report_drawing_layout_issues(renderer: &TextRenderer<'_>, drawing: &TextRenderer<'_>) {
     renderer.report_text_issues(
-        &drawing
+        drawing
             .scoped_diagnostics()
             .into_iter()
-            .filter(|issue| is_preparation_issue(&issue.diagnostic))
-            .collect::<Vec<_>>(),
+            .filter(|issue| is_preparation_issue(&issue.diagnostic)),
     );
-    renderer.report_owned_object_issues(&drawing.scoped_object_diagnostics());
+    renderer.report_owned_object_issues(drawing.scoped_object_diagnostics());
 }

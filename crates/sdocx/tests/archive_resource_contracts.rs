@@ -105,7 +105,8 @@ fn understated_zip_sizes_cannot_bypass_the_resource_memory_budget() {
     };
     assert!(matches!(
         sdocx::parse_bytes_with_options(&bytes, &options),
-        Err(sdocx::Error::Format(_))
+        Err(sdocx::Error::Format(message))
+            if message == "archive entry media/budget.bin: decoded size 2 differs from declared size 1"
     ));
 }
 

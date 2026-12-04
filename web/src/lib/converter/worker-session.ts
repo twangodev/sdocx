@@ -37,9 +37,7 @@ export class ConverterWorkerSession {
 	async handle(request: ConverterRequest): Promise<unknown> {
 		if (request.type === 'load') return this.load(request) satisfies Promise<ConverterResponseMap['load']>;
 		if (request.type === 'dispose') {
-			if (request.generation < this.generation) return null;
-			this.generation = request.generation;
-			this.disposeCurrent();
+			this.resetForGeneration(request.generation);
 			return null;
 		}
 
@@ -67,9 +65,7 @@ export class ConverterWorkerSession {
 	}
 
 	private async load(request: Extract<ConverterRequest, { type: 'load' }>): Promise<DocumentSummary> {
-		if (request.generation < this.generation) throw supersededLoad();
-		this.generation = request.generation;
-		this.disposeCurrent();
+		if (!this.resetForGeneration(request.generation)) throw supersededLoad();
 		const observer = this.observer(request);
 		observer(pendingProgress('loading'));
 		let next: ActiveDocumentSession | undefined;
@@ -114,10 +110,13 @@ export class ConverterWorkerSession {
 		return this.session;
 	}
 
-	private disposeCurrent(): void {
+	private resetForGeneration(generation: number): boolean {
+		if (generation < this.generation) return false;
+		this.generation = generation;
 		const current = this.session;
 		this.session = undefined;
 		current?.dispose();
+		return true;
 	}
 }
 

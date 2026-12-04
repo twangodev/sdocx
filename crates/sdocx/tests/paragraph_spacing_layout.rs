@@ -1,5 +1,11 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, RichTextBox, RichTextCodeBlock, RichTextObjectContent,
@@ -13,23 +19,7 @@ enum Context {
 }
 
 fn text(value: &str) -> RichTextBox {
-    RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: value.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    }
+    text_fixture::plain_text(value, BoundingBox::default(), 15.0)
 }
 
 fn paragraph(kind: RichTextParagraphType, ordinal: u32, payload: Vec<u8>) -> RichTextParagraph {
@@ -131,27 +121,7 @@ fn glyph_y(xml: &roxmltree::Document<'_>, value: &str) -> f64 {
         .descendants()
         .find(|node| node.has_tag_name("tspan") && node.text() == Some(value))
         .unwrap_or_else(|| panic!("missing glyph {value}"));
-    let coordinate = |attribute| {
-        node.ancestors()
-            .find_map(|node| node.attribute(attribute))
-            .unwrap()
-            .split_whitespace()
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap()
-    };
-    let mut position = (coordinate("x"), coordinate("y"));
-    for ancestor in node.ancestors() {
-        if let Some(value) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = value.parse().unwrap();
-            position = (
-                transform.a * position.0 + transform.c * position.1 + transform.e,
-                transform.b * position.0 + transform.d * position.1 + transform.f,
-            );
-        }
-    }
-    position.1
+    svg_geometry::inherited_position(node).1
 }
 
 fn positions(context: Context, content: RichTextBox) -> [f64; 2] {

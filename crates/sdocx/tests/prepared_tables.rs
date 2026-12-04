@@ -1,9 +1,19 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
 #[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+
+#[cfg(feature = "pdf")]
 #[path = "support/pdf_geometry.rs"]
 mod pdf_geometry;
+#[path = "support/render_page.rs"]
+mod render_page;
 
+use render_page::render as render_capture_page;
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, RichTextBox, RichTextObjectContent, RichTextObjectSpan,
@@ -322,16 +332,7 @@ fn lines(svg: &str) -> Vec<(String, f64, f64)> {
                     .parse::<f64>()
                     .unwrap()
             };
-            let mut point = (coordinate("x"), coordinate("y"));
-            for ancestor in span.ancestors() {
-                if let Some(transform) = ancestor.attribute("transform") {
-                    let transform: svgtypes::Transform = transform.parse().unwrap();
-                    point = (
-                        transform.a * point.0 + transform.c * point.1 + transform.e,
-                        transform.b * point.0 + transform.d * point.1 + transform.f,
-                    );
-                }
-            }
+            let point = svg_geometry::transformed_point(span, (coordinate("x"), coordinate("y")));
             (value, point.0, point.1)
         })
         .collect()
@@ -659,14 +660,7 @@ fn regenerated_table_text_stays_selectable_and_vector_in_pdf() {
             pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
             "ABCD"
         );
-        assert!(pdf.objects.values().all(|object| {
-            object.as_stream().map_or(true, |stream| {
-                !stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-            })
-        }));
+        assert!(!pdf_objects::has_image_stream(&pdf));
     }
 }
 
@@ -739,28 +733,6 @@ fn paginated_grid_document(
     second.uuid = "prepared-table-second".into();
     doc.pages.push(second);
     doc
-}
-
-fn render_capture_page(
-    doc: &Document,
-    layout: &sdocx::LayoutDocument,
-    page: usize,
-    replay: bool,
-    fonts: &sdocx::fonts::FontBook,
-) -> sdocx::RenderedPage {
-    if replay {
-        sdocx::render_layout_page_replay_svg_with_fonts(
-            doc,
-            layout,
-            page,
-            &Default::default(),
-            fonts,
-        )
-        .unwrap()
-    } else {
-        sdocx::render_layout_page_svg_with_fonts(doc, layout, page, &Default::default(), fonts)
-            .unwrap()
-    }
 }
 
 #[test]
@@ -881,16 +853,7 @@ fn paginated_table_paints_only_visible_cell_fonts_and_diagnostics() {
                     pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
                     expected_source
                 );
-                assert!(
-                    !pdf.objects
-                        .values()
-                        .any(|object| object.as_stream().is_ok_and(|stream| stream
-                            .dict
-                            .get(b"Subtype")
-                            .is_ok_and(|value| value
-                                .as_name()
-                                .is_ok_and(|name| name == b"Image"))))
-                );
+                assert!(!pdf_objects::has_image_stream(&pdf));
             }
         }
     }
@@ -995,16 +958,7 @@ fn paginated_merged_owners_match_unmerged_projection_with_same_saved_bounds() {
                             .collect::<String>(),
                         expected
                     );
-                    assert!(
-                        !pdf.objects
-                            .values()
-                            .any(|object| object.as_stream().is_ok_and(|stream| stream
-                                .dict
-                                .get(b"Subtype")
-                                .is_ok_and(|value| value
-                                    .as_name()
-                                    .is_ok_and(|name| name == b"Image"))))
-                    );
+                    assert!(!pdf_objects::has_image_stream(&pdf));
                 }
             }
         }

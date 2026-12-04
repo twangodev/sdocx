@@ -136,13 +136,8 @@ fn outlined_synthetic_italic_span(
     {
         return None;
     }
-    let first = line
-        .placements
-        .partition_point(|placement| placement.cluster.source.end <= span.source.start);
-    let last = line
-        .placements
-        .partition_point(|placement| placement.cluster.source.start < span.source.end);
-    if first == last {
+    let indices = line.cluster_indices_for(&span.source);
+    if indices.is_empty() {
         return None;
     }
     let skew_x = span.synthesis.skew_x();
@@ -152,8 +147,8 @@ fn outlined_synthetic_italic_span(
     }
     let mut glyph_origins = Vec::new();
     let mut requires_outline = false;
-    for (index, placement) in line.placements.iter().enumerate().take(last).skip(first) {
-        let cluster = &placement.cluster;
+    for index in indices.clone() {
+        let cluster = &line.placements[index].cluster;
         if cluster.source.start < span.source.start
             || cluster.source.end > span.source.end
             || !cluster.run.native_flow_synthetic_italic
@@ -192,7 +187,8 @@ fn outlined_synthetic_italic_span(
                 scale,
             ));
         }
-        if index + 1 < last && line.placements[index + 1].cluster.source.start != cluster.source.end
+        if index + 1 < indices.end
+            && line.placements[index + 1].cluster.source.start != cluster.source.end
         {
             return None;
         }
@@ -225,14 +221,8 @@ fn retained_visual_shear(
         return None;
     }
     let uniform = placements.iter().all(|placement| {
-        placement.cluster.run.native_flow_synthetic_italic
-            && placement.cluster.run.synthesis.italic
-            && placement.cluster.run.synthesis.skew_x() == skew_x
+        placement.cluster.run.synthesis.skew_x() == skew_x
             && cluster_native_synthetic_italic(&placement.cluster)
-            && placement
-                .cluster
-                .retained_glyphs()
-                .is_ok_and(|mut glyphs| glyphs.all(|glyph| glyph.offset_y == 0.0))
     });
     uniform.then(|| NativeTextVisualTransform::new(skew_x, baseline))?
 }
@@ -254,7 +244,7 @@ pub(in crate::render) fn render_measured_line(
         return;
     }
     #[cfg(feature = "pdf")]
-    if svg.retains_text() {
+    if svg.retains_native_paint() {
         if let Err(message) = render_retained_line(
             svg,
             styled,
@@ -265,7 +255,7 @@ pub(in crate::render) fn render_measured_line(
             predefined,
             renderer,
         ) {
-            svg.reject_native_text(message);
+            svg.reject_native_paint(message);
         }
         return;
     }
@@ -451,16 +441,11 @@ pub(in crate::render) fn render_measured_line(
         if !style.underline && !style.strikethrough {
             continue;
         }
-        let first = line
-            .placements
-            .partition_point(|placement| placement.cluster.source.end <= segment.start);
-        let last = line
-            .placements
-            .partition_point(|placement| placement.cluster.source.start < segment.end);
-        if first == last {
+        let indices = line.cluster_indices_for(&segment);
+        if indices.is_empty() {
             continue;
         }
-        let intervals = line.placements[first..last].iter().map(|placement| {
+        let intervals = line.placements[indices].iter().map(|placement| {
             let start = x + placement.x;
             DecorationInterval {
                 last_visual_rank: placement.visual_rank,
@@ -552,12 +537,7 @@ fn render_retained_fragment(
     use super::native::{NativeGlyph, NativeGlyphRun, NativeTextBlock};
     use std::sync::Arc;
     let [x, baseline] = origin;
-    let first_cluster = line
-        .placements
-        .partition_point(|placement| placement.cluster.source.end <= range.start);
-    let last_cluster = line
-        .placements
-        .partition_point(|placement| placement.cluster.source.start < range.end);
+    let cluster_indices = line.cluster_indices_for(&range);
     let source_range = styled
         .index
         .source(range.clone())
@@ -569,8 +549,8 @@ fn render_retained_fragment(
         .ok_or("invalid retained line source")?
         .into();
     let mut runs = Vec::new();
-    let mut index = first_cluster;
-    while index < last_cluster {
+    let mut index = cluster_indices.start;
+    while index < cluster_indices.end {
         let first = &line.placements[index];
         let measured = &first.cluster.run;
         let resolved = styled.resolved_style_at(first.cluster.source.start, theme, predefined);
@@ -581,7 +561,7 @@ fn render_retained_fragment(
         let paint = retained_paint(style, measured.synthesis.skew_x())?;
         let start_index = index;
         let mut clusters = Vec::new();
-        while index < last_cluster
+        while index < cluster_indices.end
             && let Some(placement) = line.placements.get(index)
             && Arc::ptr_eq(&placement.cluster.run, measured)
         {
@@ -656,7 +636,7 @@ fn render_retained_fragment(
         .register_with_visual_transform(
             source_start,
             NativeTextBlock { source, runs },
-            retained_visual_shear(&line.placements[first_cluster..last_cluster], baseline),
+            retained_visual_shear(&line.placements[cluster_indices.clone()], baseline),
         )
         .map_err(|error| error.to_string())?;
     let visual_shear = svg.native_text().visual_transform(id);
@@ -668,13 +648,8 @@ fn render_retained_fragment(
         .family(FontFamily::Roboto)
         .preserve_space();
     let emit_spans = |svg: &mut Scene| {
-        for (index, placement) in line
-            .placements
-            .iter()
-            .enumerate()
-            .take(last_cluster)
-            .skip(first_cluster)
-        {
+        for index in cluster_indices.clone() {
+            let placement = &line.placements[index];
             let position = line.text_position(index, true).unwrap();
             let style = styled.style_at(placement.cluster.source.start, theme, predefined);
             let mut style = renderer.output_style_with_face(&style, &placement.cluster.run.face);
@@ -703,7 +678,7 @@ fn render_retained_fragment(
             push_text_span(svg, span, &style);
         }
         if inkless {
-            let face = &line.placements[first_cluster].cluster.run.face;
+            let face = &line.placements[cluster_indices.start].cluster.run.face;
             svg.push(
                 crate::render::vector::TSpan::new(".")
                     .font_size(1)
@@ -848,18 +823,12 @@ pub(in crate::render) fn text_ranges(line: &WrappedLine) -> Vec<Range<usize>> {
 fn retained_text_ranges(line: &WrappedLine) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     for range in text_ranges(line) {
-        let first = line
-            .placements
-            .partition_point(|placement| placement.cluster.source.end <= range.start);
-        let last = line
-            .placements
-            .partition_point(|placement| placement.cluster.source.start < range.end);
-        if first == last {
+        let placements = &line.placements[line.cluster_indices_for(&range)];
+        let Some((first, rest)) = placements.split_first() else {
             ranges.push(range);
             continue;
-        }
-        let synthetic_italic = |index: usize| {
-            let placement = &line.placements[index];
+        };
+        let synthetic_italic = |placement: &super::wrapping::PositionedCluster| {
             placement.cluster.run.native_flow_synthetic_italic
                 && placement.cluster.run.synthesis.italic
                 && placement
@@ -869,14 +838,8 @@ fn retained_text_ranges(line: &WrappedLine) -> Vec<Range<usize>> {
         };
         let mut start = range.start;
         let mut previous = synthetic_italic(first);
-        for (index, placement) in line
-            .placements
-            .iter()
-            .enumerate()
-            .take(last)
-            .skip(first + 1)
-        {
-            let current = synthetic_italic(index);
+        for placement in rest {
+            let current = synthetic_italic(placement);
             if current != previous {
                 let boundary = placement.cluster.source.start;
                 if start < boundary {
@@ -905,13 +868,7 @@ fn render_text_fragments(
     renderer: &TextRenderer<'_>,
 ) {
     for range in text_ranges(line) {
-        let first = line
-            .placements
-            .partition_point(|placement| placement.cluster.source.end <= range.start);
-        let last = line
-            .placements
-            .partition_point(|placement| placement.cluster.source.start < range.end);
-        let placements = &line.placements[first..last];
+        let placements = &line.placements[line.cluster_indices_for(&range)];
         let offset = placements.first().map_or_else(
             || {
                 line.objects

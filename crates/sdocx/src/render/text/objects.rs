@@ -4,8 +4,7 @@ use std::ops::Range;
 use super::TextSettings;
 use crate::text_index::TextIndex;
 use crate::{
-    BoundingBox, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, RichTextBox,
-    RichTextObjectContent, RichTextObjectSpan,
+    BoundingBox, ObjectSpanLayoutOption, RichTextBox, RichTextObjectContent, RichTextObjectSpan,
 };
 
 pub(in crate::render) struct TextObjectIndex<'a> {
@@ -138,11 +137,7 @@ impl TextObject<'_> {
             minimum_first_page_height: (matches!(
                 self.span.content.as_ref(),
                 Some(RichTextObjectContent::Image(_))
-            ) && matches!(
-                self.span.layout_constraint,
-                ObjectSpanLayoutConstraint::OverPages
-                    | ObjectSpanLayoutConstraint::OverPagesOverlapPadding
-            ))
+            ) && self.span.layout_constraint.allows_page_spanning())
             .then_some(0.0),
         }
     }
@@ -193,7 +188,8 @@ impl<'a> TextObjectIndex<'a> {
             }
             let validated = object_bounds(span)
                 .and_then(|bounds| {
-                    valid_bounds(bounds)
+                    bounds
+                        .is_nonempty_in_f64_and_finite_in_f32()
                         .then_some(bounds)
                         .ok_or(ObjectDiagnosticKind::InvalidBounds)
                 })
@@ -239,13 +235,13 @@ impl<'a> TextObjectIndex<'a> {
 fn object_bounds(span: &RichTextObjectSpan) -> Result<BoundingBox, ObjectDiagnosticKind> {
     match span.content.as_ref() {
         Some(RichTextObjectContent::Image(image)) => {
-            if !valid_bounds(image.bbox) {
+            if !image.bbox.is_nonempty_in_f64_and_finite_in_f32() {
                 return Err(ObjectDiagnosticKind::InvalidBounds);
             }
             Ok(crate::render::images::image_drawn_bbox(image))
         }
         Some(RichTextObjectContent::Table(table)) => {
-            if !valid_bounds(table.bbox) {
+            if !table.bbox.is_nonempty_in_f64_and_finite_in_f32() {
                 return Err(ObjectDiagnosticKind::InvalidBounds);
             }
             Ok(crate::render::table::table_drawn_bounds(table))
@@ -253,23 +249,6 @@ fn object_bounds(span: &RichTextObjectSpan) -> Result<BoundingBox, ObjectDiagnos
         Some(RichTextObjectContent::CodeBlock(code)) => Ok(code.bbox),
         None => Err(ObjectDiagnosticKind::UnsupportedContent),
     }
-}
-
-fn valid_bounds(bounds: BoundingBox) -> bool {
-    let width = bounds.x_max - bounds.x_min;
-    let height = bounds.y_max - bounds.y_min;
-    [
-        bounds.x_min,
-        bounds.y_min,
-        bounds.x_max,
-        bounds.y_max,
-        width,
-        height,
-    ]
-    .into_iter()
-    .all(|value| (value as f32).is_finite())
-        && width > 0.0
-        && height > 0.0
 }
 
 #[cfg(test)]
@@ -635,7 +614,7 @@ mod tests {
                 x_max: maximum,
                 y_max: maximum,
             };
-            assert!(valid_bounds(image.bbox));
+            assert!(image.bbox.is_nonempty_in_f64_and_finite_in_f32());
             image.rotation_degrees = Some(45.0);
         }
         let text = text("\u{fffc}", vec![span]);
@@ -881,7 +860,7 @@ mod tests {
                 metadata: crate::TableRecordMetadata::default(),
             });
         }
-        assert!(valid_bounds(bounds));
+        assert!(bounds.is_nonempty_in_f64_and_finite_in_f32());
         let text = text("A\u{fffc}B", vec![span]);
         let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
         assert!(index.in_range(0..3).is_empty());
@@ -910,12 +889,15 @@ mod tests {
         let text = text("\u{fffc}", vec![overflow]);
         let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
         assert_eq!(index.issues()[0].kind, ObjectDiagnosticKind::InvalidBounds);
-        assert!(valid_bounds(BoundingBox {
-            x_min: -40.0,
-            y_min: -20.0,
-            x_max: -10.0,
-            y_max: -5.0
-        }));
+        assert!(
+            BoundingBox {
+                x_min: -40.0,
+                y_min: -20.0,
+                x_max: -10.0,
+                y_max: -5.0
+            }
+            .is_nonempty_in_f64_and_finite_in_f32()
+        );
         for bounds in [
             BoundingBox {
                 x_min: f64::NAN,
@@ -948,7 +930,7 @@ mod tests {
                 y_max: f64::MAX,
             },
         ] {
-            assert!(!valid_bounds(bounds));
+            assert!(!bounds.is_nonempty_in_f64_and_finite_in_f32());
         }
     }
 }

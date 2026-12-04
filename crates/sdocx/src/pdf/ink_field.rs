@@ -29,6 +29,39 @@ pub(crate) mod radial_circles;
 pub(crate) use radial::{PdfRadialCoverage, PdfRadialRecord};
 pub(crate) use radial_circles::PdfRadialCircleRecord;
 
+fn radial_pdf_number(value: f64) -> String {
+    if value == 0.0 {
+        return "0".into();
+    }
+    // Both radial stream formats use 18 significant digits in PDF fixed-decimal notation.
+    let scientific = format!("{value:.17e}");
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .expect("scientific formatter emits an exponent");
+    let exponent = exponent.parse::<i32>().expect("integer exponent");
+    let negative = mantissa.starts_with('-');
+    let digits = mantissa
+        .trim_start_matches('-')
+        .chars()
+        .filter(|character| *character != '.')
+        .collect::<String>();
+    let point = 1 + exponent;
+    let fixed = if point <= 0 {
+        format!("0.{}{}", "0".repeat((-point) as usize), digits)
+    } else if point as usize >= digits.len() {
+        format!("{}{}", digits, "0".repeat(point as usize - digits.len()))
+    } else {
+        let point = point as usize;
+        format!("{}.{}", &digits[..point], &digits[point..])
+    };
+    let fixed = if fixed.contains('.') {
+        fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        fixed
+    };
+    if negative { format!("-{fixed}") } else { fixed }
+}
+
 /// Validate a native radial payload before it is retained by the page
 /// registry. This performs all normalization and Type 4 size checks without
 /// mutating a PDF document.
@@ -72,6 +105,38 @@ pub(crate) enum PdfInkPayload<'a> {
 }
 
 impl<'a> PdfInkField<'a> {
+    pub(super) fn from_native(
+        marker_id: u64,
+        payload: &'a crate::render::NativeInkPayload,
+        bounds: BoundingBox,
+    ) -> Self {
+        use crate::render::NativeInkPayload;
+
+        match payload {
+            NativeInkPayload::LegacyMarker { form } => Self::legacy_marker(marker_id, form, bounds),
+            NativeInkPayload::Mesh { mesh, color } => Self::mesh(marker_id, mesh, *color, bounds),
+            NativeInkPayload::Radial {
+                records,
+                saved_alpha,
+                enhanced_antialias,
+            } => Self::radial(
+                marker_id,
+                records,
+                *saved_alpha,
+                if *enhanced_antialias {
+                    PdfRadialCoverage::EnhancedMax
+                } else {
+                    PdfRadialCoverage::DirectSourceOver
+                },
+                bounds,
+            ),
+            NativeInkPayload::RadialCircles {
+                records,
+                saved_alpha,
+            } => Self::radial_circles(marker_id, records, *saved_alpha, bounds),
+        }
+    }
+
     pub(crate) fn legacy_marker(
         marker_id: u64,
         form: &'a crate::render::legacy_marker_vector::pdf::Prepared,
@@ -1064,6 +1129,42 @@ fn legacy_tiles(triangles: &[Triangle], bounds: BoundingBox) -> Result<Vec<Legac
     Ok(result)
 }
 
+enum CalculatorShading {
+    Rgb,
+    Mask,
+    MaskTile([f64; 4]),
+}
+
+impl CalculatorShading {
+    fn add_to(self, document: &mut Document, program: Vec<u8>) -> ObjectId {
+        let (color_space, range) = match self {
+            Self::Rgb => (
+                "DeviceRGB",
+                vec![0.into(), 1.into(), 0.into(), 1.into(), 0.into(), 1.into()],
+            ),
+            Self::Mask | Self::MaskTile(_) => ("DeviceGray", vec![0.into(), 1.into()]),
+        };
+        let unit_domain = || vec![0.into(), 1.into(), 0.into(), 1.into()];
+        let mut function = Dictionary::new();
+        function.set("FunctionType", 4);
+        function.set("Domain", unit_domain());
+        function.set("Range", range);
+        let function = document.add_object(Stream::new(function, program));
+
+        let mut shading = Dictionary::new();
+        shading.set("ShadingType", 1);
+        shading.set("ColorSpace", color_space);
+        if let Self::MaskTile([x0, y0, x1, y1]) = self {
+            shading.set("Domain", vec![x0.into(), x1.into(), y0.into(), y1.into()]);
+            shading.set("BBox", vec![x0.into(), y0.into(), x1.into(), y1.into()]);
+        } else {
+            shading.set("Domain", unit_domain());
+        }
+        shading.set("Function", function);
+        document.add_object(shading)
+    }
+}
+
 /// Emit legacy calculator tiles lazily, preserving the cumulative byte budget
 /// and the original function/shading allocation order.
 fn legacy_mask_resources(
@@ -1082,39 +1183,7 @@ fn legacy_mask_resources(
         if generated_code_bytes > 32 * 1024 * 1024 {
             return Err("native ink field exceeds calculator byte budget".into());
         }
-        let function = document.add_object(Stream::new(
-            Dictionary::from_iter([
-                (b"FunctionType".to_vec(), Object::Integer(4)),
-                (
-                    b"Domain".to_vec(),
-                    Object::Array(vec![0.into(), 1.into(), 0.into(), 1.into()]),
-                ),
-                (b"Range".to_vec(), Object::Array(vec![0.into(), 1.into()])),
-            ]),
-            code,
-        ));
-        let shading = document.add_object(Dictionary::from_iter([
-            (b"ShadingType".to_vec(), Object::Integer(1)),
-            (b"ColorSpace".to_vec(), Object::Name(b"DeviceGray".to_vec())),
-            (
-                b"Domain".to_vec(),
-                Object::Array(vec![
-                    bbox[0].into(),
-                    bbox[2].into(),
-                    bbox[1].into(),
-                    bbox[3].into(),
-                ]),
-            ),
-            (
-                b"BBox".to_vec(),
-                Object::Array(
-                    bbox.iter()
-                        .map(|value| Object::Real(*value as f32))
-                        .collect(),
-                ),
-            ),
-            (b"Function".to_vec(), Object::Reference(function)),
-        ]));
+        let shading = CalculatorShading::MaskTile(*bbox).add_to(document, code);
         shadings.set(format!("S{index}"), Object::Reference(shading));
         operators.push(format!("/S{index} sh"));
     }
@@ -1124,57 +1193,66 @@ fn legacy_mask_resources(
     Ok((group_resources, operators.join("\n").into_bytes()))
 }
 
+fn unit_ink_form(
+    resources: Dictionary,
+    content: Vec<u8>,
+    isolated_color_space: Option<&str>,
+) -> Stream {
+    let mut form = Dictionary::new();
+    form.set("Type", "XObject");
+    form.set("Subtype", "Form");
+    form.set("FormType", 1);
+    form.set("BBox", vec![0.into(), 0.into(), 1.into(), 1.into()]);
+    form.set("Resources", resources);
+    if let Some(color_space) = isolated_color_space {
+        let mut group = Dictionary::new();
+        group.set("S", "Transparency");
+        group.set("CS", color_space);
+        group.set("I", true);
+        group.set("K", false);
+        form.set("Group", group);
+    }
+    Stream::new(form, content)
+}
+
+fn luminosity_mask_resources(
+    document: &mut Document,
+    mask_resources: Dictionary,
+    mask_content: Vec<u8>,
+) -> Dictionary {
+    let mask = document.add_object(unit_ink_form(
+        mask_resources,
+        mask_content,
+        Some("DeviceGray"),
+    ));
+    let mut soft_mask = Dictionary::new();
+    soft_mask.set("S", "Luminosity");
+    soft_mask.set("G", mask);
+    soft_mask.set("BC", vec![0.into()]);
+    soft_mask.set("TR", "Identity");
+    let mut state = Dictionary::new();
+    state.set("SMask", soft_mask);
+    let mut states = Dictionary::new();
+    states.set("GS", document.add_object(state));
+    let mut resources = Dictionary::new();
+    resources.set("ExtGState", states);
+    resources
+}
+
 fn mesh_mask_form(
     document: &mut Document,
     color: [u8; 3],
     mask_resources: Dictionary,
     mask_stream: Vec<u8>,
 ) -> Object {
-    let mut group_dict = Dictionary::new();
-    group_dict.set("Type", "XObject");
-    group_dict.set("Subtype", "Form");
-    group_dict.set("FormType", 1);
-    group_dict.set("BBox", vec![0.into(), 0.into(), 1.into(), 1.into()]);
-    group_dict.set("Resources", mask_resources);
-    group_dict.set(
-        "Group",
-        Dictionary::from_iter([
-            (b"S".to_vec(), Object::Name(b"Transparency".to_vec())),
-            (b"CS".to_vec(), Object::Name(b"DeviceGray".to_vec())),
-            (b"I".to_vec(), Object::Boolean(true)),
-            (b"K".to_vec(), Object::Boolean(false)),
-        ]),
+    let resources = luminosity_mask_resources(document, mask_resources, mask_stream);
+    let paint = format!(
+        "/GS gs {} {} {} rg 0 0 1 1 re f",
+        color[0] as f64 / 255.0,
+        color[1] as f64 / 255.0,
+        color[2] as f64 / 255.0
     );
-    let mask = document.add_object(Stream::new(group_dict, mask_stream));
-    let state = document.add_object(Dictionary::from_iter([(
-        b"SMask".to_vec(),
-        Object::Dictionary(Dictionary::from_iter([
-            (b"S".to_vec(), Object::Name(b"Luminosity".to_vec())),
-            (b"G".to_vec(), Object::Reference(mask)),
-            (b"BC".to_vec(), Object::Array(vec![0.into()])),
-            (b"TR".to_vec(), Object::Name(b"Identity".to_vec())),
-        ])),
-    )]));
-    let mut states = Dictionary::new();
-    states.set("GS", Object::Reference(state));
-    let mut resources = Dictionary::new();
-    resources.set("ExtGState", states);
-    let mut dict = Dictionary::new();
-    dict.set("Type", "XObject");
-    dict.set("Subtype", "Form");
-    dict.set("FormType", 1);
-    dict.set("BBox", vec![0.into(), 0.into(), 1.into(), 1.into()]);
-    dict.set("Resources", resources);
-    Object::Stream(Stream::new(
-        dict,
-        format!(
-            "/GS gs {} {} {} rg 0 0 1 1 re f",
-            color[0] as f64 / 255.0,
-            color[1] as f64 / 255.0,
-            color[2] as f64 / 255.0
-        )
-        .into_bytes(),
-    ))
+    Object::Stream(unit_ink_form(resources, paint.into_bytes(), None))
 }
 
 #[cfg(test)]
@@ -1266,27 +1344,10 @@ fn radial_circles_field_form(
     states.set("GS0", Object::Reference(state));
     let mut resources = Dictionary::new();
     resources.set("ExtGState", states);
-    Ok(Object::Stream(Stream::new(
-        Dictionary::from_iter([
-            (b"Type".to_vec(), Object::Name(b"XObject".to_vec())),
-            (b"Subtype".to_vec(), Object::Name(b"Form".to_vec())),
-            (b"FormType".to_vec(), Object::Integer(1)),
-            (
-                b"BBox".to_vec(),
-                Object::Array(vec![0.into(), 0.into(), 1.into(), 1.into()]),
-            ),
-            (b"Resources".to_vec(), Object::Dictionary(resources)),
-            (
-                b"Group".to_vec(),
-                Object::Dictionary(Dictionary::from_iter([
-                    (b"S".to_vec(), Object::Name(b"Transparency".to_vec())),
-                    (b"CS".to_vec(), Object::Name(b"DeviceRGB".to_vec())),
-                    (b"I".to_vec(), Object::Boolean(true)),
-                    (b"K".to_vec(), Object::Boolean(false)),
-                ])),
-            ),
-        ]),
+    Ok(Object::Stream(unit_ink_form(
+        resources,
         program.content,
+        Some("DeviceRGB"),
     )))
 }
 
@@ -1391,39 +1452,11 @@ fn radial_field_form(
             coverage,
         )?
     };
-    let function_domain = Object::Array(vec![0.into(), 1.into(), 0.into(), 1.into()]);
-    let rgb_function = document.add_object(Stream::new(
-        Dictionary::from_iter([
-            (b"FunctionType".to_vec(), Object::Integer(4)),
-            (b"Domain".to_vec(), function_domain.clone()),
-            (
-                b"Range".to_vec(),
-                Object::Array(vec![
-                    0.into(),
-                    1.into(),
-                    0.into(),
-                    1.into(),
-                    0.into(),
-                    1.into(),
-                ]),
-            ),
-        ]),
-        program.rgb,
-    ));
-    let rgb_shading = document.add_object(Dictionary::from_iter([
-        (b"ShadingType".to_vec(), Object::Integer(1)),
-        (b"ColorSpace".to_vec(), Object::Name(b"DeviceRGB".to_vec())),
-        (b"Domain".to_vec(), function_domain.clone()),
-        (b"Function".to_vec(), Object::Reference(rgb_function)),
-    ]));
+    let rgb_shading = CalculatorShading::Rgb.add_to(document, program.rgb);
     let (mask_resources, mask_content) = match mask_override {
-        RadialMaskOverride::Type4 => {
-            type4_mask_resources(document, function_domain.clone(), program.mask)
-        }
+        RadialMaskOverride::Type4 => type4_mask_resources(document, program.mask),
         #[cfg(test)]
-        RadialMaskOverride::Opaque => {
-            type4_mask_resources(document, function_domain.clone(), b"{ 1 }".to_vec())
-        }
+        RadialMaskOverride::Opaque => type4_mask_resources(document, b"{ 1 }".to_vec()),
         #[cfg(test)]
         RadialMaskOverride::NativeGrayImage(samples) => {
             if samples.len() != 128 * 96 {
@@ -1469,84 +1502,33 @@ fn radial_field_form(
             )
         }
     };
-    let mask_group = Dictionary::from_iter([
-        (b"S".to_vec(), Object::Name(b"Transparency".to_vec())),
-        (b"CS".to_vec(), Object::Name(b"DeviceGray".to_vec())),
-        (b"I".to_vec(), Object::Boolean(true)),
-        (b"K".to_vec(), Object::Boolean(false)),
-    ]);
-    let mask = document.add_object(Stream::new(
-        Dictionary::from_iter([
-            (b"Type".to_vec(), Object::Name(b"XObject".to_vec())),
-            (b"Subtype".to_vec(), Object::Name(b"Form".to_vec())),
-            (b"FormType".to_vec(), Object::Integer(1)),
-            (
-                b"BBox".to_vec(),
-                Object::Array(vec![0.into(), 0.into(), 1.into(), 1.into()]),
-            ),
-            (b"Resources".to_vec(), Object::Dictionary(mask_resources)),
-            (b"Group".to_vec(), Object::Dictionary(mask_group)),
-        ]),
-        mask_content,
-    ));
-
-    let soft_mask = Dictionary::from_iter([
-        (b"S".to_vec(), Object::Name(b"Luminosity".to_vec())),
-        (b"G".to_vec(), Object::Reference(mask)),
-        (b"BC".to_vec(), Object::Array(vec![0.into()])),
-        (b"TR".to_vec(), Object::Name(b"Identity".to_vec())),
-    ]);
-    let state = document.add_object(Dictionary::from_iter([(
-        b"SMask".to_vec(),
-        Object::Dictionary(soft_mask),
-    )]));
-    let mut states = Dictionary::new();
-    states.set("GS", Object::Reference(state));
-    let mut form_resources = Dictionary::new();
-    form_resources.set("ExtGState", states);
+    let mut form_resources = luminosity_mask_resources(document, mask_resources, mask_content);
     form_resources.set(
         "Shading",
         Dictionary::from_iter([(b"C".to_vec(), Object::Reference(rgb_shading))]),
     );
-    Ok(Object::Stream(Stream::new(
-        Dictionary::from_iter([
-            (b"Type".to_vec(), Object::Name(b"XObject".to_vec())),
-            (b"Subtype".to_vec(), Object::Name(b"Form".to_vec())),
-            (b"FormType".to_vec(), Object::Integer(1)),
-            (
-                b"BBox".to_vec(),
-                Object::Array(vec![0.into(), 0.into(), 1.into(), 1.into()]),
-            ),
-            (b"Resources".to_vec(), Object::Dictionary(form_resources)),
-        ]),
+    Ok(Object::Stream(unit_ink_form(
+        form_resources,
         b"/GS gs\n/C sh".to_vec(),
+        None,
     )))
 }
 
 /// Replace exact registered marker Image XObjects with native field Forms.
-pub(crate) fn replace_markers(bytes: &[u8], fields: &[PdfInkField<'_>]) -> Result<Vec<u8>, String> {
+pub(super) fn replace_markers_in_document(
+    document: &mut Document,
+    fields: &[PdfInkField<'_>],
+) -> Result<(), String> {
+    replace_markers_with_document_policy(document, fields, false, &RadialMaskOverride::Type4)
+}
+
+#[cfg(test)]
+pub(super) fn replace_markers(bytes: &[u8], fields: &[PdfInkField<'_>]) -> Result<Vec<u8>, String> {
     replace_markers_with_policy(bytes, fields, false, &RadialMaskOverride::Type4)
 }
 
-fn type4_mask_resources(
-    document: &mut Document,
-    function_domain: Object,
-    program: Vec<u8>,
-) -> (Dictionary, Vec<u8>) {
-    let mask_function = document.add_object(Stream::new(
-        Dictionary::from_iter([
-            (b"FunctionType".to_vec(), Object::Integer(4)),
-            (b"Domain".to_vec(), function_domain.clone()),
-            (b"Range".to_vec(), Object::Array(vec![0.into(), 1.into()])),
-        ]),
-        program,
-    ));
-    let mask_shading = document.add_object(Dictionary::from_iter([
-        (b"ShadingType".to_vec(), Object::Integer(1)),
-        (b"ColorSpace".to_vec(), Object::Name(b"DeviceGray".to_vec())),
-        (b"Domain".to_vec(), function_domain),
-        (b"Function".to_vec(), Object::Reference(mask_function)),
-    ]));
+fn type4_mask_resources(document: &mut Document, program: Vec<u8>) -> (Dictionary, Vec<u8>) {
+    let mask_shading = CalculatorShading::Mask.add_to(document, program);
     let mut resources = Dictionary::new();
     resources.set(
         "Shading",
@@ -1618,6 +1600,7 @@ enum RadialMaskOverride {
     Type4,
 }
 
+#[cfg(test)]
 fn replace_markers_with_policy(
     bytes: &[u8],
     fields: &[PdfInkField<'_>],
@@ -1628,6 +1611,20 @@ fn replace_markers_with_policy(
         return Ok(bytes.to_vec());
     }
     let mut document = Document::load_mem(bytes).map_err(|error| error.to_string())?;
+    replace_markers_with_document_policy(&mut document, fields, per_draw_rgba8, mask_override)?;
+    let mut output = Vec::new();
+    document
+        .save_to(&mut output)
+        .map_err(|error| error.to_string())?;
+    Ok(output)
+}
+
+fn replace_markers_with_document_policy(
+    document: &mut Document,
+    fields: &[PdfInkField<'_>],
+    per_draw_rgba8: bool,
+    mask_override: &RadialMaskOverride,
+) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();
     for field in fields {
         if !ids.insert(field.marker_id) {
@@ -1676,7 +1673,7 @@ fn replace_markers_with_policy(
     }
     for (field, target) in fields.iter().zip(targets) {
         let form = field_form_with_policy(
-            &mut document,
+            document,
             field,
             ContourLimits::default(),
             per_draw_rgba8,
@@ -1691,11 +1688,7 @@ fn replace_markers_with_policy(
             stream.compress().map_err(|error| error.to_string())?;
         }
     }
-    let mut output = Vec::new();
-    document
-        .save_to(&mut output)
-        .map_err(|error| error.to_string())?;
-    Ok(output)
+    Ok(())
 }
 
 #[cfg(test)]

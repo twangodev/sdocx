@@ -1,8 +1,8 @@
 //! Saved InkPen V4 callback geometry. This is intentionally an internal
 //! preparer: callers supply the saved curve flag and PenCommon screen
 //! resolution explicitly, keeping serialized properties separate from host state.
-use super::path::{P, Quad};
-use crate::{BoundingBox, Point, Stroke};
+use super::path::{Cubic, P, Quad};
+use crate::{BoundingBox, Point, Stroke, StrokeRendering};
 
 const PEN: &str = "com.samsung.android.sdk.pen.pen.preload.InkPen";
 const MAX_SAVED_SAMPLES: usize = 100_000;
@@ -84,80 +84,6 @@ impl Bounds {
     }
 }
 
-/// Base SmPath's measured cubic used by endPen. It keeps leaf chords and
-/// integer parameter endpoints, then evaluates the original cubic at the
-/// distance-interpolated parameter, matching Base's 15-bit representation.
-struct Cubic {
-    p: [P; 4],
-    segs: Vec<(f32, u16)>,
-    length: f32,
-}
-impl Cubic {
-    fn new(p: [P; 4]) -> Self {
-        let mut c = Self {
-            p,
-            segs: Vec::new(),
-            length: 0.,
-        };
-        c.split(p, 0, 32767);
-        c
-    }
-    fn split(&mut self, p: [P; 4], t0: u16, t1: u16) {
-        let line = |a: P, b: P, t: f32| P {
-            x: (b.x - a.x).mul_add(t, a.x),
-            y: (b.y - a.y).mul_add(t, a.y),
-        };
-        let one = line(p[0], p[3], f32::from_bits(0x3eaa_aaab));
-        let two = line(p[0], p[3], f32::from_bits(0x3f2a_aaab));
-        let dev1 = (p[1].x - one.x).abs().max((p[1].y - one.y).abs());
-        let dev2 = (p[2].x - two.x).abs().max((p[2].y - two.y).abs());
-        if t1 - t0 >= 1024 && (dev1 > 0.5 || dev2 > 0.5) {
-            let a = p[0].mid(p[1]);
-            let b = p[1].mid(p[2]);
-            let c = p[2].mid(p[3]);
-            let d = a.mid(b);
-            let e = b.mid(c);
-            let f = d.mid(e);
-            let t = (t0 + t1) / 2;
-            self.split([p[0], a, d, f], t0, t);
-            self.split([f, e, c, p[3]], t, t1);
-        } else {
-            let next = self.length + p[0].sub(p[3]).len();
-            if next > self.length {
-                self.length = next;
-                self.segs.push((next, t1));
-            }
-        }
-    }
-    fn at(&self, d: f32) -> P {
-        let i = self
-            .segs
-            .partition_point(|&(end, _)| end < d)
-            .min(self.segs.len() - 1);
-        let (start, t0) = if i == 0 { (0., 0) } else { self.segs[i - 1] };
-        let (end, t1) = self.segs[i];
-        let scale = f32::from_bits(0x3800_00fd);
-        let t0 = t0 as f32 * scale;
-        let t1 = t1 as f32 * scale;
-        let t = t0 + (d - start) * (t1 - t0) / (end - start);
-        let eval = |a: f32, b: f32, c: f32, e: f32| {
-            if t == 0. {
-                return a;
-            }
-            let x = (b - a).mul_add(t, a);
-            let y = (c - b).mul_add(t, b);
-            let z = (e - c).mul_add(t, c);
-            let q = (y - x).mul_add(t, x);
-            let r = (z - y).mul_add(t, y);
-            (r - q).mul_add(t, q)
-        };
-        P {
-            x: eval(self.p[0].x, self.p[1].x, self.p[2].x, self.p[3].x),
-            y: eval(self.p[0].y, self.p[1].y, self.p[2].y, self.p[3].y),
-        }
-    }
-}
-
 struct Pass {
     size: f32,
     tool: u16,
@@ -179,6 +105,79 @@ struct Pass {
 }
 
 impl Pass {
+    fn from_saved_stroke(
+        stroke: &Stroke,
+        rendering: &StrokeRendering,
+        context: &RuntimeContext,
+        max_generated_dots: usize,
+    ) -> Option<Self> {
+        let fixed_width_radius = if rendering.properties.fixed_width {
+            let width = rendering.style.fixed_width?;
+            if !width.is_finite() || width < 0. {
+                return None;
+            }
+            Some(width * 0.5)
+        } else {
+            None
+        };
+        // Model's missing size is zero; the native Pen setter supplies the clamp.
+        let requested_size = rendering.style.pen_size.unwrap_or(0.);
+        if rendering.pen_name.as_deref() != Some(PEN)
+            || rendering.tool_type_raw > 4
+            || rendering.properties.eraser
+            || rendering.properties.straighten
+            || rendering.properties.rainbow_effect
+            || stroke.points.is_empty()
+            || stroke.points.len() > MAX_SAVED_SAMPLES
+            || stroke.points.len() != stroke.pressures.len()
+            || stroke.points.len() != stroke.timestamps.len()
+            || (!stroke.tilts.is_empty() && stroke.tilts.len() != stroke.points.len())
+            || (!stroke.orientations.is_empty() && stroke.orientations.len() != stroke.points.len())
+            || !requested_size.is_finite()
+            || requested_size < 0.
+            || stroke
+                .points
+                .iter()
+                .any(|p| !(p.x as f32).is_finite() || !(p.y as f32).is_finite())
+            || stroke.pressures.iter().any(|v| !(*v as f32).is_finite())
+            || stroke.timestamps.iter().any(|v| i32::try_from(*v).is_err())
+        {
+            return None;
+        }
+        let first = stroke.points[0].into();
+        Some(Self {
+            size: requested_size.clamp(0.4, 800.),
+            tool: rendering.tool_type_raw,
+            screen_min: context.screen_width.min(context.screen_height),
+            last_tested: first,
+            start: first,
+            control: first,
+            previous_time: stroke.timestamps[0],
+            movement: 0.,
+            width: 0.,
+            fixed_width_radius,
+            alternate: false,
+            max_generated_dots: max_generated_dots.min(MAX_GENERATED_DOTS),
+            points: Vec::new(),
+            #[cfg(test)]
+            pre_add_radii: Vec::new(),
+            radii: Vec::new(),
+            bounds: Bounds::new(),
+        })
+    }
+
+    fn finish(self, sample_ends: Vec<usize>, terminal: std::ops::Range<usize>) -> InkPenInk {
+        InkPenInk {
+            points: self.points,
+            #[cfg(test)]
+            pre_add_radii: self.pre_add_radii,
+            radii: self.radii,
+            sample_ends,
+            terminal,
+            bounds: self.bounds.finish(),
+        }
+    }
+
     fn v1_factor(distance: f32) -> f32 {
         if distance < 4.2 {
             1.
@@ -665,80 +664,28 @@ pub(super) fn prepare_bounded(
     max_generated_dots: usize,
 ) -> Option<InkPenInk> {
     let r = s.rendering.as_ref()?;
-    // Model's missing size is zero; the native Pen setter supplies the clamp.
-    let requested_size = r.style.pen_size.unwrap_or(0.);
-    let screen_min_dimension = context.screen_width.min(context.screen_height);
     if context.screen_width > i32::MAX as u32
         || context.screen_height > i32::MAX as u32
-        || r.pen_name.as_deref() != Some(PEN)
         || !matches!(
             r.advanced_settings.as_deref(),
             Some("") | Some("4;") | Some("18;0;100;")
         )
-        || r.tool_type_raw > 4
-        || r.properties.eraser
-        || (r.properties.fixed_width
-            && r.style
-                .fixed_width
-                .is_none_or(|width| !width.is_finite() || width < 0.))
-        || r.properties.straighten
-        || r.properties.rainbow_effect
-        || s.points.is_empty()
-        || s.points.len() > MAX_SAVED_SAMPLES
-        || s.points.len() != s.pressures.len()
-        || s.points.len() != s.timestamps.len()
-        || (!s.tilts.is_empty() && s.tilts.len() != s.points.len())
-        || (!s.orientations.is_empty() && s.orientations.len() != s.points.len())
-        || !requested_size.is_finite()
-        || requested_size < 0.
-        || s.points.iter().any(|p| {
-            !p.x.is_finite()
-                || !p.y.is_finite()
-                || !(p.x as f32).is_finite()
-                || !(p.y as f32).is_finite()
-        })
-        || s.pressures
-            .iter()
-            .any(|v| !v.is_finite() || !(*v as f32).is_finite())
-        || s.timestamps.iter().any(|v| i32::try_from(*v).is_err())
     {
         return None;
     }
-    let size = requested_size.clamp(0.4, 800.);
-    let first: P = s.points[0].into();
+    let mut pass = Pass::from_saved_stroke(s, r, &context, max_generated_dots)?;
+    let first = pass.start;
     let raw_pressure = s.pressures[0] as f32;
     let pressure = if r.tool_type_raw == 1 || (context.curve_enabled && r.tool_type_raw == 3) {
         0.5
     } else {
         raw_pressure
     };
-    let width = pressure * size;
-    let mut pass = Pass {
-        size,
-        tool: r.tool_type_raw,
-        screen_min: screen_min_dimension,
-        last_tested: first,
-        start: first,
-        control: first,
-        previous_time: s.timestamps[0],
-        movement: 0.,
-        width,
-        fixed_width_radius: r
-            .properties
-            .fixed_width
-            .then(|| r.style.fixed_width.unwrap() * 0.5),
-        alternate: false,
-        max_generated_dots: max_generated_dots.min(MAX_GENERATED_DOTS),
-        points: Vec::new(),
-        #[cfg(test)]
-        pre_add_radii: Vec::new(),
-        radii: Vec::new(),
-        bounds: Bounds::new(),
-    };
+    pass.width = pressure * pass.size;
     let mut sample_ends = vec![0; s.points.len()];
     let (terminal_start, terminal_end);
     if context.curve_enabled {
-        if !pass.point(first, width * 0.5) {
+        if !pass.point(first, pass.width * 0.5) {
             return None;
         }
         sample_ends[0] = 1;
@@ -791,7 +738,7 @@ pub(super) fn prepare_bounded(
             } else {
                 raw
             };
-            pass.redraw_no_curve((*point).into(), pressure * size)?;
+            pass.redraw_no_curve((*point).into(), pressure * pass.size)?;
             *sample_end = pass.points.len();
         }
         terminal_start = pass.points.len();
@@ -815,15 +762,7 @@ pub(super) fn prepare_bounded(
         }
         terminal_end = pass.points.len();
     }
-    Some(InkPenInk {
-        points: pass.points,
-        #[cfg(test)]
-        pre_add_radii: pass.pre_add_radii,
-        radii: pass.radii,
-        sample_ends,
-        terminal: terminal_start..terminal_end,
-        bounds: pass.bounds.finish(),
-    })
+    Some(pass.finish(sample_ends, terminal_start..terminal_end))
 }
 
 /// Test-only reconstruction of the saved InkPen V1 drawable. This remains a
@@ -840,63 +779,12 @@ pub(super) fn prepare_v1_bounded(
     max_generated_dots: usize,
 ) -> Option<InkPenInk> {
     let r = s.rendering.as_ref()?;
-    let requested_size = r.style.pen_size.unwrap_or(0.);
-    if r.pen_name.as_deref() != Some(PEN)
-        || r.tool_type_raw > 4
-        || r.properties.eraser
-        || (r.properties.fixed_width
-            && !r
-                .style
-                .fixed_width
-                .is_some_and(|width| width.is_finite() && (0.0..=200.0).contains(&width)))
-        || r.properties.straighten
-        || r.properties.rainbow_effect
-        || s.points.len() < 2
-        || s.points.len() > MAX_SAVED_SAMPLES
-        || s.points.len() != s.pressures.len()
-        || s.points.len() != s.timestamps.len()
-        || (!s.tilts.is_empty() && s.tilts.len() != s.points.len())
-        || (!s.orientations.is_empty() && s.orientations.len() != s.points.len())
-        || !requested_size.is_finite()
-        || requested_size < 0.
-        || s.points.iter().any(|p| {
-            !p.x.is_finite()
-                || !p.y.is_finite()
-                || !(p.x as f32).is_finite()
-                || !(p.y as f32).is_finite()
-        })
-        || s.pressures
-            .iter()
-            .any(|v| !v.is_finite() || !(*v as f32).is_finite())
-        || s.timestamps.iter().any(|v| i32::try_from(*v).is_err())
+    if s.points.len() < 2
+        || (r.properties.fixed_width && r.style.fixed_width.is_some_and(|width| width > 200.))
     {
         return None;
     }
-
-    let size = requested_size.clamp(0.4, 800.);
-    let first: P = s.points[0].into();
-    let mut pass = Pass {
-        size,
-        tool: r.tool_type_raw,
-        screen_min: context.screen_width.min(context.screen_height),
-        last_tested: first,
-        start: first,
-        control: first,
-        previous_time: s.timestamps[0],
-        movement: 0.,
-        width: 0.,
-        fixed_width_radius: r
-            .properties
-            .fixed_width
-            .then(|| r.style.fixed_width.unwrap() * 0.5),
-        alternate: false,
-        max_generated_dots: max_generated_dots.min(MAX_GENERATED_DOTS),
-        points: Vec::new(),
-        #[cfg(test)]
-        pre_add_radii: Vec::new(),
-        radii: Vec::new(),
-        bounds: Bounds::new(),
-    };
+    let mut pass = Pass::from_saved_stroke(s, r, &context, max_generated_dots)?;
     let mut sample_ends = vec![0];
     let mut initialize = true;
     let threshold = if r.tool_type_raw == 1 { 50. } else { 5. };
@@ -924,15 +812,7 @@ pub(super) fn prepare_v1_bounded(
         return None;
     }
     pass.bounds.grow(1.);
-    Some(InkPenInk {
-        points: pass.points,
-        #[cfg(test)]
-        pre_add_radii: pass.pre_add_radii,
-        radii: pass.radii,
-        sample_ends,
-        terminal: terminal_start..terminal_end,
-        bounds: pass.bounds.finish(),
-    })
+    Some(pass.finish(sample_ends, terminal_start..terminal_end))
 }
 
 #[cfg(test)]

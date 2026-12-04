@@ -1,14 +1,32 @@
-use crate::source_summary::{self, MediaManifestSummary, PageManifestSummary};
+use crate::source_summary::{
+    AssetDigests, DocumentMetadataSummary, MediaManifestSummary, PageManifestSummary,
+};
 use sdocx::{LayoutDocument, ObjectType, ParsedDocument, StoredObject};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
+use std::sync::Arc;
 use wasm_bindgen::JsError;
 
+#[derive(Clone)]
+struct ZipPrefix {
+    source: Arc<[u8]>,
+    length: usize,
+}
+
+impl AsRef<[u8]> for ZipPrefix {
+    fn as_ref(&self) -> &[u8] {
+        &self.source[..self.length]
+    }
+}
+
+type SourceArchive = zip::ZipArchive<Cursor<ZipPrefix>>;
+
 pub struct Source {
-    bytes: Vec<u8>,
-    zip_length: usize,
+    zip: ZipPrefix,
+    archive: Option<SourceArchive>,
+    checked_entries: usize,
     stroke_resources: Option<sdocx::StrokeResources>,
     cache: Option<(usize, Vec<u8>)>,
 }
@@ -50,23 +68,26 @@ fn safe_numbers(v: &mut Value) {
         _ => {}
     }
 }
-fn find(objects: &[StoredObject], offset: usize) -> Option<&StoredObject> {
-    for o in objects {
-        if o.payload_offset == offset {
-            return Some(o);
+fn stored_objects_in_file_order(roots: &[StoredObject]) -> impl Iterator<Item = &StoredObject> {
+    let mut remaining = roots;
+    let mut pending_siblings = Vec::new();
+    std::iter::from_fn(move || {
+        if remaining.is_empty() {
+            remaining = pending_siblings.pop()?;
         }
-        if let Some(found) = find(&o.children, offset) {
-            return Some(found);
-        }
-    }
-    None
+        let (object, siblings) = remaining.split_first()?;
+        remaining = if object.children.is_empty() {
+            siblings
+        } else {
+            if !siblings.is_empty() {
+                pending_siblings.push(siblings);
+            }
+            &object.children
+        };
+        Some(object)
+    })
 }
-fn index_objects<'a>(objects: &'a [StoredObject], index: &mut HashMap<usize, &'a StoredObject>) {
-    for object in objects {
-        index.insert(object.payload_offset, object);
-        index_objects(&object.children, index);
-    }
-}
+
 fn nodes(objects: &[StoredObject]) -> Value {
     Value::Array(
         objects
@@ -79,34 +100,69 @@ fn nodes(objects: &[StoredObject]) -> Value {
     )
 }
 
+fn stored_page_index(stored_pages: &[sdocx::StoredArchivePage], layout: &LayoutDocument) -> Value {
+    let mut first_visible_indices = vec![None; stored_pages.len()];
+    for (visible_index, page) in layout.pages.iter().enumerate() {
+        if let Some(first_visible) = first_visible_indices.get_mut(page.source_page_index) {
+            first_visible.get_or_insert(visible_index);
+        }
+    }
+    stored_pages
+        .iter()
+        .enumerate()
+        .map(|(index, stored)| {
+            json!({
+                "index": index,
+                "visibleIndex": first_visible_indices[index],
+                "name": stored.archive_entry,
+                "id": stored.page.header.uuid,
+            })
+        })
+        .collect()
+}
+
 impl Source {
     pub fn new(bytes: &[u8]) -> Result<Self, JsError> {
         let zip_length =
             sdocx::archive_zip_length(bytes).map_err(|e| JsError::new(&e.to_string()))? as usize;
         Ok(Self {
-            bytes: bytes.to_vec(),
-            zip_length,
+            zip: ZipPrefix {
+                source: Arc::from(bytes),
+                length: zip_length,
+            },
+            archive: None,
+            checked_entries: 0,
             stroke_resources: None,
             cache: None,
         })
     }
-    fn archive(&self) -> Result<zip::ZipArchive<Cursor<&[u8]>>, String> {
-        zip::ZipArchive::new(Cursor::new(&self.bytes[..self.zip_length])).map_err(|e| e.to_string())
-    }
-    fn entry_index(&self, name: &str) -> Result<usize, String> {
-        let mut archive = self.archive()?;
-        for i in 0..archive.len() {
-            if archive.by_index(i).map_err(|e| e.to_string())?.name() == name {
-                return Ok(i);
+    fn archive(&mut self) -> Result<&mut SourceArchive, String> {
+        match self.archive {
+            Some(ref mut archive) => Ok(archive),
+            None => {
+                let archive =
+                    SourceArchive::new(Cursor::new(self.zip.clone())).map_err(|e| e.to_string())?;
+                Ok(self.archive.insert(archive))
             }
         }
-        Err("entry not found".into())
+    }
+    fn entry_index(&mut self, name: &str) -> Result<usize, String> {
+        let checked = self.checked_entries;
+        let archive = self.archive()?;
+        let index = archive.index_for_name(name);
+        let end = index.map_or(archive.len(), |i| i + 1);
+        // Preserve the first entry-open error in file order, including for missing names.
+        for i in checked..end {
+            archive.by_index(i).map_err(|e| e.to_string())?;
+        }
+        self.checked_entries = checked.max(end);
+        index.ok_or_else(|| "entry not found".into())
     }
     fn entry(&mut self, index: usize) -> Result<&[u8], String> {
         if self.cache.as_ref().map(|c| c.0) != Some(index) {
             // Release the previous expansion before allocating another entry.
             self.cache = None;
-            let mut archive = self.archive()?;
+            let archive = self.archive()?;
             let entry = archive.by_index(index).map_err(|e| e.to_string())?;
             let limit = super::MAX_BROWSER_ENTRY_SIZE;
             if entry.size() > limit {
@@ -177,25 +233,23 @@ impl Source {
         }
         let mut result = match r["kind"].as_str().unwrap_or("") {
             "index" => {
-                let mut archive = self.archive()?;
+                let archive = self.archive()?;
                 let mut entries = Vec::new();
                 for i in 0..archive.len() {
                     let e = archive.by_index(i).map_err(|e| e.to_string())?;
                     entries.push(json!({"index":i,"name":e.name(),"size":e.size(),"compressedSize":e.compressed_size(),"crc32":e.crc32()}));
                 }
-                json!({"entries":entries,"sourceSize":self.bytes.len(),"zipLength":self.zip_length,
-                    "pages":parsed.stored_pages.iter().enumerate().map(|(i,p)| json!({"index":i,"visibleIndex":layout.pages.iter().position(|p| p.source_page_index == i),"name":p.archive_entry,"id":p.page.header.uuid})).collect::<Vec<_>>()})
+                self.checked_entries = archive.len();
+                Value::from_iter([
+                    ("entries", Value::Array(entries)),
+                    ("sourceSize", self.zip.source.len().into()),
+                    ("zipLength", self.zip.length.into()),
+                    ("pages", stored_page_index(&parsed.stored_pages, layout)),
+                ])
             }
             "document" => {
-                let m = &parsed.document.metadata;
-                let metadata = json!({"format_version":m.format_version,"created_ms":m.created_ms,"modified_ms":m.modified_ms,
-                    "background_color":m.background_color,"dark_mode_compatibility":m.dark_mode_compatibility,
-                    "default_page_dimensions":m.default_page_dimensions,"page_mode":m.page_mode,"orientation":m.orientation,
-                    "page_dimensions":m.page_dimensions,"flow_dimensions":m.flow_dimensions,"flow_page_padding":m.flow_page_padding,
-                    "page_ids":m.page_ids,"note_text":m.note_text,"note_title":m.note_title,
-                    "media_manifest":m.media_manifest.as_ref().map(MediaManifestSummary::from),
-                    "archive_resources":source_summary::archive_resources(m),
-                    "media_assets":m.media_assets.iter().map(|a| json!({"name":a.name,"archive_id":a.archive_id,"mime_type":a.mime_type,"byte_length":a.data.len()})).collect::<Vec<_>>()});
+                let metadata =
+                    DocumentMetadataSummary::new(&parsed.document.metadata, AssetDigests::Omit);
                 json!({"metadata":metadata,"note":parsed.note,"endTag":parsed.end_tag,"endTagSource":parsed.end_tag_source,
                 "manifest":parsed.page_manifest.as_ref().map(PageManifestSummary::from),"integrity":parsed.integrity,"diagnostics":parsed.report})
             }
@@ -203,7 +257,7 @@ impl Source {
                 let offset = number(&r, "offset")?;
                 let length = number(&r, "length")?.min(4096);
                 let bytes = if r["entry"].is_null() {
-                    self.bytes.as_slice()
+                    &self.zip.source[..]
                 } else {
                     self.entry(number(&r, "entry")?)?
                 };
@@ -263,10 +317,21 @@ impl Source {
                             .layers
                             .get(number(&r, "layer")?)
                             .ok_or("layer out of bounds")?;
-                        json!({"entry":entry,"offset":layer.header_offset,"headerSize":layer.header_size,
-                            "metadataOffset":layer.metadata_offset,"flags":[layer.flags_1,layer.flags_2],"number":layer.number,
-                            "headerExtra":layer.header_extra,"integrity":layer.integrity_trailer,
-                            "metadata":decoded(layer.metadata_with_limits(bytes,&limits)),"objects":nodes(&layer.objects)})
+                        Value::from_iter([
+                            ("entry", entry.into()),
+                            ("offset", layer.header_offset.into()),
+                            ("headerSize", layer.header_size.into()),
+                            ("metadataOffset", layer.metadata_offset.into()),
+                            ("flags", json!([layer.flags_1, layer.flags_2])),
+                            ("number", layer.number.into()),
+                            ("headerExtra", json!(layer.header_extra)),
+                            ("integrity", json!(layer.integrity_trailer)),
+                            (
+                                "metadata",
+                                decoded(layer.metadata_with_limits(bytes, &limits)),
+                            ),
+                            ("objects", nodes(&layer.objects)),
+                        ])
                     }
                     "object" => {
                         let offset = number(&r, "offset")?;
@@ -275,7 +340,8 @@ impl Source {
                             .layers
                             .layers
                             .iter()
-                            .find_map(|l| find(&l.objects, offset))
+                            .flat_map(|layer| stored_objects_in_file_order(&layer.objects))
+                            .find(|object| object.payload_offset == offset)
                             .ok_or("object not found")?;
                         let base = o.base_metadata(bytes);
                         let flexible = match &base {
@@ -310,8 +376,19 @@ impl Source {
                         } else {
                             Value::Null
                         };
-                        json!({"entry":entry,"offset":offset,"size":o.payload_size,"declaredSize":o.declared_size,"type":o.object_type,
-                            "integrity":o.integrity_trailer,"base":base,"flexible":flexible,"metadata":metadata,"stroke":stroke,"objects":nodes(&o.children)})
+                        Value::from_iter([
+                            ("entry", entry.into()),
+                            ("offset", offset.into()),
+                            ("size", o.payload_size.into()),
+                            ("declaredSize", o.declared_size.into()),
+                            ("type", json!(o.object_type)),
+                            ("integrity", json!(o.integrity_trailer)),
+                            ("base", base),
+                            ("flexible", flexible),
+                            ("metadata", metadata),
+                            ("stroke", stroke),
+                            ("objects", nodes(&o.children)),
+                        ])
                     }
                     "background" | "replay-svg" => {
                         let replay = r["kind"] == "replay-svg";
@@ -371,7 +448,10 @@ impl Source {
                         }
                         .ok_or("cannot render page")?
                         .svg;
-                        json!({"svg": background,"defaultInk":theme.default_ink()})
+                        Value::from_iter([
+                            ("svg", Value::String(background)),
+                            ("defaultInk", theme.default_ink().into()),
+                        ])
                     }
                     _ => {
                         let strokes = parsed.document.pages[page_index]
@@ -391,8 +471,10 @@ impl Source {
                             .collect::<Vec<_>>();
                         let layer = &stored.page.layers.layers
                             [usize::from(stored.page.layers.current_layer_index)];
-                        let mut source_objects = HashMap::new();
-                        index_objects(&layer.objects, &mut source_objects);
+                        let source_objects: HashMap<_, _> =
+                            stored_objects_in_file_order(&layer.objects)
+                                .map(|object| (object.payload_offset, object))
+                                .collect();
                         let objects = parsed.document.pages[page_index]
                             .composed_objects()
                             .filter_map(|object| {
@@ -402,7 +484,13 @@ impl Source {
                                 Some(json!({"offset":offset,"bbox":bbox,"type":stored.object_type}))
                             })
                             .collect::<Vec<_>>();
-                        json!({"entry":entry,"width":stored.page.header.width,"height":stored.page.header.height,"strokes":strokes,"objects":objects})
+                        Value::from_iter([
+                            ("entry", entry.into()),
+                            ("width", stored.page.header.width.into()),
+                            ("height", stored.page.header.height.into()),
+                            ("strokes", Value::Array(strokes)),
+                            ("objects", Value::Array(objects)),
+                        ])
                     }
                 }
             }
@@ -503,6 +591,63 @@ mod source_tests {
         let after_cache_replacement: Value =
             serde_json::from_str(&source.request(&parsed, &layout, &request).unwrap()).unwrap();
         assert_eq!(after_cache_replacement, first);
+    }
+
+    #[test]
+    fn raw_bytes_include_the_end_tag_before_the_directory_is_opened() {
+        let mut bytes = fixture();
+        let zip_length = bytes.len();
+        let parsed = sdocx::parse_bytes_detailed(&bytes).unwrap();
+        let layout = sdocx::layout_document(&parsed.document);
+        bytes.extend_from_slice(b"\x16\x00Document for S-Pen SDK");
+        let mut source = Source::new(&bytes).unwrap();
+        let request = json!({"kind":"bytes", "offset":zip_length-1, "length":4096});
+        let result: Value = serde_json::from_str(
+            &source
+                .request(&parsed, &layout, &request.to_string())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result["bytes"], json!(&bytes[zip_length - 1..]));
+        let index: Value = serde_json::from_str(
+            &source
+                .request(&parsed, &layout, r#"{"kind":"index"}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(index["zipLength"], zip_length);
+        assert_eq!(index["sourceSize"], bytes.len());
+
+        let directory = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        bytes[directory] = 0;
+        let mut source = Source::new(&bytes).unwrap();
+        assert!(
+            source
+                .request(&parsed, &layout, &request.to_string())
+                .is_ok()
+        );
+        assert!(
+            source
+                .request(&parsed, &layout, r#"{"kind":"index"}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn name_lookup_validates_earlier_entries_even_after_reading_the_requested_entry() {
+        let valid = fixture();
+        let directory = valid.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        let corrupt_local_signature = (0, 0);
+        let unsupported_compression_method = (directory + 10, 98);
+        for (offset, replacement) in [corrupt_local_signature, unsupported_compression_method] {
+            let mut bytes = valid.clone();
+            bytes[offset] = replacement;
+            let mut source = Source::new(&bytes).unwrap();
+            assert_eq!(source.entry(1).unwrap().len(), 8193);
+            let error = source.entry(0).unwrap_err();
+            assert_eq!(source.entry_index("unknown.bin").unwrap_err(), error);
+            assert_eq!(source.entry(1).unwrap().len(), 8193);
+        }
     }
 
     #[test]
@@ -762,7 +907,7 @@ mod source_tests {
     }
 
     #[test]
-    fn replay_and_background_keep_source_selection_and_omitted_page_fallback() {
+    fn index_and_previews_follow_the_current_layout_for_each_request() {
         let page = support::page(&[vec![support::object(99, &[1, 2, 3], &[])]], 0, &[]);
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for name in ["first.page", "second.page"] {
@@ -822,7 +967,15 @@ mod source_tests {
         let mut later_duplicate = selected.clone();
         later_duplicate.page.background_color = Some(sdocx::Color { r: 0, g: 255, b: 0 });
         let layout = LayoutDocument {
-            pages: vec![first.clone(), first.clone(), selected, later_duplicate],
+            pages: vec![
+                sdocx::LayoutPage {
+                    source_page_index: usize::MAX,
+                    ..first.clone()
+                },
+                selected,
+                first.clone(),
+                later_duplicate,
+            ],
             stored_page_count: 2,
             omitted_trailing_blank_page: false,
         };
@@ -834,7 +987,24 @@ mod source_tests {
         let fonts = sdocx::fonts::FontBook::default();
         let mut text_cache = sdocx::DocumentTextCache::default();
         let mut source = Source::new(&bytes).unwrap();
-        for layout in [&layout, &omitted, &layout] {
+        for (layout, expected_indices) in [
+            (&layout, json!([2, 1])),
+            (&omitted, json!([0, null])),
+            (&layout, json!([2, 1])),
+        ] {
+            let index: Value = serde_json::from_str(
+                &source
+                    .request(&parsed, layout, r#"{"kind":"index"}"#)
+                    .unwrap(),
+            )
+            .unwrap();
+            let visible_indices: Value = index["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|page| page["visibleIndex"].clone())
+                .collect();
+            assert_eq!(visible_indices, expected_indices);
             for (request_color_mode, color_mode) in [
                 ("dark", sdocx::RenderColorMode::Dark),
                 ("light", sdocx::RenderColorMode::Light),
@@ -921,32 +1091,30 @@ mod source_tests {
 
     #[test]
     fn unknown_objects_remain_inspectable_with_local_metadata_errors() {
-        let bytes = support::archive(&support::page(
-            &[vec![support::object(99, &[1, 2, 3], &[])]],
-            0,
-            &[],
-        ));
+        let unknown = support::object(99, &[1, 2, 3], &[]);
+        let nested = support::object(98, &[], &[unknown.clone(), unknown.clone()]);
+        let bytes = support::archive(&support::page(&[vec![unknown], vec![nested]], 0, &[]));
         let parsed = sdocx::parse_bytes_detailed_with_options(
             &bytes,
             &super::super::browser_parse_options(),
         )
         .unwrap();
         let layout = sdocx::layout_document(&parsed.document);
-        let offset = parsed.stored_pages[0].page.layers.layers[0].objects[0].payload_offset;
+        let layers = &parsed.stored_pages[0].page.layers.layers;
         let mut source = Source::new(&bytes).unwrap();
-        let object: Value = serde_json::from_str(
-            &source
-                .request(
-                    &parsed,
-                    &layout,
-                    &json!({"kind":"object","page":0,"offset":offset}).to_string(),
-                )
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(object["offset"], offset);
-        assert_eq!(object["size"], 3);
-        assert!(object["base"]["error"].is_string());
+        for stored in [&layers[0].objects[0], &layers[1].objects[0].children[1]] {
+            let offset = stored.payload_offset;
+            let request = json!({"kind":"object","page":0,"offset":offset});
+            let object: Value = serde_json::from_str(
+                &source
+                    .request(&parsed, &layout, &request.to_string())
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(object["offset"], offset);
+            assert_eq!(object["size"], 3);
+            assert!(object["base"]["error"].is_string());
+        }
         assert!(
             source
                 .request(&parsed, &layout, r#"{"kind":"object","page":0,"offset":0}"#)

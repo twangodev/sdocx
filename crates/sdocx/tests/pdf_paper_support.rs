@@ -19,16 +19,14 @@ use std::{
     env, fs,
 };
 
+use support::binary_records;
+
 const NOTE_WIDTH: u32 = 1812;
 const NOTE_HEIGHT: u32 = 15_372;
 const SEGMENT_HEIGHT: u32 = 1527;
 const PDF_BINDING: u32 = 42;
 const SOURCE_WIDTH: f32 = 726.204_3;
 const SOURCE_HEIGHT: f32 = 595.440_06;
-
-#[allow(dead_code)]
-#[path = "support/binary_records.rs"]
-mod binary_records;
 
 fn parsed_body(text: &str, size: f32) -> RichTextBox {
     parsed_body_optional_size(text, Some(size))
@@ -990,12 +988,40 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-#[cfg(feature = "serde")]
-fn page_references_image_size(
+fn resolve_dictionary_entry<'a>(
+    pdf: &'a PdfDocument,
+    dictionary: &'a Dictionary,
+    key: &[u8],
+) -> Option<&'a Dictionary> {
+    let object = dictionary.get(key).ok()?;
+    let (_, object) = pdf.dereference(object).ok()?;
+    object.as_dict().ok()
+}
+
+fn invoked_xobjects<'a>(
+    pdf: &'a PdfDocument,
+    xobjects: &'a Dictionary,
+    content: &'a Content,
+    subtype: &'a [u8],
+) -> impl Iterator<Item = &'a Stream> {
+    content
+        .operations
+        .iter()
+        .filter(|operation| operation.operator == "Do")
+        .filter_map(move |operation| {
+            let name = operation.operands.first()?.as_name().ok()?;
+            let object = xobjects.get(name).ok()?;
+            let (_, object) = pdf.dereference(object).ok()?;
+            let stream = object.as_stream().ok()?;
+            (stream.dict.get(b"Subtype").ok()?.as_name().ok()? == subtype).then_some(stream)
+        })
+}
+
+fn page_invokes_xobject(
     pdf: &PdfDocument,
     page_number: u32,
-    width: i64,
-    height: i64,
+    subtype: &[u8],
+    matches: impl Fn(&Stream, &Dictionary) -> bool,
 ) -> bool {
     let Some(page_id) = pdf.get_pages().get(&page_number).copied() else {
         return false;
@@ -1003,18 +1029,11 @@ fn page_references_image_size(
     let Some(resources) = pdf
         .get_dictionary(page_id)
         .ok()
-        .and_then(|page| page.get(b"Resources").ok())
-        .and_then(|object| pdf.dereference(object).ok())
-        .and_then(|(_, object)| object.as_dict().ok())
+        .and_then(|page| resolve_dictionary_entry(pdf, page, b"Resources"))
     else {
         return false;
     };
-    let Some(xobjects) = resources
-        .get(b"XObject")
-        .ok()
-        .and_then(|object| pdf.dereference(object).ok())
-        .and_then(|(_, object)| object.as_dict().ok())
-    else {
+    let Some(xobjects) = resolve_dictionary_entry(pdf, resources, b"XObject") else {
         return false;
     };
     let Ok(bytes) = pdf.get_page_content(page_id) else {
@@ -1023,27 +1042,19 @@ fn page_references_image_size(
     let Ok(content) = Content::decode(&bytes) else {
         return false;
     };
-    content.operations.iter().any(|operation| {
-        operation.operator == "Do"
-            && operation
-                .operands
-                .first()
-                .and_then(|object| object.as_name().ok())
-                .and_then(|name| xobjects.get(name).ok())
-                .and_then(|object| pdf.dereference(object).ok())
-                .is_some_and(|(_, object)| {
-                    object.as_stream().is_ok_and(|stream| {
-                        stream.dict.get(b"Subtype").is_ok_and(|subtype| {
-                            subtype.as_name().is_ok_and(|name| name == b"Image")
-                        }) && stream
-                            .dict
-                            .get(b"Width")
-                            .is_ok_and(|value| value.as_i64().is_ok_and(|value| value == width))
-                            && stream.dict.get(b"Height").is_ok_and(|value| {
-                                value.as_i64().is_ok_and(|value| value == height)
-                            })
-                    })
-                })
+    invoked_xobjects(pdf, xobjects, &content, subtype).any(|stream| matches(stream, resources))
+}
+
+#[cfg(feature = "serde")]
+fn page_references_image_size(
+    pdf: &PdfDocument,
+    page_number: u32,
+    width: i64,
+    height: i64,
+) -> bool {
+    page_invokes_xobject(pdf, page_number, b"Image", |image, _| {
+        image.dict.get(b"Width").and_then(Object::as_i64).ok() == Some(width)
+            && image.dict.get(b"Height").and_then(Object::as_i64).ok() == Some(height)
     })
 }
 
@@ -1120,45 +1131,13 @@ fn form_has_stroke_segment(
         return true;
     }
 
-    let resources = form
-        .dict
-        .get(b"Resources")
-        .ok()
-        .and_then(|object| pdf.dereference(object).ok())
-        .and_then(|(_, object)| object.as_dict().ok())
-        .unwrap_or(inherited_resources);
-    let Some(xobjects) = resources
-        .get(b"XObject")
-        .ok()
-        .and_then(|object| pdf.dereference(object).ok())
-        .and_then(|(_, object)| object.as_dict().ok())
-    else {
+    let resources =
+        resolve_dictionary_entry(pdf, &form.dict, b"Resources").unwrap_or(inherited_resources);
+    let Some(xobjects) = resolve_dictionary_entry(pdf, resources, b"XObject") else {
         return false;
     };
-    content.operations.iter().any(|operation| {
-        operation.operator == "Do"
-            && operation
-                .operands
-                .first()
-                .and_then(|object| object.as_name().ok())
-                .and_then(|name| xobjects.get(name).ok())
-                .and_then(|object| pdf.dereference(object).ok())
-                .and_then(|(_, object)| object.as_stream().ok())
-                .is_some_and(|nested| {
-                    nested
-                        .dict
-                        .get(b"Subtype")
-                        .is_ok_and(|subtype| subtype.as_name().is_ok_and(|name| name == b"Form"))
-                        && form_has_stroke_segment(
-                            pdf,
-                            nested,
-                            resources,
-                            depth + 1,
-                            start,
-                            end,
-                            epsilon,
-                        )
-                })
+    invoked_xobjects(pdf, xobjects, &content, b"Form").any(|nested| {
+        form_has_stroke_segment(pdf, nested, resources, depth + 1, start, end, epsilon)
     })
 }
 
@@ -1173,47 +1152,8 @@ fn page_invokes_stroke_segment_form(
     end: [f64; 2],
     epsilon: f64,
 ) -> bool {
-    let Some(page_id) = pdf.get_pages().get(&page_number).copied() else {
-        return false;
-    };
-    let Some(resources) = pdf
-        .get_dictionary(page_id)
-        .ok()
-        .and_then(|page| page.get(b"Resources").ok())
-        .and_then(|object| pdf.dereference(object).ok())
-        .and_then(|(_, object)| object.as_dict().ok())
-    else {
-        return false;
-    };
-    let Some(xobjects) = resources
-        .get(b"XObject")
-        .ok()
-        .and_then(|object| pdf.dereference(object).ok())
-        .and_then(|(_, object)| object.as_dict().ok())
-    else {
-        return false;
-    };
-    let Ok(bytes) = pdf.get_page_content(page_id) else {
-        return false;
-    };
-    let Ok(content) = Content::decode(&bytes) else {
-        return false;
-    };
-    content.operations.iter().any(|operation| {
-        operation.operator == "Do"
-            && operation
-                .operands
-                .first()
-                .and_then(|object| object.as_name().ok())
-                .and_then(|name| xobjects.get(name).ok())
-                .and_then(|object| pdf.dereference(object).ok())
-                .and_then(|(_, object)| object.as_stream().ok())
-                .is_some_and(|form| {
-                    form.dict
-                        .get(b"Subtype")
-                        .is_ok_and(|subtype| subtype.as_name().is_ok_and(|name| name == b"Form"))
-                        && form_has_stroke_segment(pdf, form, resources, 0, start, end, epsilon)
-                })
+    page_invokes_xobject(pdf, page_number, b"Form", |form, resources| {
+        form_has_stroke_segment(pdf, form, resources, 0, start, end, epsilon)
     })
 }
 
@@ -2258,6 +2198,71 @@ fn public_pdf_paper_preserves_cross_page_annotation_reply_identity() {
             .unwrap(),
         pages[&2]
     );
+}
+
+#[test]
+fn public_pdf_paper_rejects_metadata_annotation_owned_by_unselected_page() {
+    let mut document = document_with_records(
+        true,
+        None,
+        0,
+        1,
+        false,
+        &[[PDF_BINDING as i32, 0, 0, 0, NOTE_WIDTH as i32, 1485]],
+        &[[SOURCE_WIDTH, SOURCE_HEIGHT], [640.0, 480.0]],
+    );
+    let resource = &document.metadata.archive_resources[0];
+    let ArchiveResourceContent::Opaque { data } = &resource.content else {
+        panic!("expected PDF resource")
+    };
+    let mut source = PdfDocument::load_mem(data).unwrap();
+    let pages = source.get_pages();
+    let annotation = source.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text",
+        "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+    });
+    // The metadata references the annotation without an /Annots occurrence.
+    let metadata = source.add_object(Stream::new(
+        dictionary! { "Type" => "Metadata", "Subtype" => "XML", "LinkedAnnotation" => annotation },
+        br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></x:xmpmeta>"#.to_vec(),
+    ));
+    source
+        .get_dictionary_mut(pages[&1])
+        .unwrap()
+        .set("Metadata", metadata);
+
+    let mut export_with_owner = |owner: ObjectId| {
+        source
+            .get_dictionary_mut(annotation)
+            .unwrap()
+            .set("P", owner);
+        let mut data = Vec::new();
+        source.save_to(&mut data).unwrap();
+        document.metadata.archive_resources[0].content = ArchiveResourceContent::Opaque { data };
+        export(&document, &[0], 96.0)
+    };
+
+    let output = export_with_owner(pages[&1]).unwrap();
+    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+    let selected = pdf.get_pages()[&1];
+    let page = pdf.get_dictionary(selected).unwrap();
+    let metadata_id = page.get(b"Metadata").unwrap().as_reference().unwrap();
+    let metadata = pdf.get_object(metadata_id).unwrap().as_stream().unwrap();
+    let annotation_id = metadata
+        .dict
+        .get(b"LinkedAnnotation")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let annotation = pdf.get_dictionary(annotation_id).unwrap();
+    assert_eq!(
+        annotation.get(b"P").unwrap().as_reference().unwrap(),
+        selected
+    );
+    assert!(matches!(
+        export_with_owner(pages[&2]),
+        Err(PdfError::InvalidPageSize { page_index: 0 })
+    ));
 }
 
 #[test]

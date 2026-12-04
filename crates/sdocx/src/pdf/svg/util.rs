@@ -8,7 +8,6 @@ use krilla::paint::{
     SpreadMethod, Stop, Stroke, StrokeDash,
 };
 use krilla::stream::StreamBuilder;
-use tiny_skia::PathSegment;
 use usvg::tiny_skia_path::Transform;
 
 use super::{ProcessContext, group};
@@ -239,27 +238,5 @@ pub(super) trait UsvgTransformExt {
 impl UsvgTransformExt for Transform {
     fn to_krilla(&self) -> krilla::geom::Transform {
         krilla::geom::Transform::from_row(self.sx, self.ky, self.kx, self.sy, self.tx, self.ty)
-    }
-}
-
-pub(super) trait PathExt {
-    fn to_krilla(&self) -> Path;
-}
-
-impl PathExt for usvg::Path {
-    fn to_krilla(&self) -> Path {
-        let mut pb = PathBuilder::new();
-
-        for seg in self.data().segments() {
-            match seg {
-                PathSegment::MoveTo(p) => pb.move_to(p.x, p.y),
-                PathSegment::LineTo(p) => pb.line_to(p.x, p.y),
-                PathSegment::QuadTo(p1, p2) => pb.quad_to(p1.x, p1.y, p2.x, p2.y),
-                PathSegment::CubicTo(p1, p2, p3) => pb.cubic_to(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y),
-                PathSegment::Close => pb.close(),
-            }
-        }
-
-        pb.finish().unwrap()
     }
 }

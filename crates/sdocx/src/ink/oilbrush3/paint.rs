@@ -1,6 +1,6 @@
 //! Bounded source-driven OilBrush3 host paint.
 
-use crate::ink::host_rgba8::{over as host_over, quantize as quant};
+use crate::ink::host_rgba8::{over as host_over, quantize as quant, sample_unorm8_half_rtz};
 
 const FEEDBACK: usize = 16;
 const MASK_W: usize = 16;
@@ -152,42 +152,6 @@ fn inside_triangle(p: [f64; 2], tri: [[f32; 2]; 3]) -> Option<[f64; 3]> {
     }
 }
 
-const UNORM8_TO_F32: f32 = f32::from_bits(0x3b80_8081);
-
-fn unorm8_half_rtz(value: u8) -> f32 {
-    let normalized = f32::from(value) * UNORM8_TO_F32;
-    if normalized == 0.0 {
-        return 0.0;
-    }
-    let bits = normalized.to_bits();
-    let exponent = ((bits >> 23) & 0xff) as i32 - 127;
-    debug_assert!((-14..=0).contains(&exponent), "UNORM8 sample is normal F16");
-    let half = (((exponent + 15) as u16) << 10) | ((bits >> 13) as u16 & 0x03ff);
-    f16_to_f32(half)
-}
-
-fn f16_to_f32(bits: u16) -> f32 {
-    let sign = (u32::from(bits & 0x8000)) << 16;
-    let exponent = i32::from((bits >> 10) & 0x1f);
-    let fraction = u32::from(bits & 0x03ff);
-    let result = match exponent {
-        0 if fraction == 0 => sign,
-        0 => {
-            let mut significand = fraction;
-            let mut unbiased = -14;
-            while significand & 0x0400 == 0 {
-                significand <<= 1;
-                unbiased -= 1;
-            }
-            significand &= 0x03ff;
-            sign | (((unbiased + 127) as u32) << 23) | (significand << 13)
-        }
-        0x1f => sign | 0x7f80_0000 | (fraction << 13),
-        _ => sign | (((exponent - 15 + 127) as u32) << 23) | (fraction << 13),
-    };
-    f32::from_bits(result)
-}
-
 fn nearest_index(coord: f32, size: usize, repeat: bool) -> usize {
     let coord = if repeat { coord.rem_euclid(1.0) } else { coord };
     ((coord * size as f32).floor() as isize).clamp(0, size as isize - 1) as usize
@@ -196,13 +160,13 @@ fn nearest_index(coord: f32, size: usize, repeat: bool) -> usize {
 fn sample_nearest_r8_lp(tex: &[u8], w: usize, h: usize, u: f32, v: f32, repeat: bool) -> f32 {
     let x = nearest_index(u, w, repeat);
     let y = nearest_index(v, h, repeat);
-    unorm8_half_rtz(tex[y * w + x])
+    sample_unorm8_half_rtz(tex[y * w + x])
 }
 
 fn sample_nearest_rgba_lp(tex: &[Rgba], w: usize, h: usize, u: f32, v: f32) -> [f32; 4] {
     let x = nearest_index(u, w, false);
     let y = nearest_index(v, h, false);
-    tex[y * w + x].0.map(unorm8_half_rtz)
+    tex[y * w + x].0.map(sample_unorm8_half_rtz)
 }
 
 fn cvtps2dq_default(value: f32) -> i32 {
@@ -238,7 +202,7 @@ fn sample_linear_r8_lp(tex: &[u8], w: usize, h: usize, u: f32, v: f32, repeat: b
         |x: isize, y: isize| tex[sampler_index(y, h, repeat) * w + sampler_index(x, w, repeat)];
     let top = sampler_lerp_u8(at(x0, y0), at(x0 + 1, y0), fx);
     let bottom = sampler_lerp_u8(at(x0, y0 + 1), at(x0 + 1, y0 + 1), fx);
-    unorm8_half_rtz(sampler_lerp_u8(top, bottom, fy))
+    sample_unorm8_half_rtz(sampler_lerp_u8(top, bottom, fy))
 }
 
 fn sample_linear_rgba_lp(tex: &[Rgba], w: usize, h: usize, u: f32, v: f32) -> [f32; 4] {
@@ -250,7 +214,7 @@ fn sample_linear_rgba_lp(tex: &[Rgba], w: usize, h: usize, u: f32, v: f32) -> [f
         };
         let top = sampler_lerp_u8(at(x0, y0), at(x0 + 1, y0), fx);
         let bottom = sampler_lerp_u8(at(x0, y0 + 1), at(x0 + 1, y0 + 1), fx);
-        unorm8_half_rtz(sampler_lerp_u8(top, bottom, fy))
+        sample_unorm8_half_rtz(sampler_lerp_u8(top, bottom, fy))
     })
 }
 

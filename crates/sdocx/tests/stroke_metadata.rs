@@ -1,21 +1,7 @@
 mod support;
 
 use sdocx::{Error, ObjectType, ParseLimits, StrokeMetadata};
-use support::{archive, object, page};
-
-fn frame(kind: i16, properties: &[u8], fields: &[u8], fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
-    let offset = 12 + properties.len() + fields.len() + fixed.len();
-    let mut bytes = ((offset + flexible.len()) as u32).to_le_bytes().to_vec();
-    bytes.extend(kind.to_le_bytes());
-    bytes.extend((offset as u32).to_le_bytes());
-    bytes.push(properties.len() as u8);
-    bytes.extend(properties);
-    bytes.push(fields.len() as u8);
-    bytes.extend(fields);
-    bytes.extend(fixed);
-    bytes.extend(flexible);
-    bytes
-}
+use support::{archive, binary_records::frame_with_masks, object, page};
 
 fn base(partials: Option<u16>) -> Vec<u8> {
     let mut fixed = 5500_u32.to_le_bytes().to_vec();
@@ -32,7 +18,7 @@ fn base(partials: Option<u16>) -> Vec<u8> {
         flexible.extend(count.to_le_bytes());
         flexible.extend(vec![0x55; usize::from(count) * 16]);
     }
-    frame(
+    frame_with_masks(
         0,
         &[8],
         &[if partials.is_some() { 3 } else { 1 }],
@@ -44,7 +30,7 @@ fn base(partials: Option<u16>) -> Vec<u8> {
 fn payload(properties: &[u8], fields: &[u8], flexible: &[u8], partials: Option<u16>) -> Vec<u8> {
     [
         base(partials),
-        frame(1, properties, fields, &[0, 0, 0xff, 0xff], flexible),
+        frame_with_masks(1, properties, fields, &[0, 0, 0xff, 0xff], flexible),
     ]
     .concat()
 }
@@ -100,7 +86,7 @@ fn complete_native_style_keeps_signed_ids_argb_and_following_records_aligned() {
         .iter()
         .fold(0_u32, |mask, (bit, _)| mask | (1 << bit));
     let flexible: Vec<_> = fields.into_iter().flat_map(|(_, bytes)| bytes).collect();
-    let extension = frame(99, &[], &[], &[], &[0xab, 0xcd]);
+    let extension = frame_with_masks(99, &[], &[], &[], &[0xab, 0xcd]);
     let bytes = [
         payload(&[0x65], &mask.to_le_bytes(), &flexible, Some(2)),
         extension.clone(),
@@ -247,7 +233,7 @@ fn native_property_polarity_and_future_mask_bytes_are_preserved() {
 
 #[test]
 fn every_style_field_is_bounded_before_the_following_frame_and_object_hash() {
-    let next = frame(100, &[], &[], &[0; 100], &[]);
+    let next = frame_with_masks(100, &[], &[], &[0; 100], &[]);
     for (bit, field) in fields() {
         for end in 0..field.len() {
             let bytes = [
@@ -310,7 +296,7 @@ fn absent_and_empty_lists_remain_distinct_and_partial_count_comes_from_base() {
     malformed.truncate(malformed.len() - 1);
     let size = malformed.len() as u32;
     malformed[..4].copy_from_slice(&size.to_le_bytes());
-    malformed.extend(frame(1, &[], &[32], &[0, 0, 1, 0], &[0; 8]));
+    malformed.extend(frame_with_masks(1, &[], &[32], &[0, 0, 1, 0], &[0; 8]));
     assert!(inspect(&malformed, &ParseLimits::default()).is_err());
 }
 
@@ -342,7 +328,11 @@ fn metadata_limits_apply_before_list_allocation_or_channel_access() {
         })
     ));
 
-    let bytes = [base(None), frame(1, &[5], &[], &[0xff, 0xff, 1, 0], &[])].concat();
+    let bytes = [
+        base(None),
+        frame_with_masks(1, &[5], &[], &[0xff, 0xff, 1, 0], &[]),
+    ]
+    .concat();
     let limits = ParseLimits {
         max_points_per_stroke: 2,
         ..ParseLimits::default()
@@ -368,7 +358,16 @@ fn metadata_limits_apply_before_list_allocation_or_channel_access() {
 
 #[test]
 fn nonfinite_style_values_are_rejected_by_explicit_inspection() {
-    for bit in [3, 8, 13, 15, 17, 18, 20, 23] {
+    for (bit, expected) in [
+        (3, "invalid stroke pen size"),
+        (8, "non-finite stroke fixed width"),
+        (13, "non-finite stroke initial tolerance"),
+        (15, "non-finite stroke dash offset"),
+        (17, "non-finite stroke pen repeat distance"),
+        (18, "non-finite stroke particle size"),
+        (20, "non-finite stroke pattern scale"),
+        (23, "non-finite stroke rainbow offset"),
+    ] {
         for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let bytes = payload(
                 &[],
@@ -376,8 +375,9 @@ fn nonfinite_style_values_are_rejected_by_explicit_inspection() {
                 &value.to_le_bytes(),
                 None,
             );
+            let error = inspect(&bytes, &ParseLimits::default()).unwrap_err();
             assert!(
-                inspect(&bytes, &ParseLimits::default()).is_err(),
+                matches!(error, Error::Format(message) if message == expected),
                 "bit {bit}"
             );
         }
@@ -404,7 +404,7 @@ fn metadata_rejects_wrong_types_missing_frames_and_out_of_page_payloads() {
     assert!(inspect(&base(None), &ParseLimits::default()).is_err());
     assert!(
         inspect(
-            &[base(None), frame(2, &[], &[], &[0; 4], &[])].concat(),
+            &[base(None), frame_with_masks(2, &[], &[], &[0; 4], &[])].concat(),
             &ParseLimits::default()
         )
         .is_err()
@@ -423,7 +423,11 @@ fn metadata_and_visible_strokes_share_channel_boundaries_and_style_prefix() {
         fixed.extend(&channels);
         fixed.extend(3_u16.to_le_bytes());
         let style = [0x12456789_u32.to_le_bytes(), 2.5_f32.to_le_bytes()].concat();
-        let bytes = [base(None), frame(1, &[properties], &[12], &fixed, &style)].concat();
+        let bytes = [
+            base(None),
+            frame_with_masks(1, &[properties], &[12], &fixed, &style),
+        ]
+        .concat();
         let metadata = inspect(&bytes, &ParseLimits::default()).unwrap();
         let raw = page(&[vec![object(1, &bytes, &[])]], 0, &[]);
         let parsed = sdocx::parse_bytes(&archive(&raw)).unwrap();
@@ -443,7 +447,7 @@ fn metadata_and_visible_strokes_share_channel_boundaries_and_style_prefix() {
         for missing in 1..=3 {
             let malformed = [
                 base(None),
-                frame(
+                frame_with_masks(
                     1,
                     &[properties],
                     &[12],

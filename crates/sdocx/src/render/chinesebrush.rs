@@ -3,8 +3,8 @@
 //! screen-space `fwidth` coverage.
 use super::vector::{
     Circle, Clip, ClipPath, ColorValue, Data, Definition, Definitions, Gradient, Group, Image,
-    ImageId, Mask, Paint, Path, RadialGradient, ReplayPart, Scene, Stop, StrokeIndex, Styled,
-    SvgMask, Transform, Use,
+    ImageId, Mask, Paint, Path, RadialGradient, ReplayPart, Scene, Stop, Styled, SvgMask,
+    Transform, Use,
 };
 use crate::Stroke;
 use std::collections::HashMap;
@@ -112,14 +112,7 @@ fn png_tile(tile: usize, rgb: [u8; 3]) -> Option<Vec<u8>> {
             rgba.push(alpha);
         }
     }
-    let mut png_bytes = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut png_bytes, TILE_SIZE as u32, TILE_SIZE as u32);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.write_header().ok()?.write_image_data(&rgba).ok()?;
-    }
-    Some(png_bytes)
+    crate::ink_raster::encode_rgba8_png(TILE_SIZE as u32, TILE_SIZE as u32, &rgba).ok()
 }
 
 fn tile_opacity(phase: f32, scalar: f32) -> Option<(usize, f32)> {
@@ -317,12 +310,9 @@ pub(crate) fn prepare(
 /// Emit only after `prepare` has validated every record, tile and budget. Sibling
 /// stamp groups retain native VBO order and therefore source-over overlap order.
 pub(crate) fn render(svg: &mut Scene, prepared: &Prepared, replay_index: Option<usize>) {
-    let draw = |svg: &mut Scene| render_stamps(svg, prepared, replay_index.is_some());
-    if let Some(index) = replay_index {
-        svg.scope(Group::new().replay_stroke(StrokeIndex(index)), draw);
-    } else {
-        draw(svg);
-    }
+    svg.with_replay_stroke(replay_index, |svg, replay| {
+        render_stamps(svg, prepared, replay)
+    });
 }
 
 fn render_stamps(svg: &mut Scene, prepared: &Prepared, replay: bool) {

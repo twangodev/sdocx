@@ -10,10 +10,9 @@ use std::io::{Error, ErrorKind};
 use serde_json::{Value, json};
 
 use crate::Result;
-use crate::image::{MetricsOptions, RgbImage, measure_metrics};
+use crate::image::{MetricsOptions, RgbImage, ink_coverage};
 
 const PADDING: i64 = 3;
-const INK_THRESHOLD: u8 = 32;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InkOptions {
@@ -111,11 +110,11 @@ pub fn stroke_regions(
             .into());
         }
 
+        let left = x0.max(0) as usize;
+        let right = x1.min(width) as usize;
         for y in y0.max(0)..y1.min(height) {
             let row_start = y as usize * size.0 as usize;
-            for x in x0.max(0)..x1.min(width) {
-                mask[row_start + x as usize] = true;
-            }
+            mask[row_start + left..row_start + right].fill(true);
         }
         count += 1;
     }
@@ -133,26 +132,50 @@ pub fn masked_ink(
     mask: &[bool],
     chroma_threshold: Option<u8>,
 ) -> Result<RgbImage> {
+    Ok(RgbImage {
+        width: image.width,
+        height: image.height,
+        pixels: selected_pixels(image, mask, chroma_threshold)?.collect(),
+    })
+}
+
+fn selected_pixels<'a>(
+    image: &'a RgbImage,
+    mask: &'a [bool],
+    chroma_threshold: Option<u8>,
+) -> Result<impl ExactSizeIterator<Item = [u8; 3]> + 'a> {
     if mask.len() != image.pixels.len() {
         return Err(
             Error::new(ErrorKind::InvalidInput, "mask dimensions differ from image").into(),
         );
     }
-    if chroma_threshold.is_some_and(|threshold| threshold == 255) {
+    validate_chroma_threshold(chroma_threshold)?;
+    Ok(image
+        .pixels
+        .iter()
+        .zip(mask)
+        .map(move |(&pixel, &selected)| {
+            if selected && chroma_threshold.is_none_or(|threshold| chroma(pixel) > threshold) {
+                pixel
+            } else {
+                [255; 3]
+            }
+        }))
+}
+
+fn chroma([red, green, blue]: [u8; 3]) -> u8 {
+    red.max(green).max(blue) - red.min(green).min(blue)
+}
+
+fn validate_chroma_threshold(threshold: Option<u8>) -> Result<()> {
+    if threshold == Some(255) {
         return Err(Error::new(
             ErrorKind::InvalidInput,
             "chroma threshold must be in 0..254",
         )
         .into());
     }
-    let mut selected = image.clone();
-    for (index, pixel) in selected.pixels.iter_mut().enumerate() {
-        let chroma = *pixel.iter().max().unwrap() - *pixel.iter().min().unwrap();
-        if !mask[index] || chroma_threshold.is_some_and(|threshold| chroma <= threshold) {
-            *pixel = [255; 3];
-        }
-    }
-    Ok(selected)
+    Ok(())
 }
 
 /// Measure masked rendered ink and return the Python tool's JSON fields.
@@ -169,47 +192,45 @@ pub fn compare(
         )
         .into());
     }
-    if options
-        .chroma_threshold
-        .is_some_and(|threshold| threshold == 255)
-    {
-        return Err(Error::new(
-            ErrorKind::InvalidInput,
-            "chroma threshold must be in 0..254",
-        )
-        .into());
-    }
+    validate_chroma_threshold(options.chroma_threshold)?;
     let (mask, stroke_count) = stroke_regions(rows, (reference.width, reference.height), options)?;
-    let reference_ink = masked_ink(reference, &mask, options.chroma_threshold)?;
-    let candidate_ink = masked_ink(candidate, &mask, options.chroma_threshold)?;
-    let metrics = measure_metrics(&reference_ink, &candidate_ink, MetricsOptions::default())?;
-
+    let reference_pixels = selected_pixels(reference, &mask, options.chroma_threshold)?;
+    let candidate_pixels = selected_pixels(candidate, &mask, options.chroma_threshold)?;
+    let metrics_options = MetricsOptions::default();
     let mut common = 0usize;
-    let mut union = 0usize;
     let mut common_channel_error = 0u64;
-    for (reference_pixel, candidate_pixel) in reference_ink.pixels.iter().zip(&candidate_ink.pixels)
+    let mut ref_ink = vec![false; mask.len()];
+    let mut sdk_ink = vec![false; mask.len()];
+    for (index, (reference_pixel, candidate_pixel)) in
+        reference_pixels.zip(candidate_pixels).enumerate()
     {
-        let reference_is_ink = reference_pixel.iter().min().unwrap() < &(255 - INK_THRESHOLD);
-        let candidate_is_ink = candidate_pixel.iter().min().unwrap() < &(255 - INK_THRESHOLD);
-        common += usize::from(reference_is_ink && candidate_is_ink);
-        union += usize::from(reference_is_ink || candidate_is_ink);
-        if reference_is_ink && candidate_is_ink {
+        ref_ink[index] = metrics_options.is_ink(reference_pixel);
+        sdk_ink[index] = metrics_options.is_ink(candidate_pixel);
+        if ref_ink[index] && sdk_ink[index] {
+            common += 1;
             common_channel_error += reference_pixel
-                .iter()
+                .into_iter()
                 .zip(candidate_pixel)
-                .map(|(left, right)| u64::from(left.abs_diff(*right)))
+                .map(|(left, right)| u64::from(left.abs_diff(right)))
                 .sum::<u64>();
         }
     }
+    let (reference_coverage, candidate_coverage) = ink_coverage(
+        &ref_ink,
+        &sdk_ink,
+        (reference.width, reference.height),
+        metrics_options.tolerance,
+    );
+    let union = (reference_coverage.pixels - common) + candidate_coverage.pixels;
     Ok(json!({
-        "reference_ink_pixels": metrics.reference_ink_pixels,
-        "sdk_ink_pixels": metrics.sdk_ink_pixels,
-        "missing_ink_fraction": metrics.missing_ink_fraction,
-        "extra_ink_fraction": metrics.extra_ink_fraction,
+        "reference_ink_pixels": reference_coverage.pixels,
+        "sdk_ink_pixels": candidate_coverage.pixels,
+        "missing_ink_fraction": reference_coverage.unmatched_fraction,
+        "extra_ink_fraction": candidate_coverage.unmatched_fraction,
         "stroke_regions": stroke_count,
         "padding": PADDING,
-        "tolerance": 1,
-        "ink_threshold": INK_THRESHOLD,
+        "tolerance": metrics_options.tolerance,
+        "ink_threshold": metrics_options.ink_threshold,
         "profile": options.profile.as_deref(),
         "settings": options.settings.as_deref(),
         "region": options.region,
@@ -257,6 +278,35 @@ mod tests {
             compare(&rows, &reference, &reference, &InkOptions::default()).unwrap(),
             empty_expected
         );
+    }
+
+    #[test]
+    fn ink_overlap_uses_selected_pixels_and_unscaled_channel_errors() {
+        let reference = RgbImage {
+            width: 4,
+            height: 1,
+            pixels: vec![[100, 80, 60], [100, 132, 100], [100, 133, 100], [0, 255, 0]],
+        };
+        let candidate = RgbImage {
+            pixels: vec![[20, 100, 90], [100, 133, 100], [100, 132, 100], [255, 0, 0]],
+            ..reference.clone()
+        };
+        let options = InkOptions {
+            region: Some([0, 0, 3, 1]),
+            chroma_threshold: Some(32),
+            ..Default::default()
+        };
+        let metrics = compare(
+            &[stroke("Marker4", "7;", 0.0, 0.0)],
+            &reference,
+            &candidate,
+            &options,
+        )
+        .unwrap();
+        assert_eq!(metrics["reference_ink_pixels"], 2);
+        assert_eq!(metrics["sdk_ink_pixels"], 2);
+        assert_eq!(metrics["ink_intersection_over_union"], 1.0 / 3.0);
+        assert_eq!(metrics["shared_ink_mean_rgb_error"], 130.0 / 3.0);
     }
 
     #[test]

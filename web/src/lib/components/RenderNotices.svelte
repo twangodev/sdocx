@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { PageRenderReport } from '$converter/protocol';
-	import { diagnosticLabel, renderNoticeCount } from '$converter/render-reports';
+	import { diagnosticLabel, diagnosticObjectLocation, renderNoticeCount } from '$converter/render-reports';
 
 	let { reports, label }: { reports: PageRenderReport[]; label: string } = $props();
 	let expanded = $state(false);
@@ -26,13 +26,13 @@
 									<li>{diagnosticLabel(issue.kind)} · text position {issue.anchor_utf16}</li>
 								{/each}
 								{#each report.geometry_diagnostics as issue}
-									<li class="break-words">{diagnosticLabel(issue.kind)} · object {issue.object_uuid || '(unnamed)'}{issue.source_offset != null ? ` · source byte ${issue.source_offset}` : ''}</li>
+									<li class="break-words">{diagnosticLabel(issue.kind)} · {diagnosticObjectLocation(issue)}</li>
 								{/each}
 								{#each report.background_diagnostics as issue}
 									<li>{issue.kind === 'pdf_paper_omitted' ? 'Imported PDF background is not shown in this preview.' : diagnosticLabel(issue.kind)}</li>
 								{/each}
 								{#each report.paint_diagnostics as issue}
-									<li class="break-words">{issue.role} · {diagnosticLabel(issue.kind)} · object {issue.object_uuid || '(unnamed)'}{issue.source_offset != null ? ` · source byte ${issue.source_offset}` : ''}</li>
+									<li class="break-words">{issue.role} · {diagnosticLabel(issue.kind)} · {diagnosticObjectLocation(issue)}</li>
 								{/each}
 							</ul>
 						</li>

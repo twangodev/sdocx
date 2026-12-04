@@ -1,5 +1,7 @@
 //! Optional native fixed-axis normalization for the bounded PDF-paper route.
 
+use std::borrow::Cow;
+
 use crate::{BoundingBox, Document, LayoutDocument, Page, Stroke};
 
 #[derive(Clone, Copy)]
@@ -8,18 +10,18 @@ pub(super) struct FixedAxisProfile {
     pub(super) scale: f32,
 }
 
-pub(super) struct NormalizedPaperInputs {
-    pub(super) document: Document,
-    pub(super) layout: LayoutDocument,
+pub(super) struct NormalizedPaperInputs<'a> {
+    pub(super) document: Cow<'a, Document>,
+    pub(super) layout: Cow<'a, LayoutDocument>,
     pub(super) profile: FixedAxisProfile,
 }
 
-pub(super) fn normalize_for_fixed_axis(
-    document: &Document,
-    layout: &LayoutDocument,
+pub(super) fn normalize_for_fixed_axis<'a>(
+    document: &'a Document,
+    layout: &'a LayoutDocument,
     page_indices: &[usize],
     fixed_axis_size: u32,
-) -> Result<NormalizedPaperInputs, super::PdfError> {
+) -> Result<NormalizedPaperInputs<'a>, super::PdfError> {
     if fixed_axis_size <= 31 || fixed_axis_size > i32::MAX as u32 {
         return Err(super::PdfError::InvalidPdfPaperFixedAxisSize);
     }
@@ -65,26 +67,25 @@ pub(super) fn normalize_for_fixed_axis(
     if !scale.is_finite() || scale <= 0.0 {
         return Err(unsupported());
     }
-    let normalized_width = if scale == 1.0 {
-        source_width
-    } else {
-        fixed_axis_size
-    };
-    let note_height = if scale == 1.0 {
-        source_height
-    } else {
-        scaled_page_height(source_height, scale, fixed_axis_size).ok_or_else(unsupported)?
-    };
     let profile = FixedAxisProfile {
         source_dimensions: [source_width, source_height],
         scale,
     };
+    if scale == 1.0 {
+        return Ok(NormalizedPaperInputs {
+            document: Cow::Borrowed(document),
+            layout: Cow::Borrowed(layout),
+            profile,
+        });
+    }
+    let note_height =
+        scaled_page_height(source_height, scale, fixed_axis_size).ok_or_else(unsupported)?;
 
     let mut normalized_document = document.clone();
-    normalized_document.metadata.page_dimensions = Some((normalized_width, note_height));
+    normalized_document.metadata.page_dimensions = Some((fixed_axis_size, note_height));
     normalize_page(
         &mut normalized_document.pages[0],
-        normalized_width,
+        fixed_axis_size,
         note_height,
         scale,
     )?;
@@ -92,14 +93,14 @@ pub(super) fn normalize_for_fixed_axis(
     let mut normalized_layout = layout.clone();
     normalize_page(
         &mut normalized_layout.pages[0].page,
-        normalized_width,
+        fixed_axis_size,
         note_height,
         scale,
     )?;
 
     Ok(NormalizedPaperInputs {
-        document: normalized_document,
-        layout: normalized_layout,
+        document: Cow::Owned(normalized_document),
+        layout: Cow::Owned(normalized_layout),
         profile,
     })
 }
@@ -112,9 +113,6 @@ fn normalize_page(
 ) -> Result<(), super::PdfError> {
     page.width = fixed_axis_size;
     page.height = note_height;
-    if scale == 1.0 {
-        return Ok(());
-    }
     page.content_bbox = scale_bbox(page.content_bbox, scale)?;
     for stroke in page.strokes_mut() {
         normalize_stroke(stroke, scale)?;
@@ -409,6 +407,8 @@ mod tests {
                 .x_min = stroke.bbox.x_min;
         }
         let normalized = normalize_for_fixed_axis(&document, &layout, &[0], 1_812).unwrap();
+        assert!(std::ptr::eq(normalized.document.as_ref(), &document));
+        assert!(std::ptr::eq(normalized.layout.as_ref(), &layout));
         let crate::PageObjectContent::Stroke(stroke) =
             &normalized.layout.pages[0].page.objects[0].content
         else {

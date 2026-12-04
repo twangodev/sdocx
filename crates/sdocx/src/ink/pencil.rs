@@ -2,6 +2,9 @@
 //! V1 remains conformance-only; V3 has a bounded production saved-source path.
 
 #[cfg(test)]
+use super::type3_random::Type3Random;
+
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct RectF {
     pub left: f32,
@@ -35,7 +38,7 @@ pub(super) struct SavedSample {
 
 /// Per-Redraw private Pencil3 V3 random state. Native RedrawPen resets the
 /// state at every draw, so this generator is deliberately independent from
-/// `BionicRandom` and has an explicit reset operation.
+/// the TYPE_3 stream and has an explicit reset operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct V3PrivateRandom {
     state: u64,
@@ -178,58 +181,12 @@ pub(super) fn draw_point(input: DrawPoint) -> DrawPointResult {
     }
 }
 
-/// A local AOSP bionic `random()` TYPE_3 state. It models the inspected AOSP
-/// source profile; it does not assert that a particular Samsung OS release
-/// executes this implementation.
-#[cfg(test)]
-#[derive(Clone, Debug)]
-pub(super) struct BionicRandom {
-    state: [u32; 31],
-    front: usize,
-    rear: usize,
-}
-
-#[cfg(test)]
-impl BionicRandom {
-    pub fn seeded(seed: u32) -> Self {
-        let mut state = [0; 31];
-        state[0] = seed;
-        for i in 1..31 {
-            let previous = state[i - 1] as i64;
-            let next = 16807 * (previous % 127773) - 2836 * (previous / 127773);
-            state[i] = if next <= 0 {
-                (next + 0x7fff_ffff) as u32
-            } else {
-                next as u32
-            };
-        }
-        let mut rng = Self {
-            state,
-            front: 3,
-            rear: 0,
-        };
-        for _ in 0..310 {
-            rng.next();
-        }
-        rng
-    }
-
-    pub fn next(&mut self) -> u32 {
-        let sum = self.state[self.front].wrapping_add(self.state[self.rear]);
-        self.state[self.front] = sum;
-        let value = (sum >> 1) & 0x7fff_ffff;
-        self.front = (self.front + 1) % 31;
-        self.rear = (self.rear + 1) % 31;
-        value
-    }
-}
-
 #[cfg(test)]
 fn seven_start_dabs(
     point: [f32; 2],
     size: f32,
     alpha: f32,
-    rng: &mut BionicRandom,
+    rng: &mut Type3Random,
 ) -> Vec<Particle> {
     (0..7)
         .map(|_| {
@@ -261,7 +218,7 @@ fn line_particles(
     point_size: f32,
     alpha: f32,
     spacing: f32,
-    rng: &mut BionicRandom,
+    rng: &mut Type3Random,
 ) -> Vec<Particle> {
     line_particles_with_phase(
         start, control, end, point_size, alpha, spacing, spacing, rng,
@@ -284,7 +241,7 @@ fn line_particles_with_phase(
     alpha: f32,
     spacing: f32,
     initial_distance: f32,
-    rng: &mut BionicRandom,
+    rng: &mut Type3Random,
 ) -> (Vec<Particle>, f32) {
     let mut particles = Vec::new();
     let phase = sample_line_with_phase(
@@ -382,7 +339,7 @@ pub(super) fn try_sample_line_with_phase(
 }
 
 #[cfg(test)]
-fn v1_particle_from_sample(sample: SavedSample, rng: &mut BionicRandom) -> Particle {
+fn v1_particle_from_sample(sample: SavedSample, rng: &mut Type3Random) -> Particle {
     draw_point(DrawPoint {
         point: sample.point,
         size: sample.size,
@@ -402,7 +359,7 @@ fn v1_particle_from_sample(sample: SavedSample, rng: &mut BionicRandom) -> Parti
 /// profile used by the conformance fixture.  Values are derived from the
 /// saved stroke; fixture output is never consulted by this implementation.
 #[cfg(test)]
-fn saved_redraw_particles(stroke: &SavedStroke, rng: &mut BionicRandom) -> Vec<Particle> {
+fn saved_redraw_particles(stroke: &SavedStroke, rng: &mut Type3Random) -> Vec<Particle> {
     let mut particles = Vec::new();
     sample_saved_redraw(stroke, |sample| {
         particles.push(v1_particle_from_sample(sample, rng));
@@ -749,7 +706,7 @@ mod tests {
 
     #[test]
     fn bionic_type3_matches_android10_cts_vector_and_saved_prefix() {
-        let mut rng = BionicRandom::seeded(0x0102_0304);
+        let mut rng = Type3Random::from_unsigned_seed(0x0102_0304);
         assert_eq!(
             (0..4).map(|_| rng.next()).collect::<Vec<_>>(),
             [55_436_735, 1_399_865_117, 2_032_643_283, 571_329_216]
@@ -775,7 +732,7 @@ mod tests {
                 assert!(output_points.is_empty());
                 continue;
             }
-            let mut rng = BionicRandom::seeded(1);
+            let mut rng = Type3Random::from_unsigned_seed(1);
             // Each initial dot consumes exactly three rand results. Recover
             // the native pressure alpha from the captured first particle;
             // this test focuses on coordinate/size/row arithmetic and the
@@ -823,7 +780,7 @@ mod tests {
         let stroke = saved_stroke_from_json(&case["stroke"]);
         assert_eq!(stroke.validate(), Ok(()));
         assert_eq!(stroke.points.len(), 2);
-        let mut rng = BionicRandom::seeded(1);
+        let mut rng = Type3Random::from_unsigned_seed(1);
         let alpha = expected["packed_attributes"][4].as_f64().unwrap() as f32;
         let mut particles = seven_start_dabs(stroke.points[0], stroke.size, alpha, &mut rng);
         // Native V1 stores a 0.08 * saved-size drawLine step and the observed
@@ -868,7 +825,7 @@ mod tests {
         // The first historical drawLine call is within the native short-move
         // debounce: it flips the object's flag and returns without changing
         // the control point. endPen therefore samples directly from p0 to p2.
-        let mut rng = BionicRandom::seeded(1);
+        let mut rng = Type3Random::from_unsigned_seed(1);
         let alpha = expected["packed_attributes"][4].as_f64().unwrap() as f32;
         let mut particles = seven_start_dabs(stroke.points[0], stroke.size, alpha, &mut rng);
         particles.extend(line_particles(
@@ -906,7 +863,7 @@ mod tests {
             let stroke = saved_stroke_from_json(&case["stroke"]);
             assert_eq!(stroke.validate(), Ok(()));
             assert_eq!(stroke.points.len(), index + 1);
-            let mut rng = BionicRandom::seeded(1);
+            let mut rng = Type3Random::from_unsigned_seed(1);
             let alpha = expected["packed_attributes"][4].as_f64().unwrap() as f32;
             let mut particles = seven_start_dabs(stroke.points[0], stroke.size, alpha, &mut rng);
 
@@ -978,7 +935,7 @@ mod tests {
             .zip(fixture["saved_native_outputs"].as_array().unwrap())
         {
             let stroke = saved_stroke_from_json(&case["stroke"]);
-            let mut rng = BionicRandom::seeded(1);
+            let mut rng = Type3Random::from_unsigned_seed(1);
             let particles = saved_redraw_particles(&stroke, &mut rng);
             let actual: Vec<f32> = particles.iter().flat_map(|p| p.attributes).collect();
             let expected = expected["packed_attributes"].as_array().unwrap();
@@ -1049,7 +1006,7 @@ mod tests {
             tool_type: input["tool_type"].as_i64().unwrap() as i32,
             size: f32::from_bits(bits(&input["pen_size_f32_bits"])),
         };
-        let mut rng = BionicRandom::seeded(1);
+        let mut rng = Type3Random::from_unsigned_seed(1);
         let particles = saved_redraw_particles(&stroke, &mut rng);
         let expected = case["streams"]["draw_object_stroke"]["values_f32_bits"]
             .as_array()
@@ -1070,7 +1027,7 @@ mod tests {
 
         let native_random = &case["rng"]["by_phase"]["draw_object_stroke"]["rand_values"];
         assert_eq!(native_random.as_array().unwrap().len(), particles.len() * 3);
-        let mut rng = BionicRandom::seeded(1);
+        let mut rng = Type3Random::from_unsigned_seed(1);
         for (index, expected) in native_random.as_array().unwrap().iter().enumerate() {
             assert_eq!(
                 rng.next(),
@@ -1090,7 +1047,7 @@ mod tests {
         let output = &fixture["saved_native_outputs"][7];
         let stroke = saved_stroke_from_json(&case["stroke"]);
         assert_eq!(stroke.tool_type, 3);
-        let mut rng = BionicRandom::seeded(1);
+        let mut rng = Type3Random::from_unsigned_seed(1);
         let particles = saved_redraw_particles(&stroke, &mut rng);
         let actual: Vec<f32> = particles
             .iter()
@@ -1116,7 +1073,7 @@ mod tests {
                 tool_type: 1,
                 size: 4.0,
             };
-            let mut rng = BionicRandom::seeded(1);
+            let mut rng = Type3Random::from_unsigned_seed(1);
             let particles = saved_redraw_particles(&stroke, &mut rng);
             assert_eq!(particles.len(), expected_count, "distance {distance}");
         }
@@ -1133,7 +1090,7 @@ mod tests {
             tool_type: 1,
             size: 4.0,
         };
-        let mut rng = BionicRandom::seeded(1);
+        let mut rng = Type3Random::from_unsigned_seed(1);
         let particles = saved_redraw_particles(&stroke, &mut rng);
         assert_eq!(particles.len(), 1881);
         assert_eq!(particles[0].attributes[2].to_bits(), 2.5f32.to_bits());
@@ -1152,7 +1109,7 @@ mod tests {
         .unwrap();
         for case in fixture["cases"].as_array().unwrap() {
             let stroke = saved_stroke_from_json(&case["stroke"]);
-            let mut rng = BionicRandom::seeded(1);
+            let mut rng = Type3Random::from_unsigned_seed(1);
             let particles = saved_redraw_particles(&stroke, &mut rng);
             let expected = &case["expected"];
             assert_eq!(

@@ -5,6 +5,7 @@ use std::io::{Cursor, Write};
 
 use sdocx::{DiagnosticCode, IntegrityCounts, IntegrityReport, ParseOptions, ParsedDocument};
 use sha2::{Digest, Sha256};
+use support::binary_records::fixed_frame;
 
 const PARENT_HASH: &str = "f2a0ede82b5b172b5fe082f344cf232da686bda1c8e73017009cdf979efd52ad";
 const CHILD_HASH: &str = "0cf4872c809bec249ebe3a2475702bafdca679a486ad5fe839ffc21bb7b4f26a";
@@ -24,16 +25,6 @@ fn utf16(value: &str) -> Vec<u8> {
     bytes
 }
 
-fn frame(kind: i16, fixed: &[u8]) -> Vec<u8> {
-    let size = (12 + fixed.len()) as u32;
-    let mut bytes = size.to_le_bytes().to_vec();
-    bytes.extend(kind.to_le_bytes());
-    bytes.extend(size.to_le_bytes());
-    bytes.extend([0, 0]);
-    bytes.extend(fixed);
-    bytes
-}
-
 fn base(uuid: &str, time: i64) -> Vec<u8> {
     let mut fixed = 5500_u32.to_le_bytes().to_vec();
     fixed.extend((uuid.len() as u16).to_le_bytes());
@@ -43,7 +34,7 @@ fn base(uuid: &str, time: i64) -> Vec<u8> {
         fixed.extend(value.to_le_bytes());
     }
     fixed.extend([0; 5]);
-    frame(0, &fixed)
+    fixed_frame(0, &fixed)
 }
 
 fn object(uuid: &str, time: i64, digest: &str, children: &[Vec<u8>]) -> Vec<u8> {
@@ -110,7 +101,7 @@ fn note() -> Vec<u8> {
         bytes.extend(value.to_le_bytes());
     }
     for name in ["title", "body"] {
-        let text = [base(name, 0), frame(6, &[]), frame(7, &[])].concat();
+        let text = [base(name, 0), fixed_frame(6, &[]), fixed_frame(7, &[])].concat();
         bytes.extend((text.len() as u32).to_le_bytes());
         bytes.extend(text);
     }

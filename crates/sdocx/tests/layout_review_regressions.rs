@@ -1,26 +1,13 @@
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, Page, PageElement, PageObjectContent, RichTextBox,
     RichTextSection, RichTextSpan, RichTextSpanType, SpanIntervalType, layout_document,
 };
 
 fn text(source: &str) -> RichTextBox {
-    RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(10.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    }
+    text_fixture::plain_text(source, BoundingBox::default(), 10.0)
 }
 
 fn document(body: RichTextBox, page_count: usize, height: u32) -> Document {

@@ -1,5 +1,9 @@
 #![cfg(feature = "render")]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
 #[allow(dead_code)]
 mod support;
 
@@ -430,16 +434,7 @@ fn mixed_vector_pdf_preserves_paint_order_and_selectable_text_without_image_obje
                 .replace('\n', "")
                 .contains("selectable composition")
         );
-        assert!(
-            !pdf.objects
-                .values()
-                .any(|object| object.as_stream().is_ok_and(|stream| {
-                    stream
-                        .dict
-                        .get(b"Subtype")
-                        .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-                }))
-        );
+        assert!(!pdf_objects::has_image_stream(&pdf));
     }
 }
 
@@ -471,8 +466,17 @@ fn vector_progress_preserves_svg_and_repeated_page_pdf_bytes() {
         )
         .unwrap();
     assert_eq!(normal.svg, reported.svg);
-    assert!(events.contains(&Progress::new(ProgressStage::Rendering, 1, Some(2))));
-    assert!(events.contains(&Progress::new(ProgressStage::Rendering, 2, Some(2))));
+    assert_eq!(
+        events,
+        [
+            Progress::pending(ProgressStage::Preparing),
+            Progress::pending(ProgressStage::Preparing),
+            Progress::new(ProgressStage::Rendering, 0, Some(2)),
+            Progress::new(ProgressStage::Rendering, 1, Some(2)),
+            Progress::new(ProgressStage::Rendering, 2, Some(2)),
+            Progress::pending(ProgressStage::Finalizing)
+        ]
+    );
     #[cfg(feature = "pdf")]
     {
         use sdocx::PdfOptions;

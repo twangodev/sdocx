@@ -79,11 +79,7 @@ pub(super) fn native_object_entry_bounds(
     let span = &source.object_spans[0];
     if span.text_index_utf16 != 0
         || span.layout_option != ObjectSpanLayoutOption::Block
-        || !matches!(
-            span.layout_constraint,
-            ObjectSpanLayoutConstraint::OverPages
-                | ObjectSpanLayoutConstraint::OverPagesOverlapPadding
-        )
+        || !span.layout_constraint.allows_page_spanning()
     {
         return None;
     }

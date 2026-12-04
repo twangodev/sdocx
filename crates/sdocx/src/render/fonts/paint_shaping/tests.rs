@@ -178,7 +178,7 @@ fn face() -> ResolvedFace {
 fn domain() -> PositioningDomain {
     let face = face();
     let font = FontRef::from_index(face.bytes(), face.index).unwrap();
-    PositioningDomain::new(&font, paint(), PaintShapeScale::new(paint()).unwrap()).unwrap()
+    PositioningDomain::new(&font, PaintShapeScale::new(paint()).unwrap()).unwrap()
 }
 
 fn paint() -> PaintMetricInput {
@@ -225,10 +225,6 @@ fn string(codepoints: impl IntoIterator<Item = u32>) -> String {
         .into_iter()
         .map(|codepoint| char::from_u32(codepoint).unwrap())
         .collect()
-}
-
-fn ink_bits(ink: PaintInkBounds) -> [u32; 4] {
-    [ink.left, ink.top, ink.right, ink.bottom].map(f32::to_bits)
 }
 
 fn compare_capture(bytes: &[u8], hash: &str, expected: [usize; 3]) {
@@ -463,7 +459,7 @@ fn compare_capture_mode(bytes: &[u8], hash: &str, expected: [usize; 3], factory:
                     case.name
                 );
                 assert_eq!(
-                    ink_bits(glyph.backend.ink),
+                    glyph.backend.ink.edges().map(f32::to_bits),
                     case.callbacks.raw_skia_bounds_bits[callback_index],
                     "{} ink {callback_index}",
                     case.name
@@ -585,18 +581,15 @@ fn callback_errors_are_returned_after_shaping_without_silent_metric_fallback() {
     let face = face();
     let font = FontRef::from_index(face.bytes(), face.index).unwrap();
     let data = ShaperData::new(&font);
-    let domain =
-        PositioningDomain::new(&font, paint(), PaintShapeScale::new(paint()).unwrap()).unwrap();
+    let domain = PositioningDomain::new(&font, PaintShapeScale::new(paint()).unwrap()).unwrap();
     let source_infos = infos("AV");
     let request = simple_request("AV", &source_infos);
     let mut cache = HashMap::new();
     let error = shape_with_metrics(
         (&font, &data),
-        paint(),
         request,
         &mut cache,
         &mut |_| Err(PaintMetricError::InvalidGlyph { glyph_id: 36 }.into()),
-        IntegerScalingRounding::Floor,
         &domain,
     )
     .unwrap_err();
@@ -606,7 +599,6 @@ fn callback_errors_are_returned_after_shaping_without_silent_metric_fallback() {
     ));
     let error = shape_with_metrics(
         (&font, &data),
-        paint(),
         request,
         &mut cache,
         &mut |_| {
@@ -615,7 +607,6 @@ fn callback_errors_are_returned_after_shaping_without_silent_metric_fallback() {
                 ink: PaintInkBounds::default(),
             })
         },
-        IntegerScalingRounding::Floor,
         &domain,
     )
     .unwrap_err();
@@ -636,6 +627,10 @@ fn utf16_source_validation_rejects_bytes_surrogate_interiors_and_missing_scalars
         [0, 1, 3]
     );
     assert!(shaper.shape(simple_request(source, &valid)).is_ok());
+    let middle = shaper.shape(simple_request(source, &valid[1..2])).unwrap();
+    assert_eq!(middle.source_utf16_length(), 4);
+    assert_eq!(middle.source_range_utf16(), 1..3);
+
     for invalid in [
         vec![valid[0], valid[2]],
         vec![
@@ -705,7 +700,7 @@ fn properties_budgets_and_scale_domain_are_checked() {
         }),
         Err(PaintShapeError::InvalidProperties)
     ));
-    let oversized = "A".repeat(MAX_SOURCE_UTF16 as usize + 1);
+    let oversized = "A".repeat(MAX_SOURCE_UTF16 + 1);
     assert!(matches!(
         shaper.shape(PaintShapeRequest {
             source: &oversized,
@@ -726,8 +721,7 @@ fn repeated_shape_calls_reuse_each_paint_metric_without_changing_positions() {
     let face = face();
     let font = FontRef::from_index(face.bytes(), face.index).unwrap();
     let data = ShaperData::new(&font);
-    let domain =
-        PositioningDomain::new(&font, paint(), PaintShapeScale::new(paint()).unwrap()).unwrap();
+    let domain = PositioningDomain::new(&font, PaintShapeScale::new(paint()).unwrap()).unwrap();
     let metrics = face.paint_metrics(paint()).unwrap();
     let source_infos = infos("AVAV");
     let mut measured = Vec::new();
@@ -739,11 +733,9 @@ fn repeated_shape_calls_reuse_each_paint_metric_without_changing_positions() {
     let mut shape = || {
         shape_with_metrics(
             (&font, &data),
-            paint(),
             simple_request("AVAV", &source_infos),
             &mut cache,
             &mut measure,
-            IntegerScalingRounding::Floor,
             &domain,
         )
         .unwrap()
@@ -823,14 +815,12 @@ fn measured_callback_advances_cannot_escape_the_font_positioning_bound() {
     let face = face();
     let font = FontRef::from_index(face.bytes(), face.index).unwrap();
     let data = ShaperData::new(&font);
-    let domain =
-        PositioningDomain::new(&font, paint(), PaintShapeScale::new(paint()).unwrap()).unwrap();
+    let domain = PositioningDomain::new(&font, PaintShapeScale::new(paint()).unwrap()).unwrap();
     let source_infos = infos("AV");
     let advance = 5_000_000.0;
     let mut cache = HashMap::new();
     let error = shape_with_metrics(
         (&font, &data),
-        paint(),
         simple_request("AV", &source_infos),
         &mut cache,
         &mut |_| {
@@ -839,7 +829,6 @@ fn measured_callback_advances_cannot_escape_the_font_positioning_bound() {
                 ink: PaintInkBounds::default(),
             })
         },
-        IntegerScalingRounding::Floor,
         &domain,
     )
     .unwrap_err();
@@ -1083,7 +1072,7 @@ fn entry_capture() -> Capture {
 #[test]
 fn captured_layout_geometry_converts_to_exact_native_logical_entries() {
     use crate::render::fonts::paint_layout::{
-        PaintLayoutChunk, PaintLayoutGlyphInput, PaintLayoutPaint, paint_layout,
+        PaintLayoutChunk, PaintLayoutPaint, captured_layout_glyph, paint_layout,
     };
     let capture = entry_capture();
     assert_eq!(capture.cases.len(), 8);
@@ -1099,16 +1088,13 @@ fn captured_layout_geometry_converts_to_exact_native_logical_entries() {
                     .infos
                     .iter()
                     .zip(&call.output.positions)
-                    .map(|(info, &[advance_x, advance_y, offset_x, offset_y])| {
-                        PaintLayoutGlyphInput {
-                            id: info.glyph_id,
-                            cluster_utf16: info.cluster,
-                            advance_x,
-                            advance_y,
-                            offset_x,
-                            offset_y,
-                            ink_bounds: bounds.next().unwrap().map(f32::from_bits),
-                        }
+                    .map(|(info, position)| {
+                        captured_layout_glyph(
+                            info.glyph_id,
+                            info.cluster,
+                            *position,
+                            *bounds.next().unwrap(),
+                        )
                     })
                     .collect()
             })

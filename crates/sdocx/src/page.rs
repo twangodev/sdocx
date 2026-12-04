@@ -1,12 +1,15 @@
+use std::collections::BTreeSet;
+
 use crate::binary::Reader;
 use crate::decode::{decode_stroke, decode_stroke_after_base};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, check_limit};
+use crate::formula::FormulaResources;
 use crate::image::{decode_image, decode_text_images};
 use crate::media::MediaResolver;
 use crate::note::parse_page_text_box;
 use crate::object::read_bbox;
 use crate::progress::WorkProgress;
-use crate::report::{DiagnosticCode, ParseReport};
+use crate::report::{DiagnosticCode, ParseWarnings};
 use crate::shape::{decode_line, decode_shape};
 use crate::storage::{StoredObject, StoredPage};
 use crate::types::{
@@ -21,27 +24,31 @@ pub(crate) fn parse_page(
     stored: &StoredPage,
     limits: &ParseLimits,
     archive_entry: &str,
-    report: &mut ParseReport,
+    report: &mut ParseWarnings,
     media: &MediaResolver,
-    document_metadata: &crate::DocumentMetadata,
+    formula_resources: &FormulaResources<'_>,
     stroke_resources: &crate::StrokeResources,
     observer: &mut dyn FnMut(Progress),
-) -> Result<Page> {
+) -> Result<(Page, BTreeSet<u32>)> {
     let header = &stored.header;
-    let stroke_count = stored
-        .layers
-        .layers
-        .iter()
-        .try_fold(0_usize, |count, layer| {
-            count_strokes(&layer.objects, data, limits)
-                .map(|layer_count| count.saturating_add(layer_count))
-        })?;
+    let current_layer_index = usize::from(stored.layers.current_layer_index);
+    let mut inventory = PageObjectInventory {
+        stroke_count: 0,
+        unknown_types: report.is_enabled().then(BTreeSet::new),
+    };
+    let mut current_layer_object_count = 0;
+    for (index, layer) in stored.layers.layers.iter().enumerate() {
+        let object_count = inventory.inspect_objects(&layer.objects, data, limits)?;
+        if index == current_layer_index {
+            current_layer_object_count = object_count;
+        }
+    }
     check_limit(
         "strokes per page",
         limits.max_strokes_per_page,
-        stroke_count,
+        inventory.stroke_count,
     )?;
-    let current_layer = &stored.layers.layers[usize::from(stored.layers.current_layer_index)];
+    let current_layer = &stored.layers.layers[current_layer_index];
     let mut page = Page {
         uuid: header.uuid.clone(),
         width: header.width,
@@ -53,37 +60,51 @@ pub(crate) fn parse_page(
         objects: Vec::new(),
     };
     parse_page_properties(data, stored, &mut page)?;
-    let total = count_objects(&current_layer.objects);
     let mut decoder = PageDecoder {
         page_uuid: &page.uuid,
         media,
         limits,
         archive_entry,
         report,
-        formula_resources: crate::formula::FormulaResources::new(document_metadata),
+        formula_resources,
         stroke_resources,
-        progress: WorkProgress::new(observer, ProgressStage::Objects, total),
+        progress: WorkProgress::new(observer, ProgressStage::Objects, current_layer_object_count),
     };
     page.objects = decoder.decode_objects(data, &current_layer.objects)?;
-    Ok(page)
+    Ok((page, inventory.unknown_types.unwrap_or_default()))
 }
 
-fn count_strokes(objects: &[StoredObject], data: &[u8], limits: &ParseLimits) -> Result<usize> {
-    objects.iter().try_fold(0_usize, |count, object| {
-        let own_count = match object.object_type {
-            ObjectType::Stroke => 1,
-            ObjectType::Formula => {
-                let formula = object.formula_metadata_with_limits(data, limits)?;
-                formula
-                    .strokes
-                    .len()
-                    .saturating_add(formula.answer_strokes.len())
+struct PageObjectInventory {
+    stroke_count: usize,
+    unknown_types: Option<BTreeSet<u32>>,
+}
+
+impl PageObjectInventory {
+    fn inspect_objects(
+        &mut self,
+        objects: &[StoredObject],
+        data: &[u8],
+        limits: &ParseLimits,
+    ) -> Result<usize> {
+        let mut object_count = objects.len();
+        for object in objects {
+            match object.object_type {
+                ObjectType::Stroke => self.stroke_count = self.stroke_count.saturating_add(1),
+                ObjectType::Formula => {
+                    let strokes = object.validate_formula_and_count_strokes(data, limits)?;
+                    self.stroke_count = self.stroke_count.saturating_add(strokes);
+                }
+                ObjectType::Other(raw) => {
+                    if let Some(types) = &mut self.unknown_types {
+                        types.insert(raw);
+                    }
+                }
+                _ => {}
             }
-            _ => 0,
-        };
-        let child_count = count_strokes(&object.children, data, limits)?;
-        Ok(count.saturating_add(own_count).saturating_add(child_count))
-    })
+            object_count += self.inspect_objects(&object.children, data, limits)?;
+        }
+        Ok(object_count)
+    }
 }
 
 fn count_objects(objects: &[StoredObject]) -> usize {
@@ -93,18 +114,18 @@ fn count_objects(objects: &[StoredObject]) -> usize {
         .sum()
 }
 
-struct PageDecoder<'a, 'p> {
+struct PageDecoder<'a, 'doc, 'p> {
     page_uuid: &'a str,
     media: &'a MediaResolver,
     limits: &'a ParseLimits,
     archive_entry: &'a str,
-    report: &'a mut ParseReport,
-    formula_resources: crate::formula::FormulaResources<'a>,
+    report: &'a mut ParseWarnings,
+    formula_resources: &'a FormulaResources<'doc>,
     stroke_resources: &'a crate::StrokeResources,
     progress: WorkProgress<'p>,
 }
 
-impl PageDecoder<'_, '_> {
+impl PageDecoder<'_, '_, '_> {
     fn decode_formula_content(
         &mut self,
         data: &[u8],
@@ -112,16 +133,17 @@ impl PageDecoder<'_, '_> {
     ) -> Result<Option<crate::PageObjectContent>> {
         use crate::{ObjectRenderLayer, PageObject, PageObjectContent};
         let mut content = None;
-        let mut formula = object
-            .formula_metadata_with_limits(data, self.limits)
-            .map_err(|error| match error {
-                Error::Format(message) => Error::Format(format!(
-                    "page {}: formula at 0x{:x}: {message}",
-                    self.page_uuid, object.payload_offset
-                )),
-                error => error,
-            })?;
-        match formula.select_render_source(&self.formula_resources, false, None) {
+        let mut formula =
+            object
+                .formula_for_page(data, self.limits)
+                .map_err(|error| match error {
+                    Error::Format(message) => Error::Format(format!(
+                        "page {}: formula at 0x{:x}: {message}",
+                        self.page_uuid, object.payload_offset
+                    )),
+                    error => error,
+                })?;
+        match formula.select_render_source(self.formula_resources, false, None) {
             crate::formula::FormulaRenderSelection::StrokeFallback => {
                 content = Some(PageObjectContent::Container(
                     formula
@@ -186,8 +208,8 @@ impl PageDecoder<'_, '_> {
                 } else {
                     self.report.warning(
                         DiagnosticCode::UnsupportedObjectType,
-                        Some(self.archive_entry.to_owned()),
-                        format!("page {}: Formula at 0x{:x}: native bitmap selected but its page origin cannot be derived from resolved visible child bounds and result rectangle", self.page_uuid, object.payload_offset),
+                        Some(self.archive_entry),
+                        || format!("page {}: Formula at 0x{:x}: native bitmap selected but its page origin cannot be derived from resolved visible child bounds and result rectangle", self.page_uuid, object.payload_offset),
                     );
                 }
             }
@@ -196,8 +218,8 @@ impl PageDecoder<'_, '_> {
             | crate::formula::FormulaRenderSelection::Unsupported(_) => {
                 self.report.warning(
                     DiagnosticCode::UnsupportedObjectType,
-                    Some(self.archive_entry.to_owned()),
-                    format!(
+                    Some(self.archive_entry),
+                    || format!(
                         "page {}: Formula at 0x{:x}: image route or media decode is not available to the page renderer; source retained in stored page data when requested",
                         self.page_uuid, object.payload_offset
                     ),
@@ -260,13 +282,15 @@ impl PageDecoder<'_, '_> {
                 if !decoded.unsupported.is_empty() {
                     self.report.warning(
                         DiagnosticCode::UnsupportedTextBoxFeature,
-                        Some(self.archive_entry.to_owned()),
-                        format!(
-                            "page {}: text box at 0x{:x}: incomplete semantic support for {}",
-                            self.page_uuid,
-                            object.payload_offset,
-                            decoded.unsupported.join(", ")
-                        ),
+                        Some(self.archive_entry),
+                        || {
+                            format!(
+                                "page {}: text box at 0x{:x}: incomplete semantic support for {}",
+                                self.page_uuid,
+                                object.payload_offset,
+                                decoded.unsupported.join(", ")
+                            )
+                        },
                     );
                 }
                 check_limit(
@@ -285,12 +309,12 @@ impl PageDecoder<'_, '_> {
                     )),
                     error => error,
                 })?;
-                let location = format!(
+                let location = format_args!(
                     "page {}: image at 0x{:x}",
                     self.page_uuid, object.payload_offset
                 );
                 if let Some(image) =
-                    decoded.resolve(self.media, self.archive_entry, &location, self.report)
+                    decoded.resolve(self.media, self.archive_entry, location, self.report)
                 {
                     content = Some(PageObjectContent::Element(PageElement::PlacedImage(image)));
                 }
@@ -312,14 +336,16 @@ impl PageDecoder<'_, '_> {
                 if !unsupported.is_empty() {
                     self.report.warning(
                         DiagnosticCode::UnsupportedShapeFeature,
-                        Some(self.archive_entry.to_owned()),
-                        format!(
-                            "page {}: {:?} at 0x{:x}: incomplete support for {}",
-                            self.page_uuid,
-                            object.object_type,
-                            object.payload_offset,
-                            unsupported.join(", ")
-                        ),
+                        Some(self.archive_entry),
+                        || {
+                            format!(
+                                "page {}: {:?} at 0x{:x}: incomplete support for {}",
+                                self.page_uuid,
+                                object.object_type,
+                                object.payload_offset,
+                                unsupported.join(", ")
+                            )
+                        },
                     );
                 }
                 if let PageElement::Shape(shape) = &mut element
@@ -332,8 +358,8 @@ impl PageDecoder<'_, '_> {
                 if base.is_none() {
                     self.report.warning(
                     DiagnosticCode::UnsupportedContainerFeature,
-                    Some(self.archive_entry.to_owned()),
-                    format!("page {}: container at 0x{:x}: unreadable common metadata; retaining child order without verified parent visibility or render-layer selection", self.page_uuid, object.payload_offset),
+                    Some(self.archive_entry),
+                    || format!("page {}: container at 0x{:x}: unreadable common metadata; retaining child order without verified parent visibility or render-layer selection", self.page_uuid, object.payload_offset),
                 );
                 }
                 content = Some(PageObjectContent::Container(Vec::new()));
@@ -342,8 +368,8 @@ impl PageDecoder<'_, '_> {
             } else if !matches!(object.object_type, ObjectType::Other(_)) {
                 self.report.warning(
                 DiagnosticCode::UnsupportedObjectType,
-                Some(self.archive_entry.to_owned()),
-                format!(
+                Some(self.archive_entry),
+                || format!(
                     "page {}: {:?} (type {}) at 0x{:x}: payload retained without semantic decoding; child records are traversed separately",
                     self.page_uuid,
                     object.object_type,
@@ -378,8 +404,8 @@ impl PageDecoder<'_, '_> {
                     metadata.render_layer().unwrap_or_else(|| {
                     self.report.warning(
                         DiagnosticCode::UnresolvedObjectRenderLayer,
-                        Some(self.archive_entry.to_owned()),
-                        format!("page {}: object at 0x{:x}: declared render-layer field could not be decoded after unsupported common field {:?}", self.page_uuid, object.payload_offset, metadata.first_unparsed_field),
+                        Some(self.archive_entry),
+                        || format!("page {}: object at 0x{:x}: declared render-layer field could not be decoded after unsupported common field {:?}", self.page_uuid, object.payload_offset, metadata.first_unparsed_field),
                     );
                     ObjectRenderLayer::Unresolved
                 })
@@ -499,18 +525,6 @@ fn parse_page_properties(data: &[u8], stored: &StoredPage, page: &mut Page) -> R
     Ok(())
 }
 
-fn check_limit(resource: &'static str, limit: usize, actual: usize) -> Result<()> {
-    if actual > limit {
-        Err(Error::LimitExceeded {
-            resource,
-            limit: u64::try_from(limit).unwrap_or(u64::MAX),
-            actual: u64::try_from(actual).unwrap_or(u64::MAX),
-        })
-    } else {
-        Ok(())
-    }
-}
-
 fn is_builtin_template_id(id: u32) -> bool {
     id != 0
 }
@@ -519,7 +533,6 @@ fn is_builtin_template_id(id: u32) -> bool {
 mod provenance_tests {
     use super::*;
     use crate::{ObjectRenderLayer, PageObjectContent, ProgressStage, StoredObject};
-    use std::collections::HashSet;
 
     fn frame(kind: i16, properties: u8, fields: u32, fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
         let offset = 17 + fixed.len();
@@ -572,11 +585,16 @@ mod provenance_tests {
     }
 
     fn decode(objects: &[StoredObject], data: &[u8]) -> Vec<crate::PageObject> {
-        let media = MediaResolver::new(None, &[], &HashSet::new());
+        let media = MediaResolver::new(
+            crate::media::MediaBindings::new(None, std::iter::empty()),
+            &[],
+            |_| false,
+        );
         let limits = ParseLimits::default();
         let document_metadata = crate::DocumentMetadata::default();
+        let formula_resources = FormulaResources::new(&document_metadata);
         let stroke_resources = crate::StrokeResources::default();
-        let mut report = ParseReport::default();
+        let mut report = ParseWarnings::new(true);
         let mut observer = |_| {};
         let mut decoder = PageDecoder {
             page_uuid: "provenance-test",
@@ -584,7 +602,7 @@ mod provenance_tests {
             limits: &limits,
             archive_entry: "page.page",
             report: &mut report,
-            formula_resources: crate::formula::FormulaResources::new(&document_metadata),
+            formula_resources: &formula_resources,
             stroke_resources: &stroke_resources,
             progress: WorkProgress::new(&mut observer, ProgressStage::Objects, 2),
         };

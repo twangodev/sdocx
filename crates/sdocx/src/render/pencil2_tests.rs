@@ -1,5 +1,5 @@
 //! Paired scene transport controls for the fixed-resolution Pencil2 hypothesis.
-use super::vector::Image;
+use super::vector::{FinishedRetainedScene, Image};
 use super::*;
 use crate::ink::pencil2::{device_raster, mixed_rgb_tests};
 
@@ -38,7 +38,7 @@ fn scene(image: &[[u8; 4]], background: Option<Color>) -> RenderedScene {
             .height(192)
             .view_box(ViewBox::unrounded(0., 0., 192., 192.)),
     );
-    scene.retain_text();
+    scene.retain_native_paint();
     if let Some(color) = background {
         scene.push(
             Rectangle::new()
@@ -54,11 +54,14 @@ fn scene(image: &[[u8; 4]], background: Option<Color>) -> RenderedScene {
             .stretched()
             .pixelated(),
     );
-    let text = scene.take_native_text();
-    let ink = scene.take_native_ink();
-    let text_error = scene.take_native_text_error();
+    let FinishedRetainedScene {
+        svg,
+        text,
+        ink,
+        text_error,
+    } = scene.finish_retained();
     RenderedScene {
-        page: RenderedPage::new(0, 192, 192, scene.finish()),
+        page: RenderedPage::new(0, 192, 192, svg),
         text,
         ink,
         text_error,

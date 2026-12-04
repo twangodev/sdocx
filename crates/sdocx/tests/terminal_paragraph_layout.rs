@@ -1,5 +1,15 @@
 #![cfg(feature = "render")]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, RichTextBox, RichTextCodeBlock, RichTextObjectContent,
@@ -16,23 +26,7 @@ fn bounds(width: f64, height: f64) -> BoundingBox {
 }
 
 fn text(source: &str) -> RichTextBox {
-    RichTextBox {
-        text_area_type: None,
-        bbox: bounds(300.0, 200.0),
-        rotation_degrees: None,
-        text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(20.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    }
+    text_fixture::plain_text(source, bounds(300.0, 200.0), 20.0)
 }
 
 fn font_size(start: u32, end: u32, interval: u32, size: f32) -> RichTextSpan {
@@ -125,16 +119,7 @@ fn lines(svg: &str) -> Vec<(String, f64, f64)> {
                     .parse::<f64>()
                     .unwrap()
             };
-            let mut point = (coordinate("x"), coordinate("y"));
-            for ancestor in first.ancestors() {
-                if let Some(transform) = ancestor.attribute("transform") {
-                    let transform: svgtypes::Transform = transform.parse().unwrap();
-                    point = (
-                        transform.a * point.0 + transform.c * point.1 + transform.e,
-                        transform.b * point.0 + transform.d * point.1 + transform.f,
-                    );
-                }
-            }
+            let point = svg_geometry::transformed_point(first, (coordinate("x"), coordinate("y")));
             let size: f64 = first.attribute("font-size").unwrap().parse().unwrap();
             (source, point.1, size)
         })
@@ -353,14 +338,7 @@ fn terminal_paragraph_exports_remain_selectable_vector_text() {
             pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
             "AB"
         );
-        assert!(
-            !pdf.objects
-                .values()
-                .any(|object| object.as_stream().is_ok_and(|stream| stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))))
-        );
+        assert!(!pdf_objects::has_image_stream(&pdf));
         assert!(pdf.objects.values().any(|object| {
             object
                 .as_dict()

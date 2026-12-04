@@ -1,10 +1,20 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_objects.rs"]
+mod pdf_objects;
+
+#[path = "support/table_fixture.rs"]
+mod table_fixture;
+
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, MediaAsset, ObjectSpanLayoutConstraint,
     ObjectSpanLayoutOption, ObjectType, Page, PageElement, PlacedImage, RichTextBox,
     RichTextCodeBlock, RichTextObjectContent, RichTextObjectSpan, RichTextSection, RichTextSpan,
-    RichTextSpanType, RichTextTable, RichTextTableCell, RichTextTableRow,
+    RichTextSpanType,
 };
 
 const RED: u32 = 0xffff0011;
@@ -137,39 +147,9 @@ fn document(context: Context, mut content: RichTextBox) -> Document {
             let (kind, embedded) = match context {
                 Context::Table => (
                     ObjectType::Table,
-                    RichTextObjectContent::Table(Box::new(RichTextTable {
-                        style: serde_json::from_str(
-                            r#"{
-                        "heading_column_enabled": false, "heading_row_enabled": false,
-                        "max_height_enabled": false,
-                        "metadata": {"property_mask": [], "field_mask": [],
-                            "fixed_trailing_data": [], "flexible_trailing_data": []}
-                    }"#,
-                        )
-                        .unwrap(),
-                        bbox,
-                        rotation_degrees: None,
-                        column_widths: vec![200.0],
-                        rows: vec![RichTextTableRow {
-                            max_height: None,
-                            min_height: None,
-                            metadata: Default::default(),
-                            index: 0,
-                            height: 200.0,
-                            cells: vec![RichTextTableCell {
-                                border: None,
-                                metadata: Default::default(),
-                                column_index: 0,
-                                row_span: 1,
-                                column_span: 1,
-                                background_color: 0,
-                                has_own_background_color: false,
-                                bbox,
-                                editable: false,
-                                content,
-                            }],
-                        }],
-                    })),
+                    RichTextObjectContent::Table(Box::new(table_fixture::single_cell_table(
+                        bbox, 200.0, 200.0, content,
+                    ))),
                 ),
                 Context::CodeTitle => (
                     ObjectType::CodeBlock,
@@ -244,17 +224,7 @@ fn point(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
             .parse::<f64>()
             .unwrap()
     };
-    let mut point = (number("x"), number("y"));
-    for ancestor in node.ancestors() {
-        if let Some(transform) = ancestor.attribute("transform") {
-            let transform: svgtypes::Transform = transform.parse().unwrap();
-            point = (
-                transform.a * point.0 + transform.c * point.1 + transform.e,
-                transform.b * point.0 + transform.d * point.1 + transform.f,
-            );
-        }
-    }
-    point
+    svg_geometry::transformed_point(node, (number("x"), number("y")))
 }
 
 fn rectangles(svg: &str, color: &str) -> Vec<[f64; 5]> {
@@ -783,15 +753,7 @@ fn styled_background_pdf_keeps_selectable_vector_text_in_every_context() {
                 pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
                 "ABC"
             );
-            assert!(
-                !pdf.objects
-                    .values()
-                    .any(|object| object
-                        .as_stream()
-                        .is_ok_and(|stream| stream.dict.get(b"Subtype").is_ok_and(|value| value
-                            .as_name()
-                            .is_ok_and(|name| name == b"Image"))))
-            );
+            assert!(!pdf_objects::has_image_stream(&pdf));
             assert!(pdf.objects.values().any(|object| {
                 object
                     .as_dict()

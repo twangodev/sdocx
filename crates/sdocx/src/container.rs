@@ -1,21 +1,24 @@
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::archive_tail::{ArchiveReader, ArchiveTail};
 use crate::end_tag::{EndTagSource, StoredEndTag, parse_end_tag_bytes_with_limits};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, check_limit};
+use crate::formula::FormulaResources;
 use crate::image::decode_text_images;
 use crate::integrity::IntegrityVerifier;
-use crate::media::{MediaResolver, media_archive_id, parse_media_manifest_bytes_with_limits};
+use crate::media::{
+    MediaBindings, MediaResolver, media_archive_id, parse_media_manifest_bytes_with_limits,
+};
 use crate::note::{StoredNoteHeader, parse_note_bytes_with_limits};
 use crate::page::parse_page;
-use crate::report::{DiagnosticCode, ParseReport};
+use crate::report::{DiagnosticCode, ParseWarnings};
 use crate::storage::{
-    ParsedDocument, StoredArchivePage, StoredObject, parse_page_manifest_bytes_with_limits,
+    ParsedDocument, StoredArchivePage, parse_page_manifest_bytes_with_limits,
     parse_stored_page_bytes_with_limits,
 };
-use crate::types::{Document, DocumentMetadata, FormatVersion, MediaAsset, ObjectType, Page};
+use crate::types::{Document, DocumentMetadata, FormatVersion, MediaAsset, Page};
 use crate::{ArchiveResource, ArchiveResourceContent};
 use crate::{ParseLimits, ParseOptions, Progress, ProgressStage};
 
@@ -23,7 +26,7 @@ const PROTECTED_DOCUMENT_MARKER: &[u8] = b"Document for S-Pen SDK";
 
 /// Parse a `.sdocx` ZIP archive from a reader.
 pub fn parse_from_reader<R: Read + Seek>(reader: R, options: &ParseOptions) -> Result<Document> {
-    parse_archive_from_reader(reader, options, false, &mut |_| {})
+    parse_archive_from_reader(reader, options, ArchiveOutput::Document, &mut |_| {})
         .map(ParsedDocument::into_document)
 }
 
@@ -40,62 +43,61 @@ pub(crate) fn parse_detailed_from_reader_with_progress<R: Read + Seek>(
     options: &ParseOptions,
     observer: &mut dyn FnMut(Progress),
 ) -> Result<ParsedDocument> {
-    parse_archive_from_reader(reader, options, true, observer)
+    parse_archive_from_reader(reader, options, ArchiveOutput::DetailedDocument, observer)
+}
+
+enum ArchiveOutput {
+    Document,
+    DetailedDocument,
 }
 
 fn parse_archive_from_reader<R: Read + Seek>(
     mut reader: R,
     options: &ParseOptions,
-    retain_inspection_data: bool,
+    output: ArchiveOutput,
     observer: &mut dyn FnMut(Progress),
 ) -> Result<ParsedDocument> {
     observer(Progress::pending(ProgressStage::Archive));
     let protected_marker = is_protected_document(&mut reader)?;
     let tail = ArchiveTail::read(&mut reader)?;
-    let mut report = ParseReport::default();
-    let mut integrity = options.verify_integrity.then(IntegrityVerifier::default);
-    let appended_tag = tail
-        .end_tag
-        .as_deref()
-        .map(|data| {
-            parse_optional_end_tag(data, EndTagSource::Appended, &options.limits, &mut report)
-        })
-        .transpose()?
-        .flatten();
-    if appended_tag.as_ref().is_some_and(has_encryption_data) {
-        return Err(Error::ProtectedDocument);
-    }
+    let retain_inspection_data = matches!(output, ArchiveOutput::DetailedDocument);
+    let mut report = ParseWarnings::new(retain_inspection_data);
+    let mut integrity = options
+        .verify_integrity
+        .then(|| IntegrityVerifier::new(retain_inspection_data));
+    let appended_tag = parse_optional_end_tag(
+        tail.end_tag.as_deref(),
+        EndTagSource::Appended,
+        &options.limits,
+        &mut report,
+    )?;
     let mut archive = match zip::ZipArchive::new(ArchiveReader::new(reader, tail.archive_length)?) {
         Ok(archive) => archive,
         Err(_) if protected_marker => return Err(Error::ProtectedDocument),
         Err(error) => return Err(error.into()),
     };
-    validate_archive(&mut archive, &options.limits)?;
+    let ArchiveEntries {
+        mut page_names,
+        media_entries,
+    } = index_archive_entries(&mut archive, &options.limits)?;
 
-    let mut metadata = DocumentMetadata::default();
-    let (end_tag, end_tag_source) = if let Some(tag) = appended_tag {
-        (Some(tag), Some(EndTagSource::Appended))
-    } else {
-        let tag = read_optional_entry(&mut archive, "end_tag.bin", &options.limits)?
-            .map(|data| {
-                parse_optional_end_tag(
-                    &data,
-                    EndTagSource::ArchiveEntry,
-                    &options.limits,
-                    &mut report,
-                )
-            })
-            .transpose()?
-            .flatten();
-        let source = tag.as_ref().map(|_| EndTagSource::ArchiveEntry);
-        (tag, source)
+    let selected_tag = match appended_tag {
+        Some(tag) => Some(tag),
+        None => parse_optional_end_tag(
+            read_optional_entry(&mut archive, "end_tag.bin", &options.limits)?.as_deref(),
+            EndTagSource::ArchiveEntry,
+            &options.limits,
+            &mut report,
+        )?,
     };
-    if let Some(tag) = &end_tag {
-        if has_encryption_data(tag) {
-            return Err(Error::ProtectedDocument);
+    let mut metadata = DocumentMetadata::default();
+    let (end_tag, end_tag_source) = match selected_tag {
+        Some((tag, source)) => {
+            apply_end_tag_metadata(&tag, &mut metadata);
+            (Some(tag), Some(source))
         }
-        apply_end_tag_metadata(tag, &mut metadata);
-    }
+        None => (None, None),
+    };
 
     let mut note = None;
     let mut stroke_resources = crate::StrokeResources::default();
@@ -141,23 +143,10 @@ fn parse_archive_from_reader<R: Read + Seek>(
             report.warning(
                 DiagnosticCode::MissingPageManifest,
                 None,
-                "pageIdInfo.dat is absent; using sorted archive entry names",
+                || "pageIdInfo.dat is absent; using sorted archive entry names",
             );
             None
         };
-
-    // Find and parse all .page files
-    let mut page_names = Vec::new();
-    for index in 0..archive.len() {
-        let name = {
-            let entry = archive.by_index(index)?;
-            let name = entry.name().to_string();
-            name.ends_with(".page").then_some(name)
-        };
-        if let Some(name) = name {
-            page_names.push(name);
-        }
-    }
 
     if page_names.is_empty() {
         return Err(Error::Format("no .page files found in archive".into()));
@@ -166,7 +155,7 @@ fn parse_archive_from_reader<R: Read + Seek>(
     page_names.sort();
 
     (metadata.media_assets, metadata.archive_resources) =
-        parse_media_resources(&mut archive, &options.limits, observer)?;
+        parse_media_resources(&mut archive, media_entries, &options.limits, observer)?;
     metadata.media_manifest = metadata
         .archive_resources
         .iter()
@@ -174,11 +163,10 @@ fn parse_archive_from_reader<R: Read + Seek>(
         .and_then(|resource| resource.data(&metadata.media_assets))
         .map(|bytes| parse_media_manifest_bytes_with_limits(bytes, &options.limits))
         .transpose()?;
-    let archive_names = archive.file_names().collect();
     let media = MediaResolver::new(
-        metadata.media_manifest.as_ref(),
+        MediaBindings::new(metadata.media_manifest.as_ref(), archive.file_names()),
         &metadata.media_assets,
-        &archive_names,
+        |name| archive.index_for_name(name).is_some(),
     );
     if let Some(note) = &mut note {
         decode_text_images(&mut note.title, &media, "note.note", &mut report)?;
@@ -194,6 +182,7 @@ fn parse_archive_from_reader<R: Read + Seek>(
         metadata.note_text = Some(note.body);
     }
 
+    let formula_resources = FormulaResources::new(&metadata);
     let mut page_records = Vec::with_capacity(page_names.len());
     observer(Progress::new(
         ProgressStage::Pages,
@@ -206,14 +195,14 @@ fn parse_archive_from_reader<R: Read + Seek>(
         if let Some(verifier) = &mut integrity {
             verifier.verify_page(&buf, &stored_page, name, &options.limits)?;
         }
-        let mut page = parse_page(
+        let (mut page, unknown_object_types) = parse_page(
             &buf,
             &stored_page,
             &options.limits,
             name,
             &mut report,
             &media,
-            &metadata,
+            &formula_resources,
             &stroke_resources,
             observer,
         )?;
@@ -227,30 +216,32 @@ fn parse_archive_from_reader<R: Read + Seek>(
             .and_then(|stem| stem.to_str())
             .unwrap_or(name);
         if file_id != stored_page.header.uuid {
-            report.warning(
-                DiagnosticCode::PageIdentifierMismatch,
-                Some(name.clone()),
+            report.warning(DiagnosticCode::PageIdentifierMismatch, Some(name), || {
                 format!(
                     "archive filename identifies page {file_id}, but its header identifies {}",
                     stored_page.header.uuid
-                ),
-            );
+                )
+            });
         }
         if page.uuid != stored_page.header.uuid {
             return Err(Error::Format(format!(
                 "{name}: semantic and physical page parsers disagree on the embedded UUID"
             )));
         }
-        report_unknown_object_types(&stored_page.layers.layers, name, &mut report);
+        for raw in unknown_object_types {
+            report.warning(DiagnosticCode::UnknownObjectType, Some(name), || {
+                format!("retained unknown S Pen object type {raw}")
+            });
+        }
 
         page_records.push(ParsedPageRecord {
             semantic: page,
-            stored: StoredArchivePage {
+            archive_entry: name,
+            stored: retain_inspection_data.then(|| StoredArchivePage {
                 archive_entry: name.clone(),
                 page: stored_page,
-                source_bytes: (retain_inspection_data && options.retain_page_sources)
-                    .then_some(buf),
-            },
+                source_bytes: options.retain_page_sources.then_some(buf),
+            }),
         });
         observer(Progress::new(
             ProgressStage::Pages,
@@ -259,23 +250,31 @@ fn parse_archive_from_reader<R: Read + Seek>(
         ));
     }
     page_records = order_page_records(page_records, &metadata.page_ids, &mut report);
-    let (pages, stored_pages): (Vec<_>, Vec<_>) = page_records
-        .into_iter()
-        .map(|record| (record.semantic, record.stored))
-        .unzip();
-    if let Some(page) = pages.first() {
-        metadata.page_dimensions = Some((page.width, page.height));
-        metadata.background_color = page.background_color;
+    if let Some(first) = page_records.first() {
+        metadata.page_dimensions = Some((first.semantic.width, first.semantic.height));
+        metadata.background_color = first.semantic.background_color;
     }
-    for (page, stored) in pages.iter().zip(&stored_pages) {
-        if let Err(reason) = crate::page_background::template_pattern(page, &metadata) {
+    let mut pages = Vec::with_capacity(page_records.len());
+    let mut stored_pages = Vec::with_capacity(if retain_inspection_data {
+        page_records.len()
+    } else {
+        0
+    });
+    for record in page_records {
+        if report.is_enabled()
+            && let Err(reason) =
+                crate::page_background::template_pattern(&record.semantic, &metadata)
+        {
             report.warning(
                 DiagnosticCode::UnsupportedPageTemplate,
-                Some(stored.archive_entry.clone()),
-                format!("page {}: {reason}", page.uuid),
+                Some(record.archive_entry),
+                || format!("page {}: {reason}", record.semantic.uuid),
             );
         }
+        pages.push(record.semantic);
+        stored_pages.extend(record.stored);
     }
+    let mut report = report.into_report();
     let integrity = integrity.map(|verifier| verifier.finish(page_manifest.as_ref(), &mut report));
 
     Ok(ParsedDocument {
@@ -290,108 +289,116 @@ fn parse_archive_from_reader<R: Read + Seek>(
     })
 }
 
-struct ParsedPageRecord {
+struct ParsedPageRecord<'a> {
+    archive_entry: &'a str,
     semantic: Page,
-    stored: StoredArchivePage,
+    stored: Option<StoredArchivePage>,
 }
 
-fn order_page_records(
-    records: Vec<ParsedPageRecord>,
+fn order_page_records<'a>(
+    mut records: Vec<ParsedPageRecord<'a>>,
     page_ids: &[String],
-    report: &mut ParseReport,
-) -> Vec<ParsedPageRecord> {
-    let mut indexes_by_id: HashMap<String, VecDeque<usize>> = HashMap::new();
-    for (index, record) in records.iter().enumerate() {
-        indexes_by_id
-            .entry(record.stored.page.header.uuid.clone())
-            .or_default()
-            .push_back(index);
+    report: &mut ParseWarnings,
+) -> Vec<ParsedPageRecord<'a>> {
+    let archive_ids = records.iter().map(|record| &record.semantic.uuid);
+    let mut listed = page_ids.len();
+    if archive_ids.take(listed).ne(page_ids) {
+        let mut indexes_by_id: HashMap<String, VecDeque<usize>> = HashMap::new();
+        for (index, record) in records.iter().enumerate() {
+            indexes_by_id
+                .entry(record.semantic.uuid.clone())
+                .or_default()
+                .push_back(index);
+        }
+
+        let mut remaining = records.into_iter().map(Some).collect::<Vec<_>>();
+        let mut ordered = Vec::with_capacity(remaining.len());
+        for page_id in page_ids {
+            if let Some(index) = indexes_by_id.get_mut(page_id).and_then(VecDeque::pop_front) {
+                ordered.extend(remaining[index].take());
+            } else {
+                report.warning(
+                    DiagnosticCode::MissingPageEntry,
+                    Some("pageIdInfo.dat"),
+                    || format!("page manifest references missing page {page_id}"),
+                );
+            }
+        }
+        listed = ordered.len();
+        ordered.extend(remaining.into_iter().flatten());
+        records = ordered;
     }
 
-    let mut remaining = records.into_iter().map(Some).collect::<Vec<_>>();
-    let mut ordered = Vec::with_capacity(remaining.len());
-    for page_id in page_ids {
-        if let Some(index) = indexes_by_id.get_mut(page_id).and_then(VecDeque::pop_front) {
-            if let Some(record) = remaining[index].take() {
-                ordered.push(record);
-            }
-        } else {
-            report.warning(
-                DiagnosticCode::MissingPageEntry,
-                Some("pageIdInfo.dat".into()),
-                format!("page manifest references missing page {page_id}"),
-            );
-        }
-    }
-    for record in remaining.into_iter().flatten() {
+    for record in &records[listed..] {
         report.warning(
             DiagnosticCode::UnlistedPageEntry,
-            Some(record.stored.archive_entry.clone()),
-            format!(
-                "page {} is not listed in pageIdInfo.dat",
-                record.stored.page.header.uuid
-            ),
-        );
-        ordered.push(record);
-    }
-    ordered
-}
-
-fn report_unknown_object_types(
-    layers: &[crate::storage::StoredLayer],
-    archive_entry: &str,
-    report: &mut ParseReport,
-) {
-    let mut unknown_types = BTreeSet::new();
-    for layer in layers {
-        collect_unknown_object_types(&layer.objects, &mut unknown_types);
-    }
-    for raw in unknown_types {
-        report.warning(
-            DiagnosticCode::UnknownObjectType,
-            Some(archive_entry.to_string()),
-            format!("retained unknown S Pen object type {raw}"),
+            Some(record.archive_entry),
+            || {
+                format!(
+                    "page {} is not listed in pageIdInfo.dat",
+                    record.semantic.uuid
+                )
+            },
         );
     }
+    records
 }
 
-fn collect_unknown_object_types(objects: &[StoredObject], unknown_types: &mut BTreeSet<u32>) {
-    for object in objects {
-        if let ObjectType::Other(raw) = object.object_type {
-            unknown_types.insert(raw);
-        }
-        collect_unknown_object_types(&object.children, unknown_types);
-    }
+struct ArchiveEntries {
+    page_names: Vec<String>,
+    media_entries: Vec<MediaArchiveEntry>,
 }
 
-fn validate_archive<R: Read + Seek>(
+struct MediaArchiveEntry {
+    name: String,
+    zip_index: usize,
+    archive_id: Option<u32>,
+}
+
+fn index_archive_entries<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
     limits: &ParseLimits,
-) -> Result<()> {
+) -> Result<ArchiveEntries> {
     check_limit(
         "archive entry count",
         limits.max_archive_entries,
         archive.len(),
     )?;
 
+    let mut page_names = Vec::new();
+    let mut media_entries = Vec::new();
     let mut total_size = 0_u64;
-    for index in 0..archive.len() {
-        let entry = archive.by_index(index)?;
-        check_u64_limit("archive entry size", limits.max_entry_size, entry.size())?;
-        total_size = total_size
-            .checked_add(entry.size())
-            .ok_or(Error::LimitExceeded {
-                resource: "total uncompressed size",
-                limit: limits.max_total_uncompressed_size,
-                actual: u64::MAX,
-            })?;
-        check_u64_limit(
+    for zip_index in 0..archive.len() {
+        let entry = archive.by_index(zip_index)?;
+        let size = entry.size();
+        check_limit("archive entry size", limits.max_entry_size, size)?;
+        total_size = total_size.checked_add(size).ok_or(Error::LimitExceeded {
+            resource: "total uncompressed size",
+            limit: limits.max_total_uncompressed_size,
+            actual: u64::MAX,
+        })?;
+        check_limit(
             "total uncompressed size",
             limits.max_total_uncompressed_size,
             total_size,
         )?;
+
+        let name = entry.name();
+        if name.ends_with(".page") {
+            page_names.push(name.to_owned());
+        }
+        if name.starts_with("media/") && !entry.is_dir() {
+            media_entries.push(MediaArchiveEntry {
+                name: name.to_owned(),
+                zip_index,
+                archive_id: media_archive_id(name),
+            });
+        }
     }
-    Ok(())
+    Ok(ArchiveEntries {
+        page_names,
+        media_entries,
+    })
 }
 
 fn read_optional_entry<R: Read + Seek>(
@@ -416,19 +423,20 @@ fn read_required_entry<R: Read + Seek>(
 }
 
 fn read_zip_entry<R: Read>(
-    entry: zip::read::ZipFile<'_, R>,
+    mut entry: zip::read::ZipFile<'_, R>,
     limits: &ParseLimits,
 ) -> Result<Vec<u8>> {
     let declared_size = entry.size();
-    let name = entry.name().to_owned();
-    check_u64_limit("archive entry size", limits.max_entry_size, declared_size)?;
+    check_limit("archive entry size", limits.max_entry_size, declared_size)?;
     let mut data = Vec::new();
     entry
+        .by_ref()
         .take(declared_size.saturating_add(1))
         .read_to_end(&mut data)?;
     let actual_size = u64::try_from(data.len()).unwrap_or(u64::MAX);
-    check_u64_limit("archive entry size", limits.max_entry_size, actual_size)?;
+    check_limit("archive entry size", limits.max_entry_size, actual_size)?;
     if actual_size != declared_size {
+        let name = entry.name();
         return Err(Error::Format(format!(
             "archive entry {name}: decoded size {actual_size} differs from declared size {declared_size}"
         )));
@@ -458,54 +466,33 @@ fn is_protected_document<R: Read + Seek>(reader: &mut R) -> std::io::Result<bool
         .any(|window| window == PROTECTED_DOCUMENT_MARKER))
 }
 
-fn check_limit(resource: &'static str, limit: usize, actual: usize) -> Result<()> {
-    check_u64_limit(
-        resource,
-        u64::try_from(limit).unwrap_or(u64::MAX),
-        u64::try_from(actual).unwrap_or(u64::MAX),
-    )
-}
-
-fn check_u64_limit(resource: &'static str, limit: u64, actual: u64) -> Result<()> {
-    if actual > limit {
-        Err(Error::LimitExceeded {
-            resource,
-            limit,
-            actual,
-        })
-    } else {
-        Ok(())
-    }
-}
-
 fn parse_optional_end_tag(
-    data: &[u8],
+    data: Option<&[u8]>,
     source: EndTagSource,
     limits: &ParseLimits,
-    report: &mut ParseReport,
-) -> Result<Option<StoredEndTag>> {
+    report: &mut ParseWarnings,
+) -> Result<Option<(StoredEndTag, EndTagSource)>> {
+    let Some(data) = data else {
+        return Ok(None);
+    };
     let parsed = parse_end_tag_bytes_with_limits(data, limits).and_then(|tag| {
-        tag.encryption_info()?;
+        if tag.encryption_info()?.is_some() {
+            return Err(Error::ProtectedDocument);
+        }
         Ok(tag)
     });
     match parsed {
-        Ok(tag) => Ok(Some(tag)),
-        Err(error @ Error::LimitExceeded { .. }) => Err(error),
+        Ok(tag) => Ok(Some((tag, source))),
+        Err(error @ (Error::LimitExceeded { .. } | Error::ProtectedDocument)) => Err(error),
         Err(error) => {
             report.warning(
                 DiagnosticCode::InvalidEndTag,
-                (source == EndTagSource::ArchiveEntry).then(|| "end_tag.bin".into()),
-                format!("{source:?}: {error}"),
+                (source == EndTagSource::ArchiveEntry).then_some("end_tag.bin"),
+                || format!("{source:?}: {error}"),
             );
             Ok(None)
         }
     }
-}
-
-fn has_encryption_data(tag: &StoredEndTag) -> bool {
-    tag.encryption_data
-        .as_ref()
-        .is_some_and(|data| !data.is_empty())
 }
 
 fn apply_end_tag_metadata(tag: &StoredEndTag, metadata: &mut DocumentMetadata) {
@@ -536,41 +523,30 @@ fn apply_note_metadata(header: &StoredNoteHeader, metadata: &mut DocumentMetadat
 
 fn parse_media_resources<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
+    mut entries: Vec<MediaArchiveEntry>,
     limits: &ParseLimits,
     observer: &mut dyn FnMut(Progress),
 ) -> Result<(Vec<MediaAsset>, Vec<ArchiveResource>)> {
-    let mut names = Vec::new();
-    for index in 0..archive.len() {
-        let name = {
-            let entry = archive.by_index(index)?;
-            let name = entry.name().to_string();
-            if name.starts_with("media/") && !entry.is_dir() {
-                Some((name, index))
-            } else {
-                None
-            }
-        };
-        if let Some(name) = name {
-            names.push(name);
-        }
-    }
-    names.sort_by(|(left, _), (right, _)| {
-        media_archive_id(left)
-            .map(u64::from)
-            .unwrap_or(u64::MAX)
-            .cmp(&media_archive_id(right).map(u64::from).unwrap_or(u64::MAX))
-            .then_with(|| left.cmp(right))
+    entries.sort_by(|left, right| {
+        left.archive_id
+            .map_or(u64::MAX, u64::from)
+            .cmp(&right.archive_id.map_or(u64::MAX, u64::from))
+            .then_with(|| left.name.cmp(&right.name))
     });
 
     let mut assets = Vec::new();
-    let mut resources = Vec::with_capacity(names.len());
+    let mut resources = Vec::with_capacity(entries.len());
     let mut progress =
-        crate::progress::WorkProgress::new(observer, ProgressStage::Resources, names.len());
-    for (name, index) in names {
-        let data = read_zip_entry(archive.by_index(index)?, limits)?;
+        crate::progress::WorkProgress::new(observer, ProgressStage::Resources, entries.len());
+    for MediaArchiveEntry {
+        name,
+        zip_index,
+        archive_id,
+    } in entries
+    {
+        let data = read_zip_entry(archive.by_index(zip_index)?, limits)?;
         let lower = name.to_ascii_lowercase();
         let mime_type = image_mime_type(&lower);
-        let archive_id = media_archive_id(&name);
         let content = if let Some(mime_type) = mime_type {
             let media_index = assets.len();
             assets.push(MediaAsset {
@@ -628,12 +604,6 @@ mod tests {
 
     #[test]
     fn orders_pages_by_page_id_info_then_preserves_unlisted_order() {
-        let pages = vec![
-            page("second"),
-            page("unlisted"),
-            page("first"),
-            page("another-unlisted"),
-        ];
         let ids = [
             "missing-before",
             "first",
@@ -643,54 +613,61 @@ mod tests {
         ]
         .map(str::to_owned);
 
-        let records = pages
-            .into_iter()
-            .map(|page| {
-                let uuid = page.uuid.clone();
-                ParsedPageRecord {
-                    semantic: page,
-                    stored: crate::StoredArchivePage {
-                        archive_entry: format!("{uuid}.page"),
-                        source_bytes: None,
-                        page: crate::StoredPage {
-                            integrity_offset: 0,
-                            header: crate::StoredPageHeader {
-                                raw_layer_offset: 0,
-                                property_offset: 0,
-                                unknown_08: 0,
-                                text_only_flag: 0,
-                                unknown_0d: 0,
-                                property_mask: 0,
-                                orientation: 0,
-                                width: 1,
-                                height: 1,
-                                offset_x: 0,
-                                offset_y: 0,
-                                uuid,
-                                modified_time_raw: None,
-                                format_version: None,
-                                minimum_format_version: None,
-                            },
-                            layers: crate::StoredPageLayers {
-                                current_layer_index: 0,
-                                layers: Vec::new(),
-                            },
-                        },
+        let records = [
+            ("second", "second.page"),
+            ("unlisted", "unlisted.page"),
+            ("first", "first.page"),
+            ("another-unlisted", "another-unlisted.page"),
+        ]
+        .into_iter()
+        .map(|(uuid, archive_entry)| ParsedPageRecord {
+            archive_entry,
+            semantic: page(uuid),
+            stored: Some(crate::StoredArchivePage {
+                archive_entry: archive_entry.to_owned(),
+                source_bytes: None,
+                page: crate::StoredPage {
+                    integrity_offset: 0,
+                    header: crate::StoredPageHeader {
+                        raw_layer_offset: 0,
+                        property_offset: 0,
+                        unknown_08: 0,
+                        text_only_flag: 0,
+                        unknown_0d: 0,
+                        property_mask: 0,
+                        orientation: 0,
+                        width: 1,
+                        height: 1,
+                        offset_x: 0,
+                        offset_y: 0,
+                        uuid: uuid.to_owned(),
+                        modified_time_raw: None,
+                        format_version: None,
+                        minimum_format_version: None,
                     },
-                }
-            })
-            .collect();
-        let mut report = crate::ParseReport::default();
+                    layers: crate::StoredPageLayers {
+                        current_layer_index: 0,
+                        layers: Vec::new(),
+                    },
+                },
+            }),
+        })
+        .collect();
+        let mut report = super::ParseWarnings::new(true);
         let ordered = order_page_records(records, &ids, &mut report);
+        let report = report.into_report();
 
         assert_eq!(
             ordered
                 .iter()
-                .map(|record| (
-                    record.semantic.uuid.as_str(),
-                    record.stored.page.header.uuid.as_str(),
-                    record.stored.archive_entry.as_str(),
-                ))
+                .map(|record| {
+                    let stored = record.stored.as_ref().unwrap();
+                    (
+                        record.semantic.uuid.as_str(),
+                        stored.page.header.uuid.as_str(),
+                        stored.archive_entry.as_str(),
+                    )
+                })
                 .collect::<Vec<_>>(),
             [
                 ("first", "first", "first.page"),

@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 pub fn assert_svg_element(svg: &str, tag: &str, attributes: &[(&str, &str)]) {
     let document = roxmltree::Document::parse(svg).unwrap();
     assert!(

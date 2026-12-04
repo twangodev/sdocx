@@ -66,7 +66,7 @@ impl BorderPath {
 
     pub fn on_frame(self, frame: BoundingBox) -> Self {
         Self {
-            endpoints: self.edge.endpoints(native_rect(frame), false),
+            endpoints: self.edge.endpoints(frame.f32_edges(), false),
             ..self
         }
     }
@@ -133,7 +133,7 @@ impl<'a> TableBorderGeometry<'a> {
         default_cell: Option<TableEdgeStyle>,
         default_outer: Option<TableEdgeStyle>,
     ) -> Result<Self, ObjectDiagnosticKind> {
-        let rect = native_rect(table.style.content_bbox.unwrap_or(table.bbox));
+        let rect = table.style.content_bbox.unwrap_or(table.bbox).f32_edges();
         if !rect.into_iter().all(f32::is_finite) || rect[2] < rect[0] || rect[3] < rect[1] {
             return Err(ObjectDiagnosticKind::InvalidBounds);
         }
@@ -251,7 +251,7 @@ impl<'a> TableBorderGeometry<'a> {
     }
 
     pub fn outer_paths(&self, frame: Option<BoundingBox>) -> Vec<BorderPath> {
-        let rect = frame.map_or(self.rect, native_rect);
+        let rect = frame.map_or(self.rect, BoundingBox::f32_edges);
         Edge::ALL
             .into_iter()
             .filter_map(|edge| {
@@ -298,31 +298,12 @@ impl<'a> TableBorderGeometry<'a> {
     }
 }
 
-fn native_rect(rect: BoundingBox) -> [f32; 4] {
-    [
-        rect.x_min as f32,
-        rect.y_min as f32,
-        rect.x_max as f32,
-        rect.y_max as f32,
-    ]
-}
-
 fn prefix_ends(
     origin: f32,
     lengths: impl Iterator<Item = f32>,
 ) -> Result<Vec<f32>, ObjectDiagnosticKind> {
-    let mut cursor = origin;
-    lengths
-        .map(|length| {
-            if !length.is_finite() || length < 0.0 {
-                return Err(ObjectDiagnosticKind::InvalidBounds);
-            }
-            cursor += length;
-            if !cursor.is_finite() {
-                return Err(ObjectDiagnosticKind::InvalidBounds);
-            }
-            Ok(cursor)
-        })
+    super::axis_intervals(f64::from(origin), lengths)
+        .map(|interval| interval.map(|[_, end]| end as f32))
         .collect()
 }
 

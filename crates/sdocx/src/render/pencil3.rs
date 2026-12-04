@@ -419,20 +419,12 @@ fn make_paper_plane(
         }
     }
 
-    let mut encoded = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(
-            &mut encoded,
-            u32::try_from(plane_width).ok()?,
-            u32::try_from(plane_height).ok()?,
-        );
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().ok()?;
-        writer.write_image_data(&pixels).ok()?;
-        writer.finish().ok()?;
-    }
-    Some(encoded)
+    crate::ink_raster::encode_rgba8_png(
+        u32::try_from(plane_width).ok()?,
+        u32::try_from(plane_height).ok()?,
+        &pixels,
+    )
+    .ok()
 }
 
 fn atlas_y(native_row: usize) -> usize {

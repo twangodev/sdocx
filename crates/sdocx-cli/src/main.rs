@@ -1,97 +1,10 @@
+mod render_warnings;
+
 use clap::{Parser, ValueEnum};
+use render_warnings::{PageWarnings, report_render_warnings};
 use sdocx::{Document, LayoutDocument, PageTemplate, PageTemplateSource, RenderOptions};
 use std::fs;
 use std::path::PathBuf;
-
-#[derive(Default)]
-struct RenderWarnings {
-    pages: std::collections::HashSet<usize>,
-}
-
-impl RenderWarnings {
-    fn report(
-        &mut self,
-        page: (usize, usize),
-        text: &[sdocx::TextDiagnostic],
-        objects: &[sdocx::ObjectDiagnostic],
-        geometry: &[sdocx::GeometryDiagnostic],
-        paint: &[sdocx::PaintDiagnostic],
-        backgrounds: &[sdocx::BackgroundDiagnostic],
-    ) {
-        let (page_index, source_page_index) = page;
-        if !self.pages.insert(page_index) {
-            return;
-        }
-        for diagnostic in text {
-            let codepoints = diagnostic
-                .codepoints
-                .iter()
-                .map(|value| format!("U+{value:04X}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let affected = if codepoints.is_empty() {
-                String::new()
-            } else {
-                format!("; codepoints {codepoints}")
-            };
-            eprintln!(
-                "Warning [{:?}] visible page {}: font {:?}{affected}",
-                diagnostic.kind,
-                page_index + 1,
-                diagnostic.family,
-            );
-        }
-        for diagnostic in objects {
-            eprintln!(
-                "Warning [{:?}] visible page {}: object at UTF-16 offset {}",
-                diagnostic.kind,
-                page_index + 1,
-                diagnostic.anchor_utf16,
-            );
-        }
-        for diagnostic in paint {
-            let source = match diagnostic.source_offset {
-                Some(offset) => format!("page payload byte offset {offset}"),
-                None => "no retained page payload byte offset".into(),
-            };
-            eprintln!(
-                "Warning [{:?}] visible page {} (source page {}): {:?} paint object UUID {:?}, {source}",
-                diagnostic.kind,
-                page_index + 1,
-                source_page_index + 1,
-                diagnostic.role,
-                diagnostic.object_uuid,
-            );
-        }
-        for diagnostic in backgrounds {
-            match diagnostic {
-                sdocx::BackgroundDiagnostic::PdfPaperOmitted { .. } => eprintln!(
-                    "Warning [PdfPaperOmitted] visible page {} (source page {}): imported PDF background is omitted from this output",
-                    page_index + 1,
-                    source_page_index + 1,
-                ),
-                _ => eprintln!(
-                    "Warning [{diagnostic:?}] visible page {} (source page {})",
-                    page_index + 1,
-                    source_page_index + 1,
-                ),
-            }
-        }
-        for diagnostic in geometry {
-            let source = match diagnostic.source_offset {
-                Some(offset) => format!("page payload byte offset {offset}"),
-                None => "no retained page payload byte offset".into(),
-            };
-            eprintln!(
-                "Warning [{:?}] visible page {} (source page {}): geometry object UUID {:?}, {source}",
-                diagnostic.kind,
-                page_index + 1,
-                source_page_index + 1,
-                diagnostic.object_uuid,
-            );
-        }
-    }
-}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 enum Format {
@@ -312,9 +225,18 @@ fn print_info(doc: &Document, layout: &LayoutDocument) {
     );
     for (i, layout_page) in layout.pages.iter().enumerate() {
         let page = &layout_page.page;
-        let total_points: usize = page.strokes().map(|s| s.points.len()).sum();
-        let colors: std::collections::HashSet<_> = page.strokes().map(|s| s.color).collect();
-        let with_pressure = page.strokes().filter(|s| !s.pressures.is_empty()).count();
+        let mut stroke_count = 0usize;
+        let mut point_count = 0usize;
+        let mut colors = std::collections::HashSet::new();
+        let mut strokes_with_pressure = 0usize;
+        for stroke in page.strokes() {
+            stroke_count += 1;
+            point_count += stroke.points.len();
+            colors.insert(stroke.color);
+            if !stroke.pressures.is_empty() {
+                strokes_with_pressure += 1;
+            }
+        }
         eprintln!(
             "  Page {}: {} x {}, background {}, template {}, {} strokes, {} points, {} colors, {} with pressure",
             i,
@@ -334,10 +256,10 @@ fn print_info(doc: &Document, layout: &LayoutDocument) {
                     format_template(template, source_index)
                 })
                 .unwrap_or_else(|| "none".to_string()),
-            page.strokes().count(),
-            total_points,
+            stroke_count,
+            point_count,
             colors.len(),
-            with_pressure,
+            strokes_with_pressure,
         );
     }
 }
@@ -355,18 +277,6 @@ fn format_template(template: PageTemplate, source_index: Option<i32>) -> String 
     }
 }
 
-fn write_svg(path: &std::path::Path, svg: &str) -> Result<(), String> {
-    write_page_bytes(path, svg.as_bytes())
-}
-
-fn write_png(
-    path: &std::path::Path,
-    svg: &str,
-    options: &resvg::usvg::Options<'_>,
-) -> Result<(), String> {
-    write_page_bytes(path, &svg_to_png(svg, options)?)
-}
-
 fn write_page_bytes(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes)
         .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
@@ -382,8 +292,8 @@ enum PageWriter<'a> {
 impl PageWriter<'_> {
     fn write(&self, path: &std::path::Path, svg: &str) -> Result<(), String> {
         match self {
-            Self::Svg => write_svg(path, svg),
-            Self::Png(options) => write_png(path, svg, options),
+            Self::Svg => write_page_bytes(path, svg.as_bytes()),
+            Self::Png(options) => write_page_bytes(path, &svg_to_png(svg, options)?),
         }
     }
 }
@@ -446,7 +356,6 @@ fn convert(cli: Cli) -> Result<(), String> {
             .map_err(|error| error.to_string())?,
         None => (0..layout.pages.len()).collect(),
     };
-    let mut render_warnings = RenderWarnings::default();
 
     let png_options;
     let writer = match format {
@@ -465,16 +374,7 @@ fn convert(cli: Cli) -> Result<(), String> {
                 &fonts,
             )
             .map_err(|error| error.to_string())?;
-            for page in &output.pages {
-                render_warnings.report(
-                    (page.page_index, page.source_page_index),
-                    &page.text_diagnostics,
-                    &page.object_diagnostics,
-                    &page.geometry_diagnostics,
-                    &page.paint_diagnostics,
-                    &page.background_diagnostics,
-                );
-            }
+            report_render_warnings(output.pages.iter().map(PageWarnings::from_pdf));
             let page_count = output.pages.len();
             let pdf = output.bytes;
             fs::write(&output_base, &pdf)
@@ -503,30 +403,27 @@ fn convert(cli: Cli) -> Result<(), String> {
                 .expect("validated visible page index")
         })
         .collect();
-    for (&page_index, page) in page_indices.iter().zip(&rendered_pages) {
-        render_warnings.report(
-            (page_index, page.source_page_index),
-            &page.text_diagnostics,
-            &page.object_diagnostics,
-            &page.geometry_diagnostics,
-            &page.paint_diagnostics,
-            &page.background_diagnostics,
-        );
-    }
+    report_render_warnings(
+        page_indices
+            .iter()
+            .copied()
+            .zip(&rendered_pages)
+            .map(|(page_index, page)| PageWarnings::from_svg(page_index, page)),
+    );
 
     if rendered_pages.len() == 1 {
         writer.write(&output_base, &rendered_pages[0].svg)?;
     } else {
-        for (i, rendered_page) in page_indices.iter().zip(&rendered_pages) {
-            let stem = output_base
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy();
-            let ext = output_base
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or(format.ext());
-            let path = output_base.with_file_name(format!("{stem}_page{i}.{ext}"));
+        let stem = output_base
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy();
+        let ext = output_base
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or(format.ext());
+        for (index, rendered_page) in page_indices.iter().zip(rendered_pages) {
+            let path = output_base.with_file_name(format!("{stem}_page{index}.{ext}"));
             writer.write(&path, &rendered_page.svg)?;
         }
     }

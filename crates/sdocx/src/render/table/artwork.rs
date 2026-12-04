@@ -34,8 +34,7 @@ impl TableArtworkGeometry {
                     paint_offset,
                 })
             }
-            ObjectSpanLayoutConstraint::OverPages
-            | ObjectSpanLayoutConstraint::OverPagesOverlapPadding => Ok(Self::Cached),
+            constraint if constraint.allows_page_spanning() => Ok(Self::Cached),
             _ => Err(ObjectDiagnosticKind::UnsupportedContent),
         }
     }
@@ -60,8 +59,8 @@ impl TableArtworkGeometry {
                 source_origin,
                 paint_offset,
             } => {
-                let [left, top, right, bottom] = native_rect(saved);
-                rect([
+                let [left, top, right, bottom] = saved.f32_edges();
+                BoundingBox::from_f32_edges([
                     (left - source_origin[0]) + paint_offset[0],
                     (top - source_origin[1]) + paint_offset[1],
                     (right - source_origin[0]) + paint_offset[0],
@@ -101,13 +100,13 @@ impl TableArtworkGeometry {
 
 #[cfg(test)]
 fn offset_frame(frame: BoundingBox, origin: [f64; 2]) -> Result<BoundingBox, ObjectDiagnosticKind> {
-    let [left, top, right, bottom] = native_rect(frame);
+    let [left, top, right, bottom] = frame.f32_edges();
     let [x, y] = origin.map(|coordinate| coordinate as f32);
     let coordinates = [left + x, top + y, right + x, bottom + y];
     if !coordinates.into_iter().all(f32::is_finite) {
         return Err(ObjectDiagnosticKind::InvalidBounds);
     }
-    Ok(rect(coordinates))
+    Ok(BoundingBox::from_f32_edges(coordinates))
 }
 
 pub(super) struct CellBackgroundGeometry {
@@ -142,15 +141,16 @@ impl CellBackgroundGeometry {
                 square_corners: [None; 4],
             };
         }
-        let [left, top, right, bottom] = native_rect(bounds);
+        let [left, top, right, bottom] = bounds.f32_edges();
         let patches = [
             [left, top, left + rx, top + ry],
             [right - rx, top, right, top + ry],
             [right - rx, bottom - ry, right, bottom],
             [left, bottom - ry, left + rx, bottom],
         ];
-        let square_corners =
-            std::array::from_fn(|index| (!corners[index]).then(|| rect(patches[index])));
+        let square_corners = std::array::from_fn(|index| {
+            (!corners[index]).then(|| BoundingBox::from_f32_edges(patches[index]))
+        });
         Self {
             bounds,
             radii: Some(radii),
@@ -159,21 +159,8 @@ impl CellBackgroundGeometry {
     }
 }
 
-fn native_rect(rect: BoundingBox) -> [f32; 4] {
-    [rect.x_min, rect.y_min, rect.x_max, rect.y_max].map(|coordinate| coordinate as f32)
-}
-
 pub(super) fn finite_artwork_rect(rect: BoundingBox) -> bool {
-    native_rect(rect).into_iter().all(f32::is_finite)
-}
-
-fn rect([x_min, y_min, x_max, y_max]: [f32; 4]) -> BoundingBox {
-    BoundingBox {
-        x_min: f64::from(x_min),
-        y_min: f64::from(y_min),
-        x_max: f64::from(x_max),
-        y_max: f64::from(y_max),
-    }
+    rect.f32_edges().into_iter().all(f32::is_finite)
 }
 
 #[cfg(test)]

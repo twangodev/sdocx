@@ -428,10 +428,6 @@ fn compare_piece(piece: &PaintMeasuredPiece, shape: &Shape) {
     );
 }
 
-fn ink_bits(ink: PaintInkBounds) -> [u32; 4] {
-    [ink.left, ink.top, ink.right, ink.bottom].map(f32::to_bits)
-}
-
 #[test]
 fn native_named_faces_preserve_supported_whole_pieces_and_reject_unverified_composites() {
     let capture = capture();
@@ -571,7 +567,7 @@ fn native_named_faces_match_raw_skia_metrics_and_signed_callback_quantization() 
             match metrics.glyph(glyph) {
                 Ok(metric) => {
                     assert_eq!(
-                        ink_bits(metric.ink),
+                        metric.ink.edges().map(f32::to_bits),
                         ink,
                         "{} {} raw ink",
                         case.shape.name,

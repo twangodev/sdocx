@@ -1,15 +1,31 @@
-pub fn frame(kind: i16, fields: &[u8], fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
-    let offset = 12 + fields.len() + fixed.len();
-    [
-        ((offset + flexible.len()) as u32).to_le_bytes().to_vec(),
-        kind.to_le_bytes().to_vec(),
-        (offset as u32).to_le_bytes().to_vec(),
-        vec![0, fields.len() as u8],
-        fields.to_vec(),
-        fixed.to_vec(),
-        flexible.to_vec(),
-    ]
-    .concat()
+pub fn fixed_frame(kind: i16, fixed: &[u8]) -> Vec<u8> {
+    frame(kind, &[], fixed, &[])
+}
+
+pub fn frame(kind: i16, field_mask: &[u8], fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
+    frame_with_masks(kind, &[], field_mask, fixed, flexible)
+}
+
+pub fn frame_with_masks(
+    kind: i16,
+    property_mask: &[u8],
+    field_mask: &[u8],
+    fixed: &[u8],
+    flexible: &[u8],
+) -> Vec<u8> {
+    let flexible_offset = 12 + property_mask.len() + field_mask.len() + fixed.len();
+    let size = flexible_offset + flexible.len();
+    let mut bytes = Vec::with_capacity(size);
+    bytes.extend((size as u32).to_le_bytes());
+    bytes.extend(kind.to_le_bytes());
+    bytes.extend((flexible_offset as u32).to_le_bytes());
+    bytes.push(property_mask.len() as u8);
+    bytes.extend(property_mask);
+    bytes.push(field_mask.len() as u8);
+    bytes.extend(field_mask);
+    bytes.extend(fixed);
+    bytes.extend(flexible);
+    bytes
 }
 
 pub fn sized(data: &[u8]) -> Vec<u8> {
@@ -19,7 +35,7 @@ pub fn sized(data: &[u8]) -> Vec<u8> {
 pub fn text_object(base: &[u8], common_present: bool, payload: &[u8]) -> Vec<u8> {
     [
         base.to_vec(),
-        frame(6, &[], &[], &[]),
+        fixed_frame(6, &[]),
         frame(7, &[u8::from(common_present)], &[], payload),
     ]
     .concat()

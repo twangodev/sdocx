@@ -1,6 +1,7 @@
 import { expect, test } from '../fixtures/browser';
 import { readFile } from 'node:fs/promises';
-import { PDFDocument, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
+import { PDFDocument } from 'pdf-lib';
+import { pdfObjectText } from '../fixtures/pdf-objects';
 import { shapeGradientNote } from '../fixtures/pdf-note';
 
 declare global {
@@ -96,13 +97,12 @@ test('parsed shape gradients reach the worker preview and downloaded vector PDF'
 	expect(download.suggestedFilename()).toBe('shape-gradients.pdf');
 	const pdf = await PDFDocument.load(await readFile((await download.path())!));
 	expect(pdf.getPageCount()).toBe(1);
-	const objects = pdf.context.enumerateIndirectObjects().map(([, value]) => value);
-	const dictionaries = objects.map(value => value instanceof PDFRawStream ? value.dict.toString() : value.toString()).join('\n');
+	const objects = pdfObjectText(pdf);
+	const dictionaries = objects.dictionaries();
 	expect(dictionaries).toMatch(/\/ShadingType 2\b/);
 	expect(dictionaries).toMatch(/\/ShadingType 3\b/);
 	expect(dictionaries).not.toContain('/Subtype /Image');
-	const contents = objects.filter((value): value is PDFRawStream => value instanceof PDFRawStream)
-		.map(stream => Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1')).join('\n');
+	const contents = objects.decodedStreams();
 	expect(contents, 'PDF must select a gradient fill pattern').toMatch(/\/Pattern cs\s*\/[^\s/]+ scn\b/);
 	expect(contents, 'PDF must select a gradient outline pattern').toMatch(/\/Pattern CS\s*\/[^\s/]+ SCN\b/);
 	expect([...contents.matchAll(/\/[^\s/]+\s+sh\b/g)].length, 'PDF must draw both gradient alpha shaders').toBeGreaterThanOrEqual(2);

@@ -11,19 +11,38 @@ impl ParseReport {
     pub fn has_warnings(&self) -> bool {
         !self.diagnostics.is_empty()
     }
+}
 
-    pub(crate) fn warning(
+#[derive(Default)]
+pub(crate) struct ParseWarnings(Option<ParseReport>);
+
+impl ParseWarnings {
+    pub(crate) fn new(retain: bool) -> Self {
+        Self(retain.then(ParseReport::default))
+    }
+
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(crate) fn into_report(self) -> ParseReport {
+        self.0.unwrap_or_default()
+    }
+
+    pub(crate) fn warning<T: Into<String>>(
         &mut self,
         code: DiagnosticCode,
-        archive_entry: Option<String>,
-        message: impl Into<String>,
+        archive_entry: Option<&str>,
+        message: impl FnOnce() -> T,
     ) {
-        self.diagnostics.push(ParseDiagnostic {
-            severity: DiagnosticSeverity::Warning,
-            code,
-            archive_entry,
-            message: message.into(),
-        });
+        if let Some(report) = &mut self.0 {
+            report.diagnostics.push(ParseDiagnostic {
+                severity: DiagnosticSeverity::Warning,
+                code,
+                archive_entry: archive_entry.map(str::to_owned),
+                message: message().into(),
+            });
+        }
     }
 }
 

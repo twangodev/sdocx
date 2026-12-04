@@ -334,84 +334,94 @@ fn sector_centerline(points: [Point; 3], count: usize) -> Option<Vec<Point>> {
     Some(samples)
 }
 
-// The observed GLV1 move filter and RT curve state for explicit screen dimensions.
-// Degenerate event sequences use the fallback.
-fn source_centerline(
+struct MarkerSegment {
+    curve: [Point; 3],
+    normals: [Point; 2],
+    lengths: [f32; 2],
+}
+
+impl MarkerSegment {
+    fn normal_dot(&self) -> f32 {
+        let [start, end] = self.normals;
+        start[0] * end[0] + start[1] * end[1]
+    }
+
+    fn uses_circle(&self, dot: f32) -> Option<bool> {
+        Some(dot <= -0.7 && normal(sub(self.curve[0], self.curve[1]))?.1 > 0.6)
+    }
+
+    fn subdivision_count(&self, dot: f32) -> usize {
+        let average_length = (self.lengths[0] + self.lengths[1]) * 0.5;
+        ((average_length as i32 as f32 * (dot - 1.0).abs()) as usize + 3).min(20)
+    }
+}
+
+fn cap_tip(origin: Point, movement: Point, movement_length: f32, size: f32) -> Point {
+    let cap_length = size.clamp(0.4, 800.0).trunc() * 0.4;
+    add(origin, scale(movement, cap_length / movement_length))
+}
+
+fn source_segments(
     points: &[Point],
     size: f32,
     pen_data_dimensions: [u32; 2],
-) -> Option<Vec<Point>> {
-    if points.len() < 3 {
-        return None;
-    }
+) -> Option<Vec<MarkerSegment>> {
     if !size.is_finite() {
         return None;
     }
-    let threshold = size.clamp(0.4, 800.0) * 0.4;
-    let cap_length = size.clamp(0.4, 800.0).trunc() * 0.4;
-    let mut moves = Vec::new();
-    let mut last = points[0];
-    for &point in &points[1..points.len() - 1] {
-        let delta = sub(point, last);
-        // This models the observed bool=false call path; dimensions come from
-        // PenData and must not be inferred from an arbitrary export viewport.
-        let short_side = pen_data_dimensions[0].min(pen_data_dimensions[1]);
-        let display_factor = if short_side == 0 {
-            1.0
-        } else {
-            short_side as f32 / 360.0
-        };
-        let move_threshold = if moves.is_empty() {
-            threshold
-        } else {
-            1.5 * display_factor
-        };
-        if delta[0].abs() > move_threshold || delta[1].abs() > move_threshold {
-            moves.push(point);
-            last = point;
+    let (&start_point, remaining) = points.split_first()?;
+    let (&final_point, interior) = remaining.split_last()?;
+    // This models the observed bool=false call path; dimensions come from
+    // PenData and must not be inferred from an arbitrary export viewport.
+    let short_side = pen_data_dimensions[0].min(pen_data_dimensions[1]);
+    let display_factor = if short_side == 0 {
+        1.0
+    } else {
+        short_side as f32 / 360.0
+    };
+    let mut threshold = size.clamp(0.4, 800.0) * 0.4;
+    let mut last_move = start_point;
+    let mut moves = interior.iter().copied().filter(|&point| {
+        let delta = sub(point, last_move);
+        let accepted = delta[0].abs() > threshold || delta[1].abs() > threshold;
+        if accepted {
+            threshold = 1.5 * display_factor;
+            last_move = point;
         }
-    }
-    let first = *moves.first()?;
-    let first_delta = sub(first, points[0]);
+        accepted
+    });
+    let first = moves.next()?;
+    let first_delta = sub(first, start_point);
     let (mut previous_normal, mut previous_length) = normal(first_delta)?;
-    let start = add(points[0], scale(first_delta, cap_length / previous_length));
+    let start = cap_tip(start_point, first_delta, previous_length, size);
     let mut curve_end = mid(start, first);
-    let mut curves = vec![[start, mid(start, curve_end), curve_end]];
-    let mut normals = vec![[previous_normal, previous_normal]];
-    let mut lengths = vec![[0.0, previous_length]];
+    let mut segments = vec![MarkerSegment {
+        curve: [start, mid(start, curve_end), curve_end],
+        normals: [previous_normal, previous_normal],
+        lengths: [0.0, previous_length],
+    }];
     let mut current = first;
-    let mut path = [points[0], points[0], curve_end];
-    for &next in moves.iter().skip(1) {
+    let mut path = [start_point, start_point, curve_end];
+    for next in moves {
         let (next_normal, next_length) = normal(sub(next, current))?;
         let next_end = mid(current, next);
         path = [curve_end, current, next_end];
-        curves.push(path);
-        normals.push([previous_normal, next_normal]);
-        lengths.push([previous_length, next_length]);
+        segments.push(MarkerSegment {
+            curve: path,
+            normals: [previous_normal, next_normal],
+            lengths: [previous_length, next_length],
+        });
         previous_normal = next_normal;
         previous_length = next_length;
         current = next;
         curve_end = next_end;
     }
-    let q = Quad::new(
-        P {
-            x: path[0][0],
-            y: path[0][1],
-        },
-        P {
-            x: path[1][0],
-            y: path[1][1],
-        },
-        P {
-            x: path[2][0],
-            y: path[2][1],
-        },
-    );
+    let [a, b, c] = path.map(|[x, y]| P { x, y });
+    let q = Quad::new(a, b, c);
     if q.length <= 1.0 {
         return None;
     }
     let tail = q.at(q.length - 1.0);
-    let final_point = *points.last()?;
     let tail_point = [tail.x, tail.y];
     let (end_normal, end_length, end_control) = if final_point == current {
         if points.len() < 4 {
@@ -424,31 +434,39 @@ fn source_centerline(
         let (normal, length) = normal(sub(final_point, current))?;
         (normal, length, current)
     };
-    curves.push([tail_point, end_control, final_point]);
-    normals.push([previous_normal, end_normal]);
-    lengths.push([previous_length, end_length]);
+    segments.push(MarkerSegment {
+        curve: [tail_point, end_control, final_point],
+        normals: [previous_normal, end_normal],
+        lengths: [previous_length, end_length],
+    });
+    Some(segments)
+}
+
+fn source_centerline(
+    points: &[Point],
+    size: f32,
+    pen_data_dimensions: [u32; 2],
+) -> Option<Vec<Point>> {
     let mut output = Vec::new();
-    for i in 0..curves.len() {
-        let dot = normals[i][0][0] * normals[i][1][0] + normals[i][0][1] * normals[i][1][1];
+    for segment in source_segments(points, size, pen_data_dimensions)? {
+        let dot = segment.normal_dot();
         if !dot.is_finite() || !(-1.004..=1.004).contains(&dot) {
             return None;
         }
-        let circle = dot <= -0.7 && normal(sub(curves[i][0], curves[i][1]))?.1 > 0.6;
+        let circle = segment.uses_circle(dot)?;
         let exact_reversal = circle && (-1.004..=-0.996).contains(&dot);
         let count = if exact_reversal {
             20
         } else if circle {
             (((dot.acos().to_degrees() / 9.0 * 0.5) as usize) * 2).min(20)
         } else {
-            ((((lengths[i][0] + lengths[i][1]) * 0.5) as i32 as f32 * (dot - 1.0).abs()) as usize
-                + 3)
-            .min(20)
+            segment.subdivision_count(dot)
         };
         let mut samples = vec![[0.0; 2]; count + 1];
-        samples[0] = curves[i][0];
-        samples[count] = curves[i][2];
+        samples[0] = segment.curve[0];
+        samples[count] = segment.curve[2];
         if exact_reversal {
-            let [a, b, c] = curves[i];
+            let [a, b, c] = segment.curve;
             let length = |a, b| normal(sub(a, b)).map_or(0.0, |x| x.1);
             let ac = length(a, c);
             let first = if length(a, b) > ac { b } else { c };
@@ -459,9 +477,9 @@ fn source_centerline(
             };
             samples[1..count].fill(mid(first, second));
         } else if circle {
-            samples = sector_centerline(curves[i], count)?;
+            samples = sector_centerline(segment.curve, count)?;
         } else {
-            centerline_subdivision(curves[i], 0, count, &mut samples);
+            centerline_subdivision(segment.curve, 0, count, &mut samples);
         }
         output.extend(samples);
     }
@@ -784,90 +802,13 @@ mod native_vector {
         {
             return None;
         }
-        let threshold = size.clamp(0.4, 800.0) * 0.4;
-        let cap_length = size.clamp(0.4, 800.0).trunc() * 0.4;
-        let mut moves = Vec::new();
-        let mut last = points[0];
-        for &point in &points[1..points.len() - 1] {
-            let delta = sub(point, last);
-            // This models the observed bool=false call path; dimensions come from
-            // PenData and must not be inferred from an arbitrary export viewport.
-            let short_side = pen_data_dimensions[0].min(pen_data_dimensions[1]);
-            let display_factor = if short_side == 0 {
-                1.0
-            } else {
-                short_side as f32 / 360.0
-            };
-            let move_threshold = if moves.is_empty() {
-                threshold
-            } else {
-                1.5 * display_factor
-            };
-            if delta[0].abs() > move_threshold || delta[1].abs() > move_threshold {
-                moves.push(point);
-                last = point;
-            }
-        }
-        let first = *moves.first()?;
-        let first_delta = sub(first, points[0]);
-        let (mut previous_normal, mut previous_length) = normal(first_delta)?;
-        let start = add(points[0], scale(first_delta, cap_length / previous_length));
-        let mut curve_end = mid(start, first);
-        let mut curves = vec![[start, mid(start, curve_end), curve_end]];
-        let mut normals = vec![[previous_normal, previous_normal]];
-        let mut lengths = vec![[0.0, previous_length]];
-        let mut current = first;
-        let mut path = [points[0], points[0], curve_end];
-        for &next in moves.iter().skip(1) {
-            let (next_normal, next_length) = normal(sub(next, current))?;
-            let next_end = mid(current, next);
-            path = [curve_end, current, next_end];
-            curves.push(path);
-            normals.push([previous_normal, next_normal]);
-            lengths.push([previous_length, next_length]);
-            previous_normal = next_normal;
-            previous_length = next_length;
-            current = next;
-            curve_end = next_end;
-        }
-        let q = Quad::new(
-            P {
-                x: path[0][0],
-                y: path[0][1],
-            },
-            P {
-                x: path[1][0],
-                y: path[1][1],
-            },
-            P {
-                x: path[2][0],
-                y: path[2][1],
-            },
-        );
-        if q.length <= 1.0 {
-            return None;
-        }
-        let tail = q.at(q.length - 1.0);
-        let final_point = *points.last()?;
-        let tail_point = [tail.x, tail.y];
-        let (end_normal, end_length, end_control) = if final_point == current {
-            if points.len() < 4 {
-                return None;
-            }
-            // EndPen retains the previous normal for a zero-length final movement
-            // and uses the midpoint of its sampled tail and endpoint as control.
-            (previous_normal, 0.0, mid(tail_point, final_point))
-        } else {
-            let (normal, length) = normal(sub(final_point, current))?;
-            (normal, length, current)
-        };
-        curves.push([tail_point, end_control, final_point]);
-        normals.push([previous_normal, end_normal]);
-        lengths.push([previous_length, end_length]);
+        let segments = source_segments(points, size, pen_data_dimensions)?;
+        let first = segments.first()?;
+        let start = first.curve[0];
         let radius = (size - 1.) * 0.5;
         let width = size * 0.5;
         let mut mesh = Mesh::default();
-        let n0 = normals[0][0];
+        let n0 = first.normals[0];
         cap(
             &mut mesh,
             0,
@@ -879,26 +820,25 @@ mod native_vector {
             ],
             [scale(n0, -1.), n0],
         );
-        for i in 0..curves.len() {
-            let dot = normals[i][0][0] * normals[i][1][0] + normals[i][0][1] * normals[i][1][1];
-            let circle = dot <= -0.7 && normal(sub(curves[i][0], curves[i][1]))?.1 > 0.6;
-            if circle {
+        for segment in &segments {
+            let dot = segment.normal_dot();
+            if segment.uses_circle(dot)? {
                 return None;
             }
-            let count = ((((lengths[i][0] + lengths[i][1]) * 0.5) as i32 as f32 * (dot - 1.).abs())
-                as usize
-                + 3)
-            .min(20);
+            let count = segment.subdivision_count(dot);
             let mut edge = [vec![[0.; 2]; count + 1], vec![[0.; 2]; count + 1]];
-            for (j, (point, n)) in [(curves[i][0], normals[i][0]), (curves[i][2], normals[i][1])]
-                .into_iter()
-                .enumerate()
+            for (j, (point, n)) in [
+                (segment.curve[0], segment.normals[0]),
+                (segment.curve[2], segment.normals[1]),
+            ]
+            .into_iter()
+            .enumerate()
             {
                 let k = if j == 0 { 0 } else { count };
                 edge[0][k] = add(point, scale(n, radius));
                 edge[1][k] = sub(point, scale(n, radius));
             }
-            subdivide(curves[i], 0, count, radius, &mut edge)?;
+            subdivide(segment.curve, 0, count, radius, &mut edge)?;
             for (first, second) in edge[0].iter().zip(&edge[1]) {
                 mesh.body.extend([*second, *first]);
                 let delta = scale(sub(*first, *second), 1. / (2. * radius));
@@ -908,13 +848,14 @@ mod native_vector {
                 }
             }
         }
+        let last = segments.last()?;
+        let end_length = last.lengths[1];
         if end_length <= 0.0 {
             return None;
         }
-        let tail = add(
-            final_point,
-            scale(sub(final_point, current), cap_length / end_length),
-        );
+        let [_, end_control, final_point] = last.curve;
+        let end_normal = last.normals[1];
+        let tail = cap_tip(final_point, sub(final_point, end_control), end_length, size);
         cap(
             &mut mesh,
             1,

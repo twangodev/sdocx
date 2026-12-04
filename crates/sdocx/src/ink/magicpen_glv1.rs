@@ -4,7 +4,7 @@
 //! Vector paint remains an approximation; GLV2, SDK deserialization and
 //! native per-view pixel coverage remain separate.
 
-use super::path::{P, Quad};
+use super::path::{Cubic, P, Quad};
 use std::ops::Range;
 
 use crate::{BoundingBox, Point, Stroke};
@@ -147,14 +147,7 @@ pub(crate) fn prepare_source_v1(stroke: &Stroke) -> Option<PreparedMagicPenV1> {
             x_max: f64::from(x + radius),
             y_max: f64::from(y + radius),
         };
-        if let Some(current) = &mut bounds {
-            current.x_min = current.x_min.min(next.x_min);
-            current.y_min = current.y_min.min(next.y_min);
-            current.x_max = current.x_max.max(next.x_max);
-            current.y_max = current.y_max.max(next.y_max);
-        } else {
-            bounds = Some(next);
-        }
+        bounds = Some(bounds.map_or(next, |bounds| bounds.union(next)));
     }
     Some(PreparedMagicPenV1 {
         records,
@@ -168,123 +161,9 @@ pub(crate) fn prepare_source_v1(stroke: &Stroke) -> Option<PreparedMagicPenV1> {
 }
 
 #[derive(Clone, Copy)]
-struct FPoint {
-    x: f32,
-    y: f32,
-}
-
-impl FPoint {
-    fn mid(self, other: Self) -> Self {
-        Self {
-            x: (self.x + other.x) * 0.5,
-            y: (self.y + other.y) * 0.5,
-        }
-    }
-
-    fn sub(self, other: Self) -> Self {
-        Self {
-            x: self.x - other.x,
-            y: self.y - other.y,
-        }
-    }
-
-    fn len(self) -> f32 {
-        self.x.mul_add(self.x, self.y * self.y).sqrt()
-    }
-}
-
-struct Cubic {
-    points: [FPoint; 4],
-    segments: Vec<(f32, u16)>,
-    length: f32,
-}
-
-impl Cubic {
-    fn new(points: [FPoint; 4]) -> Self {
-        let mut path = Self {
-            points,
-            segments: Vec::new(),
-            length: 0.0,
-        };
-        path.split(points, 0, 32767);
-        path
-    }
-
-    fn split(&mut self, p: [FPoint; 4], t0: u16, t1: u16) {
-        let line = |a: FPoint, b: FPoint, t: f32| FPoint {
-            x: (b.x - a.x).mul_add(t, a.x),
-            y: (b.y - a.y).mul_add(t, a.y),
-        };
-        let one = line(p[0], p[3], f32::from_bits(0x3eaa_aaab));
-        let two = line(p[0], p[3], f32::from_bits(0x3f2a_aaab));
-        let dev1 = (p[1].x - one.x).abs().max((p[1].y - one.y).abs());
-        let dev2 = (p[2].x - two.x).abs().max((p[2].y - two.y).abs());
-        if t1 - t0 >= 1024 && (dev1 > 0.5 || dev2 > 0.5) {
-            let a = p[0].mid(p[1]);
-            let b = p[1].mid(p[2]);
-            let c = p[2].mid(p[3]);
-            let d = a.mid(b);
-            let e = b.mid(c);
-            let f = d.mid(e);
-            let t = (t0 + t1) / 2;
-            self.split([p[0], a, d, f], t0, t);
-            self.split([f, e, c, p[3]], t, t1);
-        } else {
-            let next = self.length + p[0].sub(p[3]).len();
-            if next > self.length {
-                self.length = next;
-                self.segments.push((next, t1));
-            }
-        }
-    }
-
-    fn at(&self, distance: f32) -> FPoint {
-        let i = self
-            .segments
-            .partition_point(|&(end, _)| end < distance)
-            .min(self.segments.len() - 1);
-        let (start, t0) = if i == 0 {
-            (0.0, 0)
-        } else {
-            self.segments[i - 1]
-        };
-        let (end, t1) = self.segments[i];
-        let scale = f32::from_bits(0x3800_00fd);
-        let t0 = t0 as f32 * scale;
-        let t1 = t1 as f32 * scale;
-        let t = t0 + (distance - start) * (t1 - t0) / (end - start);
-        let eval = |a: f32, b: f32, c: f32, d: f32| {
-            if t == 0.0 {
-                return a;
-            }
-            let x = (b - a).mul_add(t, a);
-            let y = (c - b).mul_add(t, b);
-            let z = (d - c).mul_add(t, c);
-            let q = (y - x).mul_add(t, x);
-            let r = (z - y).mul_add(t, y);
-            (r - q).mul_add(t, q)
-        };
-        FPoint {
-            x: eval(
-                self.points[0].x,
-                self.points[1].x,
-                self.points[2].x,
-                self.points[3].x,
-            ),
-            y: eval(
-                self.points[0].y,
-                self.points[1].y,
-                self.points[2].y,
-                self.points[3].y,
-            ),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
 enum SourceCurve {
-    Quad([FPoint; 3]),
-    Cubic([FPoint; 4]),
+    Quad([P; 3]),
+    Cubic([P; 4]),
 }
 
 struct CurvePath {
@@ -298,28 +177,17 @@ struct CurvePath {
 impl SourceCurve {
     fn length(self) -> f32 {
         match self {
-            Self::Quad([a, b, c]) => quad(a, b, c).length,
+            Self::Quad([a, b, c]) => Quad::new(a, b, c).length,
             Self::Cubic(p) => Cubic::new(p).length,
         }
     }
 
-    fn at(self, distance: f32) -> FPoint {
+    fn at(self, distance: f32) -> P {
         match self {
-            Self::Quad([a, b, c]) => {
-                let p = quad(a, b, c).at(distance);
-                FPoint { x: p.x, y: p.y }
-            }
+            Self::Quad([a, b, c]) => Quad::new(a, b, c).at(distance),
             Self::Cubic(p) => Cubic::new(p).at(distance),
         }
     }
-}
-
-fn quad(a: FPoint, b: FPoint, c: FPoint) -> Quad {
-    Quad::new(
-        P { x: a.x, y: a.y },
-        P { x: b.x, y: b.y },
-        P { x: c.x, y: c.y },
-    )
 }
 
 fn speed_factor(distance: f32) -> f32 {
@@ -429,8 +297,8 @@ fn admit_source_events(
     (admitted_points, admitted_pressure, source_indices)
 }
 
-fn source_point(p: [f32; 2]) -> FPoint {
-    FPoint { x: p[0], y: p[1] }
+fn source_point(p: [f32; 2]) -> P {
+    P { x: p[0], y: p[1] }
 }
 
 // Curved replay metadata retains rejected events and the separate terminal suffix.
@@ -719,7 +587,7 @@ fn emit_no_curve_segment(
     for _ in 0..repeat {
         let t_max = 32767.0_f32 * f32::from_bits(0x3800_00fd);
         let t = (distance * t_max) / length;
-        let position = FPoint {
+        let position = P {
             x: delta.x.mul_add(t, a.x),
             y: delta.y.mul_add(t, a.y),
         };

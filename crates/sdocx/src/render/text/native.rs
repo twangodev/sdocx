@@ -41,6 +41,12 @@ pub(crate) struct NativeTextPaint {
     pub skew_x: f32,
 }
 
+impl NativeTextPaint {
+    fn pdf_opacity(self) -> Result<NormalizedF32, NativeTextError> {
+        NormalizedF32::new(f32::from(self.alpha) / 255.0).ok_or(NativeTextError::InvalidGeometry)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct NativeGlyphRun {
     pub face: ResolvedFace,
@@ -468,10 +474,7 @@ impl NativePdfPainter {
         block: &NativeTextBlock,
         surface: &mut Surface<'_>,
     ) -> Result<TagGroup, NativeTextError> {
-        block.validate()?;
-        if block.runs.iter().any(|run| run.paint.bold) && !positive_native(self.stroke_width) {
-            return Err(NativeTextError::InvalidGeometry);
-        }
+        self.validate_block(block)?;
         let prepared = block
             .runs
             .iter()
@@ -480,16 +483,9 @@ impl NativePdfPainter {
                 let font = self.font(&run.face)?;
                 let (start, glyphs) = positioned_glyphs(run)?;
                 let transform = glyph_shear(run)?;
-                let opacity = NormalizedF32::new(f32::from(run.paint.alpha) / 255.0)
-                    .ok_or(NativeTextError::InvalidGeometry)?;
+                let opacity = run.paint.pdf_opacity()?;
                 let paths = if run.paint.bold {
-                    run.glyphs
-                        .iter()
-                        .map(|glyph| {
-                            let outline = self.outline(&run.face, glyph.glyph_id)?;
-                            outline_path(&outline, run, glyph)
-                        })
-                        .collect::<Result<Vec<_>, _>>()?
+                    self.glyph_paths(run)?
                 } else {
                     Vec::new()
                 };
@@ -502,26 +498,8 @@ impl NativePdfPainter {
             SpanTag::empty().with_actual_text(Some(&block.source)),
         ));
         for (run, font, start, glyphs, transform, paths, opacity) in prepared {
-            let color = rgb::Color::new(run.paint.color.r, run.paint.color.g, run.paint.color.b);
-            if run.paint.bold {
-                surface.set_fill(None);
-                surface.set_stroke(Some(Stroke {
-                    paint: color.into(),
-                    opacity,
-                    width: self.stroke_width as f32,
-                    miter_limit: 4.0,
-                    ..Stroke::default()
-                }));
-                for path in paths.into_iter().flatten() {
-                    surface.draw_path(&path);
-                }
-            }
-            surface.set_fill(Some(Fill {
-                paint: color.into(),
-                opacity,
-                ..Fill::default()
-            }));
-            surface.set_stroke(None);
+            self.stroke_bold_and_set_fill(surface, run.paint, opacity, &paths);
+            drop(paths);
             if let Some(transform) = &transform {
                 surface.push_transform(transform);
             }
@@ -560,58 +538,76 @@ impl NativePdfPainter {
         block: &NativeTextBlock,
         surface: &mut Surface<'_>,
     ) -> Result<(), NativeTextError> {
-        block.validate()?;
-        if block.runs.iter().any(|run| run.paint.bold) && !positive_native(self.stroke_width) {
-            return Err(NativeTextError::InvalidGeometry);
-        }
+        self.validate_block(block)?;
         let prepared = block
             .runs
             .iter()
             .filter(|run| !run.glyphs.is_empty())
             .map(|run| {
-                let opacity = NormalizedF32::new(f32::from(run.paint.alpha) / 255.0)
-                    .ok_or(NativeTextError::InvalidGeometry)?;
-                let paths = run
-                    .glyphs
-                    .iter()
-                    .map(|glyph| {
-                        let outline = self.outline(&run.face, glyph.glyph_id)?;
-                        outline_path(&outline, run, glyph)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                let opacity = run.paint.pdf_opacity()?;
+                let paths = self.glyph_paths(run)?;
                 Ok((run, paths, opacity))
             })
             .collect::<Result<Vec<_>, NativeTextError>>()?;
         let old_fill = surface.get_fill().cloned();
         let old_stroke = surface.get_stroke().cloned();
         for (run, paths, opacity) in prepared {
-            let color = rgb::Color::new(run.paint.color.r, run.paint.color.g, run.paint.color.b);
-            if run.paint.bold {
-                surface.set_fill(None);
-                surface.set_stroke(Some(Stroke {
-                    paint: color.into(),
-                    opacity,
-                    width: self.stroke_width as f32,
-                    miter_limit: 4.0,
-                    ..Stroke::default()
-                }));
-                for path in paths.iter().flatten() {
-                    surface.draw_path(path);
-                }
-            }
-            surface.set_fill(Some(Fill {
-                paint: color.into(),
-                opacity,
-                ..Fill::default()
-            }));
-            surface.set_stroke(None);
-            for path in paths.iter().flatten() {
+            self.stroke_bold_and_set_fill(surface, run.paint, opacity, &paths);
+            for path in &paths {
                 surface.draw_path(path);
             }
         }
         surface.set_fill(old_fill);
         surface.set_stroke(old_stroke);
         Ok(())
+    }
+
+    fn validate_block(&self, block: &NativeTextBlock) -> Result<(), NativeTextError> {
+        block.validate()?;
+        if block.runs.iter().any(|run| run.paint.bold) && !positive_native(self.stroke_width) {
+            return Err(NativeTextError::InvalidGeometry);
+        }
+        Ok(())
+    }
+
+    fn glyph_paths(&mut self, run: &NativeGlyphRun) -> Result<Vec<Path>, NativeTextError> {
+        let mut paths = Vec::new();
+        for glyph in &run.glyphs {
+            let outline = self.outline(&run.face, glyph.glyph_id)?;
+            if let Some(path) = outline_path(&outline, run, glyph)? {
+                paths.push(path);
+            }
+        }
+        Ok(paths)
+    }
+
+    fn stroke_bold_and_set_fill(
+        &self,
+        surface: &mut Surface<'_>,
+        paint: NativeTextPaint,
+        opacity: NormalizedF32,
+        paths: &[Path],
+    ) {
+        let color = rgb::Color::new(paint.color.r, paint.color.g, paint.color.b);
+        if paint.bold {
+            surface.set_fill(None);
+            surface.set_stroke(Some(Stroke {
+                paint: color.into(),
+                opacity,
+                width: self.stroke_width as f32,
+                miter_limit: 4.0,
+                ..Stroke::default()
+            }));
+            for path in paths {
+                surface.draw_path(path);
+            }
+        }
+        surface.set_fill(Some(Fill {
+            paint: color.into(),
+            opacity,
+            ..Fill::default()
+        }));
+        surface.set_stroke(None);
     }
 
     fn font(&mut self, face: &ResolvedFace) -> Result<Font, NativeTextError> {

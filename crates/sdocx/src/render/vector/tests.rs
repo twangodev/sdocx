@@ -30,6 +30,85 @@ fn rich_text_preserves_whitespace_and_escapes_content_and_links() {
 }
 
 #[test]
+fn embedded_font_keeps_family_text_escaped_and_base64_unbroken() {
+    let face = crate::fonts::FontBook::default()
+        .resolve("Roboto", false, false)
+        .unwrap();
+    let font = EmbeddedFont::new("A<&>\"B", 500, fontdb::Style::Italic, face.bytes(), 0).unwrap();
+    let mut scene = Scene::new(Svg::new());
+    scene.push(font);
+    let output = scene.finish();
+    let xml = roxmltree::Document::parse(&output).unwrap();
+    let css = xml
+        .descendants()
+        .find(|node| node.has_tag_name("style"))
+        .unwrap()
+        .text()
+        .unwrap();
+    let prefix = r#"@font-face{font-family:"A<&>\"B";font-weight:500;font-style:italic;src:url("data:font/ttf;base64,"#;
+    let encoded = css
+        .strip_prefix(prefix)
+        .unwrap()
+        .strip_suffix(r#"") format("truetype")}"#)
+        .unwrap();
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap(),
+        face.bytes()
+    );
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn retained_scene_reports_the_first_paint_error() {
+    let mut scene = Scene::new(Svg::new());
+    scene.retain_native_paint();
+    scene.reject_native_paint("first failure".into());
+    scene.retain_native_paint();
+    scene.reject_native_paint("second failure".into());
+    assert_eq!(
+        scene.finish_retained().text_error.as_deref(),
+        Some("first failure")
+    );
+}
+
+#[test]
+fn replay_stroke_preserves_group_position_and_returns_draw_errors() {
+    let mut scene = Scene::new(Svg::new());
+    scene.with_replay_stroke(None, |scene, replay| {
+        assert!(!replay);
+        scene.push(Circle::new());
+    });
+    let error = scene.with_replay_stroke(Some(7), |scene, replay| {
+        assert!(replay);
+        scene.push(Path::new());
+        Err::<(), _>("stroke failed")
+    });
+    assert_eq!(error, Err("stroke failed"));
+    scene.push(Rectangle::new());
+
+    let output = scene.finish();
+    let xml = roxmltree::Document::parse(&output).unwrap();
+    let children: Vec<_> = xml
+        .root_element()
+        .children()
+        .filter(|n| n.is_element())
+        .collect();
+    assert_eq!(children.len(), 3);
+    assert!(children[0].has_tag_name("circle"));
+    assert!(children[1].has_tag_name("g"));
+    assert_eq!(children[1].attribute("data-replay-stroke"), Some("7"));
+    assert!(
+        children[1]
+            .first_element_child()
+            .unwrap()
+            .has_tag_name("path")
+    );
+    assert!(children[2].has_tag_name("rect"));
+}
+
+#[test]
 fn replay_offsets_end_at_complete_serialized_subpaths() {
     let mut path = ReplayPath::default();
     for x in [0., 0.1234, 1000.1234] {
@@ -238,6 +317,7 @@ fn colors_and_units_reject_invalid_inputs_and_preserve_fractional_gray() {
         "#12345",
         "#1234567",
         "#+12345",
+        "#12é34",
         "#12gg00",
         "red",
         "url(#paint)",
