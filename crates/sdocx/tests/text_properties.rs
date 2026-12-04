@@ -272,3 +272,64 @@ fn saturated_native_indent_exports_pdf() {
         assert!(lopdf::Document::load_mem(&bytes).is_ok());
     }
 }
+
+fn body_document(body: RichTextBox) -> Document {
+    Document {
+        pages: (0..2)
+            .map(|index| Page {
+                uuid: format!("page-{index}"),
+                width: 1080,
+                height: 1527,
+                ..Page::default()
+            })
+            .collect(),
+        metadata: DocumentMetadata {
+            page_mode: Some(0),
+            default_page_dimensions: Some((1080, 1527)),
+            note_text: Some(body),
+            ..Default::default()
+        },
+    }
+}
+
+/// A book whose sans-serif face measures differently from the default book.
+fn monospace_book() -> sdocx::fonts::FontBook {
+    let mut database = sdocx::fonts::fontdb::Database::new();
+    for face in sdocx::fonts::FontBook::default().database().faces() {
+        database.load_font_source(face.source.clone());
+    }
+    database.set_sans_serif_family("Roboto Mono");
+    sdocx::fonts::FontBook::new(std::sync::Arc::new(database))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    /// Regressions c7c1125c, e93532b0: changing source, fonts or options must
+    /// invalidate cached body plans, so a shared cache renders what fresh ones do.
+    #[test]
+    fn shared_text_cache_renders_what_fresh_caches_render(
+        bodies in vec(text_box(), 1..3),
+        requests in vec((any::<proptest::sample::Index>(), any::<bool>(), any::<bool>()), 1..6),
+    ) {
+        let documents: Vec<_> = bodies.into_iter().map(body_document).collect();
+        let layouts: Vec<_> = documents.iter().map(sdocx::layout_document).collect();
+        let books = [sdocx::fonts::FontBook::default(), monospace_book()];
+        let mut shared = sdocx::DocumentTextCache::default();
+        for (choice, dark, monospace) in requests {
+            let index = choice.index(documents.len());
+            let (document, layout) = (&documents[index], &layouts[index]);
+            let mut options = RenderOptions::default();
+            options.color_mode = if dark { RenderColorMode::Dark } else { RenderColorMode::Light };
+            let fonts = &books[usize::from(monospace)];
+            for page in 0..layout.pages.len() {
+                let render = |cache: &mut sdocx::DocumentTextCache| {
+                    cache
+                        .render_layout_page_svg(document, layout, page, &options, fonts)
+                        .map(|page| (page.svg, format!("{:?}", page.text_diagnostics)))
+                };
+                prop_assert_eq!(render(&mut shared), render(&mut sdocx::DocumentTextCache::default()));
+            }
+        }
+    }
+}
