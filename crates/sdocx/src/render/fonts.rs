@@ -94,6 +94,7 @@ pub struct ResolvedFace {
     cached_face_index: u32,
     ink_bounds: Arc<Mutex<HashMap<GlyphInkKey, Option<rustybuzz::ttf_parser::Rect>>>>,
     positioning: Arc<paint_shaping::FacePositioningCache>,
+    standalone_shapes: Arc<Mutex<HashMap<(u32, Box<str>), Arc<Vec<ShapedGlyph>>>>>,
     has_cbdt_table: bool,
     pub index: u32,
     pub metrics: FontMetrics,
@@ -418,6 +419,7 @@ impl FontBook {
             data,
             ink_bounds: Arc::new(Mutex::new(HashMap::new())),
             positioning: Arc::default(),
+            standalone_shapes: Arc::default(),
             index,
         };
         faces.insert(id, resolved.clone());
@@ -580,6 +582,28 @@ impl ResolvedFace {
             .glyph_bounding_box(rustybuzz::ttf_parser::GlyphId(glyph_id));
         bounds.insert(key, ink);
         Ok(ink)
+    }
+
+    /// Shapes `text` alone, left to right and without features. Results are
+    /// shared by every run of this face, so each distinct cluster shapes once.
+    pub(crate) fn standalone_ltr_shape(
+        &self,
+        text: &str,
+    ) -> Result<Arc<Vec<ShapedGlyph>>, FontError> {
+        let key = (self.index, Box::from(text));
+        let mut cache = self
+            .standalone_shapes
+            .lock()
+            .expect("standalone shaping cache lock");
+        if let Some(glyphs) = cache.get(&key) {
+            return Ok(glyphs.clone());
+        }
+        let mut buffer = UnicodeBuffer::new();
+        buffer.push_str(text);
+        buffer.set_direction(Direction::LeftToRight);
+        let glyphs = Arc::new(self.shape(buffer, &[])?.glyphs);
+        cache.insert(key, glyphs.clone());
+        Ok(glyphs)
     }
 
     pub fn shape(

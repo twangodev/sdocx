@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use unicode_script::{Script, ScriptExtension, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
@@ -70,7 +70,6 @@ pub(in crate::render) struct MeasuredRun {
     pub native_entries: Option<NativeMeasuredEntries>,
     pub native_flow_synthetic_italic: bool,
     measurement_issue: Option<TextDiagnosticKind>,
-    browser_shapes: Mutex<HashMap<String, Arc<Vec<ShapedGlyph>>>>,
 }
 
 pub(in crate::render) struct MeasuredGlyph {
@@ -298,7 +297,7 @@ impl MeasuredCluster {
         } else {
             text
         };
-        let standalone = self.run.browser_shape(text)?;
+        let standalone = self.run.face.standalone_ltr_shape(text)?;
         let original = &self.run.glyphs[self.glyphs.clone()];
         if original.len() != standalone.len() || original.is_empty() {
             return Ok(None);
@@ -361,22 +360,6 @@ impl MeasuredRun {
 
     pub fn geometry(&self) -> FontGeometry {
         FontGeometry::new(self.style.font_size, self.face.metrics.units_per_em)
-    }
-
-    fn browser_shape(&self, text: &str) -> Result<Arc<Vec<ShapedGlyph>>, FontError> {
-        let mut cache = self
-            .browser_shapes
-            .lock()
-            .expect("browser shaping cache lock");
-        if let Some(glyphs) = cache.get(text) {
-            return Ok(glyphs.clone());
-        }
-        let mut buffer = UnicodeBuffer::new();
-        buffer.push_str(text);
-        buffer.set_direction(Direction::LeftToRight);
-        let glyphs = Arc::new(self.face.shape(buffer, &[])?.glyphs);
-        cache.insert(text.into(), glyphs.clone());
-        Ok(glyphs)
     }
 }
 
@@ -779,7 +762,6 @@ impl<'a, 'text, 'fonts> ParagraphMeasurer<'a, 'text, 'fonts> {
                     super::TextContext::Flow
                 ) && synthesis.italic,
                 measurement_issue: None,
-                browser_shapes: Mutex::new(HashMap::new()),
             });
             measured.advance += run
                 .native_entries
@@ -1020,7 +1002,6 @@ impl<'a, 'text, 'fonts> ParagraphMeasurer<'a, 'text, 'fonts> {
             native_entries: None,
             native_flow_synthetic_italic: selected.native_flow_synthetic_italic,
             measurement_issue: Some(selected.measurement_issue),
-            browser_shapes: Mutex::new(HashMap::new()),
         });
         let mut clusters = Vec::new();
         for (&byte, (advance, glyphs)) in &cluster_glyphs {
@@ -2582,7 +2563,6 @@ mod tests {
             native_entries: None,
             native_flow_synthetic_italic: false,
             measurement_issue: None,
-            browser_shapes: Mutex::new(HashMap::new()),
         });
         let cluster = MeasuredCluster {
             source: 1..3,
