@@ -15,7 +15,7 @@ use read_fonts::{
         gpos::{AnchorTable, DeviceOrVariationIndex, Gpos},
         gsub::{ClassDef, FeatureList, FeatureVariations, Gsub, ScriptList},
         layout::{Feature, LangSys, Script},
-        varc::{Condition, CoverageTable},
+        varc::CoverageTable,
         variations::{DeltaSetIndex, ItemVariationStore},
     },
     types::{BigEndian, F2Dot14, GlyphId},
@@ -565,46 +565,6 @@ impl<'a> LayoutTable<'a> {
             .get(index)
             .ok()
             .map(|feature| feature.tag)
-    }
-
-    pub(crate) fn feature_variation_index(&self, coords: &[F2Dot14]) -> Option<u32> {
-        let feature_variations = self.feature_variations()?;
-        for (index, rec) in feature_variations
-            .feature_variation_records()
-            .iter()
-            .enumerate()
-        {
-            // If the ConditionSet offset is 0, this is treated as the
-            // universal condition: all contexts are matched.
-            if rec.condition_set_offset().is_null() {
-                return Some(index as u32);
-            }
-            let Some(Ok(condition_set)) = rec.condition_set(feature_variations.offset_data())
-            else {
-                continue;
-            };
-            // Otherwise, all conditions must be satisfied.
-            if condition_set
-                .conditions()
-                .iter()
-                // .. except we ignore errors
-                .filter_map(Result::ok)
-                .all(|cond| match cond {
-                    Condition::Format1AxisRange(format1) => {
-                        let coord = coords
-                            .get(format1.axis_index() as usize)
-                            .copied()
-                            .unwrap_or_default();
-                        coord >= format1.filter_range_min_value()
-                            && coord <= format1.filter_range_max_value()
-                    }
-                    _ => false,
-                })
-            {
-                return Some(index as u32);
-            }
-        }
-        None
     }
 
     pub(crate) fn feature_substitution(

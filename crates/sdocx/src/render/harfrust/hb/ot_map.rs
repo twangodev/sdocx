@@ -19,7 +19,6 @@ pub struct hb_ot_map_t {
     features: Vec<feature_map_t>,
     lookups: [Vec<lookup_map_t>; 2],
     stages: [Vec<StageMap>; 2],
-    feature_variations: [Option<u32>; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,10 +160,6 @@ impl hb_ot_map_t {
             .get(stage)
             .map_or(lookups.len(), |curr| curr.last_lookup);
         start..end
-    }
-
-    pub fn feature_variations(&self) -> &[Option<u32>; 2] {
-        &self.feature_variations
     }
 }
 
@@ -352,7 +347,6 @@ impl<'a> hb_ot_map_builder_t<'a> {
             features,
             lookups,
             stages,
-            feature_variations: self.face.ot_tables.feature_variations,
         }
     }
 

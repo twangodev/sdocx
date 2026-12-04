@@ -56,13 +56,17 @@ Embedding applies these mechanical adaptations to upstream source:
   `crate::render::harfrust::` paths.
 - Upstream `std` feature conditions become SDK `render` conditions; this
   private module always compiles with the standard library.
-- Upstream test conditions and standalone tests are disabled with `any()`
-  conditions. The published package does not contain the upstream test fonts.
-  Hash-pinned SDK capture regressions exercise the maintained native contracts.
+- Upstream tests are removed; the published package does not contain their
+  test fonts. Hash-pinned SDK capture regressions exercise the maintained
+  native contracts.
+- Public API the SDK never calls is removed: raw C-style glyph batches, buffer
+  serialization, glyph names, variations, shape-plan keys and feature-variation
+  lookup. Buffer helpers used only by SDK tests compile under `cfg(test)`.
 - Two borrowed `NonContextual` patterns in `hb/aat/layout_morx_table.rs` omit
   redundant `ref` modifiers for Rust edition 2024.
-- Formatting and trailing whitespace follow the SDK's Rust edition and checks. Third-party lint and unused API
-  allowances are confined to the private module declaration.
+- Formatting and trailing whitespace follow the SDK's Rust edition and checks.
+  Third-party lint allowances are confined to the private module declaration;
+  dead code is reported like the rest of the SDK.
 
 The upstream README and license are retained verbatim. README references to
 upstream-only examples and tests describe the original project.

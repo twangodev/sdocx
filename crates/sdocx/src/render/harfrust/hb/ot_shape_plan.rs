@@ -1,10 +1,5 @@
 use alloc::boxed::Box;
 use core::any::Any;
-use smallvec::SmallVec;
-
-use crate::render::harfrust::ShaperInstance;
-use crate::render::harfrust::hb::common::HB_FEATURE_GLOBAL_END;
-use crate::render::harfrust::hb::common::HB_FEATURE_GLOBAL_START;
 
 use super::aat::map::*;
 use super::ot_map::*;
@@ -43,8 +38,6 @@ pub struct hb_ot_shape_plan_t {
     pub(crate) apply_kerx: bool,
     pub(crate) apply_morx: bool,
     pub(crate) apply_trak: bool,
-
-    pub(crate) user_features: SmallVec<[Feature; 4]>,
 }
 
 pub trait AnyFont {
@@ -97,99 +90,5 @@ impl hb_ot_shape_plan_t {
 
     pub(crate) fn data<T: 'static>(&self) -> &T {
         self.data.as_ref().unwrap().downcast_ref().unwrap()
-    }
-
-    /// The direction of the text.
-    pub fn direction(&self) -> Direction {
-        self.direction
-    }
-
-    /// The script of the text.
-    pub fn script(&self) -> Option<Script> {
-        self.script
-    }
-
-    /// The language of the text.
-    pub fn language(&self) -> Option<&Language> {
-        self.language.as_ref()
-    }
-}
-
-/// A key used for selecting a shape plan.
-pub struct ShapePlanKey<'a> {
-    script: Option<Script>,
-    direction: Direction,
-    language: Option<&'a Language>,
-    feature_variations: [Option<u32>; 2],
-    features: &'a [Feature],
-}
-
-impl<'a> ShapePlanKey<'a> {
-    /// Creates a new shape plan key with the given script and direction.
-    pub fn new(script: Option<Script>, direction: Direction) -> Self {
-        Self {
-            script,
-            direction,
-            language: None,
-            feature_variations: [None; 2],
-            features: &[],
-        }
-    }
-
-    /// Sets the language to use for this shape plan key.
-    pub fn language(mut self, language: Option<&'a Language>) -> Self {
-        self.language = language;
-        self
-    }
-
-    /// Sets the instance to use for this shape plan key.
-    pub fn instance(mut self, instance: Option<&ShaperInstance>) -> Self {
-        self.feature_variations = instance
-            .map(|instance| instance.feature_variations)
-            .unwrap_or_default();
-        self
-    }
-
-    /// Sets the features to use for this shape plan key.
-    pub fn features(mut self, features: &'a [Feature]) -> Self {
-        self.features = features;
-        self
-    }
-
-    /// Returns true if this key is a match for the given shape plan.
-    pub fn matches(&self, plan: &hb_ot_shape_plan_t) -> bool {
-        self.script == plan.script
-            && self.direction == plan.direction
-            && self.language == plan.language.as_ref()
-            && self.feature_variations == *plan.ot_map.feature_variations()
-            && features_equivalent(self.features, &plan.user_features)
-    }
-}
-
-fn features_equivalent(features_a: &[Feature], features_b: &[Feature]) -> bool {
-    if features_a.len() != features_b.len() {
-        return false;
-    }
-    for (a, b) in features_a.iter().zip(features_b) {
-        if a.tag != b.tag
-            || a.value != b.value
-            || (a.start == HB_FEATURE_GLOBAL_START && a.end == HB_FEATURE_GLOBAL_END)
-                != (b.start == HB_FEATURE_GLOBAL_START && b.end == HB_FEATURE_GLOBAL_END)
-        {
-            return false;
-        }
-    }
-    true
-}
-
-#[cfg(any())]
-mod tests {
-    use super::hb_ot_shape_plan_t;
-
-    #[cfg(any())]
-    #[test]
-    fn test_shape_plan_is_send_and_sync() {
-        fn ensure_send_and_sync<T: Send + Sync>() {}
-        ensure_send_and_sync::<hb_ot_shape_plan_t>();
     }
 }

@@ -39,10 +39,7 @@ pub use hb::face::shape;
 
 /// Font related types.
 pub mod font {
-    pub use crate::render::harfrust::hb::face::{
-        AdvanceWidthBatch, BuiltinFontFuncs, FontFuncs, NominalGlyphBatch, RawAdvanceWidthBatch,
-        RawNominalGlyphBatch,
-    };
+    pub use crate::render::harfrust::hb::face::{AdvanceWidthBatch, BuiltinFontFuncs, FontFuncs};
 
     // Import the whole read-fonts "model" module as our font representation.
 
@@ -53,17 +50,13 @@ pub mod font {
     pub(crate) use read_fonts::model::*;
 }
 
-pub use hb::buffer::{GlyphBuffer, GlyphFlags, GlyphInfo, GlyphPosition, UnicodeBuffer};
-pub use hb::common::{Direction, Feature, Language, Script, Variation, script};
+pub use hb::buffer::{GlyphBuffer, GlyphInfo, GlyphPosition, UnicodeBuffer};
+pub use hb::common::{Direction, Feature, Language, Script, script};
 pub use hb::face::{
-    GlyphExtents, IntegerScalingRounding, ShapeOptions, ShaperBuilder, ShaperData, ShaperInstance,
-    hb_font_t as Shaper,
+    GlyphExtents, IntegerScalingRounding, ShapeOptions, ShaperData, hb_font_t as Shaper,
 };
 
-pub use hb::ot_shape_plan::{ShapePlanKey, hb_ot_shape_plan_t as ShapePlan};
-
-/// Type alias for a normalized variation coordinate.
-pub type NormalizedCoord = read_fonts::types::F2Dot14;
+pub use hb::ot_shape_plan::hb_ot_shape_plan_t as ShapePlan;
 
 bitflags::bitflags! {
     /// Flags for buffers.

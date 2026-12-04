@@ -1,19 +1,15 @@
 use super::hb_mask_t;
 use super::ot_layout::MAX_SYLLABLE_LENGTH;
 use crate::render::harfrust::U32Set;
-use crate::render::harfrust::hb::face::BasicFontMetrics;
-use crate::render::harfrust::hb::glyph_metrics::GlyphMetrics;
-use crate::render::harfrust::hb::glyph_names::GlyphNames;
 use crate::render::harfrust::hb::set_digest::hb_set_digest_t;
-use crate::render::harfrust::hb::tables::TableRanges;
 use crate::render::harfrust::unicode::{CharExt, Codepoint};
 use crate::render::harfrust::{
-    BufferClusterLevel, BufferFlags, Direction, Language, Script, SerializeFlags, script,
+    BufferClusterLevel, BufferFlags, Direction, Language, Script, script,
 };
-use alloc::{string::String, vec::Vec};
+use alloc::vec::Vec;
 use core::cmp::min;
 use core::convert::TryFrom;
-use read_fonts::types::{F2Dot14, GlyphId, GlyphId16};
+use read_fonts::types::{GlyphId, GlyphId16};
 
 const CONTEXT_LENGTH: usize = 5;
 
@@ -229,21 +225,7 @@ impl GlyphFlags {
     /// without interrupting text shaping.
     pub const SAFE_TO_INSERT_TATWEEL: Self = Self(0x0000_0004);
 
-    /// All the currently defined flags.
-    pub const ALL: Self = Self(Self::DEFINED_BITS);
-
     pub(crate) const DEFINED_BITS: u32 = 0x0000_0007; // OR of all defined flags
-
-    /// Creates a `GlyphFlags` from the given bits, ignoring any bits that are not defined.
-    pub const fn from_bits_truncate(bits: u32) -> Self {
-        Self(bits & Self::DEFINED_BITS)
-    }
-
-    /// Returns the underlying flag bits.
-    #[inline(always)]
-    pub const fn to_bits(self) -> u32 {
-        self.0
-    }
 
     /// Indicates that if input text is broken at the beginning of the cluster this glyph
     /// is part of, then both sides need to be re-shaped, as the result might be different.
@@ -252,30 +234,6 @@ impl GlyphFlags {
     #[inline(always)]
     pub const fn is_unsafe_to_break(self) -> bool {
         self.intersects(Self::UNSAFE_TO_BREAK)
-    }
-
-    /// Indicates that if input text is changed on one side of the beginning of the cluster
-    /// this glyph is part of, then the shaping results for the other side might change.
-    ///
-    /// See [Self::UNSAFE_TO_CONCAT] for more details.
-    #[inline(always)]
-    pub const fn is_unsafe_to_concat(self) -> bool {
-        self.intersects(Self::UNSAFE_TO_CONCAT)
-    }
-
-    /// In scripts that use elongation (Arabic, Mongolian, Syriac, etc.), this flag signifies that it is
-    /// safe to insert a U+0640 TATWEEL character before this cluster for elongation.
-    ///
-    /// See [Self::SAFE_TO_INSERT_TATWEEL] for more details.
-    #[inline(always)]
-    pub const fn is_safe_to_insert_tatweel(self) -> bool {
-        self.intersects(Self::SAFE_TO_INSERT_TATWEEL)
-    }
-
-    /// Returns `true` if all of the flags in `other` are contained within `self`.
-    #[inline(always)]
-    pub const fn contains(self, other: Self) -> bool {
-        (self.0 & other.0) == other.0
     }
 
     /// Returns `true` if any of the flags in `other` are contained within `self`.
@@ -346,51 +304,6 @@ impl GlyphInfo {
     #[inline(always)]
     pub fn unsafe_to_break(&self) -> bool {
         self.flags().is_unsafe_to_break()
-    }
-
-    /// Indicates that if input text is changed on one side of the beginning of the cluster
-    /// this glyph is part of, then the shaping results for the other side might change.
-    /// Note that the absence of this flag will NOT by itself mean that it IS safe to concat
-    /// text. Only two pieces of text both of which clear of this flag can be concatenated
-    /// safely.
-    ///
-    /// This can be used to optimize paragraph layout, by avoiding re-shaping of each line after
-    /// line-breaking, by limiting the reshaping to a small piece around the breaking position
-    /// only, even if the breaking position carries the unsafe-to-break flag or when hyphenation
-    /// or other text transformation happens at line-break position, in the following way:
-    /// 1. Iterate back from the line-break position until the first cluster start position
-    ///    that is NOT unsafe-to-concat.
-    /// 2. Shape the segment from there till the end of line.
-    /// 3. Check whether the resulting glyph-run also is clear of the unsafe-to-concat at its
-    ///    start-of-text position; if it is, just splice it into place and the line is shaped;
-    ///    If not, move on to a position further back that is clear of unsafe-to-concat and retry
-    ///    from there, and repeat.
-    ///
-    /// At the start of next line a similar algorithm can be implemented. That is:
-    /// 1. Iterate forward from the line-break position until the first cluster start position that is
-    ///    NOT unsafe-to-concat.
-    /// 2. Shape the segment from beginning of the line to that position.
-    /// 3. Check whether the resulting glyph-run also is clear of the unsafe-to-concat at its end-of-text
-    ///    position; if it is, just splice it into place and the beginning is shaped; If not, move on to a
-    ///    position further forward that is clear of unsafe-to-concat and retry up to there, and repeat. A
-    ///    slight complication will arise in the implementation of the algorithm above, because while our
-    ///    buffer API has a way to return flags for position corresponding to start-of-text, there is currently
-    ///    no position corresponding to end-of-text. This limitation can be alleviated by shaping more text
-    ///    than needed and looking for unsafe-to-concat flag within text clusters. The unsafe-to-break flag will
-    ///    always imply this flag. To use this flag, you must enable the buffer flag [`BufferFlags::PRODUCE_UNSAFE_TO_CONCAT`]
-    ///    during shaping, otherwise the buffer flag will not be reliably produced.
-    #[inline(always)]
-    pub fn unsafe_to_concat(&self) -> bool {
-        self.flags().is_unsafe_to_concat()
-    }
-
-    /// In scripts that use elongation (Arabic, Mongolian, Syriac, etc.), this flag signifies that it is
-    /// safe to insert a U+0640 TATWEEL character before this cluster for elongation. This flag does not
-    /// determine the script-specific elongation places, but only when it is safe to do the elongation
-    /// without interrupting text shaping.
-    #[inline(always)]
-    pub fn safe_to_insert_tatweel(&self) -> bool {
-        self.flags().is_safe_to_insert_tatweel()
     }
 
     pub(crate) fn as_codepoint(&self) -> Codepoint {
@@ -734,6 +647,7 @@ impl hb_buffer_t {
             .extend_unsorted(self.info.iter().map(|i| i.glyph_id));
     }
 
+    #[cfg(test)]
     fn clear(&mut self) {
         self.direction = Direction::Invalid;
         self.script = None;
@@ -866,13 +780,7 @@ impl hb_buffer_t {
         start
     }
 
-    #[inline]
-    fn reset_clusters(&mut self) {
-        for (i, info) in self.info.iter_mut().enumerate() {
-            info.cluster = i as u32;
-        }
-    }
-
+    #[cfg(test)]
     pub fn guess_segment_properties(&mut self) {
         if self.script.is_none() {
             for info in &self.info {
@@ -1756,6 +1664,7 @@ impl hb_buffer_t {
         self.len == 0
     }
 
+    #[cfg(test)]
     fn push_str(&mut self, text: &str) {
         if !self.ensure(self.len + text.chars().count()) {
             return;
@@ -1779,6 +1688,7 @@ impl hb_buffer_t {
         }
     }
 
+    #[cfg(test)]
     fn set_pre_context_codepoints(&mut self, codepoints: &[u32]) {
         self.clear_context(0);
         for (i, &c) in codepoints.iter().take(CONTEXT_LENGTH).enumerate() {
@@ -1795,6 +1705,7 @@ impl hb_buffer_t {
         }
     }
 
+    #[cfg(test)]
     fn set_post_context_codepoints(&mut self, codepoints: &[u32]) {
         self.clear_context(1);
         for (i, &c) in codepoints.iter().take(CONTEXT_LENGTH).enumerate() {
@@ -1940,26 +1851,12 @@ impl UnicodeBuffer {
         UnicodeBuffer(hb_buffer_t::new())
     }
 
-    /// Returns the length of the data of the buffer.
-    ///
-    /// This corresponds to the number of unicode codepoints contained in the
-    /// buffer.
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.0.len
-    }
-
     /// Ensures that the buffer can hold at least `size` codepoints.
     pub fn reserve(&mut self, size: usize) -> bool {
         self.0.ensure(size)
     }
 
-    /// Returns `true` if the buffer contains no elements.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
+    #[cfg(test)]
     /// Pushes a string to a buffer.
     #[inline]
     pub fn push_str(&mut self, str: &str) {
@@ -1972,6 +1869,7 @@ impl UnicodeBuffer {
         self.0.set_pre_context(str);
     }
 
+    #[cfg(test)]
     /// Sets the pre-context for this buffer from codepoints.
     ///
     /// The input is expected to be the Unicode codepoints in reverse order.
@@ -1988,23 +1886,11 @@ impl UnicodeBuffer {
         self.0.set_post_context(str);
     }
 
+    #[cfg(test)]
     /// Sets the post-context for this buffer from codepoints.
     #[inline]
     pub fn set_post_context_codepoints(&mut self, codepoints: &[u32]) {
         self.0.set_post_context_codepoints(codepoints);
-    }
-
-    /// Appends glyph infos to a buffer.
-    #[inline]
-    pub fn push_glyph_infos(&mut self, infos: &[GlyphInfo]) -> bool {
-        let len = infos.len();
-        if !self.0.ensure(self.0.len + len) {
-            return false;
-        }
-
-        self.0.info[self.0.len..self.0.len + len].copy_from_slice(infos);
-        self.0.len += len;
-        true
     }
 
     /// Appends a character to a buffer with the given cluster value.
@@ -2043,18 +1929,13 @@ impl UnicodeBuffer {
         self.0.language = Some(lang);
     }
 
-    /// Set the glyph value to replace not-found variation-selector characters with.
-    #[inline]
-    pub fn set_not_found_variation_selector_glyph(&mut self, glyph: u32) {
-        self.0.not_found_variation_selector = Some(glyph);
-    }
-
     /// Get the buffer language.
     #[inline]
     pub fn language(&self) -> Option<Language> {
         self.0.language.clone()
     }
 
+    #[cfg(test)]
     /// Guess the segment properties (direction, language, script) for the
     /// current buffer.
     #[inline]
@@ -2066,12 +1947,6 @@ impl UnicodeBuffer {
     #[inline]
     pub fn set_flags(&mut self, flags: BufferFlags) {
         self.0.flags = flags;
-    }
-
-    /// Get the flags for this buffer.
-    #[inline]
-    pub fn flags(&self) -> BufferFlags {
-        self.0.flags
     }
 
     /// Set the cluster level of the buffer.
@@ -2097,12 +1972,7 @@ impl UnicodeBuffer {
         }
     }
 
-    /// Resets clusters.
-    #[inline]
-    pub fn reset_clusters(&mut self) {
-        self.0.reset_clusters();
-    }
-
+    #[cfg(test)]
     /// Clear the contents of the buffer.
     #[inline]
     pub fn clear(&mut self) {
@@ -2145,12 +2015,6 @@ impl GlyphBuffer {
         self.0.len
     }
 
-    /// Returns `true` if the buffer contains no elements.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     /// Get the glyph infos.
     #[inline]
     pub fn glyph_infos(&self) -> &[GlyphInfo] {
@@ -2163,140 +2027,13 @@ impl GlyphBuffer {
         &self.0.pos[0..self.0.len]
     }
 
+    #[cfg(test)]
     /// Clears the content of the glyph buffer and returns an empty
     /// `UnicodeBuffer` reusing the existing allocation.
     #[inline]
     pub fn clear(mut self) -> UnicodeBuffer {
         self.0.clear();
         UnicodeBuffer(self.0)
-    }
-
-    /// Converts the glyph buffer content into a string.
-    pub fn serialize(&self, font: &impl SerializerFont, flags: SerializeFlags) -> String {
-        self.serialize_impl(font, flags).unwrap_or_default()
-    }
-
-    pub(crate) fn serialize_impl(
-        &self,
-        font: &impl SerializerFont,
-        flags: SerializeFlags,
-    ) -> Result<String, core::fmt::Error> {
-        use core::fmt::Write;
-
-        let mut s = String::with_capacity(64);
-
-        let info = self.glyph_infos();
-        let pos = self.glyph_positions();
-        let mut x: i32 = 0;
-        let mut y: i32 = 0;
-        let names = font.glyph_names();
-        let glyph_metrics = if flags.contains(SerializeFlags::GLYPH_EXTENTS) {
-            Some(font.glyph_metrics())
-        } else {
-            None
-        };
-        for (info, pos) in info.iter().zip(pos) {
-            s.push(if s.is_empty() { '[' } else { '|' });
-
-            if !flags.contains(SerializeFlags::NO_GLYPH_NAMES) {
-                match names.get(info.as_glyph().to_u32()) {
-                    Some(name) => s.push_str(name),
-                    None => write!(&mut s, "gid{}", info.glyph_id)?,
-                }
-            } else {
-                write!(&mut s, "{}", info.glyph_id)?;
-            }
-
-            if !flags.contains(SerializeFlags::NO_CLUSTERS) {
-                write!(&mut s, "={}", info.cluster)?;
-            }
-
-            if !flags.contains(SerializeFlags::NO_POSITIONS) {
-                let dx = x.saturating_add(pos.x_offset);
-                let dy = y.saturating_add(pos.y_offset);
-                if dx != 0 || dy != 0 {
-                    write!(&mut s, "@{dx},{dy}")?;
-                }
-
-                if !flags.contains(SerializeFlags::NO_ADVANCES) {
-                    write!(&mut s, "+{}", pos.x_advance)?;
-                    if pos.y_advance != 0 {
-                        write!(&mut s, ",{}", pos.y_advance)?;
-                    }
-                }
-            }
-
-            if flags.contains(SerializeFlags::GLYPH_FLAGS) {
-                if info.mask & GlyphFlags::DEFINED_BITS != 0 {
-                    write!(&mut s, "#{:X}", info.mask & GlyphFlags::DEFINED_BITS)?;
-                }
-            }
-
-            if flags.contains(SerializeFlags::GLYPH_EXTENTS) {
-                let extents = glyph_metrics
-                    .as_ref()
-                    .unwrap()
-                    .extents(info.as_glyph(), font.coords())
-                    .unwrap_or_default();
-                write!(
-                    &mut s,
-                    "<{},{},{},{}>",
-                    extents.x_bearing, extents.y_bearing, extents.width, extents.height
-                )?;
-            }
-
-            if flags.contains(SerializeFlags::NO_ADVANCES) {
-                x = x.saturating_add(pos.x_advance);
-                y = y.saturating_add(pos.y_advance);
-            }
-        }
-
-        if !s.is_empty() {
-            s.push(']');
-        }
-
-        Ok(s)
-    }
-}
-
-pub trait SerializerFont {
-    fn coords(&self) -> &[F2Dot14];
-    fn glyph_names(&self) -> GlyphNames<'_>;
-    fn glyph_metrics(&self) -> GlyphMetrics<'_>;
-}
-
-impl SerializerFont for crate::render::harfrust::Shaper<'_> {
-    fn coords(&self) -> &[F2Dot14] {
-        self.coords()
-    }
-
-    fn glyph_names(&self) -> GlyphNames<'_> {
-        crate::render::harfrust::Shaper::glyph_names(self)
-    }
-
-    fn glyph_metrics(&self) -> GlyphMetrics<'_> {
-        crate::render::harfrust::Shaper::glyph_metrics(self)
-    }
-}
-
-impl SerializerFont for crate::render::harfrust::font::FontInstance {
-    fn coords(&self) -> &[F2Dot14] {
-        self.normalized_coords()
-    }
-
-    fn glyph_names(&self) -> GlyphNames<'_> {
-        GlyphNames::from_tables(&self.tables())
-    }
-
-    fn glyph_metrics(&self) -> GlyphMetrics<'_> {
-        let table_ranges = TableRanges::from_tables(&self.tables());
-        let metrics = BasicFontMetrics {
-            num_glyphs: table_ranges.num_glyphs,
-            units_per_em: table_ranges.units_per_em,
-            ascent: table_ranges.ascent,
-            descent: table_ranges.descent,
-        };
-        GlyphMetrics::from_tables(&self.tables(), &metrics)
     }
 }
 
@@ -2306,27 +2043,6 @@ impl core::fmt::Debug for GlyphBuffer {
             .field("glyph_positions", &self.glyph_positions())
             .field("glyph_infos", &self.glyph_infos())
             .finish()
-    }
-}
-
-#[cfg(any())]
-mod tests {
-    use super::*;
-
-    #[cfg(any())]
-    #[test]
-    fn next_syllable_is_bounded() {
-        let mut buffer = hb_buffer_t::new();
-        buffer
-            .info
-            .resize(MAX_SYLLABLE_LENGTH + 1, GlyphInfo::default());
-        buffer.len = buffer.info.len();
-        for info in &mut buffer.info {
-            info.set_syllable(1);
-        }
-
-        assert_eq!(buffer.next_syllable(0), MAX_SYLLABLE_LENGTH);
-        assert_eq!(buffer.next_syllable(MAX_SYLLABLE_LENGTH), buffer.len);
     }
 }
 

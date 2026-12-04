@@ -1,5 +1,5 @@
 use alloc::boxed::Box;
-use read_fonts::types::{F2Dot14, Fixed};
+use read_fonts::types::F2Dot14;
 use read_fonts::{FontRef, TableProvider};
 use smallvec::SmallVec;
 
@@ -13,20 +13,14 @@ use super::buffer::hb_buffer_t;
 use super::charmap::{Charmap, cache_t as cmap_cache_t};
 use super::font_funcs::FontFuncsDispatch;
 use super::glyph_metrics::GlyphMetrics;
-use super::glyph_names::GlyphNames;
 use super::ot::{LayoutTable, OtCache, OtTables};
 use super::ot_layout::TableIndex;
 use super::ot_shape::OtShapeContext;
 use crate::render::harfrust::hb::aat::AatCache;
 use crate::render::harfrust::hb::tables::TableRanges;
-use crate::render::harfrust::{
-    Feature, GlyphBuffer, NormalizedCoord, ShapePlan, UnicodeBuffer, Variation, script,
-};
+use crate::render::harfrust::{Feature, GlyphBuffer, ShapePlan, UnicodeBuffer, script};
 
-pub use super::font_funcs::{
-    AdvanceWidthBatch, BuiltinFontFuncs, FontFuncs, NominalGlyphBatch, RawAdvanceWidthBatch,
-    RawNominalGlyphBatch,
-};
+pub use super::font_funcs::{AdvanceWidthBatch, BuiltinFontFuncs, FontFuncs};
 
 /// Data required for shaping with a single font.
 pub struct ShaperData {
@@ -97,116 +91,9 @@ pub struct ShaperInstance {
 }
 
 impl ShaperInstance {
-    /// Creates a new shaper instance for the given font from the specified
-    /// list of variation settings.
-    ///
-    /// The setting values are in user space and the order is insignificant.
-    pub fn from_variations<V>(font: &FontRef, variations: V) -> Self
-    where
-        V: IntoIterator,
-        V::Item: Into<Variation>,
-    {
-        let mut this = Self::default();
-        this.set_variations(font, variations);
-        this
-    }
-
-    /// Creates a new shaper instance for the given font from the specified
-    /// set of normalized coordinates.
-    ///
-    /// The sequence of coordinates is expected to be in axis order.
-    pub fn from_coords(font: &FontRef, coords: impl IntoIterator<Item = NormalizedCoord>) -> Self {
-        let mut this = Self::default();
-        this.set_coords(font, coords);
-        this
-    }
-
-    /// Creates a new shaper instance for the given font using the variation
-    /// position from the named instance at the specified index.
-    pub fn from_named_instance(font: &FontRef, index: usize) -> Self {
-        let mut this = Self::default();
-        this.set_named_instance(font, index);
-        this
-    }
-
     /// Returns the underlying set of normalized coordinates.
     pub fn coords(&self) -> &[F2Dot14] {
         &self.coords
-    }
-
-    /// Resets the instance for the given font and variation settings.
-    pub fn set_variations<V>(&mut self, font: &FontRef, variations: V)
-    where
-        V: IntoIterator,
-        V::Item: Into<Variation>,
-    {
-        self.coords.clear();
-        if let Ok(fvar) = font.fvar() {
-            self.coords
-                .resize(fvar.axis_count() as usize, F2Dot14::ZERO);
-            fvar.user_to_normalized(
-                font.avar().ok().as_ref(),
-                variations
-                    .into_iter()
-                    .map(Into::into)
-                    .map(|var| (var.tag, Fixed::from_f64(var.value as _))),
-                self.coords.as_mut_slice(),
-            );
-            self.check_default();
-            self.set_feature_variations(font);
-        }
-    }
-
-    /// Resets the instance for the given font and normalized coordinates.
-    pub fn set_coords(&mut self, font: &FontRef, coords: impl IntoIterator<Item = F2Dot14>) {
-        self.coords.clear();
-        if let Ok(fvar) = font.fvar() {
-            let count = fvar.axis_count() as usize;
-            self.coords.reserve(count);
-            self.coords.extend(coords.into_iter().take(count));
-            self.check_default();
-            self.set_feature_variations(font);
-        }
-    }
-
-    /// Resets the instance for the given font using the variation
-    /// position from the named instance at the specified index.
-    pub fn set_named_instance(&mut self, font: &FontRef, index: usize) {
-        self.coords.clear();
-        if let Ok(fvar) = font.fvar() {
-            if let Ok((axes, instance)) = fvar
-                .axis_instance_arrays()
-                .and_then(|arrays| Ok((arrays.axes(), arrays.instances().get(index)?)))
-            {
-                self.set_variations(
-                    font,
-                    axes.iter()
-                        .zip(instance.coordinates)
-                        .map(|(axis, coord)| (axis.axis_tag(), coord.get().to_f32())),
-                );
-            }
-        }
-    }
-
-    fn set_feature_variations(&mut self, font: &FontRef) {
-        self.feature_variations = [None; 2];
-        if self.coords.is_empty() {
-            return;
-        }
-        self.feature_variations[0] = font
-            .gsub()
-            .ok()
-            .and_then(|t| LayoutTable::Gsub(t).feature_variation_index(&self.coords));
-        self.feature_variations[1] = font
-            .gpos()
-            .ok()
-            .and_then(|t| LayoutTable::Gpos(t).feature_variation_index(&self.coords));
-    }
-
-    fn check_default(&mut self) {
-        if self.coords.iter().all(|coord| *coord == F2Dot14::ZERO) {
-            self.coords.clear();
-        }
     }
 }
 
@@ -218,14 +105,6 @@ pub struct ShaperBuilder<'a> {
 }
 
 impl<'a> ShaperBuilder<'a> {
-    /// Sets an optional instance for the shaper.
-    ///
-    /// This defines the variable font configuration.
-    pub fn instance(mut self, instance: Option<&'a ShaperInstance>) -> Self {
-        self.instance = instance;
-        self
-    }
-
     /// Builds the shaper with the current configuration.
     pub fn build(self) -> crate::render::harfrust::Shaper<'a> {
         let font = self.font;
@@ -245,7 +124,6 @@ impl<'a> ShaperBuilder<'a> {
         );
         let aat_tables = AatTables::new(&font, &self.data.aat_cache, &self.data.table_ranges);
         let font = FontKind::FontRef(FontRefData {
-            font,
             glyph_metrics,
             charmap,
         });
@@ -295,42 +173,6 @@ impl<'a> ShapeOptions<'a> {
         Self::default()
     }
 
-    /// Sets the plan to use for shaping.
-    ///
-    /// The shape plan must be compatible with the properties of the buffer
-    /// passed to shaping.
-    pub fn plan(mut self, plan: Option<&'a ShapePlan>) -> Self {
-        self.plan = plan;
-        self
-    }
-
-    /// Sets the scale factor to use during shaping.
-    ///
-    /// The font scale is a number related to, but not the same as, font size.
-    /// Typically the client establishes a scale factor to be used between the
-    /// two. For example, 64, or 256, which would be the fractional-precision
-    /// part of the font scale. This is necessary because position and metric
-    /// values are integer types and you need to leave room for fractional
-    /// values in there.
-    ///
-    /// For example, to set the font size to 20, with 64 levels of fractional
-    /// precision you would call provide a scale of `20 * 64`.
-    ///
-    /// In the example above, even what font size 20 means is up to you. It
-    /// might be 20 pixels, or 20 points, or 20 millimeters. HarfRust does
-    /// not care about that.
-    ///
-    /// The choice of scale is yours but needs to be consistent between what
-    /// you set here, and what you expect as output as well as the values
-    /// returned by [font functions](FontFuncs).
-    ///
-    /// This defaults to `None` which means that no scale is applied-- positions
-    /// and metrics will be returned in font units.
-    pub fn scale(mut self, scale: Option<i32>) -> Self {
-        self.scale = scale.map(|s| (s, s));
-        self
-    }
-
     /// Sets separate x- and y-scale factors to use during shaping.
     ///
     /// Each axis uses the same semantics as [`scale`](Self::scale).
@@ -342,12 +184,6 @@ impl<'a> ShapeOptions<'a> {
     /// Sets rounding for integer font coordinates; fractional deltas and extents retain their rules.
     pub fn integer_scaling_rounding(mut self, rounding: IntegerScalingRounding) -> Self {
         self.integer_scaling_rounding = rounding;
-        self
-    }
-
-    /// Sets the size used for application of the tracking table.
-    pub fn point_size(mut self, point_size: Option<f32>) -> Self {
-        self.point_size = point_size;
         self
     }
 
@@ -516,7 +352,6 @@ pub enum FontKind<'a> {
 
 #[derive(Clone)]
 pub struct FontRefData<'a> {
-    pub(crate) font: FontRef<'a>,
     pub(crate) glyph_metrics: GlyphMetrics<'a>,
     pub(crate) charmap: Charmap<'a>,
 }
@@ -571,17 +406,6 @@ impl<'a> crate::render::harfrust::Shaper<'a> {
             aat_tables,
             apply_trak: data.apply_trak,
         })
-    }
-
-    /// Returns font's units per EM.
-    #[inline]
-    pub fn units_per_em(&self) -> i32 {
-        self.units_per_em as i32
-    }
-
-    /// Returns the currently active normalized coordinates.
-    pub fn coords(&self) -> &'a [NormalizedCoord] {
-        self.ot_tables.coords
     }
 
     /// Shapes the buffer content using provided options.
@@ -659,19 +483,6 @@ impl<'a> crate::render::harfrust::Shaper<'a> {
         buffer.leave();
     }
 
-    pub(crate) fn glyph_names(&self) -> GlyphNames<'a> {
-        GlyphNames::new(&self.font)
-    }
-
-    pub(crate) fn glyph_metrics(&self) -> GlyphMetrics<'a> {
-        match &self.font {
-            FontKind::FontRef(data) => data.glyph_metrics.clone(),
-            FontKind::FontInstance(instance, metrics) => {
-                GlyphMetrics::from_tables(&instance.tables(), metrics)
-            }
-        }
-    }
-
     pub(crate) fn layout_table(&self, table_index: TableIndex) -> Option<LayoutTable<'a>> {
         match table_index {
             TableIndex::GSUB => self
@@ -706,89 +517,4 @@ pub struct GlyphExtents {
     pub width: i32,
     /// Height of the glyph ink box.
     pub height: i32,
-}
-
-#[cfg(any())]
-mod tests {
-    use super::*;
-    use crate::render::harfrust::Tag;
-    use core::cell::Cell;
-    use read_fonts::{FontData, TableProvider};
-
-    struct CountingProvider<'a> {
-        font: FontRef<'a>,
-        loads: Cell<usize>,
-    }
-
-    impl<'a> TableProvider<'a> for CountingProvider<'a> {
-        fn data_for_tag(&self, tag: Tag) -> Option<FontData<'a>> {
-            self.loads.set(self.loads.get() + 1);
-            self.font.data_for_tag(tag)
-        }
-    }
-
-    #[cfg(any())]
-    #[test]
-    fn cached_table_disposition_skips_missing_tables() {
-        let font = FontRef::new(include_bytes!("../../benches/fonts/Roboto-Regular.ttf")).unwrap();
-        let provider = CountingProvider {
-            font,
-            loads: Cell::new(0),
-        };
-        let ot_cache = OtCache::new(&provider);
-        let aat_cache = AatCache::new(&provider, &ot_cache);
-
-        provider.loads.set(0);
-        let ot_tables = OtTables::from_tables(&provider, &ot_cache, &[], [None; 2]);
-        let aat_tables = AatTables::from_tables(&provider, &aat_cache);
-
-        assert!(ot_tables.gsub.is_some());
-        assert!(ot_tables.gpos.is_some());
-        assert!(ot_tables.gdef.table.is_some());
-        assert!(aat_tables.morx.is_none());
-        assert!(aat_tables.mort.is_none());
-        assert!(aat_tables.ankr.is_none());
-        assert!(aat_tables.kern.is_none());
-        assert!(aat_tables.kerx.is_none());
-        assert!(aat_tables.trak.is_none());
-        assert!(aat_tables.feat.is_none());
-        assert!(aat_tables.ltag.is_none());
-        assert_eq!(provider.loads.get(), 3);
-    }
-
-    #[cfg(any())]
-    #[test]
-    fn extents_scale_from_corners_like_harfbuzz() {
-        // HarfBuzz scales corners in floating point, floors the bearings,
-        // ceils the far corners, and then derives width/height from them.
-        let scale = Scale::new(Some((1500, 1500)), 1000);
-        let extents = GlyphExtents {
-            x_bearing: 1,
-            y_bearing: 4,
-            width: 3,
-            height: -2,
-        };
-        let scaled = scale.scale_extents(extents);
-        assert_eq!(scaled.x_bearing, 1);
-        assert_eq!(scaled.y_bearing, 6);
-        assert_eq!(scaled.width, 5);
-        assert_eq!(scaled.height, -3);
-    }
-
-    #[cfg(any())]
-    #[test]
-    fn full_range_extents_saturate() {
-        let extents = GlyphExtents {
-            x_bearing: i32::MAX,
-            y_bearing: i32::MIN,
-            width: i32::MAX,
-            height: i32::MIN,
-        };
-
-        let scaled = Scale::default().scale_extents(extents);
-        assert_eq!(scaled.x_bearing, i32::MAX);
-        assert_eq!(scaled.y_bearing, i32::MIN);
-        assert_eq!(scaled.width, i32::MAX);
-        assert_eq!(scaled.height, i32::MIN);
-    }
 }

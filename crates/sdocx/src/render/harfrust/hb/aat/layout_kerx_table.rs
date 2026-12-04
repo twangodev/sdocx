@@ -799,29 +799,3 @@ impl KerxSubtableCache {
         }
     }
 }
-
-#[cfg(any())]
-mod tests {
-    use super::*;
-    use read_fonts::FontRead;
-
-    #[cfg(any())]
-    #[test]
-    fn format0_resolves_first_tuple_kerning_value() {
-        #[rustfmt::skip]
-        let data = [
-            0, 0, 0, 1, // nPairs
-            0, 0, 0, 0, // searchRange
-            0, 0, 0, 0, // entrySelector
-            0, 0, 0, 0, // rangeShift
-            0, 1, 0, 2, 0, 22, // pair: glyphs 1, 2; value is tuple offset 22
-            0xFF, 0x9C, 0x01, 0x2C, // tuple values: -100, 300
-        ];
-        let subtable = Subtable0::read(FontData::new(&data)).unwrap();
-        let value = subtable.simple_kerning(1u32.into(), 2u32.into()).unwrap();
-
-        assert_eq!(value, 22);
-        assert_eq!(subtable.resolve_tuple_kerning(value, 2), Some(-100));
-        assert_eq!(subtable.resolve_tuple_kerning(value, 3), Some(-100));
-    }
-}

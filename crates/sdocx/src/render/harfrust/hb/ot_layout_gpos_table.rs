@@ -149,33 +149,3 @@ pub mod GPOS {
         }
     }
 }
-
-#[cfg(any())]
-mod tests {
-    use super::*;
-
-    #[cfg(any())]
-    #[test]
-    fn propagate_attachment_offsets_saturates_deep_mark_chains() {
-        let len = MAX_NESTING_LEVEL + 2;
-        let mut pos = vec![GlyphPosition::default(); len];
-
-        for i in 1..len {
-            pos[i].x_offset = 40_000_000;
-            pos[i].y_offset = 40_000_000;
-            pos[i].set_attach_type(attach_type::MARK);
-            pos[i].set_attach_chain(-1);
-        }
-
-        propagate_attachment_offsets(
-            &mut pos,
-            len,
-            len - 1,
-            Direction::LeftToRight,
-            MAX_NESTING_LEVEL,
-        );
-
-        assert_eq!(pos[len - 1].x_offset, i32::MAX);
-        assert_eq!(pos[len - 1].y_offset, 40_000_000);
-    }
-}

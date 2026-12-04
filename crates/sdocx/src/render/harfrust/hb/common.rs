@@ -1,7 +1,4 @@
-use core::{
-    ops::{Bound, RangeBounds},
-    str::FromStr,
-};
+use core::str::FromStr;
 use smallvec::SmallVec;
 
 use read_fonts::types::Tag;
@@ -207,12 +204,6 @@ impl Language {
         &self.0
     }
 
-    /// Returns the language as a string.
-    #[inline]
-    pub fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.0).unwrap_or_default()
-    }
-
     fn from_bytes(bytes: &[u8]) -> Self {
         if bytes.is_empty() {
             Language(SmallVec::new())
@@ -242,98 +233,6 @@ impl FromStr for Language {
         } else {
             Err("invalid language")
         }
-    }
-}
-
-#[cfg(any())]
-mod tests_language {
-    use super::*;
-    use alloc::string::String;
-    use alloc::vec::Vec;
-
-    #[cfg(any())]
-    #[test]
-    fn new_empty() {
-        assert_eq!(Language::new(""), None);
-    }
-
-    #[cfg(any())]
-    #[test]
-    fn new_basic() {
-        let lang = Language::new("en").unwrap();
-        assert_eq!(lang.as_str(), "en");
-        assert_eq!(lang.as_bytes(), b"en");
-    }
-
-    #[cfg(any())]
-    #[test]
-    fn new_lowercases() {
-        let lang = Language::new("EN-US").unwrap();
-        assert_eq!(lang.as_str(), "en-us");
-        assert_eq!(lang.as_bytes(), b"en-us");
-    }
-
-    #[cfg(any())]
-    #[test]
-    fn new_replaces_underscore() {
-        let lang = Language::new("en_US").unwrap();
-        assert_eq!(lang.as_str(), "en-us");
-        assert_eq!(lang.as_bytes(), b"en-us");
-    }
-
-    #[cfg(any())]
-    #[test]
-    fn new_accepts_str() {
-        let lang = Language::new("zh-Hant").unwrap();
-        assert_eq!(lang.as_str(), "zh-hant");
-    }
-
-    #[cfg(any())]
-    #[test]
-    fn new_accepts_byte_slice() {
-        let lang = Language::new(b"zh-Hant" as &[u8]).unwrap();
-        assert_eq!(lang.as_str(), "zh-hant");
-    }
-
-    #[cfg(any())]
-    #[test]
-    fn new_accepts_byte_array() {
-        let lang = Language::new(*b"zh-Hant").unwrap();
-        assert_eq!(lang.as_str(), "zh-hant");
-    }
-
-    #[cfg(any())]
-    #[test]
-    fn new_accepts_string() {
-        let lang = Language::new(String::from("zh-Hant")).unwrap();
-        assert_eq!(lang.as_str(), "zh-hant");
-    }
-
-    #[cfg(any())]
-    #[test]
-    fn new_accepts_vec() {
-        let lang = Language::new(Vec::from(b"zh-Hant" as &[u8])).unwrap();
-        assert_eq!(lang.as_str(), "zh-hant");
-    }
-
-    #[cfg(any())]
-    #[test]
-    fn new_matches_from_str() {
-        assert_eq!(
-            Language::new("en-US"),
-            Some(Language::from_str("en-US").unwrap())
-        );
-        assert_eq!(
-            Language::new("zh_Hant_TW"),
-            Some(Language::from_str("zh_Hant_TW").unwrap())
-        );
-    }
-
-    #[cfg(any())]
-    #[test]
-    fn new_empty_matches_from_str() {
-        assert_eq!(Language::new(""), None);
-        assert!(Language::from_str("").is_err());
     }
 }
 
@@ -625,28 +524,6 @@ pub struct Feature {
 }
 
 impl Feature {
-    /// Create a new `Feature` struct.
-    pub fn new(tag: Tag, value: u32, range: impl RangeBounds<usize>) -> Feature {
-        let max = u32::MAX as usize;
-        let start = match range.start_bound() {
-            Bound::Included(&included) => included.min(max) as u32,
-            Bound::Excluded(&excluded) => excluded.min(max - 1) as u32 + 1,
-            Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            Bound::Included(&included) => included.min(max) as u32,
-            Bound::Excluded(&excluded) => excluded.saturating_sub(1).min(max) as u32,
-            Bound::Unbounded => max as u32,
-        };
-
-        Feature {
-            tag,
-            value,
-            start,
-            end,
-        }
-    }
-
     pub(crate) fn is_global(&self) -> bool {
         self.start == 0 && self.end == u32::MAX
     }
@@ -762,129 +639,8 @@ impl FromStr for Feature {
     }
 }
 
-#[cfg(any())]
-mod tests_features {
-    use super::*;
-    use core::str::FromStr;
-
-    macro_rules! test {
-        ($name:ident, $text:expr, $tag:expr, $value:expr, $range:expr) => {
-            #[cfg(any())]
-            #[test]
-            fn $name() {
-                assert_eq!(
-                    Feature::from_str($text).unwrap(),
-                    Feature::new(Tag::new($tag), $value, $range)
-                );
-            }
-        };
-    }
-
-    test!(parse_01, "kern", b"kern", 1, ..);
-    test!(parse_02, "+kern", b"kern", 1, ..);
-    test!(parse_03, "-kern", b"kern", 0, ..);
-    test!(parse_04, "kern=0", b"kern", 0, ..);
-    test!(parse_05, "kern=1", b"kern", 1, ..);
-    test!(parse_06, "kern=2", b"kern", 2, ..);
-    test!(parse_07, "kern[]", b"kern", 1, ..);
-    test!(parse_08, "kern[:]", b"kern", 1, ..);
-    test!(parse_09, "kern[5:]", b"kern", 1, 5..);
-    test!(parse_10, "kern[:5]", b"kern", 1, ..=5);
-    test!(parse_11, "kern[3:5]", b"kern", 1, 3..=5);
-    test!(parse_12, "kern[3]", b"kern", 1, 3..=4);
-    test!(parse_13, "kern[3:5]=2", b"kern", 2, 3..=5);
-    test!(parse_14, "kern[3;5]=2", b"kern", 2, 3..=5);
-    test!(parse_15, "kern[:-1]", b"kern", 1, ..);
-    test!(parse_16, "kern[-1]", b"kern", 1, u32::MAX as usize..);
-    test!(parse_17, "kern=on", b"kern", 1, ..);
-    test!(parse_18, "kern=off", b"kern", 0, ..);
-    test!(parse_19, "kern=oN", b"kern", 1, ..);
-    test!(parse_20, "kern=oFf", b"kern", 0, ..);
-}
-
-/// A font variation.
-#[repr(C)]
-#[allow(missing_docs)]
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Variation {
-    pub tag: Tag,
-    pub value: f32,
-}
-
-impl FromStr for Variation {
-    type Err = &'static str;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        fn parse(s: &str) -> Option<Variation> {
-            if s.is_empty() {
-                return None;
-            }
-
-            let mut p = TextParser::new(s);
-
-            // Parse tag.
-            p.skip_spaces();
-            let quote = p.consume_quote();
-
-            let tag = p.consume_tag()?;
-
-            // Force closing quote.
-            if let Some(quote) = quote {
-                p.consume_byte(quote)?;
-            }
-
-            let _ = p.consume_byte(b'=');
-            let value = p.consume_f32()?;
-            p.skip_spaces();
-
-            if !p.at_end() {
-                return None;
-            }
-
-            Some(Variation { tag, value })
-        }
-
-        parse(s).ok_or("invalid variation")
-    }
-}
-
 // The following From impls are designed to match the convenience
 // impls in skrifa which have proven to be fairly useful in practice.
-impl From<&Variation> for Variation {
-    fn from(value: &Variation) -> Self {
-        *value
-    }
-}
-
-impl From<(&str, f32)> for Variation {
-    fn from(value: (&str, f32)) -> Self {
-        Self {
-            tag: Tag::from_str(value.0).unwrap_or_default(),
-            value: value.1,
-        }
-    }
-}
-
-impl From<&(&str, f32)> for Variation {
-    fn from(value: &(&str, f32)) -> Self {
-        (*value).into()
-    }
-}
-
-impl From<(Tag, f32)> for Variation {
-    fn from(value: (Tag, f32)) -> Self {
-        Self {
-            tag: value.0,
-            value: value.1,
-        }
-    }
-}
-
-impl From<&(Tag, f32)> for Variation {
-    fn from(value: &(Tag, f32)) -> Self {
-        (*value).into()
-    }
-}
 
 pub trait TagExt {
     fn from_bytes_lossy(bytes: &[u8]) -> Self;
@@ -892,8 +648,6 @@ pub trait TagExt {
     fn is_null(self) -> bool;
     fn default_script() -> Self;
     fn default_language() -> Self;
-    #[cfg(any())]
-    fn to_lowercase(&self) -> Self;
     fn to_uppercase(&self) -> Self;
 }
 
@@ -925,17 +679,6 @@ impl TagExt for Tag {
     }
 
     /// Converts tag to lowercase.
-    #[cfg(any())]
-    #[inline]
-    fn to_lowercase(&self) -> Self {
-        let b = self.to_be_bytes();
-        Tag::new(&[
-            b[0].to_ascii_lowercase(),
-            b[1].to_ascii_lowercase(),
-            b[2].to_ascii_lowercase(),
-            b[3].to_ascii_lowercase(),
-        ])
-    }
 
     /// Converts tag to uppercase.
     #[inline]

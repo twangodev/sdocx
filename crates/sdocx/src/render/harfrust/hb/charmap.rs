@@ -144,36 +144,4 @@ fn unicode_to_macroman(c: u32) -> u32 {
 #[cfg(all(any(), feature = "render"))]
 mod tests {
     use super::*;
-
-    #[cfg(any())]
-    #[test]
-    fn maps_legacy_arabic_symbol_fonts() {
-        let simplified = FontRef::new(include_bytes!(
-            "../../tests/fonts/in-house/SimpArabicTest.ttf"
-        ))
-        .unwrap();
-        let simplified_ranges = TableRanges::new(&simplified);
-        assert_eq!(
-            simplified_ranges.cmap_subtable.unwrap().symbol_font_page,
-            0xB200
-        );
-        assert_eq!(
-            Charmap::new(&simplified, &simplified_ranges).map(0x0627),
-            Some(GlyphId::new(45))
-        );
-
-        let traditional = FontRef::new(include_bytes!(
-            "../../tests/fonts/in-house/TradArabicTest.ttf"
-        ))
-        .unwrap();
-        let traditional_ranges = TableRanges::new(&traditional);
-        assert_eq!(
-            traditional_ranges.cmap_subtable.unwrap().symbol_font_page,
-            0xB300
-        );
-        assert_eq!(
-            Charmap::new(&traditional, &traditional_ranges).map(0x0627),
-            Some(GlyphId::new(65))
-        );
-    }
 }
