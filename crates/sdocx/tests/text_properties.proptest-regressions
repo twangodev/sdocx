@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1424a0f1840f1487263fb84ee55150848ae26390984377ce007420e483547a2f # shrinks to text_box = RichTextBox { text_area_type: None, bbox: BoundingBox { x_min: 8.0, y_min: 8.0, x_max: 243.36962916662242, y_max: 9.0 }, rotation_degrees: None, text: "inf𐞤", color: Some(Color { r: 20, g: 20, b: 20 }), highlight_color: None, underline: false, font_size: None, runs: [], spans: [], paragraphs: [], object_spans: [], text_sections: [], margins: None, gravity: None }, dark = true

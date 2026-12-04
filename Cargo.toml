@@ -6,3 +6,9 @@ resolver = "2"
 # once keeps sdocx rebuilds fast while cutting test CPU time roughly 3.7x.
 [profile.dev.package."*"]
 opt-level = 3
+
+# pdf-writer 0.15 takes `i32::abs` of every written integer to track limits, so
+# a valid coordinate of -2^31 overflows in its bookkeeping. Release builds wrap
+# harmlessly there; match them so debug builds cannot abort on such input.
+[profile.dev.package.pdf-writer]
+overflow-checks = false
