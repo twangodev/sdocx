@@ -1019,6 +1019,8 @@ fn decode_v17_expected(bytes: &[u8], expected_sha: &str) -> BTreeMap<usize, Rgba
     out
 }
 
+/// Pixels absent from both frames add nothing, so only stored native pixels
+/// and painted model pixels are compared, merging both in index order.
 fn compare_frame(model: &[Rgba], native: &BTreeMap<usize, Rgba>) -> DiffStats {
     let mut stats = DiffStats {
         support: 0,
@@ -1027,8 +1029,14 @@ fn compare_frame(model: &[Rgba], native: &BTreeMap<usize, Rgba>) -> DiffStats {
         sums: [0; 4],
         max: [0; 4],
     };
+    let mut stored = native.iter().peekable();
     for (index, actual) in model.iter().enumerate() {
-        let expected = native.get(&index).copied().unwrap_or_default();
+        let expected = stored
+            .next_if(|(stored_index, _)| **stored_index == index)
+            .map_or_else(Rgba::default, |(_, rgba)| *rgba);
+        if *actual == Rgba::default() && expected == Rgba::default() {
+            continue;
+        }
         let actual_alpha = actual.0[3] != 0;
         let expected_alpha = expected.0[3] != 0;
         stats.support += usize::from(actual_alpha);

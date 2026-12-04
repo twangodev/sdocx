@@ -42,7 +42,11 @@ fn native_error(svg: &str, sparse: &[u8]) -> u64 {
         native[i].copy_from_slice(&row[4..]);
     }
     let mut sum = 0;
+    // Zero alpha composites to white on both sides, below the 250 threshold never.
     for (a, b) in pixmap.data().as_chunks::<4>().0.iter().zip(native) {
+        if a[3] == 0 && b[3] == 0 {
+            continue;
+        }
         let a =
             std::array::from_fn::<_, 3, _>(|i| (u16::from(a[i]) + u16::from(255 - a[3])).min(255));
         let b =
