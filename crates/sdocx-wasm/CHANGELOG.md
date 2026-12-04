@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.2.1](https://github.com/twangodev/sdocx/compare/sdocx-wasm-v1.2.0...sdocx-wasm-v1.2.1) (2026-12-04)
+
+
+### Performance Improvements
+
+* **wasm:** index first visible pages in one pass ([ff95a53](https://github.com/twangodev/sdocx/commit/ff95a53e993894691933af9f8b71268dfdd92c4b))
+* **wasm:** move decoded payloads into debugger replies ([e382a38](https://github.com/twangodev/sdocx/commit/e382a384b1305c4ee2b3570933cf83a042ece58c))
+* **wasm:** reuse the debugger zip directory across requests ([e71b284](https://github.com/twangodev/sdocx/commit/e71b284ae9117438b52c52bb5a00f2e4ba3db54e))
+* **wasm:** reuse validated ZIP entries for debugger lookups ([83bba4e](https://github.com/twangodev/sdocx/commit/83bba4e0d26c38a6099f1f3dc3e6e39b67ba8f32))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * sdocx bumped from 1.2.0 to 1.2.1
+
 ## [1.2.0](https://github.com/twangodev/sdocx/compare/sdocx-wasm-v1.1.0...sdocx-wasm-v1.2.0) (2026-11-12)
 
 

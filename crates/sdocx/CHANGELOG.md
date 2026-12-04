@@ -1,5 +1,37 @@
 # Changelog
 
+## [1.2.1](https://github.com/twangodev/sdocx/compare/sdocx-v1.2.0...sdocx-v1.2.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **ink:** gate source checks on rendering ([8b7bfb7](https://github.com/twangodev/sdocx/commit/8b7bfb7e6208c1febc77a0a820e28337c1afa36e))
+* **parser:** retain decoded channel values in native tests ([934de91](https://github.com/twangodev/sdocx/commit/934de91a87d79e66bad4a957fd6754e5c2b0c69a))
+* **render:** preserve errors when restarting PDF paint retention ([5a8c0cf](https://github.com/twangodev/sdocx/commit/5a8c0cf6b047c18fe36eb1be8d08c9a7742d7e76))
+* **render:** retain the slice in stroke replay ([d3ff683](https://github.com/twangodev/sdocx/commit/d3ff683eecec856eb32e32c656e4c2afa7d30bbe))
+* **render:** use cluster range end for outline continuity ([55468fd](https://github.com/twangodev/sdocx/commit/55468fda1bc9e2b8953646677e1f21df5481340b))
+* **test:** restore checkbox geometry type import ([de72cb7](https://github.com/twangodev/sdocx/commit/de72cb7ba49cefcad420fed1578b6b1ea346573f))
+
+
+### Performance Improvements
+
+* borrow ZIP entry names on size errors ([d0b7930](https://github.com/twangodev/sdocx/commit/d0b7930df7ac6fe05efd64b0d12de8c2199016bb))
+* collect page object counts and unknown types together ([e688d6f](https://github.com/twangodev/sdocx/commit/e688d6f32e0157dc1870f32214ba868df162c358))
+* **ink:** borrow canvas pixels when PNG needs no color conversion ([c53915c](https://github.com/twangodev/sdocx/commit/c53915c74d35aa6846378a66efb7e075ea62cc72))
+* **parser:** collect warnings only for inspection results ([0f4d556](https://github.com/twangodev/sdocx/commit/0f4d55658ee08e09d7700687e3627449c50115d2))
+* **parser:** format integrity labels only for diagnostics ([0953cf2](https://github.com/twangodev/sdocx/commit/0953cf2a18ee8056cd027e3b6556f808bcbe1fac))
+* **parser:** reuse page records in manifest order ([8cdcae0](https://github.com/twangodev/sdocx/commit/8cdcae01df6c111d8e09d872a157fd42b3c8dc49))
+* **parser:** skip page observations when warnings are disabled ([c61504a](https://github.com/twangodev/sdocx/commit/c61504ac35f38e8acd738798b6845584bb56bb2b))
+* **pdf:** borrow paper inputs at the original fixed-axis scale ([261ce33](https://github.com/twangodev/sdocx/commit/261ce33accba4653749a2c2dec056b6da806f4f8))
+* **pdf:** clone imported stream dictionaries only during remapping ([ea20680](https://github.com/twangodev/sdocx/commit/ea20680deaffe7dc400316a151565a809d5e56c0))
+* **pdf:** skip redundant PNG image construction ([594c03c](https://github.com/twangodev/sdocx/commit/594c03ca34d725d2542cea98aa76366c05cff938))
+* release physical pages after semantic decoding ([ac2f070](https://github.com/twangodev/sdocx/commit/ac2f070b61247da97b2d2b890ea188192ee7fd69))
+* **render:** defer validated saved text copies until a cache miss ([729a650](https://github.com/twangodev/sdocx/commit/729a6506ba504445e5a4f08d1c8d4f98287c8b93))
+* **render:** measure replay contours without retaining SVG paths ([50cfa60](https://github.com/twangodev/sdocx/commit/50cfa604fce57a294397c70e544366f391f48487))
+* **render:** release rejected ink contours before fallback ([ffa23ed](https://github.com/twangodev/sdocx/commit/ffa23ed0e97a8ec52bd9de1f7cc94ffb7f4e860a))
+* **svg:** encode embedded resources into their final markup ([87d513f](https://github.com/twangodev/sdocx/commit/87d513f5dc2d7f9ab4e4fb298d71bb0a3cf79a8a))
+* **svg:** keep encoded font bytes outside XML text escaping ([95523c5](https://github.com/twangodev/sdocx/commit/95523c58f0b94b2c5668d93c3b22996fefb14c03))
+
 ## [1.2.0](https://github.com/twangodev/sdocx/compare/sdocx-v1.1.0...sdocx-v1.2.0) (2026-11-12)
 
 
