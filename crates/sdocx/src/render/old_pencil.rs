@@ -47,11 +47,7 @@ fn prepare(
         stroke_type_raw: r.style.stroke_type_raw,
         ..Default::default()
     };
-    let rgb = crate::Color {
-        r: (argb >> 16) as u8,
-        g: (argb >> 8) as u8,
-        b: argb as u8,
-    };
+    let rgb = crate::Color::rgb((argb >> 16) as u8, (argb >> 8) as u8, argb as u8);
     if r.metadata
         .as_ref()
         .is_none_or(|m| m.rotation_degrees.is_some_and(|v| v.to_bits() != 0))

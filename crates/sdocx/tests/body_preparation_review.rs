@@ -18,17 +18,9 @@ fn document(source: &str, width: u32, height: u32, count: usize) -> Document {
                 height,
                 content_bbox: BoundingBox::new(0.0, 0.0, f64::from(width), f64::from(height)),
                 background_color: Some(if index % 2 == 0 {
-                    Color {
-                        r: 252,
-                        g: 252,
-                        b: 252,
-                    }
+                    Color::rgb(252, 252, 252)
                 } else {
-                    Color {
-                        r: 37,
-                        g: 37,
-                        b: 37,
-                    }
+                    Color::rgb(37, 37, 37)
                 }),
                 template: None,
                 background: Default::default(),
@@ -38,7 +30,7 @@ fn document(source: &str, width: u32, height: u32, count: usize) -> Document {
         metadata: DocumentMetadata {
             note_text: Some(RichTextBox {
                 text: source.into(),
-                color: Some(Color { r: 0, g: 0, b: 0 }),
+                color: Some(Color::rgb(0, 0, 0)),
                 font_size: Some(10.0),
                 ..RichTextBox::default()
             }),

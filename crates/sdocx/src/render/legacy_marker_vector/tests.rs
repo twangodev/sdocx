@@ -51,11 +51,7 @@ fn document(case: &str, tool: u16, count: usize) -> Document {
         timestamps: vec![],
         tilts: vec![],
         orientations: vec![],
-        color: Some(Color {
-            r: 255,
-            g: 203,
-            b: 48,
-        }),
+        color: Some(Color::rgb(255, 203, 48)),
         pen_width: 12.,
     };
     let page = Page {
@@ -311,11 +307,7 @@ fn finer_grid_admits_varied_blue_native_control() {
         })
         .collect();
     stroke.pen_width = 8.;
-    stroke.color = Some(Color {
-        r: 0x40,
-        g: 0x80,
-        b: 0xf0,
-    });
+    stroke.color = Some(Color::rgb(0x40, 0x80, 0xf0));
     let style = &mut stroke.rendering.as_mut().unwrap().style;
     style.pen_size = Some(8.);
     style.color_argb = Some(0xc84080f0);
@@ -526,11 +518,7 @@ fn distinct_top_layer_strokes_match_native_order() {
     for point in &mut stroke.points {
         point.y += 5.0;
     }
-    stroke.color = Some(Color {
-        r: 0,
-        g: 96,
-        b: 255,
-    });
+    stroke.color = Some(Color::rgb(0, 96, 255));
     stroke.rendering.as_mut().unwrap().style.color_argb = Some(0x800060ff);
     let native = crate::legacy_marker_sparse_fixtures::bytes(
         "conformance/legacy-marker-two-distinct-sparse-rgba8.bin",
@@ -559,11 +547,7 @@ fn low_alpha_second_stroke_improves_against_native() {
     for point in &mut stroke.points {
         point.y += 5.0;
     }
-    stroke.color = Some(Color {
-        r: 0,
-        g: 96,
-        b: 255,
-    });
+    stroke.color = Some(Color::rgb(0, 96, 255));
     stroke.rendering.as_mut().unwrap().style.color_argb = Some(0x200060ff);
     let native = crate::legacy_marker_sparse_fixtures::bytes(
         "conformance/legacy-marker-two-alpha20-sparse-rgba8.bin",

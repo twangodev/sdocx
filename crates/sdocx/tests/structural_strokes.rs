@@ -247,9 +247,9 @@ fn short_strokes_use_the_declared_count_and_property_selected_channels() {
         assert_eq!(
             stroke.points,
             [
-                Point { x: 10.0, y: 20.0 },
-                Point { x: 310.5, y: 17.75 },
-                Point { x: 311.5, y: 19.75 },
+                Point::new(10.0, 20.0),
+                Point::new(310.5, 17.75),
+                Point::new(311.5, 19.75),
             ]
         );
         assert_eq!(stroke.pressures, [0.25, 0.375, 0.3125]);
@@ -324,7 +324,7 @@ fn current_layer_index_selects_strokes_independently_of_layer_numbers() {
         }
         let strokes: Vec<_> = parsed.document.pages[0].strokes().collect();
         assert_eq!(strokes.len(), 1);
-        let expected = [Color { r: 255, g: 0, b: 0 }, Color { r: 0, g: 0, b: 255 }];
+        let expected = [Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)];
         assert_eq!(
             strokes[0].color,
             Some(expected[usize::from(current_layer_index)])
@@ -464,7 +464,7 @@ fn uncompressed_strokes_store_complete_arrays_in_channel_order() {
         let stroke = doc.pages[0].strokes().next().unwrap();
         assert_eq!(
             stroke.points,
-            [Point { x: 1.25, y: 5.5 }, Point { x: 12.75, y: 9.0 }]
+            [Point::new(1.25, 5.5), Point::new(12.75, 9.0)]
         );
         assert_eq!(stroke.pressures, [0.25, 0.875]);
         assert_eq!(stroke.timestamps, [-100, 60000]);
@@ -487,14 +487,7 @@ fn style_masks_control_color_and_width_without_marker_searches() {
     let bytes = single(&stroke(1, 3, &compressed(false), (1 << 31) | 14, &style));
     let doc = sdocx::parse_bytes(&bytes).unwrap();
     let stroke = doc.pages[0].strokes().next().unwrap();
-    assert_eq!(
-        stroke.color,
-        Some(Color {
-            r: 0x47,
-            g: 0xa1,
-            b: 0x14
-        })
-    );
+    assert_eq!(stroke.color, Some(Color::rgb(0x47, 0xa1, 0x14)));
     assert_eq!(stroke.pen_width, 5.5);
     assert!(stroke.tilts.is_empty());
     assert!(stroke.orientations.is_empty());
@@ -649,14 +642,7 @@ fn page_properties_follow_masks_with_variable_headers() {
     let page = &doc.pages[0];
     assert_eq!(page.width, 1080);
     assert_eq!(page.content_bbox.x_max, 300.0);
-    assert_eq!(
-        page.background_color,
-        Some(Color {
-            r: 0xf5,
-            g: 0xdd,
-            b: 0xdd
-        })
-    );
+    assert_eq!(page.background_color, Some(Color::rgb(0xf5, 0xdd, 0xdd)));
     assert_eq!(page.template.unwrap().id, 10);
 }
 

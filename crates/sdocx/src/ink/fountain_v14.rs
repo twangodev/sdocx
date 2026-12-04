@@ -133,25 +133,19 @@ pub(super) fn prepare_with_repeat(s: &Stroke, size: f32, tolerance: f32, repeat:
 
 fn emit(dots: &mut Dots, p: P, radius: f32, tangent: Option<P>) {
     let directions = dots.directions.as_mut().unwrap();
-    let fallback = Point { x: 0., y: 1. };
+    let fallback = Point::new(0., 1.);
     let direction = tangent.map_or_else(
         || directions.last().copied().unwrap_or(fallback),
         |v| {
             if v.x == 0. && v.y == 0. {
                 fallback
             } else {
-                Point {
-                    x: v.x as f64,
-                    y: v.y as f64,
-                }
+                Point::new(v.x as f64, v.y as f64)
             }
         },
     );
     directions.push(direction);
-    dots.points.push(Point {
-        x: p.x as f64,
-        y: p.y as f64,
-    });
+    dots.points.push(Point::new(p.x as f64, p.y as f64));
     dots.radii.push(radius.max(0.1) as f64);
 }
 

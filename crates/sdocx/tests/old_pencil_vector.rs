@@ -26,11 +26,7 @@ fn doc(stroke: sdocx::Stroke) -> Document {
             width: 1920,
             height: 1080,
             objects: vec![stroke.into()],
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             ..Page::default()
         }],
         metadata: Default::default(),
@@ -92,10 +88,7 @@ fn bounds_and_page_budget_fail_closed() {
         assert_eq!(svg(&d, &opt), svg(&d, &plain));
     }
     let mut long = stroke(0x8024a0d8);
-    long.points = vec![
-        sdocx::Point { x: 1.0, y: 1.0 },
-        sdocx::Point { x: 1919.0, y: 1.0 },
-    ];
+    long.points = vec![sdocx::Point::new(1.0, 1.0), sdocx::Point::new(1919.0, 1.0)];
     long.pressures = vec![0.5; 2];
     long.timestamps = vec![0; 2];
     long.tilts = vec![0.0; 2];

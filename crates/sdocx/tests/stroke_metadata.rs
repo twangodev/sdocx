@@ -432,14 +432,7 @@ fn metadata_and_visible_strokes_share_channel_boundaries_and_style_prefix() {
         assert_eq!(metadata.tool_type_raw, 3);
         assert_eq!(stroke.pen_width, metadata.style.pen_size.unwrap());
         assert_eq!(metadata.style.color_argb, Some(0x12456789));
-        assert_eq!(
-            stroke.color,
-            Some(sdocx::Color {
-                r: 0x45,
-                g: 0x67,
-                b: 0x89
-            })
-        );
+        assert_eq!(stroke.color, Some(sdocx::Color::rgb(0x45, 0x67, 0x89)));
         for missing in 1..=3 {
             let malformed = [
                 base(None),

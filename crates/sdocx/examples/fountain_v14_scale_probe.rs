@@ -12,11 +12,7 @@ fn main() {
             width: 1024,
             height: 1536,
             content_bbox: stroke.bbox,
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             objects: vec![stroke.into()],
             ..Page::default()
         }],

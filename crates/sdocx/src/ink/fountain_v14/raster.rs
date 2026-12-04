@@ -62,7 +62,7 @@ struct SceneEntry {
 impl Default for FountainV14Scene {
     fn default() -> Self {
         Self {
-            direction: crate::Point { x: 0., y: 1. },
+            direction: crate::Point::new(0., 1.),
             entries: Vec::new(),
         }
     }
@@ -568,7 +568,7 @@ mod tests {
     #[test]
     fn snapshots_validate_each_paint_frame_and_crop_before_work() {
         let snapshot =
-            FountainV14Prepared::new(&source(), context(), crate::Point { x: 0., y: 1. }).unwrap();
+            FountainV14Prepared::new(&source(), context(), crate::Point::new(0., 1.)).unwrap();
         let mut invalid_frame = context();
         invalid_frame.height = 0;
         assert!(matches!(

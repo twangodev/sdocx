@@ -50,11 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(f64::from)
         .collect();
     stroke.pen_width = 1.5;
-    stroke.color = Some(Color {
-        r: 51,
-        g: 102,
-        b: 153,
-    });
+    stroke.color = Some(Color::rgb(51, 102, 153));
     stroke.timestamps.clear();
     stroke.tilts.clear();
     stroke.orientations.clear();

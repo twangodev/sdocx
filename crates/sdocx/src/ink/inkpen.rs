@@ -367,10 +367,7 @@ impl Pass {
             return false;
         }
         self.bounds.dot(p, r);
-        self.points.push(Point {
-            x: p.x as f64,
-            y: p.y as f64,
-        });
+        self.points.push(Point::new(p.x as f64, p.y as f64));
         #[cfg(test)]
         self.pre_add_radii.push(r);
         self.radii.push(r + 0.5);
@@ -2415,13 +2412,7 @@ mod tests {
 
     #[test]
     fn v1_vector_candidate_rejects_unbounded_output() {
-        let points = vec![
-            Point {
-                x: 1.0e30,
-                y: 1.0e30,
-            };
-            2048
-        ];
+        let points = vec![Point::new(1.0e30, 1.0e30); 2048];
         let radii = vec![1.0e30_f32; points.len()];
         assert!(
             crate::render::inkpen_v1_vector_candidate_svg(
@@ -2441,9 +2432,9 @@ mod tests {
     #[test]
     fn v1_vector_candidate_preserves_empty_event_cutoffs_and_folds_terminal_into_last() {
         let points = [
-            Point { x: 1.0, y: 1.0 },
-            Point { x: 2.0, y: 2.0 },
-            Point { x: 3.0, y: 3.0 },
+            Point::new(1.0, 1.0),
+            Point::new(2.0, 2.0),
+            Point::new(3.0, 3.0),
         ];
         let candidate = crate::render::inkpen_v1_vector_candidate_svg(
             &points,
@@ -3549,7 +3540,7 @@ mod tests {
         let document = make_document(stroke.clone());
         let mut generic = stroke.clone();
         generic.rendering.as_mut().unwrap().advanced_settings = Some("unsupported".into());
-        generic.color = Some(crate::Color { r: 0, g: 0, b: 0 });
+        generic.color = Some(crate::Color::rgb(0, 0, 0));
         let fallback = make_document(generic);
         let defaults = crate::RenderOptions::default();
         let svg = crate::render_document_svg(&document, &defaults)

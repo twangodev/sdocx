@@ -70,11 +70,7 @@ fn carrier_with_shear(
             face: face.clone(),
             font_size: size,
             paint: NativeTextPaint {
-                color: Color {
-                    r: 20,
-                    g: 40,
-                    b: 60,
-                },
+                color: Color::rgb(20, 40, 60),
                 alpha: 255,
                 bold: false,
                 skew_x,

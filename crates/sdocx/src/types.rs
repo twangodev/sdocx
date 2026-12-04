@@ -758,11 +758,11 @@ impl RichTextSpan {
     /// Decode a color span's RGB channels.
     pub fn color_value(&self) -> Option<Color> {
         let argb = self.argb_value()?;
-        Some(Color {
-            r: (argb >> 16) as u8,
-            g: (argb >> 8) as u8,
-            b: argb as u8,
-        })
+        Some(Color::rgb(
+            (argb >> 16) as u8,
+            (argb >> 8) as u8,
+            argb as u8,
+        ))
     }
 
     /// Decode a composing or composing-tag flag from its modern eight-byte payload.
@@ -1459,6 +1459,18 @@ pub struct Color {
     pub b: u8,
 }
 
+impl Point {
+    pub const fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+}
+
+impl Color {
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+}
+
 /// An axis-aligned bounding box.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -1531,11 +1543,7 @@ mod tests {
             assert_eq!(span.argb_value(), Some(argb));
             assert_eq!(
                 span.color_value(),
-                Some(super::Color {
-                    r: 0x34,
-                    g: 0x56,
-                    b: 0x78
-                })
+                Some(super::Color::rgb(0x34, 0x56, 0x78))
             );
             span.payload.push(0xff);
             assert_eq!(span.argb_value(), Some(argb));

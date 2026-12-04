@@ -1428,7 +1428,7 @@ mod tests {
         let source = stroke(&[(0., 1.), (2., 3.)]);
         let mut paint = prepare_stroke(&source, false);
         paint.dot_radii = Some(vec![1., 2.]);
-        paint.dot_directions = Some(vec![Point { x: 1., y: 0. }; 2]);
+        paint.dot_directions = Some(vec![Point::new(1., 0.); 2]);
         paint.fountain_v17_rgb = Some(vec![[1., 0., 0.]; 2]);
         paint.fountain_output_scale = Some(2.);
         paint.ordered_disk_replay = Some(OrderedDiskReplay {
@@ -1440,7 +1440,7 @@ mod tests {
         let original_width = paint.width;
         let original_bounds = paint.bounds;
         paint.replace_geometry(PreparedGeometry::SampledPolyline {
-            points: vec![Point { x: 7., y: 8. }],
+            points: vec![Point::new(7., 8.)],
             sample_ends: vec![0, 1],
         });
         assert_eq!(paint.points.len(), 1);
@@ -1532,11 +1532,7 @@ mod tests {
         assert_eq!(defaulted.width, 12.0);
         assert!(defaulted.segment_widths.is_none());
         assert_eq!(defaulted.color, "#000000");
-        input.color = Some(crate::Color {
-            r: 12,
-            g: 34,
-            b: 56,
-        });
+        input.color = Some(crate::Color::rgb(12, 34, 56));
         assert_eq!(prepare_stroke(&input, false).color, "#0c2238");
         input.color = None;
         input.rendering.as_mut().unwrap().advanced_settings = Some("unknown".into());
@@ -1549,11 +1545,7 @@ mod tests {
     fn defaultpen_stroke() -> Stroke {
         let mut input = stroke(&[(0., 0.), (10., 0.), (20., 0.), (30., 10.)]);
         input.pen_width = 10.0;
-        input.color = Some(crate::Color {
-            r: 0x33,
-            g: 0x66,
-            b: 0x99,
-        });
+        input.color = Some(crate::Color::rgb(0x33, 0x66, 0x99));
         input.rendering = Some(crate::StrokeRendering {
             metadata: None,
             pen_name: Some("com.samsung.android.sdk.pen.pen.preload.DefaultPen".into()),
@@ -1614,11 +1606,7 @@ mod tests {
             assert_eq!(prepared.color, "#336699");
             assert_eq!(prepared.opacity, f64::from(alpha) / 255.0);
             assert_eq!(prepared.support, InkSupport::Approximate);
-            input.color = Some(crate::Color {
-                r: 0x11,
-                g: 0x22,
-                b: 0x33,
-            });
+            input.color = Some(crate::Color::rgb(0x11, 0x22, 0x33));
             for dark in [false, true] {
                 let mut expected = input.clone();
                 expected.rendering = None;
@@ -1676,16 +1664,8 @@ mod tests {
 
     #[test]
     fn inkpen_saved_rgb_preserves_explicit_color_and_theme_mapping() {
-        let saved_rgb = crate::Color {
-            r: 0x33,
-            g: 0x66,
-            b: 0x99,
-        };
-        let override_rgb = crate::Color {
-            r: 0x11,
-            g: 0x22,
-            b: 0x33,
-        };
+        let saved_rgb = crate::Color::rgb(0x33, 0x66, 0x99);
+        let override_rgb = crate::Color::rgb(0x11, 0x22, 0x33);
         for setting in [None, Some(""), Some("4;")] {
             let mut input = defaultpen_stroke();
             let rendering = input.rendering.as_mut().unwrap();
@@ -1847,11 +1827,7 @@ mod tests {
                 assert_eq!(prepared.opacity, 1.0, "{version}");
             }
 
-            input.color = Some(crate::Color {
-                r: 0x33,
-                g: 0x66,
-                b: 0x99,
-            });
+            input.color = Some(crate::Color::rgb(0x33, 0x66, 0x99));
             assert_eq!(prepare_stroke(&input, false).color, "#336699", "{version}");
         }
     }
@@ -1859,7 +1835,7 @@ mod tests {
     #[test]
     fn fountain_color_fallback_does_not_change_style_argb_or_unsupported_fallback() {
         let mut explicit = fountain_stroke("18;0;100;");
-        explicit.color = Some(crate::Color { r: 3, g: 3, b: 3 });
+        explicit.color = Some(crate::Color::rgb(3, 3, 3));
         explicit.rendering.as_mut().unwrap().style.color_argb = Some(0xff03_0303);
         let prepared = prepare_stroke(&explicit, false);
         assert_eq!(prepared.color, "#030303");
@@ -2269,10 +2245,7 @@ mod tests {
             rendering.tool_type_raw = 2;
             rendering.properties.compressed = false;
         }
-        v1_tool.points = vec![
-            crate::Point { x: 0.0, y: 0.0 },
-            crate::Point { x: 0.5, y: 0.0 },
-        ];
+        v1_tool.points = vec![crate::Point::new(0.0, 0.0), crate::Point::new(0.5, 0.0)];
         assert!(
             prepare_stroke_for_context(&v1_tool, false, InkRenderContext::CanonicalPage,)
                 .coverage_mesh
@@ -2323,10 +2296,10 @@ mod tests {
             .iter()
             .map(|pair| {
                 let pair = pair.as_array().unwrap();
-                crate::Point {
-                    x: f64::from(f32::from_bits(bits(&pair[0]))),
-                    y: f64::from(f32::from_bits(bits(&pair[1]))),
-                }
+                crate::Point::new(
+                    f64::from(f32::from_bits(bits(&pair[0]))),
+                    f64::from(f32::from_bits(bits(&pair[1]))),
+                )
             })
             .collect::<Vec<_>>();
         let size = f32::from_bits(bits(&input["pen_size_f32_bits"]));
@@ -2403,10 +2376,10 @@ mod tests {
                 .iter()
                 .map(|pair| {
                     let pair = pair.as_array().unwrap();
-                    crate::Point {
-                        x: f64::from(f32::from_bits(bits(&pair[0]))),
-                        y: f64::from(f32::from_bits(bits(&pair[1]))),
-                    }
+                    crate::Point::new(
+                        f64::from(f32::from_bits(bits(&pair[0]))),
+                        f64::from(f32::from_bits(bits(&pair[1]))),
+                    )
                 })
                 .collect::<Vec<_>>();
             let size = f32::from_bits(bits(&input["pen_size_f32_bits"]));
@@ -2499,10 +2472,10 @@ mod tests {
             .iter()
             .map(|pair| {
                 let pair = pair.as_array().unwrap();
-                crate::Point {
-                    x: f64::from(f32::from_bits(bits(&pair[0]))),
-                    y: f64::from(f32::from_bits(bits(&pair[1]))),
-                }
+                crate::Point::new(
+                    f64::from(f32::from_bits(bits(&pair[0]))),
+                    f64::from(f32::from_bits(bits(&pair[1]))),
+                )
             })
             .collect::<Vec<_>>();
         let size = f32::from_bits(bits(&input["pen_size_f32_bits"]));
@@ -2601,10 +2574,10 @@ mod tests {
                 .iter()
                 .map(|pair| {
                     let pair = pair.as_array().unwrap();
-                    crate::Point {
-                        x: f64::from(f32::from_bits(bits(&pair[0]))),
-                        y: f64::from(f32::from_bits(bits(&pair[1]))),
-                    }
+                    crate::Point::new(
+                        f64::from(f32::from_bits(bits(&pair[0]))),
+                        f64::from(f32::from_bits(bits(&pair[1]))),
+                    )
                 })
                 .collect::<Vec<_>>();
             let omitted = &input["style_setters_omitted"];
@@ -2717,10 +2690,10 @@ mod tests {
                 .iter()
                 .map(|pair| {
                     let pair = pair.as_array().unwrap();
-                    crate::Point {
-                        x: f64::from(f32::from_bits(bits(&pair[0]))),
-                        y: f64::from(f32::from_bits(bits(&pair[1]))),
-                    }
+                    crate::Point::new(
+                        f64::from(f32::from_bits(bits(&pair[0]))),
+                        f64::from(f32::from_bits(bits(&pair[1]))),
+                    )
                 })
                 .collect::<Vec<_>>();
             let size = f32::from_bits(bits(&source["pen_size_f32_bits"]));
@@ -2832,9 +2805,9 @@ mod tests {
         assert!(original.get("points").is_none());
         assert!(original.get("sample_ends").is_none());
         ink.points = Cow::Owned(vec![
-            Point { x: 0., y: 0. },
-            Point { x: 0.5, y: 0.25 },
-            Point { x: 1., y: 1. },
+            Point::new(0., 0.),
+            Point::new(0.5, 0.25),
+            Point::new(1., 1.),
         ]);
         ink.sample_ends = Some(vec![1, 3]);
         let generated = serde_json::to_value(&ink).unwrap();

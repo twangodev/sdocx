@@ -35,10 +35,7 @@ struct Pass {
 
 impl Pass {
     fn stamp(&mut self, p: P) {
-        self.points.push(Point {
-            x: p.x as f64,
-            y: p.y as f64,
-        });
+        self.points.push(Point::new(p.x as f64, p.y as f64));
         self.radii.push(self.radius);
     }
 
@@ -182,11 +179,7 @@ mod tests {
             timestamps: vec![],
             tilts: vec![],
             orientations: vec![],
-            color: Some(crate::Color {
-                r: 255,
-                g: 238,
-                b: 0,
-            }),
+            color: Some(crate::Color::rgb(255, 238, 0)),
             pen_width: 4.9,
         }
     }

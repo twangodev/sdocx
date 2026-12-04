@@ -19,7 +19,7 @@ fn bounds() -> BoundingBox {
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
         text: value.into(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(15.0),
         margins: Some([2.0, 3.0, 4.0, 5.0]),
         ..RichTextBox::default()
@@ -58,11 +58,7 @@ fn document(content: RichTextObjectContent) -> Document {
             width: 1080,
             height: 1527,
             content_bbox: bounds(),
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             objects: vec![PageElement::TextBox(flow).into()],
             ..Page::default()
         }],
@@ -133,7 +129,7 @@ fn mixed_flow_italic_shear_keeps_source_order_and_selectable_pdf_text() {
     let value = "normal italic normal";
     let body = RichTextBox {
         text: value.into(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(20.0),
         spans: vec![span(RichTextSpanType::Italic, 7, 13, &[1, 0])],
         ..RichTextBox::default()
@@ -143,11 +139,7 @@ fn mixed_flow_italic_shear_keeps_source_order_and_selectable_pdf_text() {
             uuid: "mixed-flow-italic".into(),
             width: 1080,
             height: 1527,
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             ..Page::default()
         }],
         metadata: DocumentMetadata {
@@ -217,7 +209,7 @@ fn flow_italic_combining_cluster_uses_per_glyph_vector_outlines() {
     let value = "x\u{0327}\u{0301}";
     let body = RichTextBox {
         text: value.into(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(20.0),
         spans: vec![
             span(RichTextSpanType::Italic, 0, 3, &[1, 0]),
@@ -230,11 +222,7 @@ fn flow_italic_combining_cluster_uses_per_glyph_vector_outlines() {
             uuid: "flow-italic-combining".into(),
             width: 1080,
             height: 1527,
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             ..Page::default()
         }],
         metadata: DocumentMetadata {

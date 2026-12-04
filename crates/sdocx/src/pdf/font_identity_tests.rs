@@ -251,7 +251,7 @@ fn svg_color_glyph_is_rendered_as_vector_paint_and_keeps_actual_text() {
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 2048 1024 2048"><g transform="translate(25 0)"><g id="glyph{glyph_id}" transform="translate(10 0)"><path fill="currentColor" d="M100 1248H400V2048H100Z"/><path fill="#ff0000" d="M100 848H400V1048H100Z"/></g></g><g id="glyph{unselected_glyph}"><path fill="#00ff00" d="M0 2048H2048V4096H0Z"/></g></svg>"##
     );
     let bytes = svg_color_glyph_font(source, glyph_id, svg.as_bytes(), true);
-    let pdf = pdf_with_svg_font(bytes, Color { r: 0, g: 0, b: 255 });
+    let pdf = pdf_with_svg_font(bytes, Color::rgb(0, 0, 255));
     let page_id = pdf.get_pages()[&1];
     let content = lopdf::content::Content::decode(&pdf.get_page_content(page_id).unwrap()).unwrap();
     let actual_texts = content
@@ -314,7 +314,7 @@ fn svg_color_glyph_without_glyph_id_renders_the_document_root() {
         .0;
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 2048 1024 2048"><path fill="currentColor" d="M100 1248H400V2048H100Z"/><path fill="#ff0000" d="M100 848H400V1048H100Z"/></svg>"##;
     let bytes = svg_color_glyph_font(source, glyph_id, svg, false);
-    let pdf = pdf_with_svg_font(bytes, Color { r: 0, g: 0, b: 255 });
+    let pdf = pdf_with_svg_font(bytes, Color::rgb(0, 0, 255));
     let glyph_forms = type3_glyph_forms(&pdf);
     assert!(
         glyph_forms.iter().any(|stream| {

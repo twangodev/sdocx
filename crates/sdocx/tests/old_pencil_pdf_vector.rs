@@ -138,11 +138,7 @@ fn doc(stroke: sdocx::Stroke) -> Document {
             width: 1920,
             height: 1080,
             objects: vec![stroke.into()],
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             ..Page::default()
         }],
         metadata: Default::default(),

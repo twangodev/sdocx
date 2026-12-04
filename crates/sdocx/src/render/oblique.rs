@@ -284,9 +284,9 @@ mod tests {
     #[test]
     fn native_mesh_serializes_as_the_max_lowerer_triangle_graph() {
         let points = [
-            Point { x: 8.0, y: 12.0 },
-            Point { x: 23.0, y: 15.0 },
-            Point { x: 39.0, y: 10.0 },
+            Point::new(8.0, 12.0),
+            Point::new(23.0, 15.0),
+            Point::new(39.0, 10.0),
         ];
         let mesh = crate::ink::prepare_oblique_mesh(&points, 5.0, true, 2, [1.0, 1.0])
             .expect("bounded native geometry");
@@ -418,7 +418,7 @@ mod tests {
     #[cfg(feature = "pdf")]
     #[test]
     fn transparent_retained_field_is_omitted_before_carrier_pruning() {
-        let points = [Point { x: 8.0, y: 12.0 }, Point { x: 23.0, y: 15.0 }];
+        let points = [Point::new(8.0, 12.0), Point::new(23.0, 15.0)];
         let mesh = crate::ink::prepare_oblique_mesh(&points, 5.0, true, 2, [1.0, 1.0])
             .expect("bounded native geometry");
         let paint = PreparedStroke {

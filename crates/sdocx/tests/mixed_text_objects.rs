@@ -14,7 +14,7 @@ fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
         text: value.into(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(20.0),
         ..RichTextBox::default()
     }
@@ -59,7 +59,7 @@ fn document(element: PageElement) -> Document {
             width: 360,
             height: 800,
             content_bbox: bounds(0.0, 0.0, 360.0, 800.0),
-            background_color: Some(Color { r: 255, g: 255, b: 255 }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             objects: vec![element.into()],
             ..Page::default()
         }],

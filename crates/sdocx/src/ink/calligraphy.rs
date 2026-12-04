@@ -1477,11 +1477,11 @@ mod tests {
             timestamps,
             tilts,
             orientations,
-            color: Some(Color {
-                r: (argb >> 16) as u8,
-                g: (argb >> 8) as u8,
-                b: argb as u8,
-            }),
+            color: Some(Color::rgb(
+                (argb >> 16) as u8,
+                (argb >> 8) as u8,
+                argb as u8,
+            )),
             pen_width: pen_size,
         }
     }

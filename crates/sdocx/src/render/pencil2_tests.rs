@@ -109,22 +109,8 @@ fn pencil2_rgba_raster_svg_and_direct_pdf_transport() {
         .unwrap();
         for (suffix, background) in [
             ("", None),
-            (
-                "_white",
-                Some(Color {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                }),
-            ),
-            (
-                "_paper",
-                Some(Color {
-                    r: 64,
-                    g: 32,
-                    b: 96,
-                }),
-            ),
+            ("_white", Some(Color::rgb(255, 255, 255))),
+            ("_paper", Some(Color::rgb(64, 32, 96))),
         ] {
             let scene = scene(&image, background);
             let output = raster(&scene.page.svg);
@@ -198,20 +184,16 @@ fn pencil2_backdrop_seeded_svg_and_direct_pdf_transport() {
 fn pencil2_colored_generic_svg_and_direct_pdf_baseline() {
     let stroke = Stroke {
         points: vec![
-            crate::Point { x: 0., y: 192. },
-            crate::Point { x: 10., y: 192. },
-            crate::Point { x: 20., y: 192. },
-            crate::Point { x: 30., y: 182. },
+            crate::Point::new(0., 192.),
+            crate::Point::new(10., 192.),
+            crate::Point::new(20., 192.),
+            crate::Point::new(30., 182.),
         ],
         pressures: vec![0.5; 4],
         tilts: vec![0.; 4],
         orientations: vec![0.; 4],
         timestamps: vec![10, 20, 30, 40],
-        color: Some(Color {
-            r: 0x33,
-            g: 0x66,
-            b: 0x99,
-        }),
+        color: Some(Color::rgb(0x33, 0x66, 0x99)),
         pen_width: 2.,
         rendering: Some(crate::StrokeRendering {
             metadata: None,
@@ -240,11 +222,7 @@ fn pencil2_colored_generic_svg_and_direct_pdf_baseline() {
             width: 192,
             height: 192,
             objects: vec![stroke.into()],
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             ..Page::default()
         }],
         metadata: Default::default(),

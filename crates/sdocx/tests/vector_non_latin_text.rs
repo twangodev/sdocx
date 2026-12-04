@@ -26,7 +26,7 @@ fn text(source: &str) -> RichTextBox {
     RichTextBox {
         bbox: BoundingBox::new(10.0, 20.0, 310.0, 220.0),
         text: source.into(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(SIZE as f32),
         ..RichTextBox::default()
     }
@@ -57,11 +57,7 @@ fn document(context: Context, mut content: RichTextBox) -> Document {
             width: 360,
             height: 400,
             content_bbox: content.bbox,
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             objects: vec![PageElement::TextBox(content).into()],
             ..Page::default()
         }],

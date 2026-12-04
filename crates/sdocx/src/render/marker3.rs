@@ -313,11 +313,7 @@ mod tests {
             timestamps: Vec::new(),
             tilts: Vec::new(),
             orientations: Vec::new(),
-            color: Some(Color {
-                r: 0x33,
-                g: 0x66,
-                b: 0x99,
-            }),
+            color: Some(Color::rgb(0x33, 0x66, 0x99)),
             pen_width: input.width,
         }
     }
@@ -754,11 +750,11 @@ mod tests {
             let rendering = stroke.rendering.as_mut().unwrap();
             rendering.properties.compressed = true;
             rendering.style.color_argb = Some(argb);
-            stroke.color = Some(Color {
-                r: (argb >> 16) as u8,
-                g: (argb >> 8) as u8,
-                b: argb as u8,
-            });
+            stroke.color = Some(Color::rgb(
+                (argb >> 16) as u8,
+                (argb >> 8) as u8,
+                argb as u8,
+            ));
             let document = crate::Document {
                 pages: vec![crate::Page {
                     uuid: "marker3-scale".into(),
@@ -971,22 +967,8 @@ mod tests {
                         | "saved3-12-40be5520-2"
                 ) {
                     for (paper_name, paper) in [
-                        (
-                            "e0c0a0",
-                            Color {
-                                r: 224,
-                                g: 192,
-                                b: 160,
-                            },
-                        ),
-                        (
-                            "445566",
-                            Color {
-                                r: 68,
-                                g: 85,
-                                b: 102,
-                            },
-                        ),
+                        ("e0c0a0", Color::rgb(224, 192, 160)),
+                        ("445566", Color::rgb(68, 85, 102)),
                     ] {
                         let mut tinted = document.clone();
                         tinted.pages[0].background_color = Some(paper);
@@ -1243,11 +1225,7 @@ mod tests {
                 rendering.pen_name =
                     Some(format!("com.samsung.android.sdk.pen.pen.preload.{name}"));
                 rendering.style.color_argb = Some(0x803f_7d29);
-                stroke.color = Some(Color {
-                    r: 0x3f,
-                    g: 0x7d,
-                    b: 0x29,
-                });
+                stroke.color = Some(Color::rgb(0x3f, 0x7d, 0x29));
                 let document = crate::Document {
                     pages: vec![crate::Page {
                         uuid: "marker3-control".into(),
@@ -1343,11 +1321,7 @@ mod tests {
             &mut scene,
             &translated_points,
             &ink.radii,
-            &Color {
-                r: 0x33,
-                g: 0x66,
-                b: 0x99,
-            },
+            &Color::rgb(0x33, 0x66, 0x99),
         ));
         let svg = scene.finish();
         let parsed = roxmltree::Document::parse(&svg).unwrap();
@@ -1410,13 +1384,13 @@ mod tests {
 
     #[test]
     fn compound_layers_union_duplicate_centers_and_quantize_max_opacity() {
-        let point = Point { x: 3.0, y: 4.0 };
+        let point = Point::new(3.0, 4.0);
         let mut scene = Scene::new(Svg::new().view_box(ViewBox::new(0.0, 0.0, 16.0, 16.0, 3)));
         assert!(append_coverage(
             &mut scene,
             &[point, point],
             &[4.5, 4.5],
-            &Color { r: 1, g: 2, b: 3 }
+            &Color::rgb(1, 2, 3)
         ));
         let svg = scene.finish();
         let parsed = roxmltree::Document::parse(&svg).unwrap();
@@ -1478,11 +1452,7 @@ mod tool_one_export_control {
         };
         let mut stroke = marker3_stroke(&input);
         stroke.rendering.as_mut().unwrap().style.color_argb = Some(0x8033cc55);
-        stroke.color = Some(Color {
-            r: 0x33,
-            g: 0xcc,
-            b: 0x55,
-        });
+        stroke.color = Some(Color::rgb(0x33, 0xcc, 0x55));
         let document = Document {
             pages: vec![Page {
                 uuid: "marker3-tool1".into(),

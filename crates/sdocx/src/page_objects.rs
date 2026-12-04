@@ -545,15 +545,12 @@ mod tests {
                 render_layer: layer,
                 source_offset: None,
                 content: PageObjectContent::Stroke(Stroke {
-                    points: vec![
-                        crate::Point { x: 10., y: 10. },
-                        crate::Point { x: 30., y: 10. },
-                    ],
+                    points: vec![crate::Point::new(10., 10.), crate::Point::new(30., 10.)],
                     pressures: vec![0.5; 2],
                     tilts: vec![0.; 2],
                     orientations: vec![0.; 2],
                     timestamps: vec![0, 1],
-                    color: Some(Color { r: red, g: 0, b: 0 }),
+                    color: Some(Color::rgb(red, 0, 0)),
                     pen_width: 2.,
                     ..Stroke::default()
                 }),

@@ -193,11 +193,7 @@ fn arbitrary_note_bytes_do_not_supply_the_background_color() {
     let parsed = sdocx::parse_bytes_detailed(&archive(&bytes, &page, None)).unwrap();
     assert_eq!(
         parsed.document.metadata.background_color,
-        Some(Color {
-            r: 0x12,
-            g: 0x34,
-            b: 0x56
-        })
+        Some(Color::rgb(0x12, 0x34, 0x56))
     );
 }
 

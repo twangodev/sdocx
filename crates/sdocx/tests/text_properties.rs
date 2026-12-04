@@ -148,11 +148,7 @@ fn text_box() -> impl Strategy<Value = RichTextBox> {
                         bbox: BoundingBox::new(8.0, 8.0, 8.0 + width, 8.0 + height),
                         rotation_degrees: rotation,
                         text,
-                        color: Some(Color {
-                            r: 20,
-                            g: 20,
-                            b: 20,
-                        }),
+                        color: Some(Color::rgb(20, 20, 20)),
                         font_size,
                         runs,
                         spans,
@@ -242,7 +238,7 @@ fn saturated_native_indent_exports_pdf() {
     let text_box = RichTextBox {
         bbox: BoundingBox::new(8.0, 8.0, 224.0, 197.0),
         text: "\u{200b}\u{fffc} \u{202c}مرحبا بالعالمe\u{301}\u{328}\u{fffc}\n\ne\u{301}\u{328}ApafWqtNsjGqjs\tمرحبا بالعالم 6\u{fffd}\nYk".into(),
-        color: Some(Color { r: 20, g: 20, b: 20 }),
+        color: Some(Color::rgb(20, 20, 20)),
         font_size: Some(118.22274),
         paragraphs: vec![RichTextParagraph {
             kind: RichTextParagraphType::IndentLevel,

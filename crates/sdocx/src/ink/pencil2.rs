@@ -927,7 +927,7 @@ mod tests {
                 tilts: input.tilt.iter().copied().map(f64::from).collect(),
                 orientations: input.orientation.iter().copied().map(f64::from).collect(),
                 timestamps: input.timestamps.clone(),
-                color: Some(crate::Color { r: 0, g: 0, b: 0 }),
+                color: Some(crate::Color::rgb(0, 0, 0)),
                 pen_width: input.size,
                 rendering: Some(crate::StrokeRendering {
                     metadata: None,

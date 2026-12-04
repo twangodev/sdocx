@@ -148,10 +148,7 @@ fn prepare_bounded(s: &Stroke, max_stamps: usize) -> Option<Ink> {
                     return None;
                 }
                 let p = q.at(d);
-                points.push(Point {
-                    x: p.x as f64,
-                    y: p.y as f64,
-                });
+                points.push(Point::new(p.x as f64, p.y as f64));
                 d += SPACING;
             }
             residual = d - q.length;
@@ -617,13 +614,7 @@ mod tests {
             .find(|case| case.id == "marker3-v5-saved-1")
             .unwrap();
         let mut stroke = page_stroke(&case.input);
-        stroke.points = vec![
-            Point { x: 0.0, y: 0.0 },
-            Point {
-                x: 70_000.0,
-                y: 0.0,
-            },
-        ];
+        stroke.points = vec![Point::new(0.0, 0.0), Point::new(70_000.0, 0.0)];
         assert!(prepare_for_page(&stroke).is_none());
     }
 

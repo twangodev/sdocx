@@ -20,7 +20,7 @@ fn caller_managed_snapshots_replay_observed_identity_and_scale_sequence() {
     let first: Stroke = serde_json::from_str(source).unwrap();
     let second: Stroke = serde_json::from_str(source).unwrap();
     let color = receipt["model"]["29"]["color_argb"].as_u64().unwrap() as u32;
-    let mut direction = Point { x: 0., y: 1. };
+    let mut direction = Point::new(0., 1.);
     let mut snapshot = None;
     let mut pixels = vec![[0; 4]; 128 * 256];
     for (step, (id, scale, arguments, draws, regenerate)) in [

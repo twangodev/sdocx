@@ -597,11 +597,11 @@ mod tests {
             timestamps: values.timestamps.into_iter().map(i64::from).collect(),
             tilts: values.tilts.into_iter().map(f64::from).collect(),
             orientations: values.orientations.into_iter().map(f64::from).collect(),
-            color: Some(crate::Color {
-                r: ((argb >> 16) & 0xff) as u8,
-                g: ((argb >> 8) & 0xff) as u8,
-                b: (argb & 0xff) as u8,
-            }),
+            color: Some(crate::Color::rgb(
+                ((argb >> 16) & 0xff) as u8,
+                ((argb >> 8) & 0xff) as u8,
+                (argb & 0xff) as u8,
+            )),
             pen_width: values.size,
         }
     }

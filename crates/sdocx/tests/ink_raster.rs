@@ -62,11 +62,11 @@ fn stroke(case_id: &str, argb: u32) -> Stroke {
             .map(|v| v.as_i64().unwrap())
             .collect(),
         rendering: Some(rendering),
-        color: Some(Color {
-            r: (argb >> 16) as u8,
-            g: (argb >> 8) as u8,
-            b: argb as u8,
-        }),
+        color: Some(Color::rgb(
+            (argb >> 16) as u8,
+            (argb >> 8) as u8,
+            argb as u8,
+        )),
         pen_width: size,
         ..Stroke::default()
     }

@@ -902,14 +902,7 @@ fn admit_singlex_pdf_paper<'a>(
         ));
     }
     let native_default_color = |color: Option<crate::Color>| {
-        color.is_none_or(|color| {
-            color
-                == (crate::Color {
-                    r: 252,
-                    g: 252,
-                    b: 252,
-                })
-        })
+        color.is_none_or(|color| color == (crate::Color::rgb(252, 252, 252)))
     };
     let first_source_page = u32::try_from(records[0].page_index).ok();
     let supported_template = match selected.page.template {
@@ -2963,11 +2956,7 @@ mod tests {
                 payload: 1_u32.to_le_bytes().to_vec(),
             },
         ];
-        text.color = Some(crate::Color {
-            r: 37,
-            g: 37,
-            b: 37,
-        });
+        text.color = Some(crate::Color::rgb(37, 37, 37));
         text.font_size = Some(17.0);
         text.margins = Some([16.0, 10.0, 16.0, 10.0]);
         text.gravity = Some(0);
@@ -3580,23 +3569,16 @@ mod tests {
             width: 1_812,
             height: 7_000,
             objects: vec![
-                color_stroke(crate::Color { r: 0, g: 0, b: 255 }, 100.0),
-                color_stroke(crate::Color { r: 0, g: 255, b: 0 }, 5_500.0),
-                color_stroke(
-                    crate::Color {
-                        r: 255,
-                        g: 255,
-                        b: 0,
-                    },
-                    6_000.0,
-                ),
+                color_stroke(crate::Color::rgb(0, 0, 255), 100.0),
+                color_stroke(crate::Color::rgb(0, 255, 0), 5_500.0),
+                color_stroke(crate::Color::rgb(255, 255, 0), 6_000.0),
             ],
             ..crate::Page::default()
         };
         let body = crate::RichTextBox {
             bbox: crate::BoundingBox::new(10.0, 20.0, 95.0, 90.0),
             text: format!("{}\u{fffc}tail", "\n".repeat(112)),
-            color: Some(crate::Color { r: 0, g: 0, b: 0 }),
+            color: Some(crate::Color::rgb(0, 0, 0)),
             font_size: Some(12.0),
             object_spans: vec![crate::RichTextObjectSpan {
                 object_type: crate::ObjectType::Image,

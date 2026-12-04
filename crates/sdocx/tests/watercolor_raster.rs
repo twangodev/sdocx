@@ -41,11 +41,11 @@ fn stroke(version: u32, argb: u32) -> Stroke {
             .map(|p| p.as_i64().unwrap())
             .collect(),
         pen_width: 8.,
-        color: Some(Color {
-            r: (argb >> 16) as u8,
-            g: (argb >> 8) as u8,
-            b: argb as u8,
-        }),
+        color: Some(Color::rgb(
+            (argb >> 16) as u8,
+            (argb >> 8) as u8,
+            argb as u8,
+        )),
         rendering: Some(rendering),
         ..Stroke::default()
     }
@@ -181,11 +181,7 @@ fn invalid_source_context_and_exhausted_work_preserve_the_canvas() {
     ));
     assert!(canvas.pixels().iter().all(|p| *p == [255; 4]));
     let mut closed = valid.clone();
-    closed.points = vec![
-        Point { x: 0., y: 0. },
-        Point { x: 2., y: 0. },
-        Point { x: 0., y: 0. },
-    ];
+    closed.points = vec![Point::new(0., 0.), Point::new(2., 0.), Point::new(0., 0.)];
     closed.pressures = vec![1.; 3];
     closed.timestamps = vec![0, 8, 16];
     assert!(matches!(

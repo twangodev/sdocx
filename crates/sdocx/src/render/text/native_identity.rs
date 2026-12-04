@@ -45,11 +45,11 @@ impl NativeDrawSpan {
 }
 
 pub(super) fn mapped_argb(argb: u32, theme: RenderTheme) -> u32 {
-    let mapped = theme.span_color(Color {
-        r: (argb >> 16) as u8,
-        g: (argb >> 8) as u8,
-        b: argb as u8,
-    });
+    let mapped = theme.span_color(Color::rgb(
+        (argb >> 16) as u8,
+        (argb >> 8) as u8,
+        argb as u8,
+    ));
     argb & 0xff00_0000 | u32::from(mapped.r) << 16 | u32::from(mapped.g) << 8 | u32::from(mapped.b)
 }
 

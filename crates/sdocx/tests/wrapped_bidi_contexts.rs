@@ -15,7 +15,7 @@ fn render(context: Context, source: &str, width: u32, replay: bool) -> RenderedP
     let mut text = RichTextBox {
         bbox: BoundingBox::new(10.0, 20.0, 10.0 + f64::from(width), 320.0),
         text: source.into(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(20.0),
         spans: vec![RichTextSpan {
             kind: RichTextSpanType::BackgroundColor,
@@ -40,11 +40,7 @@ fn render(context: Context, source: &str, width: u32, replay: bool) -> RenderedP
             width: width + 96,
             height: 400,
             content_bbox: text.bbox,
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             objects: vec![PageElement::TextBox(text).into()],
             ..Page::default()
         }],

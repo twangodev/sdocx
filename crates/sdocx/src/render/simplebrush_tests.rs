@@ -26,19 +26,15 @@ fn stroke() -> Stroke {
         }),
         bbox: BoundingBox::default(),
         points: vec![
-            Point { x: 10.0, y: 20.0 },
-            Point { x: 20.0, y: 20.0 },
-            Point { x: 30.0, y: 25.0 },
+            Point::new(10.0, 20.0),
+            Point::new(20.0, 20.0),
+            Point::new(30.0, 25.0),
         ],
         pressures: vec![0.5, 0.25, 0.75],
         timestamps: vec![],
         tilts: vec![],
         orientations: vec![],
-        color: Some(Color {
-            r: 0x12,
-            g: 0x34,
-            b: 0x56,
-        }),
+        color: Some(Color::rgb(0x12, 0x34, 0x56)),
         pen_width: 8.0,
     }
 }
@@ -133,7 +129,7 @@ fn size_four_admits_three_and_four_points() {
             .remove(0)
             .svg
     );
-    source.points.push(Point { x: 39.0, y: 31.0 });
+    source.points.push(Point::new(39.0, 31.0));
     source.pressures.push(f64::from(0.4_f32));
     let doc = document(source);
     assert_ne!(
@@ -150,10 +146,10 @@ fn size_sixteen_admits_five_points() {
     source.pen_width = 16.0;
     source.rendering.as_mut().unwrap().style.pen_size = Some(16.0);
     assert!(crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).is_ok());
-    source.points.push(Point { x: 39.0, y: 31.0 });
+    source.points.push(Point::new(39.0, 31.0));
     source.pressures.push(f64::from(0.4_f32));
     assert!(crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).is_ok());
-    source.points.push(Point { x: 45.0, y: 35.0 });
+    source.points.push(Point::new(45.0, 35.0));
     source.pressures.push(f64::from(0.4_f32));
     assert!(crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).is_ok());
     let doc = document(source);
@@ -169,9 +165,9 @@ fn size_sixteen_admits_five_points() {
 fn profile_accepts_six_points_across_captured_sizes() {
     let mut source = stroke();
     for point in [
-        Point { x: 39.0, y: 31.0 },
-        Point { x: 45.0, y: 35.0 },
-        Point { x: 52.0, y: 39.0 },
+        Point::new(39.0, 31.0),
+        Point::new(45.0, 35.0),
+        Point::new(52.0, 39.0),
     ] {
         source.points.push(point);
         source.pressures.push(f64::from(0.4_f32));
@@ -182,14 +178,13 @@ fn profile_accepts_six_points_across_captured_sizes() {
         assert!(crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).is_ok());
     }
     for i in 6..320 {
-        source.points.push(Point {
-            x: 60.0 + (i as f64) * 8.0,
-            y: 42.0,
-        });
+        source
+            .points
+            .push(Point::new(60.0 + (i as f64) * 8.0, 42.0));
         source.pressures.push(f64::from(0.4_f32));
     }
     assert!(crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).is_ok());
-    source.points.push(Point { x: 200.0, y: 42.0 });
+    source.points.push(Point::new(200.0, 42.0));
     source.pressures.push(f64::from(0.4_f32));
     assert!(crate::ink::simplebrush::prepare_stroke(&source, true, 32_768).is_err());
 }
@@ -400,18 +395,17 @@ fn stamp_budget_is_cumulative_and_rejection_is_atomic() {
     let mut source = stroke();
     let mut small = source.clone();
     for i in 3..224 {
-        source.points.push(Point {
-            x: (i * 8) as f64,
-            y: (4 + i % 3 * 4) as f64,
-        });
+        source
+            .points
+            .push(Point::new((i * 8) as f64, (4 + i % 3 * 4) as f64));
         source.pressures.push(f64::from(0.4_f32));
     }
     let count = crate::ink::simplebrush::prepare_stroke(&source, true, 32_768)
         .unwrap()
         .samples
         .len();
-    small.points[1] = Point { x: 12.0, y: 20.0 };
-    small.points[2] = Point { x: 14.0, y: 20.0 };
+    small.points[1] = Point::new(12.0, 20.0);
+    small.points[2] = Point::new(14.0, 20.0);
     let small_count = crate::ink::simplebrush::prepare_stroke(&small, true, 32_768)
         .unwrap()
         .samples
@@ -774,11 +768,7 @@ fn tool_zero_large_curve_svg_improves_against_native_frame() {
         input.rendering.as_mut().unwrap().tool_type_raw = 0;
         input.rendering.as_mut().unwrap().style.pen_size = Some(size);
         input.pen_width = size;
-        input.color = Some(Color {
-            r: 0x44,
-            g: 0xaa,
-            b: 0xee,
-        });
+        input.color = Some(Color::rgb(0x44, 0xaa, 0xee));
         input.points = [(0., 4.), (8., 8.), (16., 4.), (24., 12.)]
             .into_iter()
             .map(|(x, y)| Point { x, y: 256. - y })
@@ -857,11 +847,7 @@ fn tool_zero_short_terminal_svg_improves_against_native_frame() {
     ] {
         let mut input = stroke();
         input.rendering.as_mut().unwrap().tool_type_raw = 0;
-        input.color = Some(Color {
-            r: 0x44,
-            g: 0xaa,
-            b: 0xee,
-        });
+        input.color = Some(Color::rgb(0x44, 0xaa, 0xee));
         input.points = [(10.0, 10.0), (second_x, 10.0), (third_x, third_y)]
             .into_iter()
             .map(|(x, y)| Point { x, y: 256.0 - y })
@@ -913,8 +899,8 @@ fn tool_zero_short_terminal_svg_improves_against_native_frame() {
 fn tool_zero_unsupported_size_and_terminal_step_fall_back() {
     let mut input = stroke();
     input.rendering.as_mut().unwrap().tool_type_raw = 0;
-    input.points[1] = Point { x: 11.0, y: 20.0 };
-    input.points.push(Point { x: 30.5, y: 25.5 });
+    input.points[1] = Point::new(11.0, 20.0);
+    input.points.push(Point::new(30.5, 25.5));
     input.pressures.push(0.5);
     let terminal = document(input.clone());
     assert_eq!(
@@ -1036,7 +1022,7 @@ fn two_pixel_tool_three_three_point_gate_falls_back_outside_bounds() {
             source.points.truncate(count);
             source.pressures.truncate(count);
             if count == 4 {
-                source.points.push(Point { x: 40.0, y: 20.0 });
+                source.points.push(Point::new(40.0, 20.0));
                 source.pressures.push(0.5);
             }
             source.pen_width = size;
@@ -1242,10 +1228,7 @@ fn tool0_long_two_pixel_profile_boundaries() {
     );
     let mut short_terminal = source.clone();
     let previous = short_terminal.points[62];
-    short_terminal.points[63] = Point {
-        x: previous.x + 0.5,
-        y: previous.y + 0.5,
-    };
+    short_terminal.points[63] = Point::new(previous.x + 0.5, previous.y + 0.5);
     assert!(
         crate::ink::simplebrush::prepare_stroke_for_scale(&short_terminal, true, 32_768, true)
             .is_ok()
@@ -1864,11 +1847,7 @@ fn long_two_pixel_svg_improves_against_native_frames() {
         }
         input.pen_width = size;
         input.rendering.as_mut().unwrap().style.pen_size = Some(size);
-        input.color = Some(Color {
-            r: 0x44,
-            g: 0xaa,
-            b: 0xee,
-        });
+        input.color = Some(Color::rgb(0x44, 0xaa, 0xee));
         for tool in [0, 2, 3] {
             input.rendering.as_mut().unwrap().tool_type_raw = tool;
             let mut doc = document(input.clone());
@@ -1959,7 +1938,7 @@ fn tool_zero_three_point_two_pixel_bounds_and_fallback() {
         source.points.truncate(count);
         source.pressures.truncate(count);
         if count == 4 {
-            source.points.push(Point { x: 40.0, y: 20.0 });
+            source.points.push(Point::new(40.0, 20.0));
             source.pressures.push(0.5);
         }
         source.pen_width = 3.0;
@@ -2061,14 +2040,10 @@ fn exploratory_long_and_short_budgets_are_independent_and_fallback_is_ordered() 
         .samples
         .len();
     let mut rejected = long.clone();
-    rejected.color = Some(Color {
-        r: 0xde,
-        g: 0xad,
-        b: 0xbe,
-    });
+    rejected.color = Some(Color::rgb(0xde, 0xad, 0xbe));
     rejected.rendering.as_mut().unwrap().style.color_argb = Some(0xffde_adbe);
     let mut short = stroke();
-    short.color = Some(Color { r: 0, g: 255, b: 0 });
+    short.color = Some(Color::rgb(0, 255, 0));
     short.rendering.as_mut().unwrap().style.color_argb = Some(0xff00_ff00);
     let short_count = crate::ink::simplebrush::prepare_stroke_for_scale(&short, true, 32768, true)
         .unwrap()
@@ -2214,11 +2189,7 @@ fn long_candidate_preserves_public_one_pixel_boundaries_and_mixed_order() {
         .collect();
     admitted.pressures = vec![0.5; 129];
     let mut fallback = stroke();
-    fallback.color = Some(Color {
-        r: 0xde,
-        g: 0xad,
-        b: 0xbe,
-    });
+    fallback.color = Some(Color::rgb(0xde, 0xad, 0xbe));
     fallback.rendering.as_mut().unwrap().advanced_settings = Some("unsupported".into());
     for reverse in [false, true] {
         let mut doc = document(if reverse {
@@ -2304,9 +2275,9 @@ fn tool1_two_pixel_profile_matches_native_geometry_and_short_movement() {
     let mut short = stroke();
     short.rendering.as_mut().unwrap().tool_type_raw = 1;
     short.points = vec![
-        Point { x: 32.0, y: 224.0 },
-        Point { x: 32.25, y: 224.0 },
-        Point { x: 32.5, y: 224.0 },
+        Point::new(32.0, 224.0),
+        Point::new(32.25, 224.0),
+        Point::new(32.5, 224.0),
     ];
     short.pressures = vec![0.5; 3];
     assert!(crate::ink::simplebrush::prepare_stroke_for_scale(&short, true, 32_768, true).is_ok());
@@ -2583,11 +2554,7 @@ fn tool0_size3_endpoint_native_geometry() {
         raster_source.pen_width = 3.0;
         raster_source.rendering.as_mut().unwrap().style.pen_size = Some(3.0);
         raster_source.rendering.as_mut().unwrap().tool_type_raw = 0;
-        raster_source.color = Some(Color {
-            r: 0x44,
-            g: 0xaa,
-            b: 0xee,
-        });
+        raster_source.color = Some(Color::rgb(0x44, 0xaa, 0xee));
         let mut doc = document(raster_source);
         doc.pages[0].width = 256;
         doc.pages[0].height = 256;

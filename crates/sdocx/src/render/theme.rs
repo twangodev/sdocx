@@ -15,11 +15,7 @@ impl RenderTheme {
     pub(super) fn for_canvas(dark: bool) -> Self {
         let value = if dark { 37 } else { 252 };
         Self {
-            background: Color {
-                r: value,
-                g: value,
-                b: value,
-            },
+            background: Color::rgb(value, value, value),
             adapt_colors: dark,
             compatible: true,
             dark_span_colors: dark,
@@ -27,16 +23,8 @@ impl RenderTheme {
     }
 
     pub fn resolve(page: &Page, metadata: &DocumentMetadata, mode: RenderColorMode) -> Self {
-        let light = Color {
-            r: 252,
-            g: 252,
-            b: 252,
-        };
-        let dark = Color {
-            r: 37,
-            g: 37,
-            b: 37,
-        };
+        let light = Color::rgb(252, 252, 252);
+        let dark = Color::rgb(37, 37, 37);
         let stored = page.background_color.or(metadata.background_color);
         let background = stored.map_or_else(
             || {
@@ -172,11 +160,7 @@ pub(super) fn reverse_color(color: Color) -> Color {
     // Reversing HSL lightness preserves chroma and shifts each RGB channel equally.
     let offset = 255 - i16::from(min) - i16::from(max);
     let channel = |value| (i16::from(value) + offset) as u8;
-    Color {
-        r: channel(color.r),
-        g: channel(color.g),
-        b: channel(color.b),
-    }
+    Color::rgb(channel(color.r), channel(color.g), channel(color.b))
 }
 
 #[cfg(test)]
@@ -190,11 +174,7 @@ mod tests {
             height: 100,
             ..Page::default()
         };
-        let color = Color {
-            r: 244,
-            g: 244,
-            b: 244,
-        };
+        let color = Color::rgb(244, 244, 244);
         for (mode, compatible, reversed) in [
             (RenderColorMode::Light, true, false),
             (RenderColorMode::Dark, true, true),
@@ -229,57 +209,34 @@ mod tests {
             ..RenderTheme::for_canvas(false)
         };
         for color in [
-            Color {
-                r: 244,
-                g: 244,
-                b: 244,
-            },
-            Color {
-                r: 18,
-                g: 52,
-                b: 86,
-            },
-            Color { r: 255, g: 0, b: 0 },
+            Color::rgb(244, 244, 244),
+            Color::rgb(18, 52, 86),
+            Color::rgb(255, 0, 0),
         ] {
             assert_eq!(dark.span_color(color), reverse_color(color));
             assert_eq!(light.span_color(color), color);
             assert_eq!(incompatible.span_color(color), color);
             assert_eq!(
-                dark.on_background(Color {
-                    r: 255,
-                    g: 255,
-                    b: 255
-                })
-                .span_color(color),
+                dark.on_background(Color::rgb(255, 255, 255))
+                    .span_color(color),
                 reverse_color(color)
             );
             assert_eq!(
-                light
-                    .on_background(Color { r: 0, g: 0, b: 0 })
-                    .span_color(color),
+                light.on_background(Color::rgb(0, 0, 0)).span_color(color),
                 color
             );
             assert_eq!(
-                dark.on_surface(
-                    Color {
-                        r: 255,
-                        g: 255,
-                        b: 255
-                    },
-                    1.0
-                )
-                .span_color(color),
+                dark.on_surface(Color::rgb(255, 255, 255), 1.0)
+                    .span_color(color),
                 reverse_color(color)
             );
             assert_eq!(
-                light
-                    .on_surface(Color { r: 0, g: 0, b: 0 }, 1.0)
-                    .span_color(color),
+                light.on_surface(Color::rgb(0, 0, 0), 1.0).span_color(color),
                 color
             );
             assert_eq!(
                 incompatible
-                    .on_background(Color { r: 0, g: 0, b: 0 })
+                    .on_background(Color::rgb(0, 0, 0))
                     .span_color(color),
                 color
             );
@@ -294,11 +251,11 @@ mod tests {
         for case in fixture["cases"].as_array().unwrap() {
             let input = u32::from_str_radix(case["input"].as_str().unwrap(), 16).unwrap();
             let expected = u32::from_str_radix(case["dark"].as_str().unwrap(), 16).unwrap();
-            let color = reverse_color(Color {
-                r: (input >> 16) as u8,
-                g: (input >> 8) as u8,
-                b: input as u8,
-            });
+            let color = reverse_color(Color::rgb(
+                (input >> 16) as u8,
+                (input >> 8) as u8,
+                input as u8,
+            ));
             let actual = (input & 0xff000000)
                 | u32::from(color.r) << 16
                 | u32::from(color.g) << 8

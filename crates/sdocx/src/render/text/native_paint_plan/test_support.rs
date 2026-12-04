@@ -123,11 +123,7 @@ pub(super) fn model_content(case: &Case) -> RichTextBox {
     );
     RichTextBox {
         text: case.text_utf8.clone(),
-        color: Some(Color {
-            r: 37,
-            g: 37,
-            b: 37,
-        }),
+        color: Some(Color::rgb(37, 37, 37)),
         font_size: Some(case.requested_font_size_bits.map_or(50.0, f32::from_bits)),
         paragraphs: vec![RichTextParagraph {
             kind: RichTextParagraphType::Alignment,

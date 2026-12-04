@@ -269,11 +269,8 @@ fn full_utf16_coverage_uses_the_last_box_default_and_respects_explicit_false() {
             span(7, 1, 3, &[1, 0]),
         ],
     );
-    assert_eq!(decoded.color, Some(sdocx::Color { r: 0, g: 0, b: 255 }));
-    assert_eq!(
-        decoded.highlight_color,
-        Some(sdocx::Color { r: 0, g: 255, b: 0 })
-    );
+    assert_eq!(decoded.color, Some(sdocx::Color::rgb(0, 0, 255)));
+    assert_eq!(decoded.highlight_color, Some(sdocx::Color::rgb(0, 255, 0)));
     assert_eq!(decoded.font_size, Some(18.0));
     assert!(!decoded.underline);
     assert_eq!(decoded.spans.len(), 11);
@@ -334,14 +331,7 @@ fn uses_declared_bounds_rotation_and_utf16_style_ranges() {
     assert_eq!(decoded.bbox.x_min, -20.0);
     assert_eq!(decoded.bbox.y_max, 140.0);
     assert_eq!(decoded.font_size, Some(12.0));
-    assert_eq!(
-        decoded.color,
-        Some(sdocx::Color {
-            r: 0x12,
-            g: 0x34,
-            b: 0x56
-        })
-    );
+    assert_eq!(decoded.color, Some(sdocx::Color::rgb(0x12, 0x34, 0x56)));
     assert_eq!(decoded.spans.len(), 4);
     assert_eq!(
         (

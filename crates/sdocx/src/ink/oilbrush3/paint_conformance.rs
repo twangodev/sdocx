@@ -1815,11 +1815,7 @@ mod public_fallback_comparison {
                 width: V17_PAGE_WIDTH as u32,
                 height: V17_PAGE_HEIGHT as u32,
                 objects: vec![stroke.into()],
-                background_color: Some(Color {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                }),
+                background_color: Some(Color::rgb(255, 255, 255)),
                 ..Page::default()
             }],
             metadata: Default::default(),

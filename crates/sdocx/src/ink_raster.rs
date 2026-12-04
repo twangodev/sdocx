@@ -769,16 +769,16 @@ mod pencil_budget_atomic_tests {
         })).unwrap();
         let stroke = Stroke {
             points: vec![
-                crate::Point { x: 0., y: 0. },
-                crate::Point { x: 10., y: 0. },
-                crate::Point { x: 20., y: 0. },
-                crate::Point { x: 30., y: 10. },
+                crate::Point::new(0., 0.),
+                crate::Point::new(10., 0.),
+                crate::Point::new(20., 0.),
+                crate::Point::new(30., 10.),
             ],
             pressures: vec![0.25, 0.5, 0.75, 1.],
             tilts: vec![0.4; 4],
             orientations: vec![0.; 4],
             timestamps: vec![10, 20, 30, 40],
-            color: Some(crate::Color { r: 0, g: 0, b: 0 }),
+            color: Some(crate::Color::rgb(0, 0, 0)),
             pen_width: 2.,
             rendering: Some(rendering),
             ..Stroke::default()
@@ -953,7 +953,7 @@ mod fountain_snapshot_budget_tests {
             origin: InkRasterOrigin::TopLeft,
         };
         let prepared =
-            FountainV14Prepared::new(&stroke, context, crate::Point { x: 0., y: 1. }).unwrap();
+            FountainV14Prepared::new(&stroke, context, crate::Point::new(0., 1.)).unwrap();
         let mut canvas = InkRasterCanvas::new(context, [0; 4]).unwrap();
         canvas.remaining_work = 123;
         canvas.remaining_submissions = 7;
@@ -997,7 +997,7 @@ mod fountain_snapshot_budget_tests {
             origin: InkRasterOrigin::TopLeft,
         };
         let prepared =
-            FountainV14Prepared::new(&stroke, context, crate::Point { x: 0., y: 1. }).unwrap();
+            FountainV14Prepared::new(&stroke, context, crate::Point::new(0., 1.)).unwrap();
         let mut canvas = InkRasterCanvas::new(context, [0; 4]).unwrap();
         canvas.remaining_work = 0;
         let before = canvas.pixels.clone();

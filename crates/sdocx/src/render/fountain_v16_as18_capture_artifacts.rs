@@ -102,7 +102,7 @@ fn source_stroke(baseline: &serde_json::Value, rainbow: bool) -> Stroke {
     assert_eq!(stroke.tilts.len(), count);
     assert_eq!(stroke.orientations.len(), count);
     assert_eq!(stroke.timestamps.len(), count);
-    stroke.color = Some(Color { r: 0, g: 0, b: 0 });
+    stroke.color = Some(Color::rgb(0, 0, 0));
     stroke.pen_width = f32::from_bits(0x4111_de6a);
     let rendering = stroke.rendering.as_mut().expect("saved rendering metadata");
     rendering.advanced_settings = Some("18;0;100;".into());

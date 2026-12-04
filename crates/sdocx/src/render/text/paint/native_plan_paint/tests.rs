@@ -19,11 +19,7 @@ fn capture() -> serde_json::Value {
 fn content(case: &serde_json::Value) -> RichTextBox {
     RichTextBox {
         text: case["text_utf8"].as_str().unwrap().into(),
-        color: Some(Color {
-            r: 37,
-            g: 37,
-            b: 37,
-        }),
+        color: Some(Color::rgb(37, 37, 37)),
         font_size: Some(
             case["requested_font_size_bits"]
                 .as_u64()

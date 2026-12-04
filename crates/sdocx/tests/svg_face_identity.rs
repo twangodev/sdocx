@@ -38,7 +38,7 @@ fn document() -> Document {
     let text = RichTextBox {
         bbox,
         text: "WW".into(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(20.0),
         spans: vec![
             font_name(1..2, "Roboto-Bold"),

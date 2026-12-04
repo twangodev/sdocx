@@ -45,7 +45,7 @@ fn text(value: &str) -> RichTextBox {
     RichTextBox {
         bbox: bounds(),
         text: value.into(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(10.0),
         ..RichTextBox::default()
     }
@@ -160,11 +160,7 @@ fn document(context: Context, mut content: RichTextBox) -> Document {
             width: 1800,
             height: 800,
             content_bbox: bounds(),
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             objects: vec![PageElement::TextBox(content).into()],
             ..Page::default()
         }],
@@ -2989,10 +2985,7 @@ fn stroke_only_pages_do_not_embed_font_styles() {
     document.pages[0].objects = vec![
         sdocx::Stroke {
             bbox: bounds(),
-            points: vec![
-                sdocx::Point { x: 20.0, y: 20.0 },
-                sdocx::Point { x: 40.0, y: 40.0 },
-            ],
+            points: vec![sdocx::Point::new(20.0, 20.0), sdocx::Point::new(40.0, 40.0)],
             pen_width: 2.0,
             ..sdocx::Stroke::default()
         }

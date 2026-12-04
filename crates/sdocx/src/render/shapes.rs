@@ -569,11 +569,7 @@ pub(super) fn render_line(
 pub(super) fn shape_paint(paint: &crate::ShapePaint, theme: RenderTheme) -> (String, f64) {
     match paint {
         crate::ShapePaint::Solid(argb) => {
-            let color = Color {
-                r: (argb >> 16) as u8,
-                g: (argb >> 8) as u8,
-                b: *argb as u8,
-            };
+            let color = Color::rgb((argb >> 16) as u8, (argb >> 8) as u8, *argb as u8);
             let color = theme.foreground(Some(color));
             (color, f64::from((argb >> 24) as u8) / 255.0)
         }

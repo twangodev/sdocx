@@ -29,24 +29,15 @@ pub(crate) fn decode_stroke_after_base(
         // then rounds each compressed delta addition at float precision.
         let mut x = fixed.read_f64("first x")? as f32;
         let mut y = fixed.read_f64("first y")? as f32;
-        points.push(Point {
-            x: f64::from(x),
-            y: f64::from(y),
-        });
+        points.push(Point::new(f64::from(x), f64::from(y)));
         for _ in 1..count {
             x += signed_delta(fixed.read_u16("x delta")?, 32.0) as f32;
             y += signed_delta(fixed.read_u16("y delta")?, 32.0) as f32;
-            points.push(Point {
-                x: f64::from(x),
-                y: f64::from(y),
-            });
+            points.push(Point::new(f64::from(x), f64::from(y)));
         }
     } else {
         for _ in 0..count {
-            points.push(Point {
-                x: fixed.read_f64("x")?,
-                y: fixed.read_f64("y")?,
-            });
+            points.push(Point::new(fixed.read_f64("x")?, fixed.read_f64("y")?));
         }
     }
     if points

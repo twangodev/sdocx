@@ -258,10 +258,7 @@ impl Pass<'_> {
         if !self.history.replay {
             return;
         }
-        self.dots.points.push(Point {
-            x: p.x as f64,
-            y: p.y as f64,
-        });
+        self.dots.points.push(Point::new(p.x as f64, p.y as f64));
         self.dots.radii.push(r.max(0.1) as f64);
     }
     fn line(&mut self, p: P, pressure: f32, tilt: f32, time: i64) {
@@ -1393,7 +1390,7 @@ mod tests {
         let mut stroke = reference().stroke;
         stroke.rendering.as_mut().unwrap().advanced_settings = Some("14;".into());
         stroke.pen_width = 99.;
-        stroke.points = vec![Point { x: 0., y: 0. }];
+        stroke.points = vec![Point::new(0., 0.)];
         stroke.pressures = vec![0.5];
         stroke.timestamps = vec![0];
         stroke.rendering.as_mut().unwrap().style.initial_tolerance = None;
@@ -1410,7 +1407,7 @@ mod tests {
     #[test]
     fn v16_rejects_negative_or_nonfinite_style_size_before_native_clamp() {
         let mut stroke = reference().stroke;
-        stroke.points = vec![Point { x: 0., y: 0. }];
+        stroke.points = vec![Point::new(0., 0.)];
         stroke.pressures = vec![0.5];
         stroke.timestamps = vec![0];
         stroke.pen_width = 99.;
@@ -1425,7 +1422,7 @@ mod tests {
     #[test]
     fn unsupported_settings_and_unbounded_inputs_use_the_fallback() {
         let mut s = reference().stroke;
-        s.points = vec![Point { x: 0., y: 0. }, Point { x: 10., y: 10. }];
+        s.points = vec![Point::new(0., 0.), Point::new(10., 10.)];
         s.pressures = vec![0.5; 2];
         s.timestamps = vec![0, 8];
         assert!(prepare(&s).is_some());
@@ -1452,7 +1449,7 @@ mod tests {
     #[test]
     fn fixed_width_requires_a_verified_profile_and_saved_width() {
         let mut s = reference().stroke;
-        s.points = vec![Point { x: 20., y: 30. }];
+        s.points = vec![Point::new(20., 30.)];
         s.pressures = vec![0.5];
         s.timestamps = vec![0];
         let r = s.rendering.as_mut().unwrap();
@@ -1596,7 +1593,7 @@ mod tests {
     fn v17_rainbow_single_tap_and_duplicate_zero_length_select_at_zero() {
         // Tiny native receipt SHA-256 72ce4cc1c35e335db4075c17ecff2eb72888da5c8410fa0a88db574a1a519d9e.
         let mut stroke = reference().stroke;
-        stroke.points = vec![Point { x: 20., y: 30. }];
+        stroke.points = vec![Point::new(20., 30.)];
         stroke.pressures = vec![0.5];
         stroke.tilts = vec![0.];
         stroke.timestamps = vec![0];
@@ -1628,7 +1625,7 @@ mod tests {
         // Duplicate samples do not enter drawLine; the native tap path selects
         // at zero and keeps the one terminal stamp in both modes.
         let mut duplicate = stroke;
-        duplicate.points.push(Point { x: 20., y: 30. });
+        duplicate.points.push(Point::new(20., 30.));
         duplicate.pressures.push(0.5);
         duplicate.tilts.push(0.);
         duplicate.timestamps.push(1);
@@ -1652,7 +1649,7 @@ mod tests {
     #[test]
     fn v17_rainbow_rejects_invalid_or_unbounded_profiles_before_sampling() {
         let mut stroke = reference().stroke;
-        stroke.points = vec![Point { x: 0., y: 0. }, Point { x: 8., y: 0. }];
+        stroke.points = vec![Point::new(0., 0.), Point::new(8., 0.)];
         stroke.pressures = vec![0.5; 2];
         stroke.tilts = vec![0.; 2];
         stroke.timestamps = vec![0, 1];

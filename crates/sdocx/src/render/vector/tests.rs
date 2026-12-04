@@ -87,11 +87,8 @@ fn definitions_share_one_page_counter_across_nested_scopes() {
 #[test]
 fn polyline_replay_offsets_preserve_complete_coordinate_pairs() {
     let points = [
-        crate::Point {
-            x: -12.345,
-            y: 67.89,
-        },
-        crate::Point { x: 1000., y: 0. },
+        crate::Point::new(-12.345, 67.89),
+        crate::Point::new(1000., 0.),
     ];
     let mut scene = Scene::new(Svg::new());
     scene.push(polyline(&points, true));
@@ -141,10 +138,7 @@ fn invalid_values_omit_the_element_without_emitting_partial_geometry() {
         scene.push(Rectangle::new().width(invalid));
         scene.push(Path::new().data(Data::new().move_to((0, 0)).line_to((invalid, 1))));
         scene.push(polyline(
-            &[
-                crate::Point { x: 0., y: 0. },
-                crate::Point { x: invalid, y: 1. },
-            ],
+            &[crate::Point::new(0., 0.), crate::Point::new(invalid, 1.)],
             true,
         ));
         scene.scope(

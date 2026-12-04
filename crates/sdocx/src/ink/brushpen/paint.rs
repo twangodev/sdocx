@@ -670,11 +670,11 @@ mod tests {
             timestamps,
             tilts,
             orientations,
-            color: Some(crate::Color {
-                r: ((argb >> 16) & 0xff) as u8,
-                g: ((argb >> 8) & 0xff) as u8,
-                b: (argb & 0xff) as u8,
-            }),
+            color: Some(crate::Color::rgb(
+                ((argb >> 16) & 0xff) as u8,
+                ((argb >> 8) & 0xff) as u8,
+                (argb & 0xff) as u8,
+            )),
             pen_width: size,
         }
     }
@@ -2579,10 +2579,9 @@ mod tests {
         invalid.pressures.pop();
         assert!(crate::sample_brushpen_glv10_host(&invalid, 1920, 1080).is_none());
         invalid = public_stroke.clone();
-        invalid.points.resize(
-            super::super::MAX_SAMPLES + 1,
-            crate::Point { x: 0.0, y: 0.0 },
-        );
+        invalid
+            .points
+            .resize(super::super::MAX_SAMPLES + 1, crate::Point::new(0.0, 0.0));
         invalid.timestamps.resize(super::super::MAX_SAMPLES + 1, 0);
         invalid.pressures.resize(super::super::MAX_SAMPLES + 1, 0.0);
         invalid

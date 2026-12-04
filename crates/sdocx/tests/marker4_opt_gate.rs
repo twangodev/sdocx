@@ -6,9 +6,9 @@ fn stroke() -> Stroke {
         serde_json::from_str(include_str!("../../../conformance/marker4-v7.json")).unwrap();
     let mut s: Stroke = serde_json::from_value(base["stroke"].clone()).unwrap();
     s.points = vec![
-        sdocx::Point { x: 30., y: 30. },
-        sdocx::Point { x: 50., y: 40. },
-        sdocx::Point { x: 70., y: 55. },
+        sdocx::Point::new(30., 30.),
+        sdocx::Point::new(50., 40.),
+        sdocx::Point::new(70., 55.),
     ];
     s.pressures = vec![0.5; 3];
     s.tilts = vec![0.; 3];
@@ -17,11 +17,7 @@ fn stroke() -> Stroke {
     r.tool_type_raw = 0;
     r.style.pen_size = Some(4.);
     s.pen_width = 4.;
-    s.color = Some(Color {
-        r: 0x33,
-        g: 0x96,
-        b: 0xff,
-    });
+    s.color = Some(Color::rgb(0x33, 0x96, 0xff));
     s
 }
 fn svg(s: Stroke, scale: Option<u32>) -> String {
@@ -30,11 +26,7 @@ fn svg(s: Stroke, scale: Option<u32>) -> String {
             uuid: "test".into(),
             width: 256,
             height: 256,
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             objects: vec![s.into()],
             ..Page::default()
         }],
@@ -58,11 +50,7 @@ fn gate_and_fallback() {
             uuid: "test".into(),
             width: 256,
             height: 256,
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             objects: vec![stroke.into()],
             ..Page::default()
         }],
@@ -132,7 +120,7 @@ fn gate_and_fallback() {
     missing_argb.rendering.as_mut().unwrap().style.color_argb = None;
     assert_eq!(svg(missing_argb.clone(), Some(1)), svg(missing_argb, None));
     let mut different = s.clone();
-    different.color = Some(Color { r: 1, g: 2, b: 3 });
+    different.color = Some(Color::rgb(1, 2, 3));
     assert_eq!(svg(different.clone(), Some(1)), svg(different, None));
     let mut v = s.clone();
     v.pressures.pop();
@@ -150,11 +138,7 @@ fn replay_and_descendants_use_fallback() {
             uuid: "test".into(),
             width: 256,
             height: 256,
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             objects: vec![object],
             ..Page::default()
         }],

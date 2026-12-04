@@ -10,11 +10,7 @@ fn ink(records: Vec<[f32; 9]>, bounds: BoundingBox) -> PreparedInkPen2V9 {
         enhanced_antialias: true,
         records,
         sample_ends: vec![0, count],
-        color: Color {
-            r: 20,
-            g: 40,
-            b: 60,
-        },
+        color: Color::rgb(20, 40, 60),
         opacity: 1.0,
         bounds,
     }

@@ -493,11 +493,7 @@ mod paper_sampling_tests {
             records: vec![[1.0, 1.0, 0.5, 0.0, 0.0]],
             sample_ends: vec![1],
             bounds: BoundingBox::new(0.5, 0.5, 1.5, 1.5),
-            color: crate::Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            },
+            color: crate::Color::rgb(255, 255, 255),
             opacity: 0.0,
         }
     }

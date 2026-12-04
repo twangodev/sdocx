@@ -9,7 +9,7 @@ fn text(value: &str) -> RichTextBox {
     RichTextBox {
         bbox: BoundingBox::new(20.0, 20.0, 220.0, 220.0),
         text: value.into(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(15.0),
         margins: Some([2.0, 3.0, 4.0, 5.0]),
         ..RichTextBox::default()
@@ -22,11 +22,7 @@ fn document(element: PageElement) -> Document {
             uuid: "placed-layout".into(),
             width: 1080,
             height: 1527,
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             objects: vec![element.into()],
             ..Page::default()
         }],
@@ -442,11 +438,7 @@ fn empty_placed_text_keeps_its_highlight_without_an_empty_text_node() {
     let mut content = text("");
     content.margins = Some([0.0; 4]);
     content.gravity = Some(1);
-    content.highlight_color = Some(Color {
-        r: 255,
-        g: 255,
-        b: 0,
-    });
+    content.highlight_color = Some(Color::rgb(255, 255, 0));
     let svg = render(content);
     assert!(lines(&svg).is_empty());
     let xml = roxmltree::Document::parse(&svg).unwrap();

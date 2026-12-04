@@ -410,12 +410,9 @@ fn captured_controls_shared_scene_exports() {
             ..crate::Stroke::default()
         };
         stroke.points = vec![
-            crate::Point { x: 128., y: 128. },
-            crate::Point { x: 138., y: 128. },
-            crate::Point {
-                x: 128. + end,
-                y: 126.,
-            },
+            crate::Point::new(128., 128.),
+            crate::Point::new(138., 128.),
+            crate::Point::new(128. + end, 126.),
         ];
         stroke.pressures = vec![0.3, pressure, if name == "pressure" { 0.9 } else { 1. }];
         stroke.pen_width = width;

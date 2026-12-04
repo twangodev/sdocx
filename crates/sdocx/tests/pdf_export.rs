@@ -283,11 +283,7 @@ fn document_export_uses_visible_layout_and_color_options() {
         uuid: "page".into(),
         width: 200,
         height: 100,
-        background_color: Some(sdocx::Color {
-            r: 252,
-            g: 252,
-            b: 252,
-        }),
+        background_color: Some(sdocx::Color::rgb(252, 252, 252)),
         ..sdocx::Page::default()
     };
     let document = sdocx::Document {
@@ -504,11 +500,7 @@ fn selected_document() -> sdocx::Document {
                 width,
                 height,
                 content_bbox: Default::default(),
-                background_color: Some(sdocx::Color {
-                    r: red,
-                    g: 20,
-                    b: 30,
-                }),
+                background_color: Some(sdocx::Color::rgb(red, 20, 30)),
                 template: None,
                 background: Default::default(),
                 objects: Vec::new(),
@@ -717,11 +709,7 @@ fn native_png_jpeg_and_webp_keep_images_and_vector_backgrounds() {
             .decode(encoded)
             .unwrap();
         let mut document = image_document(mime, data);
-        document.pages[1].background_color = Some(sdocx::Color {
-            r: 255,
-            g: 255,
-            b: 255,
-        });
+        document.pages[1].background_color = Some(sdocx::Color::rgb(255, 255, 255));
         let bytes =
             sdocx::render_document_pdf(&document, &Default::default(), &no_fonts()).unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();

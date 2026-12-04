@@ -2064,11 +2064,7 @@ fn synthetic_radial_line_exports_preserve_alpha_step_and_geometry() {
                 uuid: "page".into(),
                 width: 192,
                 height: 192,
-                background_color: Some(crate::Color {
-                    r: 255,
-                    g: 255,
-                    b: 255,
-                }),
+                background_color: Some(crate::Color::rgb(255, 255, 255)),
                 objects: vec![crate::PageElement::Line(control).into()],
                 ..crate::Page::default()
             }],

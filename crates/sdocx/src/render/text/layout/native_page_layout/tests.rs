@@ -5,7 +5,7 @@ use crate::{Color, RichTextBox};
 fn source(input: &serde_json::Value) -> RichTextBox {
     RichTextBox {
         text: input["source_utf8"].as_str().unwrap().into(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(
             input["requested_font_size_bits"]
                 .as_u64()

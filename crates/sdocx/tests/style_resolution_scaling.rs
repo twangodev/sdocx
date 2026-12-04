@@ -10,11 +10,7 @@ fn text_box(spans: Vec<RichTextSpan>) -> RichTextBox {
     RichTextBox {
         bbox: BoundingBox::new(0.0, 0.0, 100_000.0, 100.0),
         text: "A".repeat(10_000),
-        color: Some(Color {
-            r: 38,
-            g: 38,
-            b: 38,
-        }),
+        color: Some(Color::rgb(38, 38, 38)),
         font_size: Some(10.0),
         spans,
         ..RichTextBox::default()

@@ -12,12 +12,12 @@ fn main() {
             "properties": {"compressed":true,"replay_only":false,"stylus_channels":false,"eraser":false,"fixed_width":false,"millisecond_timestamps":false,"top_layer_pen":false,"alpha_lock":false,"binary_added":true,"generated":false,"fixed_opacity":false,"rainbow_effect":false,"straighten":false,"reveal_mode":false},
             "style": style
         })).unwrap()),
-        points: vec![Point{x:64.0,y:64.0}, Point{x:72.0,y:70.0}, Point{x:82.0,y:60.0}],
+        points: vec![Point::new(64.0, 64.0), Point::new(72.0, 70.0), Point::new(82.0, 60.0)],
         pressures: vec![0.3,0.6,1.0],
         timestamps: vec![100,110,120],
         tilts: vec![0.0;3],
         orientations: vec![0.0;3],
-        color: Some(Color{r:51,g:102,b:153}),
+        color: Some(Color::rgb(51, 102, 153)),
         pen_width: 10.0,
         ..Stroke::default()
     };
@@ -26,11 +26,7 @@ fn main() {
             uuid: "crayon2-varied".into(),
             width: 256,
             height: 256,
-            background_color: Some(Color {
-                r: 64,
-                g: 128,
-                b: 192,
-            }),
+            background_color: Some(Color::rgb(64, 128, 192)),
             objects: vec![stroke.into()],
             ..Page::default()
         }],

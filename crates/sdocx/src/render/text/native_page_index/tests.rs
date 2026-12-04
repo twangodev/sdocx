@@ -77,7 +77,7 @@ fn measured_capture() -> MeasuredCapture {
 fn content(input: &MeasuredInput) -> RichTextBox {
     RichTextBox {
         text: input.source_utf8.clone(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(input.requested_font_size_bits.map_or(17.0, f32::from_bits)),
         margins: input
             .requested_margin_bits

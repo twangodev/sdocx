@@ -60,12 +60,12 @@ fn prepared_cache_reuse_preserves_direction_for_next_native_source() {
             InkRasterCanvas::from_pixels(context, pixels(&receipt["prior_inputs"]["clear"]))
                 .unwrap();
         let mut cache = HashMap::new();
-        let mut direction = Point { x: 0., y: 1. };
+        let mut direction = Point::new(0., 1.);
         for (step, &id) in sequence.iter().enumerate() {
             let case = &receipt["cases"][format!("scene_top_1_clear_{step}_{id}")];
             if sequence == [29, 30, 30] && step == 1 {
                 cache.clear();
-                direction = Point { x: 0., y: 1. };
+                direction = Point::new(0., 1.);
             }
             cache.entry(id).or_insert_with(|| {
                 let input = sources.iter().find(|value| value["index"] == id).unwrap();

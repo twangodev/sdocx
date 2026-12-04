@@ -109,11 +109,10 @@ pub(crate) fn prepare_source(
         (native_argb >> 8) as u8,
         native_argb as u8,
     ];
-    let source_color = stroke.color.unwrap_or(Color {
-        r: native_rgb[0],
-        g: native_rgb[1],
-        b: native_rgb[2],
-    });
+    let source_color =
+        stroke
+            .color
+            .unwrap_or(Color::rgb(native_rgb[0], native_rgb[1], native_rgb[2]));
     let resolved = theme.foreground_color(source_color);
     let rgb = [resolved.r, resolved.g, resolved.b];
 

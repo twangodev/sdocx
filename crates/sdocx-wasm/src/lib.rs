@@ -695,17 +695,13 @@ mod tests {
                 "style": style
             })).unwrap()),
             points: vec![
-                sdocx::Point { x: 20., y: 20. },
-                sdocx::Point { x: 30., y: 20. },
-                sdocx::Point { x: 40., y: 30. },
-                sdocx::Point { x: 50., y: 30. },
+                sdocx::Point::new(20., 20.),
+                sdocx::Point::new(30., 20.),
+                sdocx::Point::new(40., 30.),
+                sdocx::Point::new(50., 30.),
             ],
             pressures: vec![1.; 4],
-            color: Some(sdocx::Color {
-                r: 0x99,
-                g: 0x44,
-                b: 0x22,
-            }),
+            color: Some(sdocx::Color::rgb(0x99, 0x44, 0x22)),
             pen_width: 2.,
             ..sdocx::Stroke::default()
         };

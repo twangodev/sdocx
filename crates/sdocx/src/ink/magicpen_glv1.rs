@@ -136,10 +136,7 @@ pub(crate) fn prepare_source_v1(stroke: &Stroke) -> Option<PreparedMagicPenV1> {
         if !x.is_finite() || !y.is_finite() || !radius.is_finite() || radius < 0.0 {
             return None;
         }
-        prepared_points.push(Point {
-            x: f64::from(x),
-            y: f64::from(y),
-        });
+        prepared_points.push(Point::new(f64::from(x), f64::from(y)));
         radii.push(radius);
         let next = BoundingBox::new(
             f64::from(x - radius),

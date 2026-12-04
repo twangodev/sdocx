@@ -62,23 +62,19 @@ pub enum ColorValue {
     Gray(UnitInterval),
 }
 impl ColorValue {
-    pub const BLACK: Self = Self::Rgb(crate::Color { r: 0, g: 0, b: 0 });
-    pub const WHITE: Self = Self::Rgb(crate::Color {
-        r: 255,
-        g: 255,
-        b: 255,
-    });
+    pub const BLACK: Self = Self::Rgb(crate::Color::rgb(0, 0, 0));
+    pub const WHITE: Self = Self::Rgb(crate::Color::rgb(255, 255, 255));
     pub fn from_hex(text: &str) -> Option<Self> {
         let hex = text.strip_prefix('#')?;
         if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }
         let rgb = u32::from_str_radix(hex, 16).ok()?;
-        Some(Self::Rgb(crate::Color {
-            r: (rgb >> 16) as u8,
-            g: (rgb >> 8) as u8,
-            b: rgb as u8,
-        }))
+        Some(Self::Rgb(crate::Color::rgb(
+            (rgb >> 16) as u8,
+            (rgb >> 8) as u8,
+            rgb as u8,
+        )))
     }
     pub fn gray(level: f64) -> Option<Self> {
         Number::new(level)

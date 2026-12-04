@@ -241,10 +241,7 @@ mod tests {
                 },
             }),
             bbox: source_bbox,
-            points: vec![crate::Point {
-                x: 101.25,
-                y: 202.5,
-            }],
+            points: vec![crate::Point::new(101.25, 202.5)],
             pressures: Vec::new(),
             timestamps: Vec::new(),
             tilts: Vec::new(),
@@ -444,10 +441,7 @@ mod tests {
                 .as_deref_mut()
                 .unwrap()
                 .uuid = "7496fa0a".to_owned();
-            stroke.points[0] = crate::Point {
-                x: 227.512_313_842_773_44,
-                y: 1_789.198_974_609_375,
-            };
+            stroke.points[0] = crate::Point::new(227.512_313_842_773_44, 1_789.198_974_609_375);
             stroke.pen_width = f32::from_bits(0x40ec302c);
             stroke.rendering.as_mut().unwrap().style.pen_size = Some(f32::from_bits(0x40ec302c));
         }

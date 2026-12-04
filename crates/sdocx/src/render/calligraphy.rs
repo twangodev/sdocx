@@ -165,11 +165,7 @@ fn render_with_parts(
     {
         return Err(AdapterError::InvalidViewport);
     }
-    let color = ColorValue::Rgb(crate::Color {
-        r: mesh.rgb[0],
-        g: mesh.rgb[1],
-        b: mesh.rgb[2],
-    });
+    let color = ColorValue::Rgb(crate::Color::rgb(mesh.rgb[0], mesh.rgb[1], mesh.rgb[2]));
     let mut definitions = Definitions::new();
     let mut core_paths = Vec::new();
     for (lane, triangles) in [&mesh.core_232, &mesh.core_240].into_iter().enumerate() {

@@ -1233,7 +1233,7 @@ mod tests {
                 font_size: 12.0,
                 family: None,
                 color: "#000000".into(),
-                source_color: crate::Color { r: 0, g: 0, b: 0 },
+                source_color: crate::Color::rgb(0, 0, 0),
                 bold: false,
                 italic: true,
                 underline: false,

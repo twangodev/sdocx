@@ -129,11 +129,7 @@ fn native_grid_is_vector_scales_by_document_axis_and_clears_the_top_margin() {
 #[test]
 fn unknown_or_ambiguous_templates_keep_the_solid_background() {
     let mut document = template_document(7, 1848, 2613, 0);
-    document.pages[0].background_color = Some(sdocx::Color {
-        r: 18,
-        g: 52,
-        b: 86,
-    });
+    document.pages[0].background_color = Some(sdocx::Color::rgb(18, 52, 86));
     for orientation in [None, Some(99)] {
         document.metadata.orientation = orientation;
         let svg = &sdocx::render_document_svg(&document, &Default::default())[0].svg;
@@ -246,11 +242,7 @@ fn saved_background_alpha_and_presence_participate_in_compatibility_page_equalit
     assert_eq!(sentinel.pages[0].background.color_argb, Some(u32::MAX));
     assert_eq!(
         sentinel.pages[0].background_color,
-        Some(sdocx::Color {
-            r: 255,
-            g: 255,
-            b: 255
-        })
+        Some(sdocx::Color::rgb(255, 255, 255))
     );
     #[cfg(feature = "serde")]
     {

@@ -24,20 +24,16 @@ fn compare() {
     let rendering:StrokeRendering=serde_json::from_value(serde_json::json!({"metadata":null,"pen_name":"com.samsung.android.sdk.pen.pen.preload.Pencil2","advanced_settings":"14;","tool_type_raw":2,"properties":props,"style":style})).unwrap();
     let s = Stroke {
         points: vec![
-            Point { x: 0., y: 0. },
-            Point { x: 10., y: 0. },
-            Point { x: 20., y: 0. },
-            Point { x: 30., y: 10. },
+            Point::new(0., 0.),
+            Point::new(10., 0.),
+            Point::new(20., 0.),
+            Point::new(30., 10.),
         ],
         pressures: vec![0.25, 0.5, 0.75, 1.],
         tilts: vec![0.4; 4],
         orientations: vec![0.; 4],
         timestamps: vec![10, 20, 30, 40],
-        color: Some(Color {
-            r: 0x33,
-            g: 0x66,
-            b: 0x99,
-        }),
+        color: Some(Color::rgb(0x33, 0x66, 0x99)),
         pen_width: 2.,
         rendering: Some(rendering),
         ..Stroke::default()
@@ -98,11 +94,11 @@ fn compare() {
             16,
         )
         .unwrap();
-        current.color = Some(Color {
-            r: (argb >> 16) as u8,
-            g: (argb >> 8) as u8,
-            b: argb as u8,
-        });
+        current.color = Some(Color::rgb(
+            (argb >> 16) as u8,
+            (argb >> 8) as u8,
+            argb as u8,
+        ));
         let rendering = current.rendering.as_mut().unwrap();
         rendering.style.color_argb = Some(argb);
         rendering.style.pen_size = Some(current.pen_width);
@@ -191,18 +187,14 @@ fn compare() {
         let mut current = s.clone();
         if index == 1 {
             current.points = vec![
-                Point { x: 0., y: 2. },
-                Point { x: 10., y: 2. },
-                Point { x: 20., y: 4. },
-                Point { x: 30., y: 12. },
+                Point::new(0., 2.),
+                Point::new(10., 2.),
+                Point::new(20., 4.),
+                Point::new(30., 12.),
             ];
             current.pressures = vec![0.9, 0.7, 0.5, 0.3];
             current.pen_width = 10.;
-            current.color = Some(Color {
-                r: 0xcc,
-                g: 0x33,
-                b: 0x44,
-            });
+            current.color = Some(Color::rgb(0xcc, 0x33, 0x44));
             let mut r = serde_json::to_value(current.rendering.as_ref().unwrap()).unwrap();
             r["style"]["pen_size"] = serde_json::json!(10.);
             r["style"]["color_argb"] = serde_json::json!(0xc0cc3344u32);
@@ -293,20 +285,16 @@ fn worker_v259_geometry_probe() {
     let rendering:StrokeRendering=serde_json::from_value(serde_json::json!({"metadata":null,"pen_name":"com.samsung.android.sdk.pen.pen.preload.Pencil2","advanced_settings":"14;","tool_type_raw":2,"properties":props,"style":style})).unwrap();
     let s = Stroke {
         points: vec![
-            Point { x: 0., y: 0. },
-            Point { x: 10., y: 0. },
-            Point { x: 20., y: 0. },
-            Point { x: 30., y: 10. },
+            Point::new(0., 0.),
+            Point::new(10., 0.),
+            Point::new(20., 0.),
+            Point::new(30., 10.),
         ],
         pressures: vec![0.25, 0.5, 0.75, 1.],
         tilts: vec![0.4; 4],
         orientations: vec![0.; 4],
         timestamps: vec![10, 20, 30, 40],
-        color: Some(Color {
-            r: 0x33,
-            g: 0x66,
-            b: 0x99,
-        }),
+        color: Some(Color::rgb(0x33, 0x66, 0x99)),
         pen_width: 2.,
         rendering: Some(rendering),
         ..Stroke::default()

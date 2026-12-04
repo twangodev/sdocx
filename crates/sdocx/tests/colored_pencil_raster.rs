@@ -97,11 +97,11 @@ fn source_input(input: &Value, argb: u32) -> Stroke {
             .map(|v| f64::from(bits(v)))
             .collect(),
         pen_width: size,
-        color: Some(Color {
-            r: (argb >> 16) as u8,
-            g: (argb >> 8) as u8,
-            b: argb as u8,
-        }),
+        color: Some(Color::rgb(
+            (argb >> 16) as u8,
+            (argb >> 8) as u8,
+            argb as u8,
+        )),
         rendering: Some(rendering),
         ..Stroke::default()
     }
@@ -522,7 +522,7 @@ fn unsupported_profiles_invalid_channels_and_resource_failures_are_atomic() {
         Err(InkRasterError::InvalidStroke(_))
     ));
     rejected = stroke.clone();
-    rejected.points.resize(4097, Point { x: 0., y: 0. });
+    rejected.points.resize(4097, Point::new(0., 0.));
     assert!(matches!(
         canvas.paint(&rejected, profile()),
         Err(InkRasterError::WorkLimit)

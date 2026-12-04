@@ -382,11 +382,7 @@ mod tests {
                 enhanced_antialias: true,
                 records: vec![[32.25, 32.5, extent, extent, 0.2, 0.7, 0., 0., 0.]],
                 sample_ends: vec![1],
-                color: crate::Color {
-                    r: 51,
-                    g: 102,
-                    b: 153,
-                },
+                color: crate::Color::rgb(51, 102, 153),
                 opacity: 0.5,
                 bounds: crate::BoundingBox::new(
                     32.25 - f64::from(extent),
@@ -469,11 +465,7 @@ mod tests {
                 [32.5, 32.5, 1., 1., 0., 0.3, 0.2, 0.4, 0.6],
             ],
             sample_ends: vec![0, 2],
-            color: crate::Color {
-                r: 51,
-                g: 102,
-                b: 153,
-            },
+            color: crate::Color::rgb(51, 102, 153),
             opacity: f64::from(f32::from(alpha) / 255.),
             bounds: crate::BoundingBox::new(31.5, 31.5, 33.5, 33.5),
         };
@@ -502,11 +494,7 @@ mod tests {
             enhanced_antialias,
             records,
             sample_ends: vec![0, 2],
-            color: crate::Color {
-                r: 51,
-                g: 102,
-                b: 153,
-            },
+            color: crate::Color::rgb(51, 102, 153),
             opacity: f64::from(f32::from(alpha) / 255.),
             bounds: crate::BoundingBox::new(24.5, 24.5, 40.5, 40.5),
         };
@@ -592,7 +580,7 @@ mod tests {
             enhanced_antialias: true,
             records: vec![[32., 32., 1., 1., 0.5, 0.8, 1., 0., 0.]],
             sample_ends: vec![0, 1],
-            color: crate::Color { r: 0, g: 0, b: 0 },
+            color: crate::Color::rgb(0, 0, 0),
             opacity: 0.0,
             bounds: crate::BoundingBox::new(31., 31., 33., 33.),
         };
@@ -612,7 +600,7 @@ mod tests {
                     enhanced_antialias,
                     sample_ends: vec![0, records.len()],
                     records,
-                    color: crate::Color { r: 0, g: 0, b: 0 },
+                    color: crate::Color::rgb(0, 0, 0),
                     opacity: 0.5,
                     bounds: crate::BoundingBox::new(31., 31., 33., 33.),
                 };
@@ -636,7 +624,7 @@ mod tests {
             enhanced_antialias: true,
             records: vec![[32., 32., 1., 1., 0.5, 0.8, 1., 0., 0.]],
             sample_ends: vec![0, 1],
-            color: crate::Color { r: 0, g: 0, b: 0 },
+            color: crate::Color::rgb(0, 0, 0),
             opacity: 0.5,
             bounds: crate::BoundingBox::new(31., 31., 33., 33.),
         };

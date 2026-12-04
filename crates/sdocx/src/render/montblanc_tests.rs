@@ -113,11 +113,7 @@ fn source(points: &[[f32; 2]], pressure: &[f32]) -> Stroke {
         timestamps: vec![],
         tilts: vec![],
         orientations: vec![],
-        color: Some(Color {
-            r: 51,
-            g: 102,
-            b: 153,
-        }),
+        color: Some(Color::rgb(51, 102, 153)),
         pen_width: 2.0,
     }
 }
@@ -183,29 +179,26 @@ fn unsupported_inputs_keep_generic_output() {
     s.tilts.push(0.);
     cases.push(s);
     let mut s = base.clone();
-    s.points.push(Point { x: 160., y: 130. });
+    s.points.push(Point::new(160., 130.));
     s.pressures.push(0.5);
-    s.points.push(Point { x: 170., y: 130. });
+    s.points.push(Point::new(170., 130.));
     s.pressures.push(0.5);
-    s.points.push(Point { x: 180., y: 130. });
+    s.points.push(Point::new(180., 130.));
     s.pressures.push(0.5);
-    s.points.push(Point { x: 190., y: 130. });
+    s.points.push(Point::new(190., 130.));
     s.pressures.push(0.5);
-    s.points.push(Point { x: 200., y: 130. });
+    s.points.push(Point::new(200., 130.));
     s.pressures.push(0.5);
-    s.points.push(Point { x: 210., y: 130. });
+    s.points.push(Point::new(210., 130.));
     s.pressures.push(0.5);
-    s.points.push(Point { x: 220., y: 130. });
+    s.points.push(Point::new(220., 130.));
     s.pressures.push(0.5);
-    s.points.push(Point { x: 230., y: 130. });
+    s.points.push(Point::new(230., 130.));
     s.pressures.push(0.5);
-    s.points.push(Point { x: 240., y: 130. });
+    s.points.push(Point::new(240., 130.));
     s.pressures.push(0.5);
     for i in 0..9 {
-        s.points.push(Point {
-            x: 250. + i as f64 * 10.,
-            y: 130.,
-        });
+        s.points.push(Point::new(250. + i as f64 * 10., 130.));
         s.pressures.push(0.5);
     }
     cases.push(s);
@@ -291,9 +284,9 @@ fn move_admission_boundary_falls_back() {
 #[test]
 fn page_budget_falls_back_and_preserves_stroke_order() {
     let mut first = source(&[[0., 0.], [10., 0.], [20., 2.]], &[0.3, 0.6, 1.]);
-    first.color = Some(Color { r: 255, g: 0, b: 0 });
+    first.color = Some(Color::rgb(255, 0, 0));
     let mut second = first.clone();
-    second.color = Some(Color { r: 0, g: 0, b: 255 });
+    second.color = Some(Color::rgb(0, 0, 255));
     let mut doc = document(first.clone());
     doc.pages[0].objects = vec![first.into(); 12];
     doc.pages[0].objects.push(second.into());
@@ -693,7 +686,7 @@ fn six_and_seven_point_profiles_and_boundaries() {
         stroke.pressures.pop();
         assert!(crate::ink::montblanc::prepare(&stroke).is_none());
         stroke.pressures = vec![0.5; n];
-        stroke.points.fill(Point { x: 128., y: 128. });
+        stroke.points.fill(Point::new(128., 128.));
         assert!(crate::ink::montblanc::prepare(&stroke).is_none());
     }
 }

@@ -170,11 +170,7 @@ fn profile_improves_varied_native_controls_and_falls_back_for_unsupported_metada
         stroke.points = points(encoded);
         stroke.pen_width = 12.0;
         stroke.pressures = vec![0.5; stroke.points.len()];
-        stroke.color = Some(sdocx::Color {
-            r: 255,
-            g: 203,
-            b: 48,
-        });
+        stroke.color = Some(sdocx::Color::rgb(255, 203, 48));
         let rendering = stroke.rendering.as_mut().unwrap();
         rendering.style.pen_size = Some(12.0);
         rendering.style.color_argb = Some(if name == "alpha40" {
@@ -226,42 +222,33 @@ fn profile_improves_varied_native_controls_and_falls_back_for_unsupported_metada
                 sdocx::render_document_svg(&invalid, &profile)[0].svg
             );
             for (label, samples) in [
-                (
-                    "sample budget",
-                    vec![sdocx::Point { x: 10.0, y: 20.0 }; 16_385],
-                ),
+                ("sample budget", vec![sdocx::Point::new(10.0, 20.0); 16_385]),
                 (
                     "nonfinite coordinate",
                     vec![
-                        sdocx::Point {
-                            x: f64::NAN,
-                            y: 20.0,
-                        },
-                        sdocx::Point { x: 20.0, y: 20.0 },
-                        sdocx::Point { x: 30.0, y: 20.0 },
+                        sdocx::Point::new(f64::NAN, 20.0),
+                        sdocx::Point::new(20.0, 20.0),
+                        sdocx::Point::new(30.0, 20.0),
                     ],
                 ),
                 (
                     "no accepted move",
                     vec![
-                        sdocx::Point { x: 10.0, y: 20.0 },
-                        sdocx::Point { x: 10.5, y: 20.0 },
-                        sdocx::Point { x: 11.0, y: 20.0 },
+                        sdocx::Point::new(10.0, 20.0),
+                        sdocx::Point::new(10.5, 20.0),
+                        sdocx::Point::new(11.0, 20.0),
                     ],
                 ),
                 (
                     "two-point output scale gap",
-                    vec![
-                        sdocx::Point { x: 10.0, y: 20.0 },
-                        sdocx::Point { x: 30.0, y: 20.0 },
-                    ],
+                    vec![sdocx::Point::new(10.0, 20.0), sdocx::Point::new(30.0, 20.0)],
                 ),
                 (
                     "degenerate terminal",
                     vec![
-                        sdocx::Point { x: 10.0, y: 20.0 },
-                        sdocx::Point { x: 20.0, y: 20.0 },
-                        sdocx::Point { x: 20.0, y: 20.0 },
+                        sdocx::Point::new(10.0, 20.0),
+                        sdocx::Point::new(20.0, 20.0),
+                        sdocx::Point::new(20.0, 20.0),
                     ],
                 ),
             ] {
@@ -334,11 +321,7 @@ fn profile_improves_varied_screen_native_control() {
         .collect();
     stroke.pen_width = 8.0;
     stroke.pressures = vec![0.5; stroke.points.len()];
-    stroke.color = Some(sdocx::Color {
-        r: 64,
-        g: 128,
-        b: 240,
-    });
+    stroke.color = Some(sdocx::Color::rgb(64, 128, 240));
     let rendering = stroke.rendering.as_mut().unwrap();
     rendering.style.pen_size = Some(8.0);
     rendering.style.color_argb = Some(0xc84080f0);
@@ -420,11 +403,11 @@ fn explicit_empty_setting_uses_only_opt_in_profile_for_observed_colors() {
             16,
         )
         .unwrap();
-        stroke.color = Some(sdocx::Color {
-            r: (argb >> 16) as u8,
-            g: (argb >> 8) as u8,
-            b: argb as u8,
-        });
+        stroke.color = Some(sdocx::Color::rgb(
+            (argb >> 16) as u8,
+            (argb >> 8) as u8,
+            argb as u8,
+        ));
         let rendering = stroke.rendering.as_mut().unwrap();
         rendering.advanced_settings = Some(String::new());
         rendering.style.pen_size = Some(12.0);
@@ -574,11 +557,7 @@ fn empty_setting_missing_color_uses_native_black_only_in_opt_in_profile() {
             sdocx::PageObjectContent::Stroke(s) => s,
             _ => unreachable!(),
         };
-        override_stroke.color = Some(sdocx::Color {
-            r: 0x33,
-            g: 0x66,
-            b: 0x99,
-        });
+        override_stroke.color = Some(sdocx::Color::rgb(0x33, 0x66, 0x99));
         assert!(
             sdocx::render_document_svg(&override_doc, &profile)[0]
                 .svg
@@ -639,11 +618,11 @@ fn literal_one_setting_matches_empty_opt_in_without_changing_generic() {
             16,
         )
         .unwrap();
-        stroke.color = Some(sdocx::Color {
-            r: (argb >> 16) as u8,
-            g: (argb >> 8) as u8,
-            b: argb as u8,
-        });
+        stroke.color = Some(sdocx::Color::rgb(
+            (argb >> 16) as u8,
+            (argb >> 8) as u8,
+            argb as u8,
+        ));
         let r = stroke.rendering.as_mut().unwrap();
         r.advanced_settings = Some("1;".into());
         r.style.pen_size = Some(12.0);

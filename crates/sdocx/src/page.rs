@@ -434,11 +434,11 @@ fn parse_page_properties(data: &[u8], stored: &StoredPage, page: &mut Page) -> R
             5 => {
                 let argb = fields.read_u32("background color")?;
                 page.background.color_argb = Some(argb);
-                page.background_color = Some(Color {
-                    r: (argb >> 16) as u8,
-                    g: (argb >> 8) as u8,
-                    b: argb as u8,
-                });
+                page.background_color = Some(Color::rgb(
+                    (argb >> 16) as u8,
+                    (argb >> 8) as u8,
+                    argb as u8,
+                ));
             }
             8 => {
                 let count = usize::from(fields.read_u16("PDF record count")?);

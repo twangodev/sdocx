@@ -28,20 +28,16 @@ fn compare(
     let rendering:StrokeRendering=serde_json::from_value(serde_json::json!({"metadata":null,"pen_name":"com.samsung.android.sdk.pen.pen.preload.Pencil2","advanced_settings":"14;","tool_type_raw":2,"properties":props,"style":style})).unwrap();
     let s = Stroke {
         points: vec![
-            Point { x: 0., y: 0. },
-            Point { x: 10., y: 0. },
-            Point { x: 20., y: 0. },
-            Point { x: 30., y: 10. },
+            Point::new(0., 0.),
+            Point::new(10., 0.),
+            Point::new(20., 0.),
+            Point::new(30., 10.),
         ],
         pressures: vec![0.25, 0.5, 0.75, 1.],
         tilts: vec![0.4; 4],
         orientations: vec![0.; 4],
         timestamps: vec![10, 20, 30, 40],
-        color: Some(Color {
-            r: 0x33,
-            g: 0x66,
-            b: 0x99,
-        }),
+        color: Some(Color::rgb(0x33, 0x66, 0x99)),
         pen_width: 2.,
         rendering: Some(rendering),
         ..Stroke::default()

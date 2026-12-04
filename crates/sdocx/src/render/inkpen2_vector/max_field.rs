@@ -230,11 +230,7 @@ impl<'a> MaxAtlas<'a> {
                         // float coverage through resvg's stop conversion.
                         // Other peaks use a unit ramp and the R8 map above.
                         let peak = exact_coverage_byte(coverage).unwrap_or(255);
-                        let color = ColorValue::Rgb(crate::Color {
-                            r: peak,
-                            g: peak,
-                            b: peak,
-                        });
+                        let color = ColorValue::Rgb(crate::Color::rgb(peak, peak, peak));
                         let field = RadialGradient::new(&gradient)
                             .cx(0)
                             .cy(0)

@@ -63,11 +63,7 @@ pub use resources::{TextDiagnostic, TextDiagnosticKind};
 pub(super) use wrapping::{PositionedObject, WrappedLine, unmeasured_paragraph, wrap_paragraph};
 
 pub(super) const DEFAULT_FONT_SIZE: f32 = 17.0;
-const DEFAULT_FONT_COLOR: Color = Color {
-    r: 38,
-    g: 38,
-    b: 38,
-};
+const DEFAULT_FONT_COLOR: Color = Color::rgb(38, 38, 38);
 
 /// Mirrors the native TextViewUtil visibility predicate once its UTF-16 range
 /// and paragraph records have already been selected. Native text scanning
@@ -129,11 +125,11 @@ pub(super) struct TextBackground {
 impl TextBackground {
     fn from_argb(argb: u32, theme: RenderTheme) -> Self {
         Self {
-            color: theme.span_color(Color {
-                r: (argb >> 16) as u8,
-                g: (argb >> 8) as u8,
-                b: argb as u8,
-            }),
+            color: theme.span_color(Color::rgb(
+                (argb >> 16) as u8,
+                (argb >> 8) as u8,
+                argb as u8,
+            )),
             alpha: (argb >> 24) as u8,
         }
     }
@@ -601,11 +597,7 @@ impl<'a> StyledText<'a> {
             .and_then(|selected| selected.value.as_ref())
             .is_some_and(|value| value.kind.is_hypertext());
         if is_hyperlink {
-            style.source_color = Color {
-                r: 0,
-                g: 84,
-                b: 255,
-            };
+            style.source_color = Color::rgb(0, 84, 255);
             style.color = theme.foreground(Some(style.source_color));
             style.underline = true;
         }
@@ -1165,11 +1157,7 @@ mod tests {
             let input = case["input_argb"].as_u64().unwrap() as u32;
             let mapped = case["mapped_argb"].as_u64().unwrap() as u32;
             let native = TextBackground {
-                color: Color {
-                    r: (mapped >> 16) as u8,
-                    g: (mapped >> 8) as u8,
-                    b: mapped as u8,
-                },
+                color: Color::rgb((mapped >> 16) as u8, (mapped >> 8) as u8, mapped as u8),
                 alpha: (mapped >> 24) as u8,
             };
             assert_eq!(
@@ -1282,11 +1270,7 @@ mod tests {
     fn ordered_background_spans_preserve_transparent_overrides_and_utf16_ranges() {
         let mut text = text_box();
         text.text = "A😀B".into();
-        text.highlight_color = Some(Color {
-            r: 255,
-            g: 255,
-            b: 0,
-        });
+        text.highlight_color = Some(Color::rgb(255, 255, 0));
         let mut malformed = background_span(0xffffffff, 1, 3);
         malformed.payload.truncate(3);
         text.spans = vec![
@@ -1302,11 +1286,7 @@ mod tests {
         assert_eq!(
             styled.background_at(1, light, false),
             Some(TextBackground {
-                color: Color {
-                    r: 0x12,
-                    g: 0x34,
-                    b: 0x56
-                },
+                color: Color::rgb(0x12, 0x34, 0x56),
                 alpha: 0,
             })
         );
@@ -1321,11 +1301,7 @@ mod tests {
             assert_eq!(
                 styled.background_at(1, RenderTheme::for_canvas(dark), false),
                 Some(TextBackground {
-                    color: Color {
-                        r: value,
-                        g: value,
-                        b: value
-                    },
+                    color: Color::rgb(value, value, value),
                     alpha: 160,
                 })
             );

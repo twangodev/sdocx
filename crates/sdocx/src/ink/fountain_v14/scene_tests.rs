@@ -236,7 +236,7 @@ fn scene_cache_reuses_invalidates_and_resets_snapshots() {
         .unwrap()
         .outgoing_direction();
     let independent =
-        crate::FountainV14Prepared::new(&stroke, context, crate::Point { x: 0., y: 1. }).unwrap();
+        crate::FountainV14Prepared::new(&stroke, context, crate::Point::new(0., 1.)).unwrap();
     assert_eq!(fresh, independent.outgoing_direction());
 }
 
@@ -327,16 +327,13 @@ fn prepared_snapshot_owns_source_and_rejects_other_scale_atomically() {
             .clone(),
     )
     .unwrap();
-    let direction = crate::Point { x: 1., y: 0. };
+    let direction = crate::Point::new(1., 0.);
     let single_snapshot = FountainV14Prepared::new(&single, context, direction).unwrap();
     assert_eq!(single_snapshot.outgoing_direction(), direction);
-    let snapshot =
-        FountainV14Prepared::new(&stroke, context, crate::Point { x: 0., y: 1. }).unwrap();
-    assert!(
-        FountainV14Prepared::new(&stroke, context, crate::Point { x: f64::NAN, y: 0. }).is_err()
-    );
+    let snapshot = FountainV14Prepared::new(&stroke, context, crate::Point::new(0., 1.)).unwrap();
+    assert!(FountainV14Prepared::new(&stroke, context, crate::Point::new(f64::NAN, 0.)).is_err());
     stroke.points.clear();
-    assert!(FountainV14Prepared::new(&stroke, context, crate::Point { x: 0., y: 1. }).is_err());
+    assert!(FountainV14Prepared::new(&stroke, context, crate::Point::new(0., 1.)).is_err());
     let mut canvas = InkRasterCanvas::new(context, [0; 4]).unwrap();
     canvas
         .paint_fountain_v14_prepared(&snapshot, [80, 72], 0xff000000)
@@ -615,7 +612,7 @@ fn saved_color_mutation_recreates_geometry_and_replays_native_frames() {
         origin: InkRasterOrigin::TopLeft,
     };
     let mut canvas = InkRasterCanvas::new(context, [0; 4]).unwrap();
-    let mut direction = crate::Point { x: 0., y: 1. };
+    let mut direction = crate::Point::new(0., 1.);
     let mut snapshot = None;
     for step in 0..5 {
         let case = &receipt["cases"][format!("scene_top_1_clear_{step}_29")];
@@ -687,7 +684,7 @@ fn saved_size_and_translation_mutation_replays_native_frames() {
         origin: InkRasterOrigin::TopLeft,
     };
     let mut canvas = InkRasterCanvas::new(context, [0; 4]).unwrap();
-    let mut direction = crate::Point { x: 0., y: 1. };
+    let mut direction = crate::Point::new(0., 1.);
     let mut snapshot = None;
     for step in 0..5 {
         let case = &receipt["cases"][format!("scene_top_1_clear_{step}_29")];
@@ -750,7 +747,7 @@ fn saved_object_rect_translation_replays_native_frames() {
         origin: InkRasterOrigin::TopLeft,
     };
     let mut canvas = InkRasterCanvas::new(context, [0; 4]).unwrap();
-    let mut direction = crate::Point { x: 0., y: 1. };
+    let mut direction = crate::Point::new(0., 1.);
     let mut snapshot = None;
     for step in 0..5 {
         let case = &receipt["cases"][format!("scene_top_1_clear_{step}_29")];
@@ -806,7 +803,7 @@ fn saved_canvas_scale_mutation_replays_native_frames() {
         origin: InkRasterOrigin::TopLeft,
     };
     let mut canvas = InkRasterCanvas::new(context, [0; 4]).unwrap();
-    let mut direction = crate::Point { x: 0., y: 1. };
+    let mut direction = crate::Point::new(0., 1.);
     let mut snapshot = None;
     for (step, scale) in [1, 2, 2, 1, 1].into_iter().enumerate() {
         let case = &receipt["cases"][format!("scene_top_scale_clear_{step}_29")];

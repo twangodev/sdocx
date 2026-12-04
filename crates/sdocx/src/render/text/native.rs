@@ -361,11 +361,11 @@ impl<'a> NativePaintBridge<'a> {
                 face: run.face.clone(),
                 font_size: f64::from(run.font_size),
                 paint: NativeTextPaint {
-                    color: Color {
-                        r: (run.foreground >> 16) as u8,
-                        g: (run.foreground >> 8) as u8,
-                        b: run.foreground as u8,
-                    },
+                    color: Color::rgb(
+                        (run.foreground >> 16) as u8,
+                        (run.foreground >> 8) as u8,
+                        run.foreground as u8,
+                    ),
                     alpha,
                     bold: synthesis.bold,
                     skew_x: synthesis.skew_x(),
@@ -787,11 +787,7 @@ mod tests {
             face: FontBook::default().resolve("Roboto", false, false).unwrap(),
             font_size: 45.0,
             paint: NativeTextPaint {
-                color: Color {
-                    r: 20,
-                    g: 40,
-                    b: 60,
-                },
+                color: Color::rgb(20, 40, 60),
                 alpha: 255,
                 bold: false,
                 skew_x: 0.0,
@@ -835,7 +831,7 @@ mod tests {
 
         let content = crate::RichTextBox {
             text: text.into(),
-            color: Some(Color { r: 0, g: 0, b: 0 }),
+            color: Some(Color::rgb(0, 0, 0)),
             font_size: Some(17.0),
             ..crate::RichTextBox::default()
         };

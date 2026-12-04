@@ -847,10 +847,7 @@ mod tests {
                     sdocx::Stroke {
                         rendering: None,
                         bbox: sdocx::BoundingBox::default(),
-                        points: vec![
-                            sdocx::Point { x: 1.0, y: 1.0 },
-                            sdocx::Point { x: 9.0, y: 9.0 },
-                        ],
+                        points: vec![sdocx::Point::new(1.0, 1.0), sdocx::Point::new(9.0, 9.0)],
                         pressures: Vec::new(),
                         timestamps: Vec::new(),
                         tilts: Vec::new(),

@@ -181,11 +181,7 @@ fn native_draw_fields_split_retained_runs_without_reshaping_equal_paint() {
 #[test]
 fn hyperlink_flags_split_equal_blue_retained_paint_without_reshaping() {
     let mut content = text_box("AV");
-    content.color = Some(crate::Color {
-        r: 0,
-        g: 84,
-        b: 255,
-    });
+    content.color = Some(crate::Color::rgb(0, 84, 255));
     content.underline = true;
     let baseline = observe(&content);
     content.spans.push(span(

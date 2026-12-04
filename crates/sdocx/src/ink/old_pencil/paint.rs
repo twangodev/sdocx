@@ -1108,11 +1108,11 @@ mod tests {
             );
             assert_eq!(
                 stroke.color,
-                Some(crate::Color {
-                    r: (argb >> 16) as u8,
-                    g: (argb >> 8) as u8,
-                    b: argb as u8
-                })
+                Some(crate::Color::rgb(
+                    (argb >> 16) as u8,
+                    (argb >> 8) as u8,
+                    argb as u8
+                ))
             );
             let points: Vec<_> = stroke
                 .points

@@ -186,7 +186,7 @@ fn decodes_all_mapped_fields_and_keeps_bundle_records_in_wire_order() {
         std::array::from_fn(|i| i as u8)
     );
     assert_eq!(value.captured_thumbnail_media_id, Some(-7));
-    assert_eq!(value.pivot, Some(sdocx::Point { x: 12.25, y: 34.5 }));
+    assert_eq!(value.pivot, Some(sdocx::Point::new(12.25, 34.5)));
     assert_eq!(value.group_id.as_deref(), Some("group-🖊"));
     assert_eq!(value.page_index, Some(-1));
     assert_eq!(value.render_layer_id, Some(42));

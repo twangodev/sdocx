@@ -536,12 +536,9 @@ mod source_tests {
         let mut parsed = sdocx::parse_bytes_detailed(&bytes).unwrap();
         let offset = parsed.stored_pages[0].page.layers.layers[0].objects[0].payload_offset;
         let mut object = sdocx::PageObject::from(sdocx::Stroke {
-            points: vec![
-                sdocx::Point { x: 10., y: 10. },
-                sdocx::Point { x: 20., y: 20. },
-            ],
+            points: vec![sdocx::Point::new(10., 10.), sdocx::Point::new(20., 20.)],
             timestamps: vec![10, 20],
-            color: Some(sdocx::Color { r: 255, g: 0, b: 0 }),
+            color: Some(sdocx::Color::rgb(255, 0, 0)),
             pen_width: 2.,
             ..sdocx::Stroke::default()
         });
@@ -623,10 +620,7 @@ mod source_tests {
         ];
         let stroke = sdocx::Stroke {
             bbox: sdocx::BoundingBox::new(8., 8., 32., 32.),
-            points: vec![
-                sdocx::Point { x: 10., y: 10. },
-                sdocx::Point { x: 20., y: 20. },
-            ],
+            points: vec![sdocx::Point::new(10., 10.), sdocx::Point::new(20., 20.)],
             timestamps: vec![10, 20],
             pen_width: 2.,
             ..sdocx::Stroke::default()
@@ -768,21 +762,14 @@ mod source_tests {
         for (index, page) in parsed.document.pages.iter_mut().enumerate() {
             page.width = 64;
             page.height = 64;
-            page.background_color = Some(sdocx::Color {
-                r: 20 + index as u8 * 40,
-                g: 30,
-                b: 40,
-            });
+            page.background_color = Some(sdocx::Color::rgb(20 + index as u8 * 40, 30, 40));
         }
         parsed.document.pages[1].objects.push(
             sdocx::Stroke {
                 bbox: sdocx::BoundingBox::new(10., 10., 30., 30.),
-                points: vec![
-                    sdocx::Point { x: 10., y: 10. },
-                    sdocx::Point { x: 30., y: 30. },
-                ],
+                points: vec![sdocx::Point::new(10., 10.), sdocx::Point::new(30., 30.)],
                 timestamps: vec![10, 20],
-                color: Some(sdocx::Color { r: 255, g: 0, b: 0 }),
+                color: Some(sdocx::Color::rgb(255, 0, 0)),
                 pen_width: 2.,
                 ..sdocx::Stroke::default()
             }
@@ -799,7 +786,7 @@ mod source_tests {
             body_text: None,
         };
         let mut later_duplicate = selected.clone();
-        later_duplicate.page.background_color = Some(sdocx::Color { r: 0, g: 255, b: 0 });
+        later_duplicate.page.background_color = Some(sdocx::Color::rgb(0, 255, 0));
         let layout = LayoutDocument {
             pages: vec![first.clone(), first.clone(), selected, later_duplicate],
             stored_page_count: 2,

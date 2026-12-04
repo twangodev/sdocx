@@ -226,11 +226,11 @@ impl Plan {
     pub fn paint(self, scene: &mut Scene, theme: RenderTheme) -> Paint {
         let id = scene.definition::<Gradient>();
         let stops = self.stops.into_iter().map(|stop| {
-            let color = theme.foreground_color(Color {
-                r: (stop.argb >> 16) as u8,
-                g: (stop.argb >> 8) as u8,
-                b: stop.argb as u8,
-            });
+            let color = theme.foreground_color(Color::rgb(
+                (stop.argb >> 16) as u8,
+                (stop.argb >> 8) as u8,
+                stop.argb as u8,
+            ));
             Stop::new(stop.offset, ColorValue::Rgb(color))
                 .opacity(f64::from((stop.argb >> 24) as u8) / 255.0)
         });

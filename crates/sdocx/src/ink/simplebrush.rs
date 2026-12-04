@@ -1384,10 +1384,10 @@ mod tests {
                 .iter()
                 .map(|point| {
                     let xy = point.as_array().unwrap();
-                    Point {
-                        x: f64::from(float_from_bits(&xy[0])),
-                        y: f64::from(float_from_bits(&xy[1])),
-                    }
+                    Point::new(
+                        f64::from(float_from_bits(&xy[0])),
+                        f64::from(float_from_bits(&xy[1])),
+                    )
                 })
                 .collect(),
             pressures: input["pressure_f32_bits"]
@@ -1423,10 +1423,10 @@ mod tests {
             assert!(control["loader_calls"].as_array().unwrap().is_empty());
             let input = &control["input"];
             let size = input["size"].as_f64().unwrap() as f32;
-            stroke.points[0] = crate::Point {
-                x: input["points"][0][0].as_f64().unwrap(),
-                y: input["points"][0][1].as_f64().unwrap(),
-            };
+            stroke.points[0] = crate::Point::new(
+                input["points"][0][0].as_f64().unwrap(),
+                input["points"][0][1].as_f64().unwrap(),
+            );
             stroke.pressures[0] = input["pressure"][0].as_f64().unwrap();
             stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
             stroke.pen_width = size;
@@ -1442,18 +1442,11 @@ mod tests {
         assert!(super::prepare_stroke(&stroke, true, 1000).is_err());
         stroke.rendering.as_mut().unwrap().style.color_argb = Some(0x80402010);
         let prepared = super::prepare_stroke(&stroke, true, 1000).unwrap();
-        assert_eq!(
-            prepared.color,
-            crate::Color {
-                r: 0x40,
-                g: 0x20,
-                b: 0x10
-            }
-        );
+        assert_eq!(prepared.color, crate::Color::rgb(0x40, 0x20, 0x10));
         assert_eq!(prepared.samples.len(), 14);
         assert!(super::prepare_stroke(&stroke, false, 1000).is_err());
         assert!(super::prepare_stroke(&stroke, true, 1).is_err());
-        stroke.color = Some(crate::Color { r: 1, g: 2, b: 3 });
+        stroke.color = Some(crate::Color::rgb(1, 2, 3));
         stroke.rendering.as_mut().unwrap().style.color_argb = None;
         assert_eq!(
             super::prepare_stroke(&stroke, true, 1000).unwrap().color,
@@ -1469,7 +1462,7 @@ mod tests {
         stroke.rendering.as_mut().unwrap().style.pen_size = Some(4.0);
         stroke.pen_width = 4.0;
         assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
-        stroke.points.push(crate::Point { x: 29.0, y: 11.0 });
+        stroke.points.push(crate::Point::new(29.0, 11.0));
         stroke.pressures.push(f64::from(0.4_f32));
         assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
     }
@@ -1491,7 +1484,7 @@ mod tests {
         stroke.pressures = vec![0.5; 16];
         stroke.timestamps.clear();
         assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
-        stroke.points.push(crate::Point { x: 128., y: 0. });
+        stroke.points.push(crate::Point::new(128., 0.));
         stroke.pressures.push(0.5);
         assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
         stroke.points.truncate(3);
@@ -1500,7 +1493,7 @@ mod tests {
         assert!(super::prepare_stroke(&stroke, true, 1000).is_ok());
         stroke.points[2].x = 1.0;
         assert!(super::prepare_stroke(&stroke, true, 1000).is_err());
-        stroke.points.push(crate::Point { x: 1.25, y: 0. });
+        stroke.points.push(crate::Point::new(1.25, 0.));
         stroke.pressures.push(0.5);
         assert!(super::prepare_stroke(&stroke, true, 1000).is_err());
         stroke.points[1].x = f64::from(f32::from_bits(1.5_f32.to_bits() - 1));
@@ -2528,11 +2521,7 @@ mod tests {
             timestamps: vec![],
             tilts: vec![],
             orientations: vec![],
-            color: Some(Color {
-                r: 0x44,
-                g: 0xaa,
-                b: 0xee,
-            }),
+            color: Some(Color::rgb(0x44, 0xaa, 0xee)),
             pen_width: size,
         };
         assert!(

@@ -24,20 +24,16 @@ fn stroke() -> Stroke {
         }),
         bbox: BoundingBox::default(),
         points: vec![
-            Point { x: 20., y: 20. },
-            Point { x: 30., y: 20. },
-            Point { x: 40., y: 30. },
-            Point { x: 50., y: 30. },
+            Point::new(20., 20.),
+            Point::new(30., 20.),
+            Point::new(40., 30.),
+            Point::new(50., 30.),
         ],
         pressures: vec![1.; 4],
         timestamps: vec![],
         tilts: vec![],
         orientations: vec![],
-        color: Some(Color {
-            r: 0x99,
-            g: 0x44,
-            b: 0x22,
-        }),
+        color: Some(Color::rgb(0x99, 0x44, 0x22)),
         pen_width: 2.,
     }
 }

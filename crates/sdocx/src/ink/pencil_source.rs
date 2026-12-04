@@ -239,11 +239,7 @@ pub(crate) fn prepare_pencil3_v3_source(
         records,
         sample_ends,
         bounds: bounds?,
-        color: Color {
-            r: (argb >> 16) as u8,
-            g: (argb >> 8) as u8,
-            b: argb as u8,
-        },
+        color: Color::rgb((argb >> 16) as u8, (argb >> 8) as u8, argb as u8),
         opacity: ((argb >> 24) as u8) as f32 / 255.0,
     })
 }
@@ -622,7 +618,7 @@ mod tests {
         .unwrap();
         let profile = &fixture["cases"]["baseline_tool2_curve"]["input_profile"];
         let mut stroke = fixture_stroke(profile);
-        stroke.points = vec![Point { x: 0.0, y: 0.0 }, Point { x: 100.0, y: 0.0 }];
+        stroke.points = vec![Point::new(0.0, 0.0), Point::new(100.0, 0.0)];
         stroke.pressures = vec![0.5; 2];
         stroke.timestamps = vec![0; 2];
         stroke.tilts = vec![0.0; 2];

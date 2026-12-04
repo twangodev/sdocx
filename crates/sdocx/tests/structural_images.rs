@@ -2278,11 +2278,7 @@ fn check_image_alpha_controls(include_native_rounding_edge: bool) {
         // Keep the normal SDK page background in the public rendering. A
         // separately derived layer SVG below removes only that exact paper
         // rectangle for comparison with the native transparent target.
-        document.pages[0].background_color = Some(sdocx::Color {
-            r: 252,
-            g: 252,
-            b: 252,
-        });
+        document.pages[0].background_color = Some(sdocx::Color::rgb(252, 252, 252));
         let actual_transparency_bits = image.fill_effect_transparency.to_bits();
         document.pages[0].objects = vec![PageElement::PlacedImage(image).into()];
 

@@ -595,11 +595,11 @@ mod tests {
             timestamps,
             tilts,
             orientations,
-            color: Some(Color {
-                r: (argb >> 16) as u8,
-                g: (argb >> 8) as u8,
-                b: argb as u8,
-            }),
+            color: Some(Color::rgb(
+                (argb >> 16) as u8,
+                (argb >> 8) as u8,
+                argb as u8,
+            )),
             pen_width: f32::from_bits(size_bits),
         }
     }
@@ -960,14 +960,7 @@ mod tests {
             0x4044_aaee,
             0x0044_aaee,
         ] {
-            for background in [
-                None,
-                Some(crate::Color {
-                    r: 19,
-                    g: 27,
-                    b: 37,
-                }),
-            ] {
+            for background in [None, Some(crate::Color::rgb(19, 27, 37))] {
                 let document = |setting| {
                     let mut stroke = capture_stroke(source, setting);
                     stroke.rendering.as_mut().unwrap().style.color_argb = Some(color);

@@ -142,11 +142,7 @@ fn legacy_marker_argb_alpha_survives_svg_and_pdf() {
                 .iter()
                 .map(|v| *v as f64)
                 .collect(),
-            color: Some(crate::Color {
-                r: 255,
-                g: 203,
-                b: 48,
-            }),
+            color: Some(crate::Color::rgb(255, 203, 48)),
             pen_width: match case {
                 "size2" => 2.0,
                 "size3" => 3.0,

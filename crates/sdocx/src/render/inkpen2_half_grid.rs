@@ -141,7 +141,7 @@ mod tests {
         let ink = crate::PreparedInkPen2V9 {
             records: vec![[8., 8., 4., 4., 0., 1., 0., 0., 0.]],
             sample_ends: vec![],
-            color: crate::Color { r: 1, g: 2, b: 3 },
+            color: crate::Color::rgb(1, 2, 3),
             opacity: 1.,
             per_stamp_rgb: false,
             enhanced_antialias: false,
@@ -204,7 +204,7 @@ mod tests {
             let ink = crate::PreparedInkPen2V9 {
                 records,
                 sample_ends: vec![],
-                color: crate::Color { r: 0, g: 0, b: 0 },
+                color: crate::Color::rgb(0, 0, 0),
                 opacity: 1.,
                 per_stamp_rgb: false,
                 enhanced_antialias: false,

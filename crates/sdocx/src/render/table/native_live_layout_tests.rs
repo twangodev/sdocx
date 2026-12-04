@@ -139,11 +139,11 @@ fn source_table(case: &Case, profile: &ConstructorProfile) -> RichTextTable {
             case.font_size_bits
                 .unwrap_or(profile.font_size_at_0_1_2_bits[0]),
         ));
-        cell.content.color = Some(Color {
-            r: (profile.color_at_0_argb >> 16) as u8,
-            g: (profile.color_at_0_argb >> 8) as u8,
-            b: profile.color_at_0_argb as u8,
-        });
+        cell.content.color = Some(Color::rgb(
+            (profile.color_at_0_argb >> 16) as u8,
+            (profile.color_at_0_argb >> 8) as u8,
+            profile.color_at_0_argb as u8,
+        ));
         cell.content.gravity = Some(profile.gravity);
         cell.content.margins = case.margin_bits.map(|margins| margins.map(f32::from_bits));
         cell.content.paragraphs.push(RichTextParagraph {

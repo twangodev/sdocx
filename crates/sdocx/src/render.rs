@@ -2976,7 +2976,7 @@ fn apply_context_stroke_theme(
                 .and_then(|rendering| rendering.style.color_argb)
                 .is_none();
         let color = if native_fountain_default_color {
-            Some(Color { r: 0, g: 0, b: 0 })
+            Some(Color::rgb(0, 0, 0))
         } else {
             stroke_source_color(stroke)
         };
@@ -3658,11 +3658,7 @@ fn stroke_source_color(stroke: &Stroke) -> Option<Color> {
 }
 
 fn argb_rgb(argb: u32) -> Color {
-    Color {
-        r: (argb >> 16) as u8,
-        g: (argb >> 8) as u8,
-        b: argb as u8,
-    }
+    Color::rgb((argb >> 16) as u8, (argb >> 8) as u8, argb as u8)
 }
 
 /// Recover ObjectStroke's omitted-color default only for canonical parsed

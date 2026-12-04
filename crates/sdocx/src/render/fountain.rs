@@ -230,10 +230,7 @@ impl V14Plan {
             if !dx.is_finite() || !dy.is_finite() {
                 return None;
             }
-            let point = crate::Point {
-                x: f64::from(x),
-                y: f64::from(y),
-            };
+            let point = crate::Point::new(f64::from(x), f64::from(y));
             stamps.push(V14Stamp {
                 point,
                 dx: f64::from(dx),
@@ -911,7 +908,7 @@ mod tests {
                 .unwrap();
         let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
         let mut paint = crate::prepare_stroke(&stroke, false);
-        paint.points = Cow::Owned(vec![Point { x: 32., y: 32. }; count]);
+        paint.points = Cow::Owned(vec![Point::new(32., 32.); count]);
         paint.dot_radii = Some(vec![20.; count]);
         paint.dot_directions = Some(vec![direction; count]);
         paint.bounds = Some(BoundingBox::new(12., 12., 52., 52.));
@@ -1066,7 +1063,7 @@ mod tests {
             let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
             let mut paint = crate::prepare_stroke(&stroke, false);
             paint.profile = Some("FountainPen");
-            paint.points = Cow::Owned(vec![Point { x: 32.25, y: 31.75 }]);
+            paint.points = Cow::Owned(vec![Point::new(32.25, 31.75)]);
             paint.dot_radii = Some(vec![radius]);
             paint.dot_directions = None;
             paint.bounds = Some(BoundingBox::new(0.0, 0.0, 64.0, 64.0));
@@ -1131,7 +1128,7 @@ mod tests {
         let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
         let mut paint = crate::prepare_stroke(&stroke, false);
         paint.profile = Some("FountainPen");
-        paint.points = Cow::Owned(vec![Point { x: 32.0, y: 32.0 }]);
+        paint.points = Cow::Owned(vec![Point::new(32.0, 32.0)]);
         paint.dot_radii = Some(vec![2.0]);
         paint.dot_directions = None;
         paint.bounds = Some(BoundingBox::new(0.0, 0.0, 64.0, 64.0));
@@ -1414,8 +1411,8 @@ mod tests {
             .iter()
             .map(|value| value.as_f64().unwrap())
             .collect();
-        let direction = Point { x: 1.0, y: 0.0 };
-        let center = Point { x: 32.0, y: 32.0 };
+        let direction = Point::new(1.0, 0.0);
+        let center = Point::new(32.0, 32.0);
         let scale = 2.0_f32;
         let decoder = png::Decoder::new(Cursor::new(include_bytes!(
             "../../../../conformance/fountain-v14-fringe-atlas.png"
@@ -1493,9 +1490,9 @@ mod tests {
                 .unwrap();
         let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
         let mut paint = crate::prepare_stroke(&stroke, false);
-        paint.points = Cow::Owned(vec![Point { x: 32.25, y: 31.75 }]);
+        paint.points = Cow::Owned(vec![Point::new(32.25, 31.75)]);
         paint.dot_radii = Some(vec![0.1]);
-        paint.dot_directions = Some(vec![Point { x: 1., y: 0. }]);
+        paint.dot_directions = Some(vec![Point::new(1., 0.)]);
         paint.bounds = Some(BoundingBox::new(0., 0., 64., 64.));
         let render_svg = |paint: &PreparedStroke<'_>| {
             let mut svg = Scene::new(Svg::new().width(64).height(64));
@@ -1511,13 +1508,9 @@ mod tests {
         let scaled = render_svg(&paint);
         assert!(scaled.contains("<mask"));
         assert!(scaled.contains("radialGradient"));
-        let width_alpha = v14_native_addpoint_record(
-            Point { x: 32.25, y: 31.75 },
-            0.1,
-            Point { x: 1.0, y: 0.0 },
-            4.0,
-        )
-        .unwrap()[8];
+        let width_alpha =
+            v14_native_addpoint_record(Point::new(32.25, 31.75), 0.1, Point::new(1.0, 0.0), 4.0)
+                .unwrap()[8];
         let serialized_opacities = scaled
             .match_indices("opacity=\"")
             .filter_map(|(start, _)| {
@@ -1547,7 +1540,7 @@ mod tests {
         let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
         let mut paint = crate::prepare_stroke(&stroke, false);
         paint.profile = Some("FountainPen");
-        paint.points = Cow::Owned(vec![Point { x: 10.0, y: 10.0 }]);
+        paint.points = Cow::Owned(vec![Point::new(10.0, 10.0)]);
         paint.dot_radii = Some(vec![0.25]);
         paint.dot_directions = None;
         paint.bounds = Some(BoundingBox::new(0.0, 0.0, 20.0, 20.0));
@@ -1588,13 +1581,13 @@ mod tests {
 
     #[test]
     fn fountain_gradient_follows_tangent_and_applies_opacity_once() {
-        let horizontal = shaded_stamp(Point { x: 1., y: 0. }, 1);
+        let horizontal = shaded_stamp(Point::new(1., 0.), 1);
         let image = preview(&horizontal);
         // At pixel center x=48.5, normalized tangent distance is 0.825.
         let expected = 255. * 0.6 * (1. - 1.86 * (0.825 - 0.5));
         assert!((image.pixel(48, 32).unwrap().alpha() as f64 - expected).abs() < 2.);
         assert!((image.pixel(32, 48).unwrap().alpha() as i32 - 153).abs() <= 1);
-        let repeated = preview(&shaded_stamp(Point { x: 1., y: 0. }, 2));
+        let repeated = preview(&shaded_stamp(Point::new(1., 0.), 2));
         // Check the filled interior; edge antialiasing belongs to the Svg
         // consumer and can differ when coincident boundaries are drawn twice.
         for y in 14..50 {
@@ -1608,7 +1601,7 @@ mod tests {
                 }
             }
         }
-        let vertical = preview(&shaded_stamp(Point { x: 0., y: 1. }, 1));
+        let vertical = preview(&shaded_stamp(Point::new(0., 1.), 1));
         assert_eq!(image.pixel(48, 32), vertical.pixel(32, 48));
         assert!(!horizontal.contains("<image"));
         assert_eq!(horizontal.matches("<filter ").count(), 1);
@@ -1617,7 +1610,7 @@ mod tests {
 
     #[test]
     fn v14_colorizer_keeps_tint_opacity_and_replay_parts() {
-        let svg = shaded_stamp_with_color(Point { x: 1., y: 0. }, 2, "#336699", false);
+        let svg = shaded_stamp_with_color(Point::new(1., 0.), 2, "#336699", false);
         let xml = roxmltree::Document::parse(&svg).unwrap();
         let filter = xml
             .descendants()
@@ -1668,7 +1661,7 @@ mod tests {
         assert!(!svg.contains("<image"));
         assert!(!svg.contains("<feImage"));
 
-        let replay = shaded_stamp_with_color(Point { x: 1., y: 0. }, 2, "#336699", true);
+        let replay = shaded_stamp_with_color(Point::new(1., 0.), 2, "#336699", true);
         let replay_xml = roxmltree::Document::parse(&replay).unwrap();
         let parts = replay_xml
             .descendants()
@@ -1873,10 +1866,7 @@ mod tests {
                 let f32_at =
                     |index: usize| f32::from_bits(decode_word(words[index].as_str().unwrap()));
                 (
-                    Point {
-                        x: f64::from(f32_at(0)),
-                        y: f64::from(f32_at(1)),
-                    },
+                    Point::new(f64::from(f32_at(0)), f64::from(f32_at(1))),
                     f64::from(f32_at(2)),
                     f32_at(3).to_bits(),
                 )
@@ -2036,7 +2026,7 @@ mod tests {
             source_page_index: 0,
             width: 64,
             height: 64,
-            svg: shaded_stamp(Point { x: 1., y: 0. }, 2),
+            svg: shaded_stamp(Point::new(1., 0.), 2),
         };
         let bytes = crate::render_svg_pages_pdf(&[page], &crate::PdfOptions::default()).unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
@@ -2120,7 +2110,7 @@ mod tests {
         let make_paint = |opacity, output_scale| {
             let mut paint = crate::prepare_stroke(&stroke, false);
             paint.profile = Some("FountainPen");
-            paint.points = Cow::Owned(vec![Point { x: 32.25, y: 31.75 }; 2]);
+            paint.points = Cow::Owned(vec![Point::new(32.25, 31.75); 2]);
             paint.dot_radii = Some(vec![1.5; 2]);
             paint.dot_directions = None;
             paint.bounds = Some(BoundingBox::new(0.0, 0.0, 64.0, 64.0));
@@ -2467,7 +2457,7 @@ mod tests {
             let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
             let mut paint = crate::prepare_stroke(&stroke, false);
             paint.profile = Some("FountainPen");
-            paint.points = Cow::Owned(vec![Point { x: 32.25, y: 31.75 }; count]);
+            paint.points = Cow::Owned(vec![Point::new(32.25, 31.75); count]);
             paint.dot_radii = Some(vec![radius; count]);
             paint.dot_directions = None;
             paint.bounds = Some(BoundingBox::new(0.0, 0.0, 64.0, 64.0));
@@ -2626,9 +2616,9 @@ mod tests {
                 .unwrap();
         let mut stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
         stroke.points = vec![
-            Point { x: 20.0, y: 20.0 },
-            Point { x: 35.0, y: 20.0 },
-            Point { x: 50.0, y: 20.0 },
+            Point::new(20.0, 20.0),
+            Point::new(35.0, 20.0),
+            Point::new(50.0, 20.0),
         ];
         stroke.pressures = vec![0.7; 3];
         stroke.timestamps = vec![0, 10, 20];
@@ -2682,10 +2672,10 @@ mod tests {
             serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
                 .unwrap();
         let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
-        let center = Point {
-            x: f64::from(f32::from_bits(0x4304_d2ef)),
-            y: f64::from(f32::from_bits(0x4353_619f)),
-        };
+        let center = Point::new(
+            f64::from(f32::from_bits(0x4304_d2ef)),
+            f64::from(f32::from_bits(0x4353_619f)),
+        );
         let cases = [
             (
                 1.0_f32,
@@ -2788,9 +2778,9 @@ mod tests {
                 .unwrap();
         let mut stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
         stroke.points = vec![
-            Point { x: 20., y: 20. },
-            Point { x: 35., y: 20. },
-            Point { x: 50., y: 20. },
+            Point::new(20., 20.),
+            Point::new(35., 20.),
+            Point::new(50., 20.),
         ];
         stroke.pressures = vec![0.7; 3];
         stroke.timestamps = vec![0, 10, 20];

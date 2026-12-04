@@ -188,10 +188,7 @@ fn prepare_with_route(s: &Stroke, route: SamplingRoute) -> Option<Ink> {
                 let direction = q.tangent(d);
                 angle = Some(direction.y.atan2(direction.x) as f64);
             }
-            points.push(Point {
-                x: at.x as f64,
-                y: at.y as f64,
-            });
+            points.push(Point::new(at.x as f64, at.y as f64));
             d += 1.;
         }
         residual = d - q.length;
@@ -200,10 +197,7 @@ fn prepare_with_route(s: &Stroke, route: SamplingRoute) -> Option<Ink> {
             // endPen emits the endpoint when samples were drawn, otherwise
             // the previous input provides the single-dot fallback.
             points.push(if points.is_empty() {
-                Point {
-                    x: previous.x as f64,
-                    y: previous.y as f64,
-                }
+                Point::new(previous.x as f64, previous.y as f64)
             } else {
                 point
             });
@@ -422,10 +416,7 @@ mod tests {
             rendering.tool_type_raw = 0;
             rendering.style.pen_size = Some(case.size);
             for (index, sample) in case.samples.iter().enumerate() {
-                stroke.points.push(Point {
-                    x: sample[0],
-                    y: sample[1],
-                });
+                stroke.points.push(Point::new(sample[0], sample[1]));
                 stroke.pressures.push(sample[2]);
                 stroke.tilts.push(sample[3]);
                 stroke.timestamps.push(index as i64 * 10);
@@ -493,10 +484,10 @@ mod tests {
             rendering.tool_type_raw = 0;
             rendering.style.pen_size = Some(case["size"].as_f64().unwrap() as f32);
             for (index, sample) in case["samples"].as_array().unwrap().iter().enumerate() {
-                stroke.points.push(Point {
-                    x: sample[0].as_f64().unwrap(),
-                    y: sample[1].as_f64().unwrap(),
-                });
+                stroke.points.push(Point::new(
+                    sample[0].as_f64().unwrap(),
+                    sample[1].as_f64().unwrap(),
+                ));
                 stroke.pressures.push(sample[2].as_f64().unwrap());
                 stroke.tilts.push(sample[3].as_f64().unwrap());
                 stroke.timestamps.push(index as i64 * 10);
@@ -595,10 +586,10 @@ mod tests {
             rendering.tool_type_raw = 0;
             rendering.style.pen_size = Some(case["size"].as_f64().unwrap() as f32);
             for (i, sample) in case["samples"].as_array().unwrap().iter().enumerate() {
-                stroke.points.push(Point {
-                    x: sample[0].as_f64().unwrap(),
-                    y: sample[1].as_f64().unwrap(),
-                });
+                stroke.points.push(Point::new(
+                    sample[0].as_f64().unwrap(),
+                    sample[1].as_f64().unwrap(),
+                ));
                 stroke.pressures.push(sample[2].as_f64().unwrap());
                 stroke.tilts.push(sample[3].as_f64().unwrap());
                 stroke.timestamps.push(i as i64 * 10);
@@ -761,19 +752,15 @@ mod tests {
         rendering.tool_type_raw = 0;
         rendering.style.pen_size = Some(4.01);
         for sample in case["samples"].as_array().unwrap() {
-            stroke.points.push(Point {
-                x: sample[0].as_f64().unwrap(),
-                y: sample[1].as_f64().unwrap(),
-            });
+            stroke.points.push(Point::new(
+                sample[0].as_f64().unwrap(),
+                sample[1].as_f64().unwrap(),
+            ));
             stroke.pressures.push(sample[2].as_f64().unwrap());
             stroke.tilts.push(sample[3].as_f64().unwrap());
             stroke.timestamps.push(stroke.timestamps.len() as i64 * 8);
         }
-        stroke.color = Some(crate::Color {
-            r: 0x33,
-            g: 0x96,
-            b: 0xff,
-        });
+        stroke.color = Some(crate::Color::rgb(0x33, 0x96, 0xff));
         let count = prepare_v7_finger(&stroke).unwrap().points.len();
         assert!(count > 0);
         let remaining = std::cell::Cell::new(count - 1);
@@ -795,7 +782,7 @@ mod tests {
         assert!(prepare_v7_finger_bounded(&stroke, &remaining).is_none());
         assert_eq!(remaining.get(), 0);
         let mut too_many = stroke.clone();
-        too_many.points.resize(1025, Point { x: 1., y: 1. });
+        too_many.points.resize(1025, Point::new(1., 1.));
         remaining.set(usize::MAX);
         assert!(prepare_v7_finger_bounded(&too_many, &remaining).is_none());
         assert_eq!(remaining.get(), usize::MAX);
@@ -814,10 +801,10 @@ mod tests {
             rendering.advanced_settings = Some("7;".into());
             rendering.style.pen_size = Some(case["size"].as_f64().unwrap() as f32);
             for sample in case["samples"].as_array().unwrap() {
-                stroke.points.push(Point {
-                    x: sample[0].as_f64().unwrap(),
-                    y: sample[1].as_f64().unwrap(),
-                });
+                stroke.points.push(Point::new(
+                    sample[0].as_f64().unwrap(),
+                    sample[1].as_f64().unwrap(),
+                ));
                 stroke.pressures.push(sample[2].as_f64().unwrap());
                 stroke.tilts.push(sample[3].as_f64().unwrap());
                 stroke.timestamps.push(stroke.timestamps.len() as i64 * 8);
@@ -882,10 +869,10 @@ mod tests {
             rendering.advanced_settings = Some("7;".into());
             rendering.style.pen_size = Some(case["size"].as_f64().unwrap() as f32);
             for sample in case["samples"].as_array().unwrap() {
-                stroke.points.push(Point {
-                    x: sample[0].as_f64().unwrap(),
-                    y: sample[1].as_f64().unwrap(),
-                });
+                stroke.points.push(Point::new(
+                    sample[0].as_f64().unwrap(),
+                    sample[1].as_f64().unwrap(),
+                ));
                 stroke.pressures.push(sample[2].as_f64().unwrap());
                 stroke.tilts.push(sample[3].as_f64().unwrap());
                 stroke.timestamps.push(stroke.timestamps.len() as i64 * 8);
@@ -942,7 +929,7 @@ mod tests {
         let mut valid = reference().stroke;
         valid.rendering.as_mut().unwrap().tool_type_raw = 0;
         valid.rendering.as_mut().unwrap().style.pen_size = Some(9.5);
-        valid.points.push(Point { x: 20., y: 20. });
+        valid.points.push(Point::new(20., 20.));
         valid.pressures.push(0.5);
         valid.timestamps.push(0);
         assert!(prepare_v7_finger(&valid).is_some());
@@ -1102,7 +1089,7 @@ mod tests {
     #[test]
     fn v8_rotated_stamp_centers_remain_at_saved_addpoint_positions() {
         let mut stroke = reference().stroke;
-        stroke.points = vec![Point { x: 20., y: 20. }, Point { x: 20., y: 40. }];
+        stroke.points = vec![Point::new(20., 20.), Point::new(20., 40.)];
         stroke.pressures = vec![0.5; 2];
         stroke.timestamps = vec![0, 10];
         let rendering = stroke.rendering.as_mut().unwrap();
@@ -1115,7 +1102,7 @@ mod tests {
         // The sampled quadratic controls the first Y; a rotated local-center
         // shift would incorrectly move every point's X away from 20.
         assert!(actual.points.first().unwrap().y > 20.);
-        assert_eq!(actual.points.last(), Some(&Point { x: 20., y: 40. }));
+        assert_eq!(actual.points.last(), Some(&Point::new(20., 40.)));
         assert!(actual.points.iter().all(|point| point.x == 20.));
     }
 
@@ -1133,7 +1120,7 @@ mod tests {
         let cases = boundary["cases"].as_array().unwrap();
         assert_eq!(cases.len(), 6);
         let mut stroke = reference().stroke;
-        stroke.points = vec![Point { x: 20., y: 20. }, Point { x: 40., y: 20. }];
+        stroke.points = vec![Point::new(20., 20.), Point::new(40., 20.)];
         stroke.pressures = vec![0.5; 2];
         stroke.timestamps = vec![0, 10];
         stroke.rendering.as_mut().unwrap().advanced_settings = Some("8;".into());
@@ -1171,7 +1158,7 @@ mod tests {
     #[test]
     fn saved_style_size_and_alias_match_native_caller_controls() {
         let mut stroke = reference().stroke;
-        stroke.points = vec![Point { x: 20., y: 20. }, Point { x: 40., y: 20. }];
+        stroke.points = vec![Point::new(20., 20.), Point::new(40., 20.)];
         stroke.pressures = vec![0.5; 2];
         stroke.timestamps = vec![0, 10];
         stroke.pen_width = 99.; // Presentation width must not replace saved size.
@@ -1223,7 +1210,7 @@ mod tests {
     #[test]
     fn v7_unverified_settings_and_missing_channels_use_fallback() {
         let mut stroke = reference().stroke;
-        stroke.points = vec![Point { x: 20., y: 20. }];
+        stroke.points = vec![Point::new(20., 20.)];
         stroke.pressures = vec![0.5];
         stroke.timestamps = vec![0];
         assert!(prepare(&stroke).is_some());
@@ -1252,10 +1239,10 @@ mod tests {
             rendering.tool_type_raw = 0;
             rendering.style.pen_size = Some(case["size"].as_f64().unwrap() as f32);
             for sample in case["samples"].as_array().unwrap() {
-                stroke.points.push(Point {
-                    x: sample[0].as_f64().unwrap(),
-                    y: sample[1].as_f64().unwrap(),
-                });
+                stroke.points.push(Point::new(
+                    sample[0].as_f64().unwrap(),
+                    sample[1].as_f64().unwrap(),
+                ));
             }
             let actual = prepare(&stroke).unwrap();
             let dots = case["dots"].as_array().unwrap();

@@ -564,32 +564,18 @@ mod tests {
     #[test]
     fn unsupported_context_is_not_mapped_to_an_approximation() {
         let points = [
-            Point { x: 0.0, y: 0.0 },
-            Point { x: 10.0, y: 0.0 },
-            Point { x: 20.0, y: 0.0 },
-            Point { x: 30.0, y: 10.0 },
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+            Point::new(20.0, 0.0),
+            Point::new(30.0, 10.0),
         ];
         assert!(saved(&points, f32::NAN, 1, 0).is_none());
         assert!(saved(&points, -1.0, 1, 0).is_none());
         assert!(saved(&points, 10.0, 8, 0).is_none());
         assert!(saved(&points[..2], 10.0, 1, 0).is_some());
-        let huge = [
-            Point {
-                x: f64::MAX,
-                y: 0.0,
-            },
-            points[1],
-            points[2],
-        ];
+        let huge = [Point::new(f64::MAX, 0.0), points[1], points[2]];
         assert!(saved(&huge, 10.0, 1, 0).is_none());
-        let nan = [
-            Point {
-                x: f64::NAN,
-                y: 0.0,
-            },
-            points[1],
-            points[2],
-        ];
+        let nan = [Point::new(f64::NAN, 0.0), points[1], points[2]];
         assert!(saved(&nan, 10.0, 1, 0).is_none());
     }
 }

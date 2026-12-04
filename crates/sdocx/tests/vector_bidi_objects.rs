@@ -19,7 +19,7 @@ fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
 fn text(source: &str, density: u32) -> RichTextBox {
     RichTextBox {
         text: source.into(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(45.0 / density as f32),
         ..RichTextBox::default()
     }
@@ -129,7 +129,7 @@ fn document(mut content: RichTextBox, width: u32, density: u32, flow: bool) -> D
             width: width + 96,
             height: 1400,
             content_bbox: content.bbox,
-            background_color: Some(Color { r: 255, g: 255, b: 255 }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             objects: vec![PageElement::TextBox(content).into()],
             ..Page::default()
         }],

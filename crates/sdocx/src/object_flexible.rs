@@ -276,10 +276,10 @@ impl ObjectFlexibleDecoder<'_> {
                         Some(reader.read_i32("captured thumbnail media ID")?)
                 }
                 18 => {
-                    metadata.pivot = Some(Point {
-                        x: reader.read_f64("pivot x")?,
-                        y: reader.read_f64("pivot y")?,
-                    });
+                    metadata.pivot = Some(Point::new(
+                        reader.read_f64("pivot x")?,
+                        reader.read_f64("pivot y")?,
+                    ));
                 }
                 19 => metadata.group_id = Some(self.string(&mut reader, "group ID")?),
                 20 => metadata.page_index = Some(reader.read_i32("page index")?),

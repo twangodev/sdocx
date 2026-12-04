@@ -99,11 +99,7 @@ fn source_table(case: &Case) -> RichTextTable {
         cell.content.bbox = cell.bbox;
         cell.content.text = case.texts_utf8[slot].clone();
         cell.content.font_size = Some(f32::from_bits(case.font_size_bits));
-        cell.content.color = Some(Color {
-            r: 37,
-            g: 37,
-            b: 37,
-        });
+        cell.content.color = Some(Color::rgb(37, 37, 37));
         cell.content.gravity = Some(1);
         cell.content.margins = case.margin_bits.map(|bits| bits.map(f32::from_bits));
         cell.content.paragraphs.push(RichTextParagraph {
@@ -437,10 +433,10 @@ fn unchanged_prepared_geometry_cannot_certify_unsupported_parent_controls() {
         }),
         ("gravity", |source| source.gravity = Some(1)),
         ("foreground", |source| {
-            source.color = Some(Color { r: 1, g: 2, b: 3 })
+            source.color = Some(Color::rgb(1, 2, 3))
         }),
         ("highlight", |source| {
-            source.highlight_color = Some(Color { r: 1, g: 2, b: 3 })
+            source.highlight_color = Some(Color::rgb(1, 2, 3))
         }),
         ("underline", |source| source.underline = true),
         ("paragraph", |source| {

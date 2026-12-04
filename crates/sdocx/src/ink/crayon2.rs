@@ -907,11 +907,7 @@ mod tests {
             timestamps: vec![100, 110, 120],
             tilts: vec![0.0; 3],
             orientations: vec![0.0; 3],
-            color: Some(crate::Color {
-                r: 51,
-                g: 102,
-                b: 153,
-            }),
+            color: Some(crate::Color::rgb(51, 102, 153)),
             pen_width: 10.0,
             ..crate::Stroke::default()
         }
@@ -1092,7 +1088,7 @@ mod tests {
         else {
             unreachable!()
         };
-        different.color = Some(crate::Color { r: 255, g: 0, b: 0 });
+        different.color = Some(crate::Color::rgb(255, 0, 0));
         assert_eq!(
             crate::render_document_svg(&different_color, &options)[0].svg,
             crate::render_document_svg(&different_color, &Default::default())[0].svg
@@ -1118,13 +1114,13 @@ mod tests {
             "grid paint must precede fallback paint in object order"
         );
         let mut dark_doc = document.clone();
-        dark_doc.pages[0].background_color = Some(crate::Color { r: 0, g: 0, b: 0 });
+        dark_doc.pages[0].background_color = Some(crate::Color::rgb(0, 0, 0));
         let crate::PageObjectContent::Stroke(ref mut dark_stroke) =
             dark_doc.pages[0].objects[0].content
         else {
             unreachable!()
         };
-        dark_stroke.color = Some(crate::Color { r: 0, g: 0, b: 0 });
+        dark_stroke.color = Some(crate::Color::rgb(0, 0, 0));
         options.crayon2_grid_profile.as_mut().unwrap().rgba = [0., 0., 0., 0.5];
         assert_eq!(
             crate::render_document_svg(&dark_doc, &options)[0].svg,

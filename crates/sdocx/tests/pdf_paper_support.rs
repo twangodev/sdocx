@@ -1899,11 +1899,7 @@ fn public_pdf_paper_accepts_styled_blank_body_and_rejects_visible_inline_image_b
         span.payload.extend_from_slice(&[0; 4]);
         span.interval_type = SpanIntervalType::ClosedClosed;
     }
-    body.color = Some(sdocx::Color {
-        r: 37,
-        g: 37,
-        b: 37,
-    });
+    body.color = Some(sdocx::Color::rgb(37, 37, 37));
     body.font_size = Some(17.0);
     body.margins = Some([16.0, 10.0, 16.0, 10.0]);
     body.gravity = Some(0);
@@ -3039,8 +3035,8 @@ fn add_captured_ink_and_airbrush(document: &mut Document) {
     document.pages[0].objects.push(airbrush.into());
     let mut ink = document.pages[0].strokes().next().unwrap().clone();
     ink.points = vec![
-        sdocx::Point { x: 200.0, y: 250.0 },
-        sdocx::Point { x: 208.0, y: 250.0 },
+        sdocx::Point::new(200.0, 250.0),
+        sdocx::Point::new(208.0, 250.0),
     ];
     ink.pressures = vec![0.25, 0.5];
     ink.timestamps = vec![100, 110];

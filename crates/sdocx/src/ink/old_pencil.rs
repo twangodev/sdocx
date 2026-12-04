@@ -374,7 +374,7 @@ fn sample_public_stroke_for_test(stroke: &crate::Stroke) -> Option<(SampledStrok
         || !size.is_finite()
         || size <= 0.0
         || stroke.pen_width.to_bits() != size.to_bits()
-        || stroke.color != Some(crate::Color { r: 0, g: 0, b: 0 })
+        || stroke.color != Some(crate::Color::rgb(0, 0, 0))
     {
         return None;
     }
@@ -488,7 +488,7 @@ mod tests {
             timestamps: vec![10, 20, 30, 40],
             tilts: vec![0.0; 4],
             orientations: vec![0.0; 4],
-            color: Some(crate::Color { r: 0, g: 0, b: 0 }),
+            color: Some(crate::Color::rgb(0, 0, 0)),
             pen_width: size,
         }
     }
@@ -674,7 +674,7 @@ mod tests {
 
         let mut wrong_color = base.clone();
         wrong_color.rendering.as_mut().unwrap().style.color_argb = Some(0xffff_0000);
-        wrong_color.color = Some(crate::Color { r: 1, g: 0, b: 0 });
+        wrong_color.color = Some(crate::Color::rgb(1, 0, 0));
         assert!(sample_public_stroke_for_test(&wrong_color).is_none());
     }
 }

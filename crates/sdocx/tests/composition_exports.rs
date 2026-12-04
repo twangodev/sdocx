@@ -40,11 +40,7 @@ fn document(objects: Vec<PageObject>) -> Document {
             width: 120,
             height: 100,
             content_bbox: bounds(0.0, 0.0, 120.0, 100.0),
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
+            background_color: Some(Color::rgb(255, 255, 255)),
             objects,
             ..Page::default()
         }],
@@ -187,8 +183,8 @@ fn shape(bbox: BoundingBox, rotation: f32) -> PageObject {
     object
 }
 
-const RED: Color = Color { r: 255, g: 0, b: 0 };
-const BLUE: Color = Color { r: 0, g: 0, b: 255 };
+const RED: Color = Color::rgb(255, 0, 0);
+const BLUE: Color = Color::rgb(0, 0, 255);
 
 fn overlap_document() -> Document {
     document(vec![
@@ -203,7 +199,7 @@ fn stroke_image_stroke_exports_keep_interleaving_and_independent_overlap_pixels(
     let document = with_image(document(vec![
         stroke(BLUE, [[10.0, 50.0], [110.0, 50.0]]),
         image(0.0),
-        stroke(Color { r: 0, g: 255, b: 0 }, [[60.0, 10.0], [60.0, 90.0]]),
+        stroke(Color::rgb(0, 255, 0), [[60.0, 10.0], [60.0, 90.0]]),
     ]));
     let [normal, replay] = render_modes(&document);
     for page in [&normal, &replay] {
@@ -293,7 +289,7 @@ fn text(label: &str) -> PageObject {
     PageElement::TextBox(sdocx::RichTextBox {
         bbox: bounds(5.0, 75.0, 115.0, 100.0),
         text: label.into(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(4.0),
         ..sdocx::RichTextBox::default()
     })
@@ -428,7 +424,7 @@ fn mixed_vector_pdf_preserves_paint_order_and_selectable_text_without_image_obje
 fn vector_progress_preserves_svg_and_repeated_page_pdf_bytes() {
     use sdocx::{DocumentTextCache, Progress, ProgressStage};
     let document = document(vec![container(vec![stroke(
-        Color { r: 255, g: 0, b: 0 },
+        Color::rgb(255, 0, 0),
         [[10.0, 10.0], [110.0, 90.0]],
     )])]);
     let mut events = Vec::new();

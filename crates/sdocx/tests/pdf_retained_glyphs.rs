@@ -33,7 +33,7 @@ fn text(source: &str) -> RichTextBox {
     RichTextBox {
         bbox: BoundingBox::new(10.0, 20.0, 310.0, 220.0),
         text: source.into(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(20.0),
         spans: vec![RichTextSpan {
             kind: RichTextSpanType::FontName,
@@ -974,9 +974,9 @@ fn native_body_text_keeps_the_page_clip_and_paragraph_rank_geometry() {
 #[test]
 fn glyph_dispatch_stays_between_the_surrounding_vector_paint() {
     let mut first = text("لا");
-    first.highlight_color = Some(Color { r: 255, g: 0, b: 0 });
+    first.highlight_color = Some(Color::rgb(255, 0, 0));
     let mut second = text("B");
-    second.highlight_color = Some(Color { r: 0, g: 0, b: 255 });
+    second.highlight_color = Some(Color::rgb(0, 0, 255));
     let mut doc = document(first);
     doc.pages[0]
         .objects

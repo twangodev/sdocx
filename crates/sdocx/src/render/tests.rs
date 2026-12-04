@@ -448,7 +448,7 @@ fn inkpen2_y_chart_conjugation_preserves_translated_asymmetric_geometry() {
         enhanced_antialias: true,
         records,
         sample_ends: vec![0, 2],
-        color: Color { r: 1, g: 2, b: 3 },
+        color: Color::rgb(1, 2, 3),
         opacity: 128.0 / 255.0,
         bounds: inkpen2_bounds(&[
             [12.375, 19.25, 2.125, 3.75, 0.125, 0.8, 1.0, 0.0, 0.0],
@@ -638,11 +638,7 @@ fn inkpen2_native_gradient_records_reach_retained_vector_pdf() {
                     enhanced_antialias: enhanced,
                     records: output.vertices.clone(),
                     sample_ends: output.sample_ends.clone(),
-                    color: Color {
-                        r: 51,
-                        g: 102,
-                        b: 153,
-                    },
+                    color: Color::rgb(51, 102, 153),
                     opacity: f64::from(f32::from(alpha) / 255.),
                     bounds,
                 };
@@ -734,11 +730,7 @@ fn inkpen2_native_thin_rainbow_records_reach_retained_vector_pdf() {
                     enhanced_antialias: enhanced,
                     records: output.vertices.clone(),
                     sample_ends: output.sample_ends.clone(),
-                    color: Color {
-                        r: 18,
-                        g: 52,
-                        b: 86,
-                    },
+                    color: Color::rgb(18, 52, 86),
                     opacity: f64::from(128_f32 / 255.),
                     bounds,
                 };
@@ -756,10 +748,10 @@ fn inkpen2_native_thin_rainbow_records_reach_retained_vector_pdf() {
 fn inkpen2_enhanced_aa_keeps_max_coverage_and_applies_source_alpha_once() {
     let mut base = inkpen2_color_stroke(0xff33_6699, None);
     base.points = vec![
-        Point { x: 0.0, y: 0.0 },
-        Point { x: 8.0, y: 0.0 },
-        Point { x: 16.0, y: 3.0 },
-        Point { x: 24.0, y: 3.0 },
+        Point::new(0.0, 0.0),
+        Point::new(8.0, 0.0),
+        Point::new(16.0, 3.0),
+        Point::new(24.0, 3.0),
     ];
     base.timestamps = vec![100, 110, 120, 130];
     base.pressures = vec![0.2, 0.4, 0.6, 0.8];
@@ -919,11 +911,11 @@ fn calligraphy_stroke(source: &serde_json::Value) -> Stroke {
         timestamps,
         tilts,
         orientations,
-        color: Some(Color {
-            r: (argb >> 16) as u8,
-            g: (argb >> 8) as u8,
-            b: argb as u8,
-        }),
+        color: Some(Color::rgb(
+            (argb >> 16) as u8,
+            (argb >> 8) as u8,
+            argb as u8,
+        )),
         pen_width: pen_size,
     }
 }
@@ -996,11 +988,7 @@ fn oblique_saved_stroke(selected_v1: bool) -> Stroke {
             .collect(),
         tilts: Vec::new(),
         orientations: Vec::new(),
-        color: Some(Color {
-            r: 0x11,
-            g: 0x22,
-            b: 0x33,
-        }),
+        color: Some(Color::rgb(0x11, 0x22, 0x33)),
         pen_width: pen_size,
     }
 }
@@ -1124,11 +1112,7 @@ fn defaultpen_public_replay_keeps_each_native_instance_in_source_order() {
         timestamps: vec![10, 20, 30, 40],
         tilts: vec![0.; 4],
         orientations: vec![0.; 4],
-        color: Some(Color {
-            r: 0x33,
-            g: 0x66,
-            b: 0x99,
-        }),
+        color: Some(Color::rgb(0x33, 0x66, 0x99)),
         pen_width: 10.,
     };
     let rendered = render_objects(vec![stroke.into()], true);
@@ -1271,11 +1255,11 @@ fn defaultpen_scale_profile_matches_native_controls_and_preserves_replay() {
         rendering.style.stroke_type_raw = Some(0);
         rendering.style.color_type_raw = Some(0);
         rendering.style.color_argb = Some(argb);
-        stroke.color = Some(Color {
-            r: (argb >> 16) as u8,
-            g: (argb >> 8) as u8,
-            b: argb as u8,
-        });
+        stroke.color = Some(Color::rgb(
+            (argb >> 16) as u8,
+            (argb >> 8) as u8,
+            argb as u8,
+        ));
         let mut page = page_with_uncolored_stroke();
         page.width = 64;
         page.height = 32;
@@ -1453,11 +1437,7 @@ fn defaultpen_gradual_motion_is_visible_in_public_svg_and_pdf() {
         timestamps: vec![0, 1, 2, 3, 4],
         tilts: vec![0.; 5],
         orientations: vec![0.; 5],
-        color: Some(Color {
-            r: 0x33,
-            g: 0x66,
-            b: 0x99,
-        }),
+        color: Some(Color::rgb(0x33, 0x66, 0x99)),
         pen_width: 10.,
     };
     let mut page = page_with_uncolored_stroke();
@@ -1534,11 +1514,7 @@ fn defaultpen_threshold_equality_matches_native_svg_and_reaches_pdf() {
         timestamps: vec![0, 1, 2, 3, 4],
         tilts: vec![0.; 5],
         orientations: vec![0.; 5],
-        color: Some(Color {
-            r: 0x33,
-            g: 0x66,
-            b: 0x99,
-        }),
+        color: Some(Color::rgb(0x33, 0x66, 0x99)),
         pen_width: 10.,
     };
     let mut page = page_with_uncolored_stroke();
@@ -1618,7 +1594,7 @@ fn defaultpen_terminal_only_cases_replay_at_the_terminal_event() {
             timestamps: (0..points.len() as i64).collect(),
             tilts: vec![0.; points.len()],
             orientations: vec![0.; points.len()],
-            color: Some(Color { r: 0, g: 0, b: 0 }),
+            color: Some(Color::rgb(0, 0, 0)),
             pen_width: 10.,
         };
         // Keep the stored curve bit explicit even though these terminal-only
@@ -1670,12 +1646,12 @@ fn defaultpen_keeps_theme_foreground_adaptation() {
             },
         }),
         bbox: BoundingBox::default(),
-        points: vec![Point { x: 0., y: 0. }, Point { x: 10., y: 0. }],
+        points: vec![Point::new(0., 0.), Point::new(10., 0.)],
         pressures: vec![1.; 2],
         timestamps: vec![0, 10],
         tilts: vec![0.; 2],
         orientations: vec![0.; 2],
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         pen_width: 10.,
     };
     let mut page = page_with_uncolored_stroke();
@@ -1693,7 +1669,7 @@ fn defaultpen_keeps_theme_foreground_adaptation() {
 
     // A caller-edited Stroke.color remains the public paint override even
     // when the native style ARGB retained its earlier RGB channels.
-    stroke.color = Some(Color { r: 255, g: 0, b: 0 });
+    stroke.color = Some(Color::rgb(255, 0, 0));
     let mut page = page_with_uncolored_stroke();
     page.objects = vec![stroke.into()];
     let svg = render_document_svg(&document(page), &RenderOptions::default())[0]
@@ -1832,10 +1808,10 @@ fn public_calligraphy_pdf_keeps_mesh_vector_only() {
 fn public_inkpen2_enhanced_aa_pdf_has_no_raster_image_fallback() {
     let mut stroke = inkpen2_color_stroke(0x80_336699, None);
     stroke.points = vec![
-        Point { x: 0.0, y: 0.0 },
-        Point { x: 8.0, y: 0.0 },
-        Point { x: 16.0, y: 3.0 },
-        Point { x: 24.0, y: 3.0 },
+        Point::new(0.0, 0.0),
+        Point::new(8.0, 0.0),
+        Point::new(16.0, 3.0),
+        Point::new(24.0, 3.0),
     ];
     stroke.timestamps = vec![100, 110, 120, 130];
     stroke.pressures = vec![0.2, 0.4, 0.6, 0.8];
@@ -1994,11 +1970,11 @@ fn replay_part_indices_follow_source_samples_and_terminal_sample() {
             .iter()
             .map(|value| value.as_f64().unwrap())
             .collect(),
-        color: Some(Color {
-            r: (argb >> 16) as u8,
-            g: (argb >> 8) as u8,
-            b: argb as u8,
-        }),
+        color: Some(Color::rgb(
+            (argb >> 16) as u8,
+            (argb >> 8) as u8,
+            argb as u8,
+        )),
         pen_width: 6.0,
     };
     let mut session = crate::ink::calligraphy::CalligraphySession::new();
@@ -2065,7 +2041,7 @@ fn page_with_uncolored_stroke() -> Page {
             Stroke {
                 rendering: None,
                 bbox: BoundingBox::default(),
-                points: vec![Point { x: 1.0, y: 1.0 }, Point { x: 9.0, y: 9.0 }],
+                points: vec![Point::new(1.0, 1.0), Point::new(9.0, 9.0)],
                 pressures: Vec::new(),
                 timestamps: Vec::new(),
                 tilts: Vec::new(),
@@ -2085,11 +2061,7 @@ fn public_oblique_svg_uses_native_saved_mesh_color_and_replay_parts() {
         let stroke = oblique_saved_stroke(selected_v1);
         let sample_count = stroke.points.len();
         let mut page = page_with_uncolored_stroke();
-        page.background_color = Some(Color {
-            r: 37,
-            g: 37,
-            b: 37,
-        });
+        page.background_color = Some(Color::rgb(37, 37, 37));
         page.objects = vec![stroke.into()];
         let document = document(page);
         let normal = render_document_svg(&document, &RenderOptions::default())
@@ -2233,10 +2205,10 @@ fn inkpen_v1_stroke() -> Stroke {
         }),
         bbox: BoundingBox::default(),
         points: vec![
-            Point { x: 0.0, y: 0.0 },
-            Point { x: 10.0, y: 0.0 },
-            Point { x: 20.0, y: 0.0 },
-            Point { x: 30.0, y: 10.0 },
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+            Point::new(20.0, 0.0),
+            Point::new(30.0, 10.0),
         ],
         pressures: vec![0.25, 0.5, 0.75, 1.0],
         timestamps: vec![10, 20, 30, 40],
@@ -2265,7 +2237,7 @@ fn magicpen_v1_stroke() -> Stroke {
 #[test]
 fn magicpen_minimum_dot_grid_requires_explicit_pixel_origin() {
     let mut stroke = magicpen_v1_stroke();
-    stroke.points = vec![Point { x: 8.5, y: 8.5 }; 3];
+    stroke.points = vec![Point::new(8.5, 8.5); 3];
     stroke.pressures = vec![0.0; 3];
     stroke.pen_width = 0.4;
     stroke.rendering.as_mut().unwrap().style.pen_size = Some(0.4);
@@ -2844,7 +2816,7 @@ fn magicpen_v1_native_zero_pressure_dot_retains_vector_and_zoom_coverage() {
     assert_eq!(witness["source_inputs"]["size"], 0.4);
     assert_eq!(witness["source_inputs"]["argb"], "0xff336699");
     let mut stroke = magicpen_v1_stroke();
-    stroke.points = vec![Point { x: 8.25, y: 8.25 }; 3];
+    stroke.points = vec![Point::new(8.25, 8.25); 3];
     stroke.pressures = vec![0.0; 3];
     stroke.pen_width = 0.4;
     stroke.rendering.as_mut().unwrap().style.pen_size = Some(0.4);
@@ -3234,7 +3206,7 @@ fn inkpen_v4_serialized_setting_fallback_preserves_saved_paint() {
 fn inkpen_v1_scaled_preparation_respects_theme_and_viewport() {
     let stroke = inkpen_v1_stroke();
     let mut page = page_with_uncolored_stroke();
-    page.background_color = Some(crate::Color { r: 0, g: 0, b: 0 });
+    page.background_color = Some(crate::Color::rgb(0, 0, 0));
     let mut source = document(page);
     source.metadata.dark_mode_compatibility = Some(false);
     source.pages[0].objects = vec![stroke.clone().into()];
@@ -3525,11 +3497,7 @@ fn canonical_v1_page_export_uses_saved_source_geometry_alpha_and_replay_prefixes
     assert!(!normal.contains("<circle"));
 
     let mut explicit_color = inkpen_v1_stroke();
-    explicit_color.color = Some(Color {
-        r: 0xaa,
-        g: 0xbb,
-        b: 0xcc,
-    });
+    explicit_color.color = Some(Color::rgb(0xaa, 0xbb, 0xcc));
     let explicit = crate::prepare_stroke_for_page(&explicit_color, false);
     assert_eq!(explicit.color, "#aabbcc");
     assert_eq!(explicit.opacity, 128.0 / 255.0);
@@ -4979,7 +4947,7 @@ fn saved_singleton_strokes_are_not_admitted_to_page_paint_or_replay() {
     };
     let mut generic = generic.clone();
     generic.points.truncate(1);
-    generic.points[0] = Point { x: 40.0, y: 40.0 };
+    generic.points[0] = Point::new(40.0, 40.0);
     generic.pressures.truncate(1);
     generic.timestamps.truncate(1);
     generic.tilts.truncate(1);
@@ -4987,7 +4955,7 @@ fn saved_singleton_strokes_are_not_admitted_to_page_paint_or_replay() {
 
     let mut native = inkpen2_color_stroke(0xff00_0000, None);
     native.points.truncate(1);
-    native.points[0] = Point { x: 40.0, y: 40.0 };
+    native.points[0] = Point::new(40.0, 40.0);
     native.pressures.truncate(1);
     native.timestamps.truncate(1);
     native.tilts.truncate(1);
@@ -5110,7 +5078,7 @@ fn inkpen2_color_stroke(argb: u32, color_override: Option<Color>) -> Stroke {
             },
         }),
         bbox: BoundingBox::default(),
-        points: vec![Point { x: 0.0, y: 0.0 }, Point { x: 8.0, y: 0.0 }],
+        points: vec![Point::new(0.0, 0.0), Point::new(8.0, 0.0)],
         pressures: vec![0.25, 0.5],
         timestamps: vec![100, 110],
         tilts: vec![0.0, 0.0],
@@ -5155,11 +5123,7 @@ fn pencil3_fallback_preserves_supported_saved_rgb() {
         .clone();
     assert!(svg.contains(r##"stroke="#123456""##));
 
-    stroke.color = Some(Color {
-        r: 0xab,
-        g: 0xcd,
-        b: 0xef,
-    });
+    stroke.color = Some(Color::rgb(0xab, 0xcd, 0xef));
     assert_eq!(super::stroke_paint(&stroke, false).color, "#abcdef");
     stroke.color = None;
     stroke.rendering.as_mut().unwrap().advanced_settings = Some("3;".into());
@@ -5264,7 +5228,7 @@ fn pencil3_public_profile_retains_native_particles_and_shared_intrinsic_assets()
     page.width = 320;
     page.height = 180;
     let mut second = stroke.clone();
-    second.color = Some(Color { r: 255, g: 0, b: 0 });
+    second.color = Some(Color::rgb(255, 0, 0));
     for point in &mut second.points {
         point.x -= 100.;
     }
@@ -5747,10 +5711,10 @@ fn straight_inkpen2_v9_alias_matches_native_control_and_public_routes() {
     };
     let mut base = inkpen2_color_stroke(0xff00_0000, None);
     base.points = vec![
-        Point { x: 0.0, y: 0.0 },
-        Point { x: 8.0, y: 0.0 },
-        Point { x: 16.0, y: 3.0 },
-        Point { x: 24.0, y: 3.0 },
+        Point::new(0.0, 0.0),
+        Point::new(8.0, 0.0),
+        Point::new(16.0, 3.0),
+        Point::new(24.0, 3.0),
     ];
     base.pressures = vec![0.2, 0.4, 0.6, 0.8];
     base.timestamps = vec![0, 10, 20, 30];
@@ -5906,10 +5870,10 @@ fn straight_inkpen2_paired_host_paint_receipt() {
     );
     let mut stroke = inkpen2_color_stroke(0xff33_6699, None);
     stroke.points = vec![
-        Point { x: 0.0, y: 0.0 },
-        Point { x: 8.0, y: 0.0 },
-        Point { x: 16.0, y: 3.0 },
-        Point { x: 24.0, y: 3.0 },
+        Point::new(0.0, 0.0),
+        Point::new(8.0, 0.0),
+        Point::new(16.0, 3.0),
+        Point::new(24.0, 3.0),
     ];
     stroke.pressures = vec![0.2, 0.4, 0.6, 0.8];
     stroke.timestamps = vec![0, 10, 20, 30];
@@ -6271,10 +6235,10 @@ fn inkpen2_serialized_style_mapping_reaches_native_v9_records() {
     assert_eq!(
         stroke.points,
         [
-            crate::Point { x: 0.0, y: 0.0 },
-            crate::Point { x: 8.0, y: 0.0 },
-            crate::Point { x: 16.0, y: 3.0 },
-            crate::Point { x: 24.0, y: 3.0 },
+            crate::Point::new(0.0, 0.0),
+            crate::Point::new(8.0, 0.0),
+            crate::Point::new(16.0, 3.0),
+            crate::Point::new(24.0, 3.0),
         ]
     );
     crate::StrokeResources::new(&crate::NoteStringTable {
@@ -6685,7 +6649,7 @@ fn inkpen2_active_rainbow_admission_fails_closed_outside_aa0_contract() {
     assert!(prepare_inkpen2_v9(&stroke, Some(profile), RenderTheme::for_canvas(false)).is_none());
 
     let mut long = inkpen2_active_rainbow_hybrid_stroke();
-    long.points = vec![Point { x: 0., y: 0. }, Point { x: 600., y: 0. }];
+    long.points = vec![Point::new(0., 0.), Point::new(600., 0.)];
     long.timestamps = vec![0, 10];
     long.pressures = vec![0.5; 2];
     long.tilts = vec![0.; 2];
@@ -6707,7 +6671,7 @@ fn inkpen2_inactive_gradient_settings_preserve_native_solid_records() {
     let mut stroke = inkpen2_color_stroke(0xff336699, None);
     stroke
         .points
-        .extend([Point { x: 16., y: 3. }, Point { x: 24., y: 3. }]);
+        .extend([Point::new(16., 3.), Point::new(24., 3.)]);
     stroke.timestamps = vec![0, 10, 20, 30];
     stroke.pressures = vec![0.2, 0.4, 0.6, 0.8];
     stroke.tilts = vec![0.; 4];
@@ -6783,7 +6747,7 @@ fn inkpen2_inactive_effect_modes_match_native_solid_geometry_and_paint_input() {
     let mut stroke = inkpen2_color_stroke(0xff336699, None);
     stroke
         .points
-        .extend([Point { x: 16., y: 3. }, Point { x: 24., y: 3. }]);
+        .extend([Point::new(16., 3.), Point::new(24., 3.)]);
     stroke.timestamps = vec![0, 10, 20, 30];
     stroke.pressures = vec![0.2, 0.4, 0.6, 0.8];
     stroke.tilts = vec![0.; 4];
@@ -6828,13 +6792,7 @@ fn inkpen2_profile_rejects_output_amplification_at_the_generation_budget() {
         enhanced_antialias: false,
     };
     let mut stroke = inkpen2_color_stroke(0xff000000, None);
-    stroke.points = vec![
-        Point { x: 0.0, y: 0.0 },
-        Point {
-            x: 40_000.0,
-            y: 0.0,
-        },
-    ];
+    stroke.points = vec![Point::new(0.0, 0.0), Point::new(40_000.0, 0.0)];
     stroke.timestamps = vec![0, 10];
     stroke.pressures = vec![0.2, 0.8];
     stroke.tilts = vec![0.0; 2];
@@ -6853,15 +6811,8 @@ fn inkpen2_profile_adapts_rgb_by_theme_but_preserves_native_records_and_alpha() 
     let black = inkpen2_color_stroke(0xff00_0000, None);
     let light = prepare_inkpen2_v9(&black, Some(profile), RenderTheme::for_canvas(false)).unwrap();
     let dark = prepare_inkpen2_v9(&black, Some(profile), RenderTheme::for_canvas(true)).unwrap();
-    assert_eq!(light.color, Color { r: 0, g: 0, b: 0 });
-    assert_eq!(
-        dark.color,
-        Color {
-            r: 255,
-            g: 255,
-            b: 255
-        }
-    );
+    assert_eq!(light.color, Color::rgb(0, 0, 0));
+    assert_eq!(dark.color, Color::rgb(255, 255, 255));
     assert_eq!(light.records, dark.records);
     assert!(light.records.iter().all(|record| record[6..9] == [0.0; 3]));
 
@@ -6897,11 +6848,7 @@ fn inkpen2_profile_adapts_rgb_by_theme_but_preserves_native_records_and_alpha() 
     // normal dark-canvas foreground adaptation. The same resolved theme
     // must drive both page SVG and replay metadata.
     let mut page = page_with_uncolored_stroke();
-    page.background_color = Some(Color {
-        r: 16,
-        g: 16,
-        b: 16,
-    });
+    page.background_color = Some(Color::rgb(16, 16, 16));
     page.objects = vec![black.clone().into()];
     let metadata = DocumentMetadata {
         dark_mode_compatibility: Some(false),
@@ -6929,11 +6876,7 @@ fn inkpen2_profile_adapts_rgb_by_theme_but_preserves_native_records_and_alpha() 
     assert!(!page_svg.contains("stop-color=\"#ffffff\""));
 
     let argb = 0x80_336699;
-    let override_color = Color {
-        r: 10,
-        g: 30,
-        b: 50,
-    };
+    let override_color = Color::rgb(10, 30, 50);
     let partial = inkpen2_color_stroke(argb, Some(override_color));
     let themed =
         prepare_inkpen2_v9(&partial, Some(profile), RenderTheme::for_canvas(false)).unwrap();
@@ -6988,10 +6931,10 @@ fn inkpen2_profile_metadata_cutoffs_match_sequential_replay_parts() {
     // Duplicate samples exercise equal adjacent event cutoffs; the terminal
     // suffix belongs to the final source event.
     stroke.points = vec![
-        Point { x: 0.0, y: 0.0 },
-        Point { x: 8.0, y: 0.0 },
-        Point { x: 8.0, y: 0.0 },
-        Point { x: 16.0, y: 1.0 },
+        Point::new(0.0, 0.0),
+        Point::new(8.0, 0.0),
+        Point::new(8.0, 0.0),
+        Point::new(16.0, 1.0),
     ];
     stroke.timestamps = vec![100, 110, 120, 130];
     stroke.pressures = vec![0.2, 0.3, 0.4, 0.5];
@@ -7104,16 +7047,8 @@ fn uses_native_document_density_for_text_units() {
 
 #[test]
 fn detects_the_active_theme_from_canvas_color() {
-    assert!(!is_dark_background(Color {
-        r: 0xfc,
-        g: 0xfc,
-        b: 0xfc
-    }));
-    assert!(is_dark_background(Color {
-        r: 0x25,
-        g: 0x25,
-        b: 0x25
-    }));
+    assert!(!is_dark_background(Color::rgb(0xfc, 0xfc, 0xfc)));
+    assert!(is_dark_background(Color::rgb(0x25, 0x25, 0x25)));
 }
 
 #[test]
@@ -7121,11 +7056,7 @@ fn renders_page_dimensions_background_and_source_index() {
     let mut page = page_with_uncolored_stroke();
     page.width = 1080;
     page.height = 1527;
-    page.background_color = Some(Color {
-        r: 0xcb,
-        g: 0xda,
-        b: 0xdd,
-    });
+    page.background_color = Some(Color::rgb(0xcb, 0xda, 0xdd));
     let pages = render_document_svg(&document(page), &RenderOptions::default());
 
     assert_eq!(pages.len(), 1);
@@ -7153,9 +7084,9 @@ fn fountain_color_stroke(advanced_setting: &str) -> Stroke {
         serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json")).unwrap();
     let mut stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
     stroke.points = vec![
-        Point { x: 10., y: 10. },
-        Point { x: 30., y: 20. },
-        Point { x: 40., y: 40. },
+        Point::new(10., 10.),
+        Point::new(30., 20.),
+        Point::new(40., 40.),
     ];
     stroke.pressures = vec![0.2, 0.7, 0.4];
     stroke.timestamps = vec![0, 10, 20];
@@ -7581,20 +7512,17 @@ fn saved_v2_tool1_native_motion_exports() {
         probe.points = (0..5)
             .map(|i| {
                 if index == 0 {
-                    Point {
-                        x: 128.453125 + i as f64 * 4.0,
-                        y: 128.515625 + (i % 2) as f64 * 7.0,
-                    }
+                    Point::new(
+                        128.453125 + i as f64 * 4.0,
+                        128.515625 + (i % 2) as f64 * 7.0,
+                    )
                 } else if index == 1 {
-                    Point {
-                        x: 128.453125 - i as f64 * 2.5,
-                        y: 128.515625 - i as f64 * 1.25,
-                    }
+                    Point::new(128.453125 - i as f64 * 2.5, 128.515625 - i as f64 * 1.25)
                 } else {
-                    Point {
-                        x: 128.453125 + i as f64 * 3.0,
-                        y: 128.515625 + (i * i) as f64 * 0.5,
-                    }
+                    Point::new(
+                        128.453125 + i as f64 * 3.0,
+                        128.515625 + (i * i) as f64 * 0.5,
+                    )
                 }
             })
             .collect();
@@ -7849,9 +7777,9 @@ fn public_airbrush_v2_document() -> Document {
     .unwrap();
     let mut stroke = document.pages[0].strokes().next().unwrap().clone();
     stroke.points = vec![
-        Point { x: 1.0, y: -2.0 },
-        Point { x: 3.0, y: 1.0 },
-        Point { x: 6.0, y: 4.0 },
+        Point::new(1.0, -2.0),
+        Point::new(3.0, 1.0),
+        Point::new(6.0, 4.0),
     ];
     stroke.pressures = vec![0.3, 0.6, 0.85];
     stroke.timestamps = vec![300, 315, 340];
@@ -8062,13 +7990,7 @@ fn saved_v1_profile_keeps_unsupported_fallbacks() {
 
     let stroke = document.pages[0].strokes_mut().next().unwrap();
     stroke.rendering.as_mut().unwrap().advanced_settings = None;
-    stroke.points = vec![
-        Point {
-            x: 128.453125,
-            y: 128.515625
-        };
-        5
-    ];
+    stroke.points = vec![Point::new(128.453125, 128.515625); 5];
     stroke.pressures = vec![0.3; 5];
     stroke.tilts = vec![0.12; 5];
     stroke.orientations = vec![0.2; 5];
@@ -8182,13 +8104,7 @@ fn saved_v2_stationary_public_route_matches_native_frame() {
     assert_eq!(evidence["selected_profile"], 2);
     let mut document = public_airbrush_v2_document();
     let stroke = document.pages[0].strokes_mut().next().unwrap();
-    stroke.points = vec![
-        Point {
-            x: 128.453125,
-            y: 128.515625
-        };
-        4
-    ];
+    stroke.points = vec![Point::new(128.453125, 128.515625); 4];
     stroke.pressures = vec![0.3; 4];
     stroke.tilts = vec![0.12; 4];
     stroke.orientations = vec![0.2; 4];
@@ -8296,15 +8212,9 @@ fn saved_v1_tool_matrix_public_exports() {
                 .map(|i| {
                     let i = i as f64;
                     if path == "zigzag" {
-                        Point {
-                            x: 128.453125 + i * 4.,
-                            y: 128.515625 + (i as i32 % 2) as f64 * 7.,
-                        }
+                        Point::new(128.453125 + i * 4., 128.515625 + (i as i32 % 2) as f64 * 7.)
                     } else {
-                        Point {
-                            x: 128.453125 - i * 2.5,
-                            y: 128.515625 - i * 1.25,
-                        }
+                        Point::new(128.453125 - i * 2.5, 128.515625 - i * 1.25)
                     }
                 })
                 .collect();
@@ -9051,13 +8961,7 @@ fn saved_v2_integer_edge_overlay_matches_native_full_rgba() {
 
     let mut document = public_airbrush_v2_document();
     let mut stroke = document.pages[0].strokes().next().unwrap().clone();
-    stroke.points = vec![
-        Point { x: 128.0, y: 128.0 },
-        Point {
-            x: 128.03125,
-            y: 128.0,
-        },
-    ];
+    stroke.points = vec![Point::new(128.0, 128.0), Point::new(128.03125, 128.0)];
     stroke.pressures = vec![0.3, 0.6];
     stroke.timestamps = vec![300, 315];
     stroke.tilts = vec![0.12, 0.32];
@@ -9067,13 +8971,7 @@ fn saved_v2_integer_edge_overlay_matches_native_full_rgba() {
     let source_stroke = document.pages[0].strokes().next().unwrap();
     assert_eq!(
         source_stroke.points,
-        [
-            Point { x: 128.0, y: 128.0 },
-            Point {
-                x: 128.03125,
-                y: 128.0
-            }
-        ]
+        [Point::new(128.0, 128.0), Point::new(128.03125, 128.0)]
     );
     assert_eq!(source_stroke.pressures, [0.3, 0.6]);
     assert_eq!(source_stroke.timestamps, [300, 315]);
@@ -9357,14 +9255,8 @@ fn saved_v2_public_transparent_material_r125_matches_native_full_rgba() {
     let mut document = public_airbrush_v2_document();
     let stroke = document.pages[0].strokes_mut().next().unwrap();
     stroke.points = vec![
-        Point {
-            x: 128.453125,
-            y: 128.515625,
-        },
-        Point {
-            x: 128.484375,
-            y: 128.515625,
-        },
+        Point::new(128.453125, 128.515625),
+        Point::new(128.484375, 128.515625),
     ];
     stroke.pressures = vec![0.3, 0.6];
     stroke.timestamps = vec![300, 315];
@@ -9831,11 +9723,7 @@ fn parsed_airbrush_missing_color_recovers_native_rgb_without_group_opacity() {
     );
 
     let mut public_color = stroke.clone();
-    public_color.color = Some(Color {
-        r: 0x33,
-        g: 0x66,
-        b: 0x99,
-    });
+    public_color.color = Some(Color::rgb(0x33, 0x66, 0x99));
     assert_eq!(super::stroke_paint(&public_color, false).color, "#336699");
 
     let mut saved_color = stroke.clone();
@@ -9924,11 +9812,7 @@ fn saved_textured_brush_rgb_is_bounded_to_observed_profiles() {
         let stroke = document.pages[0].strokes().next().unwrap();
         assert_eq!(
             super::stroke_source_color(stroke),
-            Some(Color {
-                r: 0x44,
-                g: 0xaa,
-                b: 0xee,
-            })
+            Some(Color::rgb(0x44, 0xaa, 0xee))
         );
         assert_eq!(super::stroke_paint(stroke, false).color, "#44aaee");
         assert_eq!(super::prepare_stroke_for_page(stroke, false).opacity, 1.0);
@@ -9942,11 +9826,8 @@ fn saved_textured_brush_rgb_is_bounded_to_observed_profiles() {
     }
 
     let mut public_override = make_document(SIMPLE_BRUSH, None);
-    public_override.pages[0].strokes_mut().next().unwrap().color = Some(Color {
-        r: 0x12,
-        g: 0x34,
-        b: 0x56,
-    });
+    public_override.pages[0].strokes_mut().next().unwrap().color =
+        Some(Color::rgb(0x12, 0x34, 0x56));
     let public_stroke = public_override.pages[0].strokes().next().unwrap();
     assert_eq!(super::stroke_paint(public_stroke, false).color, "#123456");
     assert!(
@@ -9970,11 +9851,7 @@ fn saved_textured_brush_rgb_is_bounded_to_observed_profiles() {
         "#336699"
     );
     let mut explicit = pencil.clone();
-    explicit.pages[0].strokes_mut().next().unwrap().color = Some(Color {
-        r: 0x33,
-        g: 0x66,
-        b: 0x99,
-    });
+    explicit.pages[0].strokes_mut().next().unwrap().color = Some(Color::rgb(0x33, 0x66, 0x99));
     assert_eq!(
         render_document_svg(&pencil, &RenderOptions::default())[0].svg,
         render_document_svg(&explicit, &RenderOptions::default())[0].svg
@@ -9992,11 +9869,8 @@ fn saved_textured_brush_rgb_is_bounded_to_observed_profiles() {
         assert_eq!(pdf(&pencil), pdf(&explicit));
     }
     let mut override_color = pencil.clone();
-    override_color.pages[0].strokes_mut().next().unwrap().color = Some(Color {
-        r: 0x12,
-        g: 0x34,
-        b: 0x56,
-    });
+    override_color.pages[0].strokes_mut().next().unwrap().color =
+        Some(Color::rgb(0x12, 0x34, 0x56));
     assert_eq!(
         super::stroke_paint(override_color.pages[0].strokes().next().unwrap(), false).color,
         "#123456"
@@ -10008,11 +9882,8 @@ fn saved_textured_brush_rgb_is_bounded_to_observed_profiles() {
             "#1a1a1a"
         );
         let mut default_color = unsupported.clone();
-        default_color.pages[0].strokes_mut().next().unwrap().color = Some(Color {
-            r: 0x1a,
-            g: 0x1a,
-            b: 0x1a,
-        });
+        default_color.pages[0].strokes_mut().next().unwrap().color =
+            Some(Color::rgb(0x1a, 0x1a, 0x1a));
         assert_eq!(
             render_document_svg(&unsupported, &RenderOptions::default())[0].svg,
             render_document_svg(&default_color, &RenderOptions::default())[0].svg
@@ -10135,7 +10006,7 @@ fn parsed_chinesebrush_missing_color_uses_native_objectstroke_default() {
 
     assert_eq!(
         super::stroke_source_color(stroke),
-        Some(Color { r: 0, g: 0, b: 0 })
+        Some(Color::rgb(0, 0, 0))
     );
     assert_eq!(super::stroke_paint(stroke, false).color, "#000000");
     assert_eq!(super::stroke_paint(stroke, true).color, "#ffffff");
@@ -10167,11 +10038,7 @@ fn parsed_chinesebrush_missing_color_uses_native_objectstroke_default() {
     );
 
     let mut public_override = stroke.clone();
-    public_override.color = Some(Color {
-        r: 0x33,
-        g: 0x66,
-        b: 0x99,
-    });
+    public_override.color = Some(Color::rgb(0x33, 0x66, 0x99));
     assert_eq!(
         super::stroke_paint(&public_override, false).color,
         "#336699"
@@ -10186,11 +10053,7 @@ fn parsed_chinesebrush_missing_color_uses_native_objectstroke_default() {
     saved_override.rendering.as_mut().unwrap().style.color_argb = Some(0xff12_3456);
     assert_eq!(
         super::stroke_source_color(&saved_override),
-        Some(Color {
-            r: 0x12,
-            g: 0x34,
-            b: 0x56
-        })
+        Some(Color::rgb(0x12, 0x34, 0x56))
     );
 
     let mut generic = stroke.clone();
@@ -10655,13 +10518,7 @@ fn opt_in_chinesebrush_paints_parsed_records_and_keeps_atomic_fallback() {
 
     let mut over_budget = document.clone();
     let stroke = over_budget.pages[0].strokes_mut().next().unwrap();
-    stroke.points = vec![
-        Point { x: 0.0, y: 0.0 },
-        Point {
-            x: 100_000_000.0,
-            y: 0.0,
-        },
-    ];
+    stroke.points = vec![Point::new(0.0, 0.0), Point::new(100_000_000.0, 0.0)];
     stroke.pressures = vec![1.0, 1.0];
     stroke.timestamps = vec![0, 100];
     let rendering = stroke.rendering.as_mut().unwrap();
@@ -10731,11 +10588,7 @@ fn public_fountain_missing_color_uses_native_default_without_changing_other_fall
     }
 
     let mut explicit = fountain_color_stroke("18;0;100;");
-    explicit.color = Some(Color {
-        r: 0x33,
-        g: 0x66,
-        b: 0x99,
-    });
+    explicit.color = Some(Color::rgb(0x33, 0x66, 0x99));
     explicit.rendering.as_mut().unwrap().style.color_argb = Some(0xff33_6699);
     let mut page = page_with_uncolored_stroke();
     page.objects = vec![explicit.into()];
@@ -11242,9 +11095,9 @@ fn fountain_svg_keeps_reconstructed_ink_as_vector_primitives() {
         serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json")).unwrap();
     let mut stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
     stroke.points = vec![
-        crate::Point { x: 10., y: 10. },
-        crate::Point { x: 30., y: 20. },
-        crate::Point { x: 40., y: 40. },
+        crate::Point::new(10., 10.),
+        crate::Point::new(30., 20.),
+        crate::Point::new(40., 40.),
     ];
     stroke.pressures = vec![0.2, 0.7, 0.4];
     stroke.timestamps = vec![0, 10, 20];
@@ -11276,10 +11129,7 @@ fn replay_annotations_preserve_fountain_and_highlighter_composition() {
     let reference: serde_json::Value =
         serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json")).unwrap();
     let mut fountain: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
-    fountain.points = vec![
-        crate::Point { x: 10., y: 10. },
-        crate::Point { x: 60., y: 40. },
-    ];
+    fountain.points = vec![crate::Point::new(10., 10.), crate::Point::new(60., 40.)];
     fountain.pressures = vec![0.2, 0.8];
     fountain.timestamps = vec![0, 10];
     let mut page = page_with_uncolored_stroke();
@@ -11398,11 +11248,7 @@ fn stored_backgrounds_and_foregrounds_resolve_together() {
             "#ffffff",
         ),
         (
-            Some(Color {
-                r: 203,
-                g: 218,
-                b: 221,
-            }),
+            Some(Color::rgb(203, 218, 221)),
             None,
             Some(true),
             RenderColorMode::Dark,
@@ -11442,7 +11288,7 @@ fn theme_test_text() -> RichTextBox {
     RichTextBox {
         bbox: BoundingBox::new(10., 20., 95., 90.),
         text: "visible".into(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(12.),
         ..RichTextBox::default()
     }
@@ -12641,11 +12487,7 @@ fn body_preparation_keeps_distinct_capture_windows_and_themes_bounded() {
     let mut cache = super::DocumentTextCache::default();
     for (index, page) in document.pages.iter_mut().enumerate() {
         let gray = (index * 70) as u8;
-        page.background_color = Some(Color {
-            r: gray,
-            g: gray,
-            b: gray,
-        });
+        page.background_color = Some(Color::rgb(gray, gray, gray));
     }
     let layout = layout_document(&document);
     for index in 0..layout.pages.len() {
@@ -12773,12 +12615,8 @@ fn explicit_ink_and_text_adapt_together_and_honor_compatibility() {
         [(true, "#252525", "#ffffff"), (false, "#fcfcfc", "#000000")]
     {
         let mut page = page_with_uncolored_stroke();
-        page.background_color = Some(Color {
-            r: 252,
-            g: 252,
-            b: 252,
-        });
-        page.strokes_mut().next().unwrap().color = Some(Color { r: 0, g: 0, b: 0 });
+        page.background_color = Some(Color::rgb(252, 252, 252));
+        page.strokes_mut().next().unwrap().color = Some(Color::rgb(0, 0, 0));
         page.objects
             .push(PageElement::TextBox(theme_test_text()).into());
         let mut doc = document(page);
@@ -12813,11 +12651,7 @@ fn explicit_ink_and_text_adapt_together_and_honor_compatibility() {
 fn dark_mode_keeps_black_text_on_a_white_highlight() {
     let mut page = page_with_uncolored_stroke();
     let mut text = theme_test_text();
-    text.highlight_color = Some(Color {
-        r: 255,
-        g: 255,
-        b: 255,
-    });
+    text.highlight_color = Some(Color::rgb(255, 255, 255));
     page.objects.push(PageElement::TextBox(text).into());
     let svg = render_document_svg(
         &document(page),
@@ -12842,16 +12676,8 @@ fn dark_mode_keeps_black_text_on_a_white_highlight() {
 #[test]
 fn light_mode_adapts_white_ink_when_dark_paper_changes_to_light() {
     let mut page = page_with_uncolored_stroke();
-    page.background_color = Some(Color {
-        r: 37,
-        g: 37,
-        b: 37,
-    });
-    page.strokes_mut().next().unwrap().color = Some(Color {
-        r: 255,
-        g: 255,
-        b: 255,
-    });
+    page.background_color = Some(Color::rgb(37, 37, 37));
+    page.strokes_mut().next().unwrap().color = Some(Color::rgb(255, 255, 255));
     let mut text = theme_test_text();
     text.color = page.strokes().next().unwrap().color;
     page.objects.push(PageElement::TextBox(text).into());
@@ -12885,7 +12711,7 @@ fn light_mode_adapts_white_ink_when_dark_paper_changes_to_light() {
 fn light_page_text_adapts_to_a_dark_local_highlight() {
     let mut page = page_with_uncolored_stroke();
     let mut text = theme_test_text();
-    text.highlight_color = Some(Color { r: 0, g: 0, b: 0 });
+    text.highlight_color = Some(Color::rgb(0, 0, 0));
     page.objects.push(PageElement::TextBox(text).into());
     let svg = render_document_svg(&document(page), &RenderOptions::default())
         .remove(0)
@@ -12900,11 +12726,7 @@ fn light_page_text_adapts_to_a_dark_local_highlight() {
 #[test]
 fn cell_text_uses_its_own_surface_and_inherited_paper_stays_custom() {
     let mut page = page_with_uncolored_stroke();
-    page.background_color = Some(Color {
-        r: 20,
-        g: 30,
-        b: 40,
-    });
+    page.background_color = Some(Color::rgb(20, 30, 40));
     let theme =
         super::RenderTheme::resolve(&page, &DocumentMetadata::default(), RenderColorMode::Auto);
     let mut cell = crate::RichTextTableCell {
@@ -12967,11 +12789,7 @@ fn dark_mode_makes_compatibility_text_visible() {
     page.objects.push(
         PageElement::TextBox(RichTextBox {
             text: "visible body text".into(),
-            color: Some(Color {
-                r: 0x25,
-                g: 0x25,
-                b: 0x25,
-            }),
+            color: Some(Color::rgb(0x25, 0x25, 0x25)),
             ..RichTextBox::default()
         })
         .into(),
@@ -13103,11 +12921,7 @@ fn marker(top_layer: bool, x: f64) -> Stroke {
         timestamps: vec![],
         tilts: vec![],
         orientations: vec![],
-        color: Some(Color {
-            r: 255,
-            g: 238,
-            b: 0,
-        }),
+        color: Some(Color::rgb(255, 238, 0)),
         pen_width: 8.,
     }
 }
@@ -13182,7 +12996,7 @@ fn top_layer_marker_is_one_darken_batch_after_text() {
         PageElement::TextBox(RichTextBox {
             bbox: BoundingBox::new(4., 4., 80., 40.),
             text: "under the highlighter".into(),
-            color: Some(Color { r: 0, g: 0, b: 0 }),
+            color: Some(Color::rgb(0, 0, 0)),
             font_size: Some(12.),
             ..RichTextBox::default()
         })
@@ -13216,26 +13030,18 @@ fn top_layer_marker_darkens_covered_ink_and_leaves_bare_paper() {
     let mut page = page_with_uncolored_stroke();
     page.width = 32;
     page.height = 32;
-    page.background_color = Some(Color {
-        r: 255,
-        g: 255,
-        b: 255,
-    });
+    page.background_color = Some(Color::rgb(255, 255, 255));
     let mut red = marker(false, 16.);
     red.rendering.as_mut().unwrap().pen_name = None;
     red.rendering.as_mut().unwrap().advanced_settings = None;
-    red.points = vec![Point { x: 16., y: 16. }, Point { x: 17., y: 16. }];
-    red.color = Some(Color { r: 255, g: 0, b: 0 });
+    red.points = vec![Point::new(16., 16.), Point::new(17., 16.)];
+    red.color = Some(Color::rgb(255, 0, 0));
     red.pen_width = 30.;
     red.pressures.clear();
     let mut cyan = marker(true, 16.);
-    cyan.points = vec![Point { x: 16., y: 16. }; 2];
+    cyan.points = vec![Point::new(16., 16.); 2];
     cyan.rendering.as_mut().unwrap().style.color_argb = Some(0xff00_ffff);
-    cyan.color = Some(Color {
-        r: 0,
-        g: 255,
-        b: 255,
-    });
+    cyan.color = Some(Color::rgb(0, 255, 255));
     page.objects = vec![red.into(), cyan.into()];
     page.clear_elements();
     let svg = &render_document_svg(&document(page), &RenderOptions::default())[0].svg;
@@ -13256,16 +13062,11 @@ fn top_layer_marker_darkens_covered_ink_and_leaves_bare_paper() {
 #[test]
 fn dark_paper_highlighter_is_visible_and_preserves_white_ink() {
     let mut page = page_with_uncolored_stroke();
-    page.background_color = Some(Color { r: 0, g: 0, b: 0 });
+    page.background_color = Some(Color::rgb(0, 0, 0));
     page.width = 40;
     page.height = 40;
-    page.strokes_mut().next().unwrap().points =
-        vec![Point { x: 24., y: 18. }, Point { x: 24., y: 22. }];
-    page.strokes_mut().next().unwrap().color = Some(Color {
-        r: 255,
-        g: 255,
-        b: 255,
-    });
+    page.strokes_mut().next().unwrap().points = vec![Point::new(24., 18.), Point::new(24., 22.)];
+    page.strokes_mut().next().unwrap().color = Some(Color::rgb(255, 255, 255));
     page.strokes_mut().next().unwrap().pen_width = 10.;
     page.objects
         .extend([marker(true, 12.).into(), marker(true, 24.).into()]);
@@ -13320,9 +13121,9 @@ fn marker4_keeps_full_width_and_applies_alpha_once_across_overlapping_stamps() {
         let mut stroke = marker(true, 30.);
         stroke.pen_width = 36.2;
         stroke.points = vec![
-            Point { x: 30., y: 30. },
-            Point { x: 50., y: 30. },
-            Point { x: 70., y: 30. },
+            Point::new(30., 30.),
+            Point::new(50., 30.),
+            Point::new(70., 30.),
         ];
         stroke.pressures = vec![0.1, 0.9, 0.1];
         stroke.timestamps = vec![0, 8, 16];
@@ -13341,11 +13142,7 @@ fn marker4_keeps_full_width_and_applies_alpha_once_across_overlapping_stamps() {
         let mut page = page_with_uncolored_stroke();
         page.width = 100;
         page.height = 60;
-        page.background_color = Some(Color {
-            r: 255,
-            g: 255,
-            b: 255,
-        });
+        page.background_color = Some(Color::rgb(255, 255, 255));
         page.objects = vec![stroke.into()];
         page.clear_elements();
         let svg = &render_document_svg(&document(page), &RenderOptions::default())[0].svg;
@@ -13379,11 +13176,7 @@ fn inkpen2_v1_model_tolerance_public_exports_and_boundaries() {
         point.y -= 268.;
     }
     stroke.pen_width = 9.;
-    stroke.color = Some(Color {
-        r: 51,
-        g: 102,
-        b: 153,
-    });
+    stroke.color = Some(Color::rgb(51, 102, 153));
     stroke.bbox = BoundingBox::new(0., 0., 64., 64.);
     let rendering = stroke.rendering.as_mut().unwrap();
     rendering.metadata = None;
@@ -13489,11 +13282,7 @@ fn inkpen2_null_v1_candidate_beats_generic_at_native_scale() {
     let ink = crate::PreparedInkPen2V9 {
         records,
         sample_ends: vec![25],
-        color: Color {
-            r: 51,
-            g: 102,
-            b: 153,
-        },
+        color: Color::rgb(51, 102, 153),
         opacity: 1.,
         enhanced_antialias: false,
         per_stamp_rgb: false,
@@ -13505,10 +13294,10 @@ fn inkpen2_null_v1_candidate_beats_generic_at_native_scale() {
     let mut stroke = inkpen2_color_stroke(0xff33_6699, None);
     stroke.rendering.as_mut().unwrap().advanced_settings = None;
     stroke.points = vec![
-        Point { x: 32., y: 32. },
-        Point { x: 40., y: 32. },
-        Point { x: 48., y: 35. },
-        Point { x: 56., y: 35. },
+        Point::new(32., 32.),
+        Point::new(40., 32.),
+        Point::new(48., 35.),
+        Point::new(56., 35.),
     ];
     stroke.pressures = vec![0.2, 0.4, 0.6, 0.8];
     stroke.timestamps = vec![0, 10, 20, 30];
@@ -13606,7 +13395,7 @@ fn inkpen2_null_v1_candidate_beats_generic_at_native_scale() {
     rejected.points.truncate(1);
     assert!(super::prepare_inkpen2_v1(&rejected, profile, theme, scale).is_none());
     rejected = admitted.clone();
-    rejected.color = Some(Color { r: 255, g: 0, b: 0 });
+    rejected.color = Some(Color::rgb(255, 0, 0));
     assert!(super::prepare_inkpen2_v1(&rejected, profile, theme, scale).is_none());
     rejected = admitted.clone();
     rejected.pen_width = 0.2;

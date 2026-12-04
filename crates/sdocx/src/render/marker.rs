@@ -615,11 +615,7 @@ mod tests {
             font_size: 20.0,
             family: Some("Roboto Mono".into()),
             color: "#262626".into(),
-            source_color: crate::Color {
-                r: 38,
-                g: 38,
-                b: 38,
-            },
+            source_color: crate::Color::rgb(38, 38, 38),
             bold: true,
             italic: true,
             underline: true,

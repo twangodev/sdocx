@@ -518,11 +518,11 @@ fn paint_style(
 ) -> TextStyle {
     let mut style = styled.style_at(source, theme, None);
     style.font_size = f64::from(run.font_size);
-    style.color = color_hex(&Color {
-        r: (run.foreground >> 16) as u8,
-        g: (run.foreground >> 8) as u8,
-        b: run.foreground as u8,
-    });
+    style.color = color_hex(&Color::rgb(
+        (run.foreground >> 16) as u8,
+        (run.foreground >> 8) as u8,
+        run.foreground as u8,
+    ));
     style.bold = run.style_bits & 1 != 0;
     style.italic = run.style_bits & 2 != 0;
     style.underline = false;

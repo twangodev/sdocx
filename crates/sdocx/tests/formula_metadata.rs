@@ -349,7 +349,7 @@ fn formula_inspection_decodes_native_field_order_strokes_and_label_graphs() {
         assert_eq!(strokes[0].object_data, stroke(color));
         assert_eq!(strokes[0].base.modified_time_raw, 1234);
         let ink = &strokes[0].stroke;
-        assert_eq!(ink.points, [sdocx::Point { x: 12.5, y: 25.25 }]);
+        assert_eq!(ink.points, [sdocx::Point::new(12.5, 25.25)]);
         assert_eq!(ink.pressures, [0.75]);
         assert_eq!(ink.timestamps, [123]);
         assert_eq!(ink.pen_width, 2.5);

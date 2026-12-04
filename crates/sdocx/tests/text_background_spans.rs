@@ -37,7 +37,7 @@ fn text(source: &str) -> RichTextBox {
     RichTextBox {
         bbox: bounds(20.0, 20.0, 200.0, 200.0),
         text: source.into(),
-        color: Some(Color { r: 0, g: 0, b: 0 }),
+        color: Some(Color::rgb(0, 0, 0)),
         font_size: Some(10.0),
         ..RichTextBox::default()
     }
@@ -543,11 +543,7 @@ fn object_backgrounds_follow_widget_and_drawing_converter_guards() {
 #[test]
 fn native_whole_span_suppresses_the_summary_box_but_author_only_highlight_remains() {
     let mut author = text("ABC");
-    author.highlight_color = Some(Color {
-        r: 255,
-        g: 0,
-        b: 17,
-    });
+    author.highlight_color = Some(Color::rgb(255, 0, 17));
     let mut native = author.clone();
     native.spans.push(background(0, 3, RED));
     for replay in [false, true] {
