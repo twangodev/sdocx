@@ -82,6 +82,9 @@ struct GlyphInkKey {
     glyph_id: u16,
 }
 
+/// Left-to-right shaping of lone clusters, keyed by face index and text.
+type StandaloneShapes = Mutex<HashMap<(u32, Box<str>), Arc<Vec<ShapedGlyph>>>>;
+
 #[derive(Clone)]
 pub struct ResolvedFace {
     pub id: ID,
@@ -94,7 +97,7 @@ pub struct ResolvedFace {
     cached_face_index: u32,
     ink_bounds: Arc<Mutex<HashMap<GlyphInkKey, Option<rustybuzz::ttf_parser::Rect>>>>,
     positioning: Arc<paint_shaping::FacePositioningCache>,
-    standalone_shapes: Arc<Mutex<HashMap<(u32, Box<str>), Arc<Vec<ShapedGlyph>>>>>,
+    standalone_shapes: Arc<StandaloneShapes>,
     has_cbdt_table: bool,
     pub index: u32,
     pub metrics: FontMetrics,
