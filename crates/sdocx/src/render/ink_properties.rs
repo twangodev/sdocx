@@ -24,7 +24,8 @@ fn coordinate() -> impl Strategy<Value = f64> {
         4 => Just(f64::from(PAGE) / 2.0),
         8 => (0..PAGE as i32).prop_map(f64::from),
         8 => 0.0..f64::from(PAGE),
-        1 => any::<f32>().prop_filter("finite", |value| value.is_finite()).prop_map(f64::from),
+        1 => any::<f32>().prop_map(f64::from),
+        1 => prop_oneof![Just(f64::NAN), Just(f64::INFINITY), Just(f64::NEG_INFINITY)],
     ]
 }
 
@@ -69,7 +70,8 @@ fn size() -> impl Strategy<Value = f32> {
         2 => Just(-1.0),
         2 => Just(f32::MIN_POSITIVE),
         8 => 0.1_f32..200.0,
-        1 => any::<f32>().prop_filter("finite", |value| value.is_finite()),
+        1 => any::<f32>(),
+        1 => prop_oneof![Just(f32::NAN), Just(f32::INFINITY), Just(f32::NEG_INFINITY)],
     ]
 }
 
@@ -136,7 +138,10 @@ fn stroke() -> impl Strategy<Value = Stroke> {
     prop_oneof![0_usize..4, 4_usize..24].prop_flat_map(|len| {
         (
             points(len),
-            channel(len, prop_oneof![Just(0.0), Just(1.0), 0.0..1.0]),
+            channel(
+                len,
+                prop_oneof![Just(0.0), Just(1.0), 0.0..1.0, Just(f64::NAN)],
+            ),
             timestamps(len),
             channel(len, -1.6..1.6),
             channel(len, -3.2..3.2),

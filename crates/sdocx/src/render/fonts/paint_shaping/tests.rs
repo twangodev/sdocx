@@ -1221,3 +1221,22 @@ fn provider_derived_fractional_hinting_matches_native_raw_scaler_controls() {
         [11, 26, 26],
     );
 }
+
+/// Every size `PaintMetrics` admits also has a shaping scale, so a face's
+/// positioning scan may run before the scale check without changing errors.
+/// Below 2^22 the scaled values stay under 2^30; the top binade is exhaustive.
+#[test]
+fn every_admitted_paint_size_has_a_shaping_scale() {
+    let input = |size| PaintMetricInput { size, ..paint() };
+    let start = super::super::paint_metrics::SUPPORTED_SIZE.start;
+    let top_binade = 4_194_304.0_f32.to_bits()..8_388_608.0_f32.to_bits();
+    for size in [start, 1.5, 2.0, 1700.0, 4_194_303.5]
+        .into_iter()
+        .chain(top_binade.map(f32::from_bits))
+    {
+        assert!(super::super::paint_metrics::SUPPORTED_SIZE.contains(&size));
+        let scale = PaintShapeScale::new(input(size)).unwrap_or_else(|_| panic!("{size}"));
+        assert!(scale.x > 0 && scale.y > 0);
+    }
+    assert!(!super::super::paint_metrics::SUPPORTED_SIZE.contains(&8_388_608.0));
+}
