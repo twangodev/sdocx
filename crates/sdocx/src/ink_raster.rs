@@ -768,7 +768,6 @@ mod pencil_budget_atomic_tests {
             "properties": {"compressed":true,"stylus_channels":true,"replay_only":false,"eraser":false,"fixed_width":false,"millisecond_timestamps":false,"top_layer_pen":false,"alpha_lock":false,"binary_added":false,"generated":false,"fixed_opacity":false,"rainbow_effect":false,"straighten":false,"reveal_mode":false}
         })).unwrap();
         let stroke = Stroke {
-            bbox: Default::default(),
             points: vec![
                 crate::Point { x: 0., y: 0. },
                 crate::Point { x: 10., y: 0. },
@@ -782,6 +781,7 @@ mod pencil_budget_atomic_tests {
             color: Some(crate::Color { r: 0, g: 0, b: 0 }),
             pen_width: 2.,
             rendering: Some(rendering),
+            ..Stroke::default()
         };
         let context = InkRasterContext {
             width: 192,
@@ -825,14 +825,10 @@ mod fountain_snapshot_budget_tests {
         let stroke: Stroke =
             serde_json::from_value(inputs["strokes"][0]["stroke"].clone()).unwrap();
         let page = crate::Page {
-            uuid: String::new(),
             width: 8,
             height: 8,
-            content_bbox: Default::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![stroke.clone().into()],
+            ..crate::Page::default()
         };
         let context = InkRasterContext {
             width: 8,
@@ -1024,15 +1020,8 @@ mod oilbrush3_opaque_rejection_tests {
     #[test]
     fn opaque_rejections_preserve_pixels_and_budgets() {
         let stroke = Stroke {
-            bbox: Default::default(),
-            points: Vec::new(),
-            pressures: Vec::new(),
-            tilts: Vec::new(),
-            orientations: Vec::new(),
-            timestamps: Vec::new(),
-            color: None,
             pen_width: 8.,
-            rendering: None,
+            ..Stroke::default()
         };
         let decode = |bytes: &[u8]| {
             let mut out = Vec::new();

@@ -355,19 +355,9 @@ fn sample_public_stroke_for_test(stroke: &crate::Stroke) -> Option<(SampledStrok
         || properties
             != (crate::StrokeProperties {
                 compressed: true,
-                replay_only: false,
                 stylus_channels: true,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
                 binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..crate::StrokeProperties::default()
             })
     {
         return None;
@@ -481,19 +471,9 @@ mod tests {
                 tool_type_raw: 2,
                 properties: crate::StrokeProperties {
                     compressed: true,
-                    replay_only: false,
                     stylus_channels: true,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: false,
-                    top_layer_pen: false,
-                    alpha_lock: false,
                     binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
+                    ..crate::StrokeProperties::default()
                 },
                 style: crate::StrokeStyle {
                     color_argb: Some(color_argb),

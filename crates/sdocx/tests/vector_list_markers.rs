@@ -1,22 +1,14 @@
 #![cfg(feature = "render")]
 
 use sdocx::{
-    BoundingBox, Document, DocumentMetadata, Page, PageElement, RenderColorMode, RenderOptions,
-    RichTextBox, RichTextParagraph, RichTextParagraphType,
+    Document, DocumentMetadata, Page, PageElement, RenderColorMode, RenderOptions, RichTextBox,
+    RichTextParagraph, RichTextParagraphType,
 };
 
 fn document(default_width: u32, marker: u32, indent: u32) -> Document {
     let content = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: "item".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
         paragraphs: vec![
             RichTextParagraph {
                 kind: RichTextParagraphType::Bullet,
@@ -34,21 +26,15 @@ fn document(default_width: u32, marker: u32, indent: u32) -> Document {
                 payload: [indent, 1].into_iter().flat_map(u32::to_le_bytes).collect(),
             },
         ],
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     };
     Document {
         pages: vec![Page {
             uuid: "vector-list-markers".into(),
             width: 1080,
             height: 1527,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(content).into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             default_page_dimensions: Some((default_width, 1527)),

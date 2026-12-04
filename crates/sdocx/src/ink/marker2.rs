@@ -162,20 +162,9 @@ mod tests {
                 advanced_settings: settings.map(str::to_string),
                 tool_type_raw: tool,
                 properties: StrokeProperties {
-                    compressed: false,
-                    replay_only: false,
-                    stylus_channels: false,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: false,
                     top_layer_pen: true,
-                    alpha_lock: false,
                     binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
+                    ..StrokeProperties::default()
                 },
                 style: StrokeStyle {
                     color_argb: Some(0x80ff_ee00),
@@ -309,19 +298,9 @@ mod tests {
                 tool_type_raw: input["tool_type"].as_u64().unwrap() as u16,
                 properties: StrokeProperties {
                     compressed: curve_enabled,
-                    replay_only: false,
-                    stylus_channels: false,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: false,
                     top_layer_pen: true,
-                    alpha_lock: false,
                     binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
+                    ..StrokeProperties::default()
                 },
                 style: StrokeStyle {
                     color_argb: Some(

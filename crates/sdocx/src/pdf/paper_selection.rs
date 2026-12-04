@@ -204,20 +204,8 @@ mod tests {
     fn stroke(bbox: BoundingBox, samples: &[[f64; 2]], pen_size: Option<f32>) -> Stroke {
         let saved = metadata(bbox, None);
         let properties = StrokeProperties {
-            compressed: false,
-            replay_only: false,
-            stylus_channels: false,
-            eraser: false,
-            fixed_width: false,
-            millisecond_timestamps: false,
-            top_layer_pen: false,
-            alpha_lock: false,
             binary_added: true,
-            generated: false,
-            fixed_opacity: false,
-            rainbow_effect: false,
-            straighten: false,
-            reveal_mode: false,
+            ..StrokeProperties::default()
         };
         Stroke {
             rendering: Some(StrokeRendering {

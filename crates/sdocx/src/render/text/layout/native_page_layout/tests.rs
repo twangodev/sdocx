@@ -4,27 +4,18 @@ use crate::{Color, RichTextBox};
 
 fn source(input: &serde_json::Value) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: input["source_utf8"].as_str().unwrap().into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(
             input["requested_font_size_bits"]
                 .as_u64()
                 .map_or(17.0, |bits| f32::from_bits(bits as u32)),
         ),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
         margins: input["requested_margin_bits"].as_array().map(|margins| {
             std::array::from_fn(|index| f32::from_bits(margins[index].as_u64().unwrap() as u32))
         }),
         gravity: Some(0),
+        ..RichTextBox::default()
     }
 }
 

@@ -454,21 +454,8 @@ fn expected_diagnostics_are_exact_counts_not_a_warning_allowlist() {
 #[test]
 fn zero_flow_object_counts_do_not_require_a_table_link_or_code_block() {
     let flow = sdocx::RichTextBox {
-        text_area_type: None,
-        bbox: Default::default(),
-        rotation_degrees: None,
         text: "simple text".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: None,
-        runs: vec![],
-        spans: vec![],
-        paragraphs: vec![],
-        object_spans: vec![],
-        text_sections: vec![],
-        margins: None,
-        gravity: None,
+        ..sdocx::RichTextBox::default()
     };
     let expected = serde_json::from_value(serde_json::json!({
         "text_sections": 0, "hyperlinks": 0, "tables": 0, "code_blocks": 0, "images": 0, "resolved_images": 0

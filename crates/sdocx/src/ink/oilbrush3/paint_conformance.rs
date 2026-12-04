@@ -1802,7 +1802,7 @@ mod tests {
 #[cfg(all(test, feature = "pdf"))]
 mod public_fallback_comparison {
     use super::*;
-    use crate::{BoundingBox, Color, Document, Page, RenderOptions, render_document_svg};
+    use crate::{Color, Document, Page, RenderOptions, render_document_svg};
 
     #[test]
     fn public_svg_fallback_differs_from_v17_native_frame() {
@@ -1820,9 +1820,7 @@ mod public_fallback_comparison {
                     g: 255,
                     b: 255,
                 }),
-                content_bbox: BoundingBox::default(),
-                template: None,
-                background: Default::default(),
+                ..Page::default()
             }],
             metadata: Default::default(),
         };

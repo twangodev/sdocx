@@ -127,17 +127,8 @@ fn constraint(case: &Case) -> ObjectSpanLayoutConstraint {
 fn source(case: &Case) -> RichTextBox {
     let [width, height] = case.writer.supplied_document_size_bits.map(f32::from_bits);
     RichTextBox {
-        text_area_type: None,
         bbox: bounds([0.0, 0.0, width, height]),
-        rotation_degrees: None,
         text: "\u{fffc}".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: None,
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
         object_spans: vec![RichTextObjectSpan {
             object_type: crate::ObjectType::Table,
             object_data: Vec::new(),
@@ -146,9 +137,7 @@ fn source(case: &Case) -> RichTextBox {
             layout_option: ObjectSpanLayoutOption::Block,
             layout_constraint: constraint(case),
         }],
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -663,11 +652,7 @@ fn page_bands_and_nonzero_translation_withdraw_parent_entry_certificate() {
         uuid: "parent-bands-control".into(),
         width: 400,
         height: 1000,
-        content_bbox: BoundingBox::default(),
-        background_color: None,
-        template: None,
-        background: Default::default(),
-        objects: Vec::new(),
+        ..Page::default()
     };
     let document = Document {
         pages: vec![page],

@@ -1,6 +1,6 @@
 #![cfg(feature = "render")]
 use sdocx::{
-    BoundingBox, Color, Document, ObjectType, Page, ParseLimits, RenderOptions, StoredObject,
+    Color, Document, ObjectType, Page, ParseLimits, RenderOptions, StoredObject,
     render_document_svg,
 };
 fn stroke(argb: u32) -> sdocx::Stroke {
@@ -31,9 +31,7 @@ fn doc(stroke: sdocx::Stroke) -> Document {
                 g: 255,
                 b: 255,
             }),
-            content_bbox: BoundingBox::default(),
-            template: None,
-            background: Default::default(),
+            ..Page::default()
         }],
         metadata: Default::default(),
     }

@@ -937,18 +937,7 @@ mod tests {
                     properties: crate::StrokeProperties {
                         compressed: true,
                         stylus_channels: true,
-                        replay_only: false,
-                        eraser: false,
-                        fixed_width: false,
-                        millisecond_timestamps: false,
-                        top_layer_pen: false,
-                        alpha_lock: false,
-                        binary_added: false,
-                        generated: false,
-                        fixed_opacity: false,
-                        rainbow_effect: false,
-                        straighten: false,
-                        reveal_mode: false,
+                        ..crate::StrokeProperties::default()
                     },
                     style: crate::StrokeStyle {
                         pen_size: Some(input.size),

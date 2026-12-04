@@ -72,10 +72,8 @@ fn document(table: crate::RichTextTable) -> Document {
             width: 360,
             height: 400,
             content_bbox: bounds,
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(parent).into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             default_page_dimensions: Some((360, 400)),

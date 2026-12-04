@@ -283,15 +283,12 @@ fn document_export_uses_visible_layout_and_color_options() {
         uuid: "page".into(),
         width: 200,
         height: 100,
-        content_bbox: Default::default(),
         background_color: Some(sdocx::Color {
             r: 252,
             g: 252,
             b: 252,
         }),
-        template: None,
-        background: Default::default(),
-        objects: vec![],
+        ..sdocx::Page::default()
     };
     let document = sdocx::Document {
         pages: vec![page.clone(), page],
@@ -300,21 +297,9 @@ fn document_export_uses_visible_layout_and_color_options() {
             flow_dimensions: Some((200, 200)),
             flow_page_padding: Some((0, 0)),
             note_text: Some(sdocx::RichTextBox {
-                text_area_type: None,
-                bbox: Default::default(),
-                rotation_degrees: None,
                 text: "AV".into(),
-                color: None,
-                highlight_color: None,
-                underline: false,
                 font_size: Some(45.0),
-                runs: vec![],
-                spans: vec![],
-                paragraphs: vec![],
-                object_spans: vec![],
-                text_sections: vec![],
-                margins: None,
-                gravity: None,
+                ..sdocx::RichTextBox::default()
             }),
             ..Default::default()
         },
@@ -655,11 +640,7 @@ fn image_document(mime_type: &str, data: Vec<u8>) -> sdocx::Document {
         uuid: "pdf-image".into(),
         width: 100,
         height: 100,
-        content_bbox: Default::default(),
-        background_color: None,
-        template: None,
-        background: Default::default(),
-        objects: vec![],
+        ..sdocx::Page::default()
     };
     let mut image = blank.clone();
     image.objects.push(

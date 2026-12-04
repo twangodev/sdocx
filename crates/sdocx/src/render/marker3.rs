@@ -292,20 +292,10 @@ mod tests {
                 advanced_settings: Some("5;".into()),
                 tool_type_raw: input.tool_type_raw,
                 properties: StrokeProperties {
-                    compressed: false,
-                    replay_only: false,
-                    stylus_channels: false,
-                    eraser: false,
                     fixed_width: input.fixed_width,
-                    millisecond_timestamps: false,
                     top_layer_pen: true,
-                    alpha_lock: false,
                     binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
+                    ..StrokeProperties::default()
                 },
                 style: StrokeStyle {
                     color_argb: Some(0xff33_6699),
@@ -356,10 +346,8 @@ mod tests {
                         x_max: 70.0,
                         y_max: 60.0,
                     },
-                    background_color: None,
-                    template: None,
-                    background: Default::default(),
                     objects: vec![crate::PageObject::from(stroke)],
+                    ..crate::Page::default()
                 }],
                 metadata: Default::default(),
             };
@@ -570,11 +558,8 @@ mod tests {
                     uuid: "marker3-zero".into(),
                     width: 128,
                     height: 64,
-                    content_bbox: BoundingBox::default(),
-                    background_color: None,
-                    template: None,
-                    background: Default::default(),
                     objects: strokes.into_iter().map(crate::PageObject::from).collect(),
+                    ..crate::Page::default()
                 }],
                 metadata: Default::default(),
             };
@@ -698,11 +683,8 @@ mod tests {
                 uuid: "marker3-transparent".into(),
                 width: 128,
                 height: 32,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
                 objects: vec![stroke.into()],
+                ..crate::Page::default()
             }],
             metadata: Default::default(),
         };
@@ -787,11 +769,8 @@ mod tests {
                     uuid: "marker3-scale".into(),
                     width: 128,
                     height: 32,
-                    content_bbox: BoundingBox::default(),
-                    background_color: None,
-                    template: None,
-                    background: Default::default(),
                     objects: vec![stroke.clone().into()],
+                    ..crate::Page::default()
                 }],
                 metadata: Default::default(),
             };
@@ -1052,11 +1031,8 @@ mod tests {
                 uuid: "marker3-budget".into(),
                 width: 128,
                 height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
                 objects: vec![stroke.into()],
+                ..crate::Page::default()
             }],
             metadata: Default::default(),
         };
@@ -1205,10 +1181,8 @@ mod tests {
                         x_max: 48.5,
                         y_max: 20.5,
                     },
-                    background_color: None,
-                    template: None,
-                    background: Default::default(),
                     objects: vec![crate::PageObject::from(stroke)],
+                    ..crate::Page::default()
                 }],
                 metadata: Default::default(),
             };
@@ -1295,10 +1269,8 @@ mod tests {
                             x_max: 49.0,
                             y_max: 31.0,
                         },
-                        background_color: None,
-                        template: None,
-                        background: Default::default(),
                         objects: vec![crate::PageObject::from(stroke)],
+                        ..crate::Page::default()
                     }],
                     metadata: Default::default(),
                 };
@@ -1502,7 +1474,7 @@ mod tests {
 #[cfg(all(test, feature = "serde", feature = "pdf"))]
 mod tool_one_export_control {
     use super::tests::{Input, marker3_stroke};
-    use crate::{BoundingBox, Color, Document, Page, RenderOptions};
+    use crate::{Color, Document, Page, RenderOptions};
 
     #[test]
     fn export_tool_one_profile_control() {
@@ -1531,11 +1503,8 @@ mod tool_one_export_control {
                 uuid: "marker3-tool1".into(),
                 width: 128,
                 height: 128,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
                 objects: vec![stroke.into()],
+                ..Page::default()
             }],
             metadata: Default::default(),
         };

@@ -61,11 +61,8 @@ fn v1_fixed_width_color_export_comparison() {
                     uuid: "probe".into(),
                     width: 128,
                     height: 64,
-                    content_bbox: BoundingBox::default(),
-                    background_color: None,
-                    template: None,
-                    background: Default::default(),
                     objects: vec![selected.into()],
+                    ..crate::Page::default()
                 }],
                 metadata: Default::default(),
             };

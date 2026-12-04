@@ -22,18 +22,7 @@ fn second_source_preserves_native_geometry_except_three_known_sincos_lanes() {
         properties: StrokeProperties {
             compressed: true,
             stylus_channels: true,
-            replay_only: false,
-            eraser: false,
-            fixed_width: false,
-            millisecond_timestamps: false,
-            top_layer_pen: false,
-            alpha_lock: false,
-            binary_added: false,
-            generated: false,
-            fixed_opacity: false,
-            rainbow_effect: false,
-            straighten: false,
-            reveal_mode: false,
+            ..StrokeProperties::default()
         },
         style: StrokeStyle {
             pen_size: Some(stroke.pen_width),
@@ -111,18 +100,7 @@ fn note_source_preserves_native_geometry_except_two_known_ulp_lanes() {
         properties: StrokeProperties {
             compressed: true,
             stylus_channels: true,
-            replay_only: false,
-            eraser: false,
-            fixed_width: false,
-            millisecond_timestamps: false,
-            top_layer_pen: false,
-            alpha_lock: false,
-            binary_added: false,
-            generated: false,
-            fixed_opacity: false,
-            rainbow_effect: false,
-            straighten: false,
-            reveal_mode: false,
+            ..StrokeProperties::default()
         },
         style: StrokeStyle {
             pen_size: Some(stroke.pen_width),

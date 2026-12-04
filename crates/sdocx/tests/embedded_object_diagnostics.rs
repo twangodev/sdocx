@@ -8,21 +8,10 @@ use sdocx::{
 
 fn text(value: &str, object_spans: Vec<RichTextObjectSpan>) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: value.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
         object_spans,
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -71,11 +60,8 @@ fn document(value: &str, object_spans: Vec<RichTextObjectSpan>) -> Document {
             uuid: "object-diagnostics".into(),
             width: 1080,
             height: 1527,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(text(value, object_spans)).into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             default_page_dimensions: Some((1080, 1527)),

@@ -574,15 +574,8 @@ mod tests {
         payload.extend(12_u16.to_le_bytes());
         payload.extend(b"Roboto Mono\0");
         let text_box = sdocx::RichTextBox {
-            text_area_type: None,
-            bbox: Default::default(),
-            rotation_degrees: None,
             text: text.into(),
-            color: None,
-            highlight_color: None,
-            underline: false,
             font_size: Some(20.0),
-            runs: Vec::new(),
             spans: vec![sdocx::RichTextSpan {
                 kind: sdocx::RichTextSpanType::FontName,
                 start_utf16: 0,
@@ -590,11 +583,7 @@ mod tests {
                 interval_type: sdocx::SpanIntervalType::from(0),
                 payload,
             }],
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..sdocx::RichTextBox::default()
         };
         let parsed = session.parsed.as_mut().unwrap();
         parsed.document.pages[0].width = 160;
@@ -673,15 +662,8 @@ mod tests {
         parsed.document.pages = vec![parsed.document.pages[0].clone(); 3];
         parsed.document.metadata.flow_page_padding = Some((10, 0));
         parsed.document.metadata.note_text = Some(sdocx::RichTextBox {
-            text_area_type: None,
-            bbox: Default::default(),
-            rotation_degrees: None,
             text: text.into(),
-            color: None,
-            highlight_color: None,
-            underline: false,
             font_size: Some(20.0),
-            runs: Vec::new(),
             spans: vec![sdocx::RichTextSpan {
                 kind: sdocx::RichTextSpanType::FontName,
                 start_utf16: 0,
@@ -689,11 +671,7 @@ mod tests {
                 interval_type: sdocx::SpanIntervalType::from(0),
                 payload,
             }],
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..sdocx::RichTextBox::default()
         });
         session.layout = Some(sdocx::layout_document(&parsed.document));
         session
@@ -716,7 +694,6 @@ mod tests {
                 "properties": { "compressed": true, "replay_only": false, "stylus_channels": false, "eraser": false, "fixed_width": false, "millisecond_timestamps": false, "top_layer_pen": false, "alpha_lock": false, "binary_added": true, "generated": false, "fixed_opacity": false, "rainbow_effect": false, "straighten": false, "reveal_mode": false },
                 "style": style
             })).unwrap()),
-            bbox: Default::default(),
             points: vec![
                 sdocx::Point { x: 20., y: 20. },
                 sdocx::Point { x: 30., y: 20. },
@@ -724,15 +701,13 @@ mod tests {
                 sdocx::Point { x: 50., y: 30. },
             ],
             pressures: vec![1.; 4],
-            timestamps: vec![],
-            tilts: vec![],
-            orientations: vec![],
             color: Some(sdocx::Color {
                 r: 0x99,
                 g: 0x44,
                 b: 0x22,
             }),
             pen_width: 2.,
+            ..sdocx::Stroke::default()
         };
         parsed.document.pages[0].objects.push(stroke.into());
         session.layout = Some(sdocx::layout_document(&parsed.document));

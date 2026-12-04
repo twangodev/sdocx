@@ -18,21 +18,10 @@ fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
 
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: value.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(20.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -71,10 +60,13 @@ fn mixed() -> RichTextBox {
 fn document(element: PageElement) -> Document {
     Document {
         pages: vec![Page {
-            uuid: "mixed-objects".into(), width: 360, height: 800,
+            uuid: "mixed-objects".into(),
+            width: 360,
+            height: 800,
             content_bbox: bounds(0.0, 0.0, 360.0, 800.0),
             background_color: Some(Color { r: 255, g: 255, b: 255 }),
-            template: None, background: Default::default(), objects: vec![element.into()],
+            objects: vec![element.into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             default_page_dimensions: Some((360, 800)), orientation: Some(0),

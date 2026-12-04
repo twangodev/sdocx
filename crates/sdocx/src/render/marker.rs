@@ -194,26 +194,16 @@ impl PreparedNumber {
             let mut spacing = 1_u32.to_le_bytes().to_vec();
             spacing.extend_from_slice(&1.3_f32.to_le_bytes());
             let mut source = RichTextBox {
-                text_area_type: None,
-                bbox: BoundingBox::default(),
-                rotation_degrees: None,
                 text: value,
                 color: Some(style.source_color),
-                highlight_color: None,
-                underline: false,
                 font_size: Some(font_size as f32),
-                runs: Vec::new(),
-                spans: Vec::new(),
                 paragraphs: vec![RichTextParagraph {
                     kind: RichTextParagraphType::LineSpacing,
                     start_paragraph: 0,
                     end_paragraph: 1,
                     payload: spacing,
                 }],
-                object_spans: Vec::new(),
-                text_sections: Vec::new(),
-                margins: None,
-                gravity: None,
+                ..RichTextBox::default()
             };
             let width = {
                 let styled = StyledText::new(&source, TextContext::Placed, child.settings);

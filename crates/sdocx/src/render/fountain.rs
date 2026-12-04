@@ -1591,11 +1591,7 @@ mod tests {
                 uuid: "slice-test".to_owned(),
                 width: 100,
                 height: 100,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
-                objects: Vec::new(),
+                ..Page::default()
             },
             source_page_index: 0,
             body_text: None,

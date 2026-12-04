@@ -11,21 +11,10 @@ pub(crate) fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBo
 
 pub(crate) fn text(source: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
         bbox: bounds(71.0, 73.0, 25.0, 60.0),
-        rotation_degrees: None,
         text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(10.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -56,10 +45,8 @@ pub(crate) fn document(shape: NativeShape, density: u32) -> Document {
             width: 1080,
             height: 1527,
             content_bbox: bounds(0.0, 0.0, 1080.0, 1527.0),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::Shape(shape).into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             default_page_dimensions: Some((360 * density, 1527)),

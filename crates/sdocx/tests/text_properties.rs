@@ -145,7 +145,6 @@ fn text_box() -> impl Strategy<Value = RichTextBox> {
                     gravity,
                 )| {
                     RichTextBox {
-                        text_area_type: None,
                         bbox: BoundingBox {
                             x_min: 8.0,
                             y_min: 8.0,
@@ -159,16 +158,13 @@ fn text_box() -> impl Strategy<Value = RichTextBox> {
                             g: 20,
                             b: 20,
                         }),
-                        highlight_color: None,
-                        underline: false,
                         font_size,
                         runs,
                         spans,
                         paragraphs,
-                        object_spans: Vec::new(),
-                        text_sections: Vec::new(),
                         margins,
                         gravity,
+                        ..RichTextBox::default()
                     }
                 },
             )
@@ -181,11 +177,8 @@ fn document(text_box: RichTextBox) -> Document {
             uuid: "page".into(),
             width: 480,
             height: 360,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![sdocx::PageElement::TextBox(text_box).into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata::default(),
     }
@@ -252,31 +245,23 @@ proptest! {
 #[test]
 fn saturated_native_indent_exports_pdf() {
     let text_box = RichTextBox {
-        text_area_type: None,
         bbox: BoundingBox {
             x_min: 8.0,
             y_min: 8.0,
             x_max: 224.0,
             y_max: 197.0,
         },
-        rotation_degrees: None,
         text: "\u{200b}\u{fffc} \u{202c}مرحبا بالعالمe\u{301}\u{328}\u{fffc}\n\ne\u{301}\u{328}ApafWqtNsjGqjs\tمرحبا بالعالم 6\u{fffd}\nYk".into(),
         color: Some(Color { r: 20, g: 20, b: 20 }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(118.22274),
-        runs: Vec::new(),
-        spans: Vec::new(),
         paragraphs: vec![RichTextParagraph {
             kind: RichTextParagraphType::IndentLevel,
             start_paragraph: 0,
             end_paragraph: 4,
             payload: [0x8a13_18bc_u32.to_le_bytes(), 0xb0fa_20b4_u32.to_le_bytes()].concat(),
         }],
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
         margins: Some([34.504364, 31.943457, 52.217197, 28.988148]),
-        gravity: None,
+        ..RichTextBox::default()
     };
     let pdf = sdocx::render_document_pdf(
         &document(text_box),

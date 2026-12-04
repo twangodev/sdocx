@@ -2065,11 +2065,7 @@ pub(super) mod tests {
                 uuid: "page".into(),
                 width: 1080,
                 height: 500,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
-                objects: Vec::new(),
+                ..crate::Page::default()
             }],
             metadata: crate::DocumentMetadata {
                 page_mode: Some(0),
@@ -2495,21 +2491,7 @@ pub(super) mod tests {
             bbox: BoundingBox::default(),
             editable: false,
             content: RichTextBox {
-                text_area_type: None,
-                bbox: BoundingBox::default(),
-                rotation_degrees: None,
-                text: String::new(),
-                color: None,
-                highlight_color: None,
-                underline: false,
-                font_size: None,
-                runs: Vec::new(),
-                spans: Vec::new(),
-                paragraphs: Vec::new(),
-                object_spans: Vec::new(),
-                text_sections: Vec::new(),
-                margins: None,
-                gravity: None,
+                ..RichTextBox::default()
             },
         }
     }

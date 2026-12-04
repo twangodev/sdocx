@@ -1,7 +1,7 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
 use sdocx::{
-    BoundingBox, Color, InkRasterCanvas, InkRasterContext, InkRasterError, InkRasterInverseScale,
+    Color, InkRasterCanvas, InkRasterContext, InkRasterError, InkRasterInverseScale,
     InkRasterOrigin, Point, Stroke, StrokeRendering, StrokeStyle,
 };
 use serde_json::{Value, json};
@@ -42,7 +42,6 @@ fn stroke(case_id: &str, argb: u32) -> Stroke {
             .collect()
     };
     Stroke {
-        bbox: BoundingBox::default(),
         points: input["points"]
             .as_array()
             .unwrap()
@@ -68,6 +67,7 @@ fn stroke(case_id: &str, argb: u32) -> Stroke {
             b: argb as u8,
         }),
         pen_width: size,
+        ..Stroke::default()
     }
 }
 

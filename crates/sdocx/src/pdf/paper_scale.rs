@@ -232,20 +232,8 @@ mod tests {
                 advanced_settings: None,
                 tool_type_raw: 0,
                 properties: StrokeProperties {
-                    compressed: false,
-                    replay_only: false,
-                    stylus_channels: false,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: false,
-                    top_layer_pen: false,
-                    alpha_lock: false,
                     binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
+                    ..StrokeProperties::default()
                 },
                 style: StrokeStyle {
                     pen_size: Some(8.0),
@@ -269,10 +257,8 @@ mod tests {
             width: 1_812,
             height: 15_372,
             content_bbox: source_bbox,
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageObject::from(stroke)],
+            ..Page::default()
         };
         page.background.pdf_paper = Some(vec![PdfPaperRecord {
             media_id: 7,

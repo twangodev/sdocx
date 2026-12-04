@@ -34,19 +34,9 @@ fn document(case: &str, tool: u16, count: usize) -> Document {
             tool_type_raw: tool,
             properties: StrokeProperties {
                 compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
                 top_layer_pen: true,
-                alpha_lock: false,
                 binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..StrokeProperties::default()
             },
             style: StrokeStyle {
                 color_argb: Some(0x80ffcb30),
@@ -72,11 +62,8 @@ fn document(case: &str, tool: u16, count: usize) -> Document {
         uuid: "marker-test".into(),
         width: 1920,
         height: 1080,
-        content_bbox: BoundingBox::default(),
-        background_color: None,
-        template: None,
-        background: Default::default(),
         objects: std::iter::repeat_n(stroke, count).map(Into::into).collect(),
+        ..Page::default()
     };
     Document {
         pages: vec![page],

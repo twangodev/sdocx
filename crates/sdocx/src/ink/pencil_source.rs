@@ -277,19 +277,9 @@ mod tests {
         // and selector settings below are synthetic adapter inputs.
         let properties = StrokeProperties {
             compressed: true,
-            replay_only: false,
             stylus_channels: true,
-            eraser: false,
-            fixed_width: false,
-            millisecond_timestamps: false,
-            top_layer_pen: false,
-            alpha_lock: false,
             binary_added: true,
-            generated: false,
-            fixed_opacity: false,
-            rainbow_effect: false,
-            straighten: false,
-            reveal_mode: false,
+            ..StrokeProperties::default()
         };
         let rendering = StrokeRendering {
             metadata: None,
@@ -311,14 +301,13 @@ mod tests {
             .collect();
         Stroke {
             rendering: Some(rendering),
-            bbox: BoundingBox::default(),
             points,
             pressures: values("pressure"),
             timestamps,
             tilts: values("tilt"),
             orientations: values("orientation"),
-            color: None,
             pen_width: profile["size"].as_f64().unwrap() as f32,
+            ..Stroke::default()
         }
     }
 

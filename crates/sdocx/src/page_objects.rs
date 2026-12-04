@@ -341,29 +341,19 @@ mod tests {
             uuid: "flattened-child".into(),
             width: 100,
             height: 100,
-            content_bbox: crate::BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageObject {
                 render_layer: child.render_layer,
                 source_offset: child.source_offset,
                 content: PageObjectContent::Descendant(Box::new(child.content)),
             }],
+            ..Page::default()
         }
     }
 
     fn empty_stroke() -> Stroke {
         Stroke {
-            rendering: None,
-            bbox: crate::BoundingBox::default(),
-            points: Vec::new(),
-            pressures: Vec::new(),
-            timestamps: Vec::new(),
-            tilts: Vec::new(),
-            orientations: Vec::new(),
-            color: None,
             pen_width: 1.0,
+            ..Stroke::default()
         }
     }
 
@@ -384,10 +374,6 @@ mod tests {
             uuid: "context-provenance".into(),
             width: 100,
             height: 100,
-            content_bbox: crate::BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![object(PageObjectContent::Container(vec![
                 object(PageObjectContent::Stroke(make_stroke(1.0))),
                 object(PageObjectContent::Descendant(Box::new(
@@ -396,6 +382,7 @@ mod tests {
                     ))]),
                 ))),
             ]))],
+            ..Page::default()
         };
         let contextual = page.composed_strokes_with_context();
         assert_eq!(
@@ -551,7 +538,7 @@ mod tests {
     #[cfg(feature = "render")]
     #[test]
     fn scene_stroke_planning_order_matches_rendered_passes_and_nested_admission() {
-        use crate::{BoundingBox, Color, Document, RenderOptions, render_document_svg};
+        use crate::{Color, Document, RenderOptions, render_document_svg};
 
         fn object(red: u8, layer: ObjectRenderLayer) -> PageObject {
             PageObject {
@@ -568,8 +555,7 @@ mod tests {
                     timestamps: vec![0, 1],
                     color: Some(Color { r: red, g: 0, b: 0 }),
                     pen_width: 2.,
-                    rendering: None,
-                    bbox: BoundingBox::default(),
+                    ..Stroke::default()
                 }),
             }
         }
@@ -598,10 +584,7 @@ mod tests {
                 container,
                 object(0x66, ObjectRenderLayer::Unresolved),
             ],
-            background_color: None,
-            content_bbox: BoundingBox::default(),
-            template: None,
-            background: Default::default(),
+            ..Page::default()
         };
         let planned: Vec<_> = page
             .composed_strokes_in_paint_order_with_context()

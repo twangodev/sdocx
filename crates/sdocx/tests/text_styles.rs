@@ -48,21 +48,11 @@ fn bounds() -> BoundingBox {
 
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
         bbox: bounds(),
-        rotation_degrees: None,
         text: value.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(10.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -180,9 +170,8 @@ fn document(context: Context, mut content: RichTextBox) -> Document {
                 g: 255,
                 b: 255,
             }),
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(content).into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             default_page_dimensions: Some((1080, 1527)),
@@ -3005,17 +2994,12 @@ fn stroke_only_pages_do_not_embed_font_styles() {
     document.pages[0].objects = vec![
         sdocx::Stroke {
             bbox: bounds(),
-            rendering: None,
             points: vec![
                 sdocx::Point { x: 20.0, y: 20.0 },
                 sdocx::Point { x: 40.0, y: 40.0 },
             ],
-            pressures: Vec::new(),
-            timestamps: Vec::new(),
-            tilts: Vec::new(),
-            orientations: Vec::new(),
-            color: None,
             pen_width: 2.0,
+            ..sdocx::Stroke::default()
         }
         .into(),
     ];

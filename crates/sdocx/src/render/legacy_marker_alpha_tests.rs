@@ -96,19 +96,9 @@ fn legacy_marker_argb_alpha_survives_svg_and_pdf() {
                 tool_type_raw: 2,
                 properties: crate::StrokeProperties {
                     compressed: true,
-                    replay_only: false,
-                    stylus_channels: false,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: false,
                     top_layer_pen: true,
-                    alpha_lock: false,
                     binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
+                    ..crate::StrokeProperties::default()
                 },
                 style: crate::StrokeStyle {
                     color_argb: Some(match case {

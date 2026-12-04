@@ -76,23 +76,14 @@ fn measured_capture() -> MeasuredCapture {
 
 fn content(input: &MeasuredInput) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: input.source_utf8.clone(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(input.requested_font_size_bits.map_or(17.0, f32::from_bits)),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
         margins: input
             .requested_margin_bits
             .map(|bits| bits.map(f32::from_bits)),
         gravity: Some(0),
+        ..RichTextBox::default()
     }
 }
 

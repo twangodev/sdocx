@@ -38,15 +38,9 @@ fn document(source: &str, start: u32, end: u32, interval: u32, right_aligned: bo
         y_max: 350.0,
     };
     let content = RichTextBox {
-        text_area_type: None,
         bbox: bounds,
-        rotation_degrees: None,
         text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(17.0),
-        runs: Vec::new(),
         spans: vec![RichTextSpan {
             kind: RichTextSpanType::FontSize,
             start_utf16: start,
@@ -55,10 +49,7 @@ fn document(source: &str, start: u32, end: u32, interval: u32, right_aligned: bo
             payload: 100.0_f32.to_le_bytes().to_vec(),
         }],
         paragraphs,
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     };
     Document {
         metadata: DocumentMetadata {
@@ -71,10 +62,8 @@ fn document(source: &str, start: u32, end: u32, interval: u32, right_aligned: bo
             width: 360,
             height: 500,
             content_bbox: bounds,
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(content).into()],
+            ..Page::default()
         }],
     }
 }

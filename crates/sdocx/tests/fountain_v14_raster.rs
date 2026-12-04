@@ -135,10 +135,8 @@ fn public_vector_scale_option_serializes_the_native_resampled_centers() {
             width: 1024,
             height: 1536,
             content_bbox: stroke.bbox,
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![stroke.into()],
+            ..sdocx::Page::default()
         }],
         metadata: Default::default(),
     };

@@ -8,30 +8,21 @@ use sdocx::{
 
 fn text_box(spans: Vec<RichTextSpan>) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
         bbox: BoundingBox {
             x_min: 0.0,
             y_min: 0.0,
             x_max: 100_000.0,
             y_max: 100.0,
         },
-        rotation_degrees: None,
         text: "A".repeat(10_000),
         color: Some(Color {
             r: 38,
             g: 38,
             b: 38,
         }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(10.0),
-        runs: Vec::new(),
         spans,
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -53,10 +44,8 @@ fn document(text: RichTextBox) -> Document {
             width: 100_000,
             height: 100,
             content_bbox: text.bbox,
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(text).into()],
+            ..Page::default()
         }],
     }
 }

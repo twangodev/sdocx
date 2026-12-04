@@ -610,7 +610,7 @@ mod tests {
     use std::io::Cursor;
 
     use super::{ParsedPageRecord, media_archive_id, order_page_records, parse_from_reader};
-    use crate::types::{BoundingBox, Page};
+    use crate::types::Page;
     use crate::{Error, ParseOptions};
 
     fn page(uuid: &str) -> Page {
@@ -618,11 +618,7 @@ mod tests {
             uuid: uuid.to_string(),
             width: 1,
             height: 1,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
-            objects: Vec::new(),
+            ..Page::default()
         }
     }
 

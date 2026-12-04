@@ -7,16 +7,8 @@ use sdocx::{
 
 fn document(kind: u32, number: u32, initial: u32, width: u32) -> Document {
     let content = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: "item".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
         paragraphs: vec![RichTextParagraph {
             kind: RichTextParagraphType::Bullet,
             start_paragraph: 0,
@@ -26,21 +18,15 @@ fn document(kind: u32, number: u32, initial: u32, width: u32) -> Document {
                 .flat_map(u32::to_le_bytes)
                 .collect(),
         }],
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     };
     Document {
         pages: vec![Page {
             uuid: "numbered-list-markers".into(),
             width: 1080,
             height: 1527,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(content).into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             default_page_dimensions: Some((width, 1527)),

@@ -224,14 +224,9 @@ mod tests {
     #[test]
     fn oversized_public_pages_use_the_measured_artwork_fallback() {
         let mut page = Page {
-            uuid: String::new(),
             width: 100,
             height: 200,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
-            objects: Vec::new(),
+            ..Page::default()
         };
         let metadata = DocumentMetadata::default();
         let measured = bounds([10.5, 20.5, 30.5, 40.5]);

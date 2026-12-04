@@ -221,18 +221,7 @@ fn pencil2_colored_generic_svg_and_direct_pdf_baseline() {
             properties: crate::StrokeProperties {
                 compressed: true,
                 stylus_channels: true,
-                replay_only: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
-                binary_added: false,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..crate::StrokeProperties::default()
             },
             style: crate::StrokeStyle {
                 pen_size: Some(2.),
@@ -256,9 +245,7 @@ fn pencil2_colored_generic_svg_and_direct_pdf_baseline() {
                 g: 255,
                 b: 255,
             }),
-            content_bbox: BoundingBox::default(),
-            template: None,
-            background: Default::default(),
+            ..Page::default()
         }],
         metadata: Default::default(),
     };

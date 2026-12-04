@@ -1,8 +1,8 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
 use sdocx::{
-    BoundingBox, Color, InkRasterCanvas, InkRasterContext, InkRasterError, InkRasterOrigin,
-    InkRasterProfile, Point, Stroke, StrokeRendering, StrokeStyle,
+    Color, InkRasterCanvas, InkRasterContext, InkRasterError, InkRasterOrigin, InkRasterProfile,
+    Point, Stroke, StrokeRendering, StrokeStyle,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -19,7 +19,6 @@ fn stroke(version: u32, argb: u32) -> Stroke {
         "properties":{"compressed":true,"stylus_channels":true,"replay_only":false,"eraser":false,"fixed_width":false,"millisecond_timestamps":false,"top_layer_pen":false,"alpha_lock":false,"binary_added":false,"generated":false,"fixed_opacity":false,"rainbow_effect":false,"straighten":false,"reveal_mode":false}
     })).unwrap();
     Stroke {
-        bbox: BoundingBox::default(),
         points: input["points_xy"]
             .as_array()
             .unwrap()
@@ -35,8 +34,6 @@ fn stroke(version: u32, argb: u32) -> Stroke {
             .iter()
             .map(|p| p.as_f64().unwrap())
             .collect(),
-        tilts: Vec::new(),
-        orientations: Vec::new(),
         timestamps: input["timestamps"]
             .as_array()
             .unwrap()
@@ -50,6 +47,7 @@ fn stroke(version: u32, argb: u32) -> Stroke {
             b: argb as u8,
         }),
         rendering: Some(rendering),
+        ..Stroke::default()
     }
 }
 

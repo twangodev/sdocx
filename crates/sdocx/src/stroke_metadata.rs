@@ -17,7 +17,7 @@ pub struct StrokeMetadata {
     pub trailing_data: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct StrokeProperties {
@@ -348,7 +348,7 @@ fn reserve_entries(
 }
 
 /// Rendering inputs retained from a saved stroke. Missing references remain unresolved.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct StrokeRendering {

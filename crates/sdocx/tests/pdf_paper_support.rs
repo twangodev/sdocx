@@ -721,15 +721,7 @@ fn rich_text(text: &str, object_spans: Vec<RichTextObjectSpan>) -> RichTextBox {
     let length = text.encode_utf16().count() as u32;
     let paragraph_count = text.chars().filter(|character| *character == '\n').count() as u32 + 1;
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: text.to_owned(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: None,
-        runs: Vec::new(),
         spans: vec![
             RichTextSpan {
                 kind: RichTextSpanType::FontSize,
@@ -761,9 +753,7 @@ fn rich_text(text: &str, object_spans: Vec<RichTextObjectSpan>) -> RichTextBox {
             },
         ],
         object_spans,
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 

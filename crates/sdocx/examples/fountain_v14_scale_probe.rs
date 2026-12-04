@@ -9,7 +9,6 @@ fn main() {
     let stroke: Stroke = serde_json::from_value(receipt["source_stroke"].clone()).unwrap();
     let doc = Document {
         pages: vec![Page {
-            uuid: String::new(),
             width: 1024,
             height: 1536,
             content_bbox: stroke.bbox,
@@ -18,9 +17,8 @@ fn main() {
                 g: 255,
                 b: 255,
             }),
-            template: None,
-            background: Default::default(),
             objects: vec![stroke.into()],
+            ..Page::default()
         }],
         metadata: Default::default(),
     };

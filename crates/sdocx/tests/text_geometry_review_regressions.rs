@@ -18,21 +18,10 @@ fn bounds(width: f64, height: f64) -> BoundingBox {
 
 fn text(source: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
         bbox: bounds(360.0, 800.0),
-        rotation_degrees: None,
         text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(10.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -52,10 +41,7 @@ fn page(index: usize, height: u32) -> Page {
         width: 360,
         height,
         content_bbox: bounds(360.0, f64::from(height)),
-        background_color: None,
-        template: None,
-        background: Default::default(),
-        objects: Vec::new(),
+        ..Page::default()
     }
 }
 

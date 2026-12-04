@@ -12,19 +12,8 @@ fn stroke() -> Stroke {
             tool_type_raw: 2,
             properties: StrokeProperties {
                 compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
                 binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..StrokeProperties::default()
             },
             style: StrokeStyle {
                 color_argb: Some(0x80994422),
@@ -58,11 +47,8 @@ fn document(strokes: Vec<Stroke>) -> Document {
             uuid: "marker2-guard".into(),
             width: 256,
             height: 256,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: strokes.into_iter().map(Into::into).collect(),
+            ..Page::default()
         }],
         metadata: Default::default(),
     }

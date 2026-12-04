@@ -41,24 +41,15 @@ fn document() -> Document {
         y_max: 220.0,
     };
     let text = RichTextBox {
-        text_area_type: None,
         bbox,
-        rotation_degrees: None,
         text: "WW".into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(20.0),
-        runs: Vec::new(),
         spans: vec![
             font_name(1..2, "Roboto-Bold"),
             span(RichTextSpanType::Bold, 0..2, vec![1, 0]),
         ],
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     };
     Document {
         metadata: DocumentMetadata {
@@ -70,10 +61,8 @@ fn document() -> Document {
             width: 400,
             height: 400,
             content_bbox: bbox,
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(text).into()],
+            ..Page::default()
         }],
     }
 }

@@ -581,19 +581,10 @@ mod tests {
                 tool_type_raw: source["tool_type"].as_u64().unwrap() as u16,
                 properties: StrokeProperties {
                     compressed: true,
-                    replay_only: false,
                     stylus_channels: true,
-                    eraser: false,
-                    fixed_width: false,
                     millisecond_timestamps: true,
-                    top_layer_pen: false,
-                    alpha_lock: false,
                     binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
+                    ..StrokeProperties::default()
                 },
                 style: StrokeStyle {
                     color_argb: Some(argb),
@@ -900,10 +891,7 @@ mod tests {
                     width: 1920,
                     height: 1080,
                     objects: vec![stroke.into()],
-                    background_color: None,
-                    content_bbox: crate::BoundingBox::default(),
-                    template: None,
-                    background: Default::default(),
+                    ..crate::Page::default()
                 }],
                 metadata: Default::default(),
             };
@@ -995,9 +983,7 @@ mod tests {
                             height: 1080,
                             objects: vec![stroke.into()],
                             background_color: background,
-                            content_bbox: crate::BoundingBox::default(),
-                            template: None,
-                            background: Default::default(),
+                            ..crate::Page::default()
                         }],
                         metadata: Default::default(),
                     }
@@ -1103,10 +1089,7 @@ mod tests {
                 width: 1920,
                 height: 1080,
                 objects: vec![capture_stroke(source, setting).into()],
-                background_color: None,
-                content_bbox: crate::BoundingBox::default(),
-                template: None,
-                background: Default::default(),
+                ..crate::Page::default()
             }],
             metadata: Default::default(),
         };

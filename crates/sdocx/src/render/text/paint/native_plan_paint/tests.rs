@@ -18,36 +18,28 @@ fn capture() -> serde_json::Value {
 
 fn content(case: &serde_json::Value) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: case["text_utf8"].as_str().unwrap().into(),
         color: Some(Color {
             r: 37,
             g: 37,
             b: 37,
         }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(
             case["requested_font_size_bits"]
                 .as_u64()
                 .map_or(50.0, |bits| f32::from_bits(bits as u32)),
         ),
-        runs: Vec::new(),
-        spans: Vec::new(),
         paragraphs: vec![RichTextParagraph {
             kind: RichTextParagraphType::Alignment,
             start_paragraph: 0,
             end_paragraph: 1,
             payload: 2_u32.to_le_bytes().to_vec(),
         }],
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
         margins: case["supplied_margins_bits"].as_array().map(|values| {
             std::array::from_fn(|index| f32::from_bits(values[index].as_u64().unwrap() as u32))
         }),
         gravity: Some(0),
+        ..RichTextBox::default()
     }
 }
 

@@ -933,21 +933,8 @@ mod tests {
 
     pub(super) fn text_box() -> RichTextBox {
         RichTextBox {
-            text_area_type: None,
-            bbox: Default::default(),
-            rotation_degrees: None,
             text: "AB".into(),
-            color: None,
-            highlight_color: None,
-            underline: false,
-            font_size: None,
-            runs: Vec::new(),
-            spans: Vec::new(),
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..RichTextBox::default()
         }
     }
 
@@ -1608,14 +1595,7 @@ mod tests {
     #[test]
     fn style_segments_clip_unicode_ranges_and_handle_empty_and_reversed_queries() {
         let text_box = RichTextBox {
-            text_area_type: None,
-            bbox: Default::default(),
-            rotation_degrees: None,
             text: "ab😀cdef".into(),
-            color: None,
-            highlight_color: None,
-            underline: false,
-            font_size: None,
             runs: vec![crate::RichTextRun {
                 start: 1,
                 end: 6,
@@ -1629,11 +1609,7 @@ mod tests {
                 interval_type: crate::SpanIntervalType::from(0),
                 payload: vec![0, 0, 255, 255],
             }],
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..RichTextBox::default()
         };
         let styled = StyledText::new(
             &text_box,

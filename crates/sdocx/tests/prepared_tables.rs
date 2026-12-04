@@ -22,16 +22,8 @@ fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
 
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: value.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
         paragraphs: vec![
             RichTextParagraph {
                 kind: RichTextParagraphType::SpacingBefore,
@@ -46,10 +38,9 @@ fn text(value: &str) -> RichTextBox {
                 payload: [1_u32.to_le_bytes(), 1.6_f32.to_le_bytes()].concat(),
             },
         ],
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
         margins: Some([4.0; 4]),
         gravity: Some(2),
+        ..RichTextBox::default()
     }
 }
 
@@ -117,10 +108,8 @@ fn document(table: RichTextTable, constraint: ObjectSpanLayoutConstraint) -> Doc
             width: 1080,
             height: 1527,
             content_bbox: bounds(0.0, 0.0, 1080.0, 1527.0),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(parent).into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             default_page_dimensions: Some((1080, 1527)),

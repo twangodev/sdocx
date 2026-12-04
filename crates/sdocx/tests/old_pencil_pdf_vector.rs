@@ -2,8 +2,8 @@
 #[path = "helpers/old_pencil_dot_channels.rs"]
 mod dot_channels;
 use sdocx::{
-    BoundingBox, Color, Document, ObjectType, Page, ParseLimits, PdfOptions, RenderOptions,
-    StoredObject, render_document_svg,
+    Color, Document, ObjectType, Page, ParseLimits, PdfOptions, RenderOptions, StoredObject,
+    render_document_svg,
 };
 fn stroke(argb: u32) -> sdocx::Stroke {
     let mut b = include_bytes!(
@@ -143,9 +143,7 @@ fn doc(stroke: sdocx::Stroke) -> Document {
                 g: 255,
                 b: 255,
             }),
-            content_bbox: BoundingBox::default(),
-            template: None,
-            background: Default::default(),
+            ..Page::default()
         }],
         metadata: Default::default(),
     }

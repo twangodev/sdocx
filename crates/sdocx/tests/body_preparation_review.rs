@@ -42,21 +42,10 @@ fn document(source: &str, width: u32, height: u32, count: usize) -> Document {
             .collect(),
         metadata: DocumentMetadata {
             note_text: Some(RichTextBox {
-                text_area_type: None,
-                bbox: BoundingBox::default(),
-                rotation_degrees: None,
                 text: source.into(),
                 color: Some(Color { r: 0, g: 0, b: 0 }),
-                highlight_color: None,
-                underline: false,
                 font_size: Some(10.0),
-                runs: Vec::new(),
-                spans: Vec::new(),
-                paragraphs: Vec::new(),
-                object_spans: Vec::new(),
-                text_sections: Vec::new(),
-                margins: None,
-                gravity: None,
+                ..RichTextBox::default()
             }),
             default_page_dimensions: Some((360, height)),
             orientation: Some(0),

@@ -405,20 +405,14 @@ fn captured_controls_shared_scene_exports() {
     .enumerate()
     {
         let mut stroke = crate::Stroke {
-            rendering: None,
             bbox: crate::BoundingBox {
                 x_min: 0.,
                 y_min: 0.,
                 x_max: 256.,
                 y_max: 256.,
             },
-            points: vec![],
-            pressures: vec![],
-            timestamps: vec![],
-            tilts: vec![],
-            orientations: vec![],
-            color: None,
             pen_width: width,
+            ..crate::Stroke::default()
         };
         stroke.points = vec![
             crate::Point { x: 128., y: 128. },

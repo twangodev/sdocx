@@ -29,15 +29,8 @@ fn family(start: u32, end: u32, value: &str) -> RichTextSpan {
 
 fn document(styled: bool) -> Document {
     let body = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: "First\nSecond\n".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(10.0),
-        runs: Vec::new(),
         spans: if styled {
             vec![
                 family(0, 5, "Unavailable First Face"),
@@ -46,8 +39,6 @@ fn document(styled: bool) -> Document {
         } else {
             Vec::new()
         },
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
         text_sections: vec![
             RichTextSection {
                 start_utf16: 0,
@@ -58,8 +49,7 @@ fn document(styled: bool) -> Document {
                 length_utf16: 8,
             },
         ],
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     };
     Document {
         pages: (0..2)

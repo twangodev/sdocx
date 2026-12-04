@@ -678,15 +678,8 @@ mod tests {
         FormulaStroke {
             base: object_base(visible, uuid),
             stroke: Stroke {
-                rendering: None,
-                bbox: BoundingBox::default(),
-                points: Vec::new(),
-                pressures: Vec::new(),
-                timestamps: Vec::new(),
-                tilts: Vec::new(),
-                orientations: Vec::new(),
-                color: None,
                 pen_width: 1.0,
+                ..Stroke::default()
             },
             object_data: Vec::new(),
         }

@@ -60,21 +60,10 @@ fn render(bytes: Vec<u8>) -> sdocx::RenderedPage {
         y_max: 190.0,
     };
     let text = RichTextBox {
-        text_area_type: None,
         bbox: bounds,
-        rotation_degrees: None,
         text: "Font validation".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(20.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     };
     let document = Document {
         metadata: Default::default(),
@@ -83,10 +72,8 @@ fn render(bytes: Vec<u8>) -> sdocx::RenderedPage {
             width: 300,
             height: 200,
             content_bbox: bounds,
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(text).into()],
+            ..Page::default()
         }],
     };
     sdocx::render_document_svg_with_fonts(&document, &Default::default(), &fonts)

@@ -1,6 +1,6 @@
 #![cfg(all(feature = "pdf", feature = "serde"))]
 
-use sdocx::{BoundingBox, Color, Document, DocumentMetadata, Page, RenderOptions, Stroke};
+use sdocx::{Color, Document, DocumentMetadata, Page, RenderOptions, Stroke};
 fn stroke() -> Stroke {
     let base: serde_json::Value =
         serde_json::from_str(include_str!("../../../conformance/marker4-v7.json")).unwrap();
@@ -30,15 +30,13 @@ fn svg(s: Stroke, scale: Option<u32>) -> String {
             uuid: "test".into(),
             width: 256,
             height: 256,
-            content_bbox: BoundingBox::default(),
             background_color: Some(Color {
                 r: 255,
                 g: 255,
                 b: 255,
             }),
-            template: None,
-            background: Default::default(),
             objects: vec![s.into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata::default(),
     };
@@ -60,15 +58,13 @@ fn gate_and_fallback() {
             uuid: "test".into(),
             width: 256,
             height: 256,
-            content_bbox: BoundingBox::default(),
             background_color: Some(Color {
                 r: 255,
                 g: 255,
                 b: 255,
             }),
-            template: None,
-            background: Default::default(),
             objects: vec![stroke.into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata::default(),
     };
@@ -154,15 +150,13 @@ fn replay_and_descendants_use_fallback() {
             uuid: "test".into(),
             width: 256,
             height: 256,
-            content_bbox: BoundingBox::default(),
             background_color: Some(Color {
                 r: 255,
                 g: 255,
                 b: 255,
             }),
-            template: None,
-            background: Default::default(),
             objects: vec![object],
+            ..Page::default()
         }],
         metadata: DocumentMetadata::default(),
     };

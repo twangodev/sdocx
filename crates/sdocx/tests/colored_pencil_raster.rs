@@ -3,7 +3,7 @@
 use base64::Engine;
 use flate2::read::ZlibDecoder;
 use sdocx::{
-    BoundingBox, Color, InkRasterCanvas, InkRasterContext, InkRasterDepthContext, InkRasterError,
+    Color, InkRasterCanvas, InkRasterContext, InkRasterDepthContext, InkRasterError,
     InkRasterOrigin, InkRasterProfile, Point, Stroke, StrokeRendering, StrokeStyle,
 };
 use serde_json::{Value, json};
@@ -61,7 +61,6 @@ fn source_input(input: &Value, argb: u32) -> Stroke {
         .collect();
     let count = points.len();
     Stroke {
-        bbox: BoundingBox::default(),
         points,
         pressures: input.get("pressure_f32_bits").map_or_else(
             || vec![0.5; count],
@@ -104,6 +103,7 @@ fn source_input(input: &Value, argb: u32) -> Stroke {
             b: argb as u8,
         }),
         rendering: Some(rendering),
+        ..Stroke::default()
     }
 }
 

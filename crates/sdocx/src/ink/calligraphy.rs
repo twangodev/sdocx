@@ -1459,19 +1459,9 @@ mod tests {
                 tool_type_raw: source["tool_type"].as_u64().unwrap() as u16,
                 properties: StrokeProperties {
                     compressed: curve_enabled,
-                    replay_only: false,
                     stylus_channels: true,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: false,
-                    top_layer_pen: false,
-                    alpha_lock: false,
                     binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
+                    ..StrokeProperties::default()
                 },
                 style: StrokeStyle {
                     color_argb: Some(argb),

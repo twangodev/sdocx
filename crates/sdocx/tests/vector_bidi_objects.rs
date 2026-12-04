@@ -23,21 +23,10 @@ fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
 
 fn text(source: &str, density: u32) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: source.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(45.0 / density as f32),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -141,11 +130,13 @@ fn document(mut content: RichTextBox, width: u32, density: u32, flow: bool) -> D
             ..Default::default()
         },
         pages: vec![Page {
-            uuid: "vector-bidi-objects".into(), width: width + 96, height: 1400,
+            uuid: "vector-bidi-objects".into(),
+            width: width + 96,
+            height: 1400,
             content_bbox: content.bbox,
             background_color: Some(Color { r: 255, g: 255, b: 255 }),
-            template: None, background: Default::default(),
             objects: vec![PageElement::TextBox(content).into()],
+            ..Page::default()
         }],
     }
 }

@@ -13,21 +13,14 @@ fn document(alignment: u32, direction: u32, value: &str, width: f64) -> Document
         payload,
     };
     let content = RichTextBox {
-        text_area_type: None,
         bbox: BoundingBox {
             x_min: 20.0,
             y_min: 20.0,
             x_max: 20.0 + width,
             y_max: 220.0,
         },
-        rotation_degrees: None,
         text: value.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(10.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
         paragraphs: vec![
             paragraph(
                 RichTextParagraphType::Alignment,
@@ -38,21 +31,15 @@ fn document(alignment: u32, direction: u32, value: &str, width: f64) -> Document
                 [1_u32.to_le_bytes(), direction.to_le_bytes()].concat(),
             ),
         ],
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     };
     Document {
         pages: vec![Page {
             uuid: "indent".into(),
             width: 360,
             height: 300,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(content).into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             default_page_dimensions: Some((360, 300)),

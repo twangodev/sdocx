@@ -872,7 +872,6 @@ mod tests {
             ..Default::default()
         };
         let rendering = crate::StrokeRendering {
-            metadata: None,
             pen_name: Some("com.samsung.android.sdk.pen.pen.preload.Crayon2".into()),
             advanced_settings: Some("2;".into()),
             tool_type_raw: 2,
@@ -893,10 +892,10 @@ mod tests {
                 straighten: false,
                 reveal_mode: false,
             },
+            ..crate::StrokeRendering::default()
         };
         crate::Stroke {
             rendering: Some(rendering),
-            bbox: crate::BoundingBox::default(),
             points: points
                 .iter()
                 .map(|p| crate::Point {
@@ -914,6 +913,7 @@ mod tests {
                 b: 153,
             }),
             pen_width: 10.0,
+            ..crate::Stroke::default()
         }
     }
 
@@ -1014,10 +1014,8 @@ mod tests {
                 width: 256,
                 height: 256,
                 content_bbox: stroke.bbox,
-                background_color: None,
-                template: None,
-                background: Default::default(),
                 objects: vec![stroke.into()],
+                ..crate::Page::default()
             }],
         };
         let profile = crate::Crayon2DocumentGridProfile {

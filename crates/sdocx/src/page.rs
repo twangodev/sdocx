@@ -46,11 +46,7 @@ pub(crate) fn parse_page(
         uuid: header.uuid.clone(),
         width: header.width,
         height: header.height,
-        content_bbox: BoundingBox::default(),
-        background_color: None,
-        template: None,
-        background: Default::default(),
-        objects: Vec::new(),
+        ..Page::default()
     };
     parse_page_properties(data, stored, &mut page)?;
     let total = count_objects(&current_layer.objects);

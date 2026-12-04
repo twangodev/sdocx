@@ -8,21 +8,9 @@ use sdocx::{
 
 fn text(source: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(10.0),
-        runs: vec![],
-        spans: vec![],
-        paragraphs: vec![],
-        object_spans: vec![],
-        text_sections: vec![],
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -90,11 +78,7 @@ fn document(constraint: ObjectSpanLayoutConstraint, percent: f32) -> Document {
             uuid: "empty-table".into(),
             width: 360,
             height: 500,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
-            objects: vec![],
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             note_text: Some(body),

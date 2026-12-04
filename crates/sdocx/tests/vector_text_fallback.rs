@@ -14,26 +14,15 @@ use sdocx::{
 
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
         bbox: BoundingBox {
             x_min: 10.0,
             y_min: 20.0,
             x_max: 510.0,
             y_max: 620.0,
         },
-        rotation_degrees: None,
         text: value.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(45.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -51,10 +40,8 @@ fn render(mut content: RichTextBox, flow: bool, fonts: &FontBook) -> RenderedPag
             width: 596,
             height: 800,
             content_bbox: content.bbox,
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(content).into()],
+            ..Page::default()
         }],
     };
     sdocx::render_document_svg_with_fonts(&document, &Default::default(), fonts)

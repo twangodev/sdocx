@@ -1463,7 +1463,7 @@ pub(super) fn render_singlex_pdf_paper_plan(
             background_color: source_layout.page.background_color,
             template: source_layout.page.template,
             background: source_layout.page.background.clone(),
-            objects: Vec::new(),
+            ..crate::Page::default()
         },
         body_text: source_layout.body_text.clone(),
     };
@@ -2912,21 +2912,8 @@ mod tests {
 
     fn blank_rich_text(text: &str) -> crate::RichTextBox {
         crate::RichTextBox {
-            text_area_type: None,
-            bbox: crate::BoundingBox::default(),
-            rotation_degrees: None,
             text: text.to_owned(),
-            color: None,
-            highlight_color: None,
-            underline: false,
-            font_size: None,
-            runs: Vec::new(),
-            spans: Vec::new(),
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..crate::RichTextBox::default()
         }
     }
 
@@ -3516,15 +3503,10 @@ mod tests {
 
     fn color_stroke(color: crate::Color, y: f64) -> crate::PageObject {
         crate::Stroke {
-            rendering: None,
-            bbox: crate::BoundingBox::default(),
             points: vec![crate::Point { x: 70.0, y }, crate::Point { x: 170.0, y }],
-            pressures: Vec::new(),
-            timestamps: Vec::new(),
-            tilts: Vec::new(),
-            orientations: Vec::new(),
             color: Some(color),
             pen_width: 18.0,
+            ..crate::Stroke::default()
         }
         .into()
     }
@@ -3597,10 +3579,6 @@ mod tests {
             uuid: "continuous-body".to_owned(),
             width: 1_812,
             height: 7_000,
-            content_bbox: crate::BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![
                 color_stroke(crate::Color { r: 0, g: 0, b: 255 }, 100.0),
                 color_stroke(crate::Color { r: 0, g: 255, b: 0 }, 5_500.0),
@@ -3613,24 +3591,18 @@ mod tests {
                     6_000.0,
                 ),
             ],
+            ..crate::Page::default()
         };
         let body = crate::RichTextBox {
-            text_area_type: None,
             bbox: crate::BoundingBox {
                 x_min: 10.0,
                 y_min: 20.0,
                 x_max: 95.0,
                 y_max: 90.0,
             },
-            rotation_degrees: None,
             text: format!("{}\u{fffc}tail", "\n".repeat(112)),
             color: Some(crate::Color { r: 0, g: 0, b: 0 }),
-            highlight_color: None,
-            underline: false,
             font_size: Some(12.0),
-            runs: Vec::new(),
-            spans: Vec::new(),
-            paragraphs: Vec::new(),
             object_spans: vec![crate::RichTextObjectSpan {
                 object_type: crate::ObjectType::Image,
                 object_data: Vec::new(),
@@ -3661,8 +3633,7 @@ mod tests {
                 start_utf16: 0,
                 length_utf16: 36,
             }],
-            margins: None,
-            gravity: None,
+            ..crate::RichTextBox::default()
         };
         let document = crate::Document {
             pages: vec![page],

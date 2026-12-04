@@ -7,26 +7,17 @@ use sdocx::{
 
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
         bbox: BoundingBox {
             x_min: 20.0,
             y_min: 20.0,
             x_max: 220.0,
             y_max: 220.0,
         },
-        rotation_degrees: None,
         text: value.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
         margins: Some([2.0, 3.0, 4.0, 5.0]),
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -36,15 +27,13 @@ fn document(element: PageElement) -> Document {
             uuid: "placed-layout".into(),
             width: 1080,
             height: 1527,
-            content_bbox: BoundingBox::default(),
             background_color: Some(Color {
                 r: 255,
                 g: 255,
                 b: 255,
             }),
-            template: None,
-            background: Default::default(),
             objects: vec![element.into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             default_page_dimensions: Some((1080, 1527)),

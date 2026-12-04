@@ -12,31 +12,21 @@ use sdocx::{
 
 fn text(value: &str, width: f64) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
         bbox: BoundingBox {
             x_min: 10.0,
             y_min: 20.0,
             x_max: 10.0 + width,
             y_max: 620.0,
         },
-        rotation_degrees: None,
         text: value.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(45.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
         paragraphs: vec![RichTextParagraph {
             kind: RichTextParagraphType::Alignment,
             start_paragraph: 0,
             end_paragraph: 1,
             payload: 3_u32.to_le_bytes().to_vec(),
         }],
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -54,10 +44,8 @@ fn render(mut content: RichTextBox, width: u32, flow: bool) -> RenderedPage {
             width: width + 96,
             height: 800,
             content_bbox: content.bbox,
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(content).into()],
+            ..Page::default()
         }],
     };
     sdocx::render_document_svg(&document, &Default::default())

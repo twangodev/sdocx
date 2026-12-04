@@ -9,21 +9,10 @@ fn scene() -> crate::render::RenderedScene {
         y_max: 90.0,
     };
     let content = RichTextBox {
-        text_area_type: None,
         bbox: bounds,
-        rotation_degrees: None,
         text: "W".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(20.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     };
     let document = Document {
         metadata: DocumentMetadata {
@@ -35,10 +24,8 @@ fn scene() -> crate::render::RenderedScene {
             width: 100,
             height: 100,
             content_bbox: bounds,
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(content).into()],
+            ..Page::default()
         }],
     };
     let layout = crate::layout_document(&document);
@@ -130,9 +117,6 @@ fn pdf_with_svg_font(font_bytes: Vec<u8>, text_color: Color) -> lopdf::Document 
             width: 100,
             height: 100,
             content_bbox: bounds,
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![
                 PageElement::TextBox(RichTextBox {
                     text_area_type: None,
@@ -153,6 +137,7 @@ fn pdf_with_svg_font(font_bytes: Vec<u8>, text_color: Color) -> lopdf::Document 
                 })
                 .into(),
             ],
+            ..Page::default()
         }],
     };
     let pdf_bytes = render_document_pdf(

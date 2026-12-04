@@ -901,19 +901,9 @@ fn calligraphy_stroke(source: &serde_json::Value) -> Stroke {
             tool_type_raw: source["tool_type"].as_u64().unwrap() as u16,
             properties: StrokeProperties {
                 compressed: true,
-                replay_only: false,
                 stylus_channels: true,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
                 binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..StrokeProperties::default()
             },
             style: StrokeStyle {
                 color_argb: Some(argb),
@@ -983,19 +973,9 @@ fn oblique_saved_stroke(selected_v1: bool) -> Stroke {
             tool_type_raw: input["tool_type"].as_u64().unwrap() as u16,
             properties: StrokeProperties {
                 compressed: input["curve_enabled"].as_bool().unwrap(),
-                replay_only: false,
                 stylus_channels: true,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
                 binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..StrokeProperties::default()
             },
             style: StrokeStyle {
                 color_argb: Some(argb),
@@ -1127,19 +1107,8 @@ fn defaultpen_public_replay_keeps_each_native_instance_in_source_order() {
             tool_type_raw: 1,
             properties: StrokeProperties {
                 compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
                 binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..StrokeProperties::default()
             },
             style: StrokeStyle {
                 color_argb: Some(0x0033_6699),
@@ -1467,19 +1436,8 @@ fn defaultpen_gradual_motion_is_visible_in_public_svg_and_pdf() {
             tool_type_raw: 1,
             properties: StrokeProperties {
                 compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
                 binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..StrokeProperties::default()
             },
             style: StrokeStyle {
                 color_argb: Some(0x0033_6699),
@@ -1559,19 +1517,8 @@ fn defaultpen_threshold_equality_matches_native_svg_and_reaches_pdf() {
             tool_type_raw: 1,
             properties: StrokeProperties {
                 compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
                 binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..StrokeProperties::default()
             },
             style: StrokeStyle {
                 color_argb: Some(0x0033_6699),
@@ -1654,19 +1601,8 @@ fn defaultpen_terminal_only_cases_replay_at_the_terminal_event() {
                 tool_type_raw: 2,
                 properties: StrokeProperties {
                     compressed: true,
-                    replay_only: false,
-                    stylus_channels: false,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: false,
-                    top_layer_pen: false,
-                    alpha_lock: false,
                     binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
+                    ..StrokeProperties::default()
                 },
                 style: StrokeStyle {
                     pen_size: Some(10.),
@@ -1722,19 +1658,8 @@ fn defaultpen_keeps_theme_foreground_adaptation() {
             tool_type_raw: 1,
             properties: StrokeProperties {
                 compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
                 binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..StrokeProperties::default()
             },
             style: StrokeStyle {
                 color_argb: Some(0xff00_0000),
@@ -2041,19 +1966,9 @@ fn replay_part_indices_follow_source_samples_and_terminal_sample() {
             tool_type_raw: 2,
             properties: StrokeProperties {
                 compressed: true,
-                replay_only: false,
                 stylus_channels: true,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
                 binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..StrokeProperties::default()
             },
             style: StrokeStyle {
                 color_argb: Some(argb),
@@ -2146,10 +2061,6 @@ fn page_with_uncolored_stroke() -> Page {
         uuid: "page".into(),
         width: 100,
         height: 100,
-        content_bbox: BoundingBox::default(),
-        background_color: None,
-        template: None,
-        background: Default::default(),
         objects: vec![
             Stroke {
                 rendering: None,
@@ -2164,6 +2075,7 @@ fn page_with_uncolored_stroke() -> Page {
             }
             .into(),
         ],
+        ..Page::default()
     }
 }
 
@@ -2309,19 +2221,7 @@ fn inkpen_v1_stroke() -> Stroke {
             tool_type_raw: 1,
             properties: StrokeProperties {
                 compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
-                binary_added: false,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..StrokeProperties::default()
             },
             style: StrokeStyle {
                 color_argb: Some(0x8033_6699),
@@ -4993,16 +4893,7 @@ fn public_radial_line_cache_bucket_zero_projects_low_stop_as_constant_vector_pai
 
 fn empty_bullet_body(kind: u32) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: String::new(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(18.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
         paragraphs: vec![RichTextParagraph {
             kind: RichTextParagraphType::Bullet,
             start_paragraph: 0,
@@ -5012,13 +4903,11 @@ fn empty_bullet_body(kind: u32) -> RichTextBox {
                 .flat_map(u32::to_le_bytes)
                 .collect(),
         }],
-        object_spans: Vec::new(),
         text_sections: vec![RichTextSection {
             start_utf16: 0,
             length_utf16: 0,
         }],
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -5207,19 +5096,9 @@ fn inkpen2_color_stroke(argb: u32, color_override: Option<Color>) -> Stroke {
             tool_type_raw: 2,
             properties: StrokeProperties {
                 compressed: true,
-                replay_only: false,
                 stylus_channels: true,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
                 binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..StrokeProperties::default()
             },
             style: StrokeStyle {
                 color_argb: Some(argb),
@@ -11591,26 +11470,16 @@ fn stored_backgrounds_and_foregrounds_resolve_together() {
 
 fn theme_test_text() -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
         bbox: BoundingBox {
             x_min: 10.,
             y_min: 20.,
             x_max: 95.,
             y_max: 90.,
         },
-        rotation_degrees: None,
         text: "visible".into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(12.),
-        runs: vec![],
-        spans: vec![],
-        paragraphs: vec![],
-        object_spans: vec![],
-        text_sections: vec![],
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -12905,11 +12774,7 @@ fn collapsed_native_clone_keeps_source_without_stale_code_artwork() {
                 uuid: "collapsed-clone".into(),
                 width: 2 * padding + 100,
                 height: 500,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
-                objects: Vec::new(),
+                ..Page::default()
             }],
             metadata: DocumentMetadata {
                 note_text: Some(body),
@@ -13156,25 +13021,13 @@ fn dark_mode_makes_compatibility_text_visible() {
     page.clear_strokes();
     page.objects.push(
         PageElement::TextBox(RichTextBox {
-            text_area_type: None,
-            bbox: BoundingBox::default(),
-            rotation_degrees: None,
             text: "visible body text".into(),
             color: Some(Color {
                 r: 0x25,
                 g: 0x25,
                 b: 0x25,
             }),
-            highlight_color: None,
-            underline: false,
-            font_size: None,
-            runs: Vec::new(),
-            spans: Vec::new(),
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..RichTextBox::default()
         })
         .into(),
     );
@@ -13207,15 +13060,8 @@ fn renders_hyperlink_color_and_target_from_sdk_span() {
     page.clear_strokes();
     page.objects.push(
         PageElement::TextBox(RichTextBox {
-            text_area_type: None,
-            bbox: BoundingBox::default(),
-            rotation_degrees: None,
             text: "Example link".into(),
-            color: None,
-            highlight_color: None,
-            underline: false,
             font_size: Some(15.0),
-            runs: Vec::new(),
             spans: vec![RichTextSpan {
                 kind: RichTextSpanType::Hyperlink,
                 start_utf16: 0,
@@ -13223,11 +13069,7 @@ fn renders_hyperlink_color_and_target_from_sdk_span() {
                 interval_type: crate::SpanIntervalType::from(0),
                 payload,
             }],
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..RichTextBox::default()
         })
         .into(),
     );
@@ -13299,20 +13141,9 @@ fn marker(top_layer: bool, x: f64) -> Stroke {
             advanced_settings: Some("2;".into()),
             tool_type_raw: 2,
             properties: StrokeProperties {
-                compressed: false,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
                 top_layer_pen: top_layer,
-                alpha_lock: false,
                 binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..StrokeProperties::default()
             },
             style: StrokeStyle {
                 color_argb: Some(0x80ff_ee00),
@@ -13404,26 +13235,16 @@ fn top_layer_marker_is_one_darken_batch_after_text() {
     page.objects = vec![marker(false, 10.).into(), marker(true, 40.).into()];
     page.objects.push(
         PageElement::TextBox(RichTextBox {
-            text_area_type: None,
             bbox: BoundingBox {
                 x_min: 4.,
                 y_min: 4.,
                 x_max: 80.,
                 y_max: 40.,
             },
-            rotation_degrees: None,
             text: "under the highlighter".into(),
             color: Some(Color { r: 0, g: 0, b: 0 }),
-            highlight_color: None,
-            underline: false,
             font_size: Some(12.),
-            runs: Vec::new(),
-            spans: Vec::new(),
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..RichTextBox::default()
         })
         .into(),
     );

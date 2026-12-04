@@ -22,13 +22,10 @@ fn stroke(color: Color, points: [[f64; 2]; 2]) -> PageObject {
     Stroke {
         bbox: bounds(10.0, 10.0, 110.0, 90.0),
         points: points.into_iter().map(|[x, y]| Point { x, y }).collect(),
-        pressures: Vec::new(),
         timestamps: vec![1000, 1010],
-        tilts: Vec::new(),
-        orientations: Vec::new(),
         color: Some(color),
         pen_width: 30.0,
-        rendering: None,
+        ..Stroke::default()
     }
     .into()
 }
@@ -53,9 +50,8 @@ fn document(objects: Vec<PageObject>) -> Document {
                 g: 255,
                 b: 255,
             }),
-            template: None,
-            background: Default::default(),
             objects,
+            ..Page::default()
         }],
         metadata: DocumentMetadata::default(),
     }
@@ -300,21 +296,11 @@ fn nested_containers_keep_leaf_rotation_and_placement_in_page_coordinates() {
 #[cfg(feature = "pdf")]
 fn text(label: &str) -> PageObject {
     PageElement::TextBox(sdocx::RichTextBox {
-        text_area_type: None,
         bbox: bounds(5.0, 75.0, 115.0, 100.0),
-        rotation_degrees: None,
         text: label.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(4.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..sdocx::RichTextBox::default()
     })
     .into()
 }

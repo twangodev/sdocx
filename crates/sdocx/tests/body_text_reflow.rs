@@ -28,18 +28,8 @@ fn document(sections: &[(i32, i32)]) -> Document {
             .collect(),
         metadata: DocumentMetadata {
             note_text: Some(RichTextBox {
-                text_area_type: None,
-                bbox: BoundingBox::default(),
-                rotation_degrees: None,
                 text: SOURCE.into(),
-                color: None,
-                highlight_color: None,
-                underline: false,
                 font_size: Some(10.0),
-                runs: Vec::new(),
-                spans: Vec::new(),
-                paragraphs: Vec::new(),
-                object_spans: Vec::new(),
                 text_sections: sections
                     .iter()
                     .map(|&(start_utf16, length_utf16)| RichTextSection {
@@ -47,8 +37,7 @@ fn document(sections: &[(i32, i32)]) -> Document {
                         length_utf16,
                     })
                     .collect(),
-                margins: None,
-                gravity: None,
+                ..RichTextBox::default()
             }),
             default_page_dimensions: Some((360, 40)),
             orientation: Some(0),

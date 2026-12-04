@@ -152,7 +152,7 @@ impl FormatVersion {
 }
 
 /// A single page within a document.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Page {
     /// Unique identifier for the page.
@@ -427,7 +427,7 @@ impl TextAreaType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RichTextBox {
     pub text_area_type: Option<TextAreaType>,
@@ -1406,7 +1406,7 @@ pub enum PageTemplateSource {
 }
 
 /// A single pen stroke consisting of points and associated data.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Stroke {
     /// Saved pen settings, independent of the original sample arrays.

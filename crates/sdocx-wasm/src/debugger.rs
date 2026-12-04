@@ -536,18 +536,14 @@ mod source_tests {
         let mut parsed = sdocx::parse_bytes_detailed(&bytes).unwrap();
         let offset = parsed.stored_pages[0].page.layers.layers[0].objects[0].payload_offset;
         let mut object = sdocx::PageObject::from(sdocx::Stroke {
-            rendering: None,
-            bbox: sdocx::BoundingBox::default(),
             points: vec![
                 sdocx::Point { x: 10., y: 10. },
                 sdocx::Point { x: 20., y: 20. },
             ],
-            pressures: Vec::new(),
             timestamps: vec![10, 20],
-            tilts: Vec::new(),
-            orientations: Vec::new(),
             color: Some(sdocx::Color { r: 255, g: 0, b: 0 }),
             pen_width: 2.,
+            ..sdocx::Stroke::default()
         });
         object.source_offset = Some(offset);
         parsed.document.pages[0].objects.push(object);
@@ -626,7 +622,6 @@ mod source_tests {
             stored[2].payload_offset,
         ];
         let stroke = sdocx::Stroke {
-            rendering: None,
             bbox: sdocx::BoundingBox {
                 x_min: 8.,
                 y_min: 8.,
@@ -637,12 +632,9 @@ mod source_tests {
                 sdocx::Point { x: 10., y: 10. },
                 sdocx::Point { x: 20., y: 20. },
             ],
-            pressures: Vec::new(),
             timestamps: vec![10, 20],
-            tilts: Vec::new(),
-            orientations: Vec::new(),
-            color: None,
             pen_width: 2.,
+            ..sdocx::Stroke::default()
         };
         let mut top = sdocx::PageObject::from(stroke.clone());
         top.render_layer = sdocx::ObjectRenderLayer::Top;
@@ -789,7 +781,6 @@ mod source_tests {
         }
         parsed.document.pages[1].objects.push(
             sdocx::Stroke {
-                rendering: None,
                 bbox: sdocx::BoundingBox {
                     x_min: 10.,
                     y_min: 10.,
@@ -800,12 +791,10 @@ mod source_tests {
                     sdocx::Point { x: 10., y: 10. },
                     sdocx::Point { x: 30., y: 30. },
                 ],
-                pressures: Vec::new(),
                 timestamps: vec![10, 20],
-                tilts: Vec::new(),
-                orientations: Vec::new(),
                 color: Some(sdocx::Color { r: 255, g: 0, b: 0 }),
                 pen_width: 2.,
+                ..sdocx::Stroke::default()
             }
             .into(),
         );

@@ -89,14 +89,8 @@ mod tests {
                 },
                 style: StrokeStyle::default(),
             }),
-            bbox: BoundingBox::default(),
-            points: Vec::new(),
-            pressures: Vec::new(),
-            timestamps: Vec::new(),
-            tilts: Vec::new(),
-            orientations: Vec::new(),
-            color: None,
             pen_width: 1.0,
+            ..Stroke::default()
         })
     }
 
@@ -207,21 +201,7 @@ mod tests {
         let text = object(
             ObjectRenderLayer::Base,
             PageObjectContent::Element(PageElement::TextBox(crate::RichTextBox {
-                text_area_type: None,
-                bbox: BoundingBox::default(),
-                rotation_degrees: None,
-                text: String::new(),
-                color: None,
-                highlight_color: None,
-                underline: false,
-                font_size: None,
-                runs: Vec::new(),
-                spans: Vec::new(),
-                paragraphs: Vec::new(),
-                object_spans: Vec::new(),
-                text_sections: Vec::new(),
-                margins: None,
-                gravity: None,
+                ..crate::RichTextBox::default()
             })),
         );
 

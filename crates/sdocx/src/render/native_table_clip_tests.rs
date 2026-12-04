@@ -522,11 +522,7 @@ fn later_page_context_withholds_local_parent_clip_provenance() {
         uuid: "translated-parent-clip".into(),
         width: 300,
         height: 600,
-        content_bbox: BoundingBox::default(),
-        background_color: None,
-        template: None,
-        background: Default::default(),
-        objects: Vec::new(),
+        ..crate::Page::default()
     };
     let page = table::TableExportPage::for_page(&page, &Default::default()).unwrap();
     assert!(page.has_zero_origin());
@@ -597,10 +593,7 @@ fn public_document_render_activates_the_captured_parent_clips() {
             width,
             height,
             content_bbox: source.bbox,
-            background_color: None,
-            template: None,
-            background: Default::default(),
-            objects: Vec::new(),
+            ..crate::Page::default()
         }],
         metadata: crate::DocumentMetadata {
             note_text: Some(source),

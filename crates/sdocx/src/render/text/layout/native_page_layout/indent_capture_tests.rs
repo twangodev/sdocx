@@ -51,16 +51,7 @@ fn parsed_native_indent_paper_certificate_matches_density_three_control() {
                 );
             }
             let content = RichTextBox {
-                text_area_type: None,
-                bbox: BoundingBox::default(),
-                rotation_degrees: None,
                 text: input["source_utf8"].as_str().unwrap().into(),
-                color: None,
-                highlight_color: None,
-                underline: false,
-                font_size: None,
-                runs: Vec::new(),
-                spans: Vec::new(),
                 paragraphs: vec![RichTextParagraph {
                     kind: RichTextParagraphType::IndentLevel,
                     start_paragraph: record["start_paragraph"].as_u64().unwrap() as u32,
@@ -71,10 +62,7 @@ fn parsed_native_indent_paper_certificate_matches_density_three_control() {
                     ]
                     .concat(),
                 }],
-                object_spans: Vec::new(),
-                text_sections: Vec::new(),
-                margins: None,
-                gravity: None,
+                ..RichTextBox::default()
             };
             assert!(
                 case["produced"]["model_source"]["paragraphs"]

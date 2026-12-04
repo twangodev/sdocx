@@ -1,7 +1,7 @@
 use super::prepare_stroke;
 use crate::{
-    BoundingBox, Color, InkRasterCanvas, InkRasterContext, InkRasterInverseScale, InkRasterOrigin,
-    Point, Stroke, StrokeRendering, StrokeStyle,
+    Color, InkRasterCanvas, InkRasterContext, InkRasterInverseScale, InkRasterOrigin, Point,
+    Stroke, StrokeRendering, StrokeStyle,
 };
 fn compare(
     translation: [f32; 2],
@@ -27,7 +27,6 @@ fn compare(
     let props = serde_json::json!({"compressed":true,"stylus_channels":true,"replay_only":false,"eraser":false,"fixed_width":false,"millisecond_timestamps":false,"top_layer_pen":false,"alpha_lock":false,"binary_added":false,"generated":false,"fixed_opacity":false,"rainbow_effect":false,"straighten":false,"reveal_mode":false});
     let rendering:StrokeRendering=serde_json::from_value(serde_json::json!({"metadata":null,"pen_name":"com.samsung.android.sdk.pen.pen.preload.Pencil2","advanced_settings":"14;","tool_type_raw":2,"properties":props,"style":style})).unwrap();
     let s = Stroke {
-        bbox: BoundingBox::default(),
         points: vec![
             Point { x: 0., y: 0. },
             Point { x: 10., y: 0. },
@@ -45,6 +44,7 @@ fn compare(
         }),
         pen_width: 2.,
         rendering: Some(rendering),
+        ..Stroke::default()
     };
     let records = prepare_stroke(&s, 1.).unwrap();
     let actual: String = records

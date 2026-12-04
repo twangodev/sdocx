@@ -25,15 +25,8 @@ fn document(
     anchor_font: f32,
 ) -> Document {
     let content = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(20.0),
-        runs: Vec::new(),
         spans: vec![RichTextSpan {
             kind: RichTextSpanType::FontSize,
             start_utf16: anchor as u32,
@@ -64,14 +57,16 @@ fn document(
             layout_option: option,
             layout_constraint: ObjectSpanLayoutConstraint::Normal,
         }],
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     };
     Document {
-        pages: vec![Page { uuid: "object-font".into(), width: 360, height: 800,
-            content_bbox: bounds(360.0, 800.0), background_color: None, template: None,
-            background: Default::default(), objects: vec![PageElement::TextBox(content).into()],
+        pages: vec![Page {
+            uuid: "object-font".into(),
+            width: 360,
+            height: 800,
+            content_bbox: bounds(360.0, 800.0),
+            objects: vec![PageElement::TextBox(content).into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             default_page_dimensions: Some((360, 800)), flow_page_padding: Some((0, 0)),

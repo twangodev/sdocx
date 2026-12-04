@@ -22,25 +22,14 @@ fn document(family: &str) -> Document {
     payload.extend_from_slice(family.as_bytes());
     payload.push(0);
     let content = RichTextBox {
-        text_area_type: None,
         bbox: BoundingBox {
             x_min: 10.0,
             y_min: 20.0,
             x_max: 310.0,
             y_max: 120.0,
         },
-        rotation_degrees: None,
         text: "iiiWWW".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(45.0),
-        runs: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
         spans: vec![RichTextSpan {
             kind: RichTextSpanType::FontName,
             start_utf16: 0,
@@ -48,6 +37,7 @@ fn document(family: &str) -> Document {
             interval_type: SpanIntervalType::ClosedOpen,
             payload,
         }],
+        ..RichTextBox::default()
     };
     Document {
         metadata: Default::default(),
@@ -55,11 +45,8 @@ fn document(family: &str) -> Document {
             uuid: "collection".into(),
             width: 360,
             height: 160,
-            content_bbox: Default::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(content).into()],
+            ..Page::default()
         }],
     }
 }

@@ -26,11 +26,8 @@ fn v1_fixed_width_same_input_export_comparison() {
                 uuid: "probe".into(),
                 width: 128,
                 height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
                 objects: vec![stroke.into()],
+                ..crate::Page::default()
             }],
             metadata: Default::default(),
         };
@@ -144,11 +141,8 @@ fn v1_fixed_width_export_comparison() {
                     uuid: "probe".into(),
                     width: 128,
                     height: 64,
-                    content_bbox: BoundingBox::default(),
-                    background_color: None,
-                    template: None,
-                    background: Default::default(),
                     objects: vec![selected.into()],
+                    ..crate::Page::default()
                 }],
                 metadata: Default::default(),
             };
@@ -192,11 +186,8 @@ fn v1_fixed_width_fallback_saved_paint_public_exports() {
                 uuid: "fallback".into(),
                 width: 128,
                 height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
                 objects: vec![stroke.clone().into()],
+                ..crate::Page::default()
             };
             let doc = crate::Document {
                 pages: vec![page],

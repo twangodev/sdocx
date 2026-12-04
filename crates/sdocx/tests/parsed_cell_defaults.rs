@@ -269,11 +269,7 @@ fn document(body: RichTextBox) -> sdocx::Document {
             uuid: "parsed-cell".into(),
             width: 500,
             height: 1600,
-            content_bbox: Default::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
-            objects: vec![],
+            ..sdocx::Page::default()
         }],
         metadata: sdocx::DocumentMetadata {
             note_text: Some(body),

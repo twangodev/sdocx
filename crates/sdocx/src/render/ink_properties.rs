@@ -8,8 +8,8 @@
 
 use super::{RenderOptions, render_document_svg};
 use crate::{
-    BoundingBox, Color, Document, DocumentMetadata, PEN_PROFILES, Page, Point, Stroke,
-    StrokeProperties, StrokeRendering, StrokeStyle,
+    Color, Document, DocumentMetadata, PEN_PROFILES, Page, Point, Stroke, StrokeProperties,
+    StrokeRendering, StrokeStyle,
 };
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -78,19 +78,9 @@ fn size() -> impl Strategy<Value = f32> {
 fn properties(fixed_width: bool, curve: bool) -> StrokeProperties {
     StrokeProperties {
         compressed: curve,
-        replay_only: false,
         stylus_channels: true,
-        eraser: false,
         fixed_width,
-        millisecond_timestamps: false,
-        top_layer_pen: false,
-        alpha_lock: false,
-        binary_added: false,
-        generated: false,
-        fixed_opacity: false,
-        rainbow_effect: false,
-        straighten: false,
-        reveal_mode: false,
+        ..StrokeProperties::default()
     }
 }
 
@@ -122,12 +112,12 @@ fn rendering() -> impl Strategy<Value = Option<StrokeRendering>> {
             .prop_map(
                 |(pen_name, advanced_settings, tool_type_raw, (fixed, curve), style)| {
                     StrokeRendering {
-                        metadata: None,
                         pen_name: Some(pen_name),
                         advanced_settings,
                         tool_type_raw,
                         properties: properties(fixed, curve),
                         style,
+                        ..StrokeRendering::default()
                     }
                 },
             ),
@@ -153,7 +143,6 @@ fn stroke() -> impl Strategy<Value = Stroke> {
                 |(points, pressures, timestamps, tilts, orientations, color, width, rendering)| {
                     Stroke {
                         rendering,
-                        bbox: BoundingBox::default(),
                         points,
                         pressures,
                         timestamps,
@@ -161,6 +150,7 @@ fn stroke() -> impl Strategy<Value = Stroke> {
                         orientations,
                         color: color.map(|(r, g, b)| Color { r, g, b }),
                         pen_width: width,
+                        ..Stroke::default()
                     }
                 },
             )
@@ -173,11 +163,8 @@ fn document(stroke: Stroke) -> Document {
             uuid: "page".into(),
             width: PAGE,
             height: PAGE,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![stroke.into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata::default(),
     }

@@ -31,20 +31,15 @@ fn options() -> PdfOptions {
 
 fn text(source: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
         bbox: BoundingBox {
             x_min: 10.0,
             y_min: 20.0,
             x_max: 310.0,
             y_max: 220.0,
         },
-        rotation_degrees: None,
         text: source.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(20.0),
-        runs: Vec::new(),
         spans: vec![RichTextSpan {
             kind: RichTextSpanType::FontName,
             start_utf16: 0,
@@ -52,11 +47,7 @@ fn text(source: &str) -> RichTextBox {
             interval_type: SpanIntervalType::ClosedOpen,
             payload: [vec![0; 8], vec![12, 0], b"DejaVu Sans\0".to_vec()].concat(),
         }],
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -70,11 +61,8 @@ fn document(content: RichTextBox) -> Document {
             uuid: "retained-pdf".into(),
             width: 400,
             height: 400,
-            content_bbox: Default::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(content).into()],
+            ..Page::default()
         }],
     }
 }

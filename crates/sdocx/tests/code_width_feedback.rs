@@ -20,21 +20,9 @@ fn bounds(width: f64, height: f64) -> BoundingBox {
 
 fn text(source: &str, font_size: f32) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(font_size),
-        runs: vec![],
-        spans: vec![],
-        paragraphs: vec![],
-        object_spans: vec![],
-        text_sections: vec![],
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 

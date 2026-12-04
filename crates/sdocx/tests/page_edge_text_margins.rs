@@ -42,9 +42,8 @@ fn document(
                 ).unwrap(),
             }],
             note_text: Some(RichTextBox {
-                text_area_type: None, bbox: BoundingBox::default(), rotation_degrees: None,
-                text: source.into(), color: None, highlight_color: None, underline: false,
-                font_size: Some(10.0), runs: Vec::new(), spans: Vec::new(),
+                text: source.into(),
+                font_size: Some(10.0),
                 paragraphs: before.map_or_else(Vec::new, |value| vec![RichTextParagraph {
                     kind: RichTextParagraphType::SpacingBefore, start_paragraph: 0, end_paragraph: 1,
                     payload: value.to_le_bytes().to_vec(),
@@ -63,7 +62,8 @@ fn document(
                     layout_constraint: constraint,
                 }],
                 text_sections: vec![RichTextSection { start_utf16: 0, length_utf16 }; 2],
-                margins: Some([0.0, top, 0.0, 0.0]), gravity: None,
+                margins: Some([0.0, top, 0.0, 0.0]),
+                ..RichTextBox::default()
             }),
             ..Default::default()
         },

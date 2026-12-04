@@ -579,19 +579,8 @@ mod tests {
                 tool_type_raw: input["tool_type"].as_u64().unwrap() as u16,
                 properties: crate::StrokeProperties {
                     compressed: input["curve_enabled"].as_bool().unwrap(),
-                    replay_only: false,
                     stylus_channels: true,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: false,
-                    top_layer_pen: false,
-                    alpha_lock: false,
-                    binary_added: false,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
+                    ..crate::StrokeProperties::default()
                 },
                 style: crate::StrokeStyle {
                     color_argb: Some(argb),

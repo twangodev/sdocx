@@ -958,20 +958,9 @@ mod tests {
                 advanced_settings: Some(pen["advanced_settings"].as_str().unwrap().to_string()),
                 tool_type_raw: tool,
                 properties: StrokeProperties {
-                    compressed: false,
-                    replay_only: false,
                     stylus_channels: props["stylus_channels"].as_bool().unwrap_or(false),
-                    eraser: false,
                     fixed_width: props["fixed_width"].as_bool().unwrap_or(false),
-                    millisecond_timestamps: false,
-                    top_layer_pen: false,
-                    alpha_lock: false,
-                    binary_added: false,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
+                    ..StrokeProperties::default()
                 },
                 style: StrokeStyle {
                     pen_size: Some(data["pen_width"].as_f64().unwrap() as f32),
@@ -1202,19 +1191,7 @@ mod tests {
             .expect("native caller case must include a size word");
         let properties = StrokeProperties {
             compressed: input["curve_enabled"].as_bool().unwrap(),
-            replay_only: false,
-            stylus_channels: false,
-            eraser: false,
-            fixed_width: false,
-            millisecond_timestamps: false,
-            top_layer_pen: false,
-            alpha_lock: false,
-            binary_added: false,
-            generated: false,
-            fixed_opacity: false,
-            rainbow_effect: false,
-            straighten: false,
-            reveal_mode: false,
+            ..StrokeProperties::default()
         };
         let floats = |key: &str| {
             input[key]
@@ -1337,11 +1314,8 @@ mod tests {
             uuid: "inkpen-v4-capture".into(),
             width: 128,
             height: 64,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![input.into()],
+            ..crate::Page::default()
         };
         let document = crate::Document {
             pages: vec![page],
@@ -1445,11 +1419,8 @@ mod tests {
                 uuid: id,
                 width: 128,
                 height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
                 objects: vec![color_input.into()],
+                ..crate::Page::default()
             };
             let color_document = crate::Document {
                 pages: vec![color_page],
@@ -1502,11 +1473,8 @@ mod tests {
             uuid: "inkpen-v4-crossing".into(),
             width: 128,
             height: 64,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![stroke.into()],
+            ..crate::Page::default()
         };
         let document = crate::Document {
             pages: vec![page],
@@ -1623,11 +1591,8 @@ mod tests {
                 uuid: "v4-3x".into(),
                 width: 128,
                 height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
                 objects: vec![stroke.into()],
+                ..crate::Page::default()
             };
             let document = crate::Document {
                 pages: vec![page],
@@ -1740,11 +1705,8 @@ mod tests {
                 uuid: "inkpen-v4-highscale".into(),
                 width: 128,
                 height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
                 objects: vec![stroke.into()],
+                ..crate::Page::default()
             };
             let document = crate::Document {
                 pages: vec![page],
@@ -1829,11 +1791,8 @@ mod tests {
                 uuid: "inkpen-v4-scale-control".into(),
                 width: 128,
                 height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
                 objects: vec![stroke.clone().into()],
+                ..crate::Page::default()
             };
             let document = crate::Document {
                 pages: vec![page],
@@ -1931,11 +1890,8 @@ mod tests {
                 uuid: "inkpen-v4-scale-control".into(),
                 width: 128,
                 height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
                 objects: vec![stroke.clone().into()],
+                ..crate::Page::default()
             };
             let document = crate::Document {
                 pages: vec![page],
@@ -2106,11 +2062,8 @@ mod tests {
                 uuid: "inkpen-v4-capture".into(),
                 width: 128,
                 height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
                 objects: vec![input.clone().into()],
+                ..crate::Page::default()
             };
             let document = crate::Document {
                 pages: vec![page],
@@ -3284,11 +3237,8 @@ mod tests {
                     uuid: "inkpen-fixed".into(),
                     width: 128,
                     height: 64,
-                    content_bbox: BoundingBox::default(),
-                    background_color: None,
-                    template: None,
-                    background: Default::default(),
                     objects: vec![input.into()],
+                    ..crate::Page::default()
                 }],
                 metadata: Default::default(),
             };
@@ -3596,11 +3546,8 @@ mod tests {
                 uuid: "fixed-width".into(),
                 width: 128,
                 height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
                 objects: vec![s.into()],
+                ..crate::Page::default()
             }],
             metadata: Default::default(),
         };

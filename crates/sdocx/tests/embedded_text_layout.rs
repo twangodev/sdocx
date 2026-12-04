@@ -23,21 +23,11 @@ fn bounds() -> BoundingBox {
 
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: value.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
         margins: Some([2.0, 3.0, 4.0, 5.0]),
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 
@@ -78,9 +68,8 @@ fn document(content: RichTextObjectContent) -> Document {
                 g: 255,
                 b: 255,
             }),
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(flow).into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             default_page_dimensions: Some((1080, 1527)),
@@ -148,36 +137,23 @@ fn render(content: RichTextObjectContent) -> String {
 fn mixed_flow_italic_shear_keeps_source_order_and_selectable_pdf_text() {
     let value = "normal italic normal";
     let body = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: value.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(20.0),
-        runs: Vec::new(),
         spans: vec![span(RichTextSpanType::Italic, 7, 13, &[1, 0])],
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     };
     let document = Document {
         pages: vec![Page {
             uuid: "mixed-flow-italic".into(),
             width: 1080,
             height: 1527,
-            content_bbox: BoundingBox::default(),
             background_color: Some(Color {
                 r: 255,
                 g: 255,
                 b: 255,
             }),
-            template: None,
-            background: Default::default(),
-            objects: Vec::new(),
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             page_mode: Some(0),
@@ -245,39 +221,26 @@ fn mixed_flow_italic_shear_keeps_source_order_and_selectable_pdf_text() {
 fn flow_italic_combining_cluster_uses_per_glyph_vector_outlines() {
     let value = "x\u{0327}\u{0301}";
     let body = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: value.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(20.0),
-        runs: Vec::new(),
         spans: vec![
             span(RichTextSpanType::Italic, 0, 3, &[1, 0]),
             span(RichTextSpanType::Underline, 0, 3, &[1, 0]),
         ],
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     };
     let document = Document {
         pages: vec![Page {
             uuid: "flow-italic-combining".into(),
             width: 1080,
             height: 1527,
-            content_bbox: BoundingBox::default(),
             background_color: Some(Color {
                 r: 255,
                 g: 255,
                 b: 255,
             }),
-            template: None,
-            background: Default::default(),
-            objects: Vec::new(),
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             page_mode: Some(0),

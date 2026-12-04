@@ -213,20 +213,7 @@ mod tests {
                     advanced_settings: None,
                     tool_type_raw: 0,
                     properties: StrokeProperties {
-                        compressed: false,
-                        replay_only: false,
-                        stylus_channels: false,
-                        eraser: false,
-                        fixed_width: false,
-                        millisecond_timestamps: false,
-                        top_layer_pen: false,
-                        alpha_lock: false,
-                        binary_added: false,
-                        generated: false,
-                        fixed_opacity: false,
-                        rainbow_effect: false,
-                        straighten: false,
-                        reveal_mode: false,
+                        ..StrokeProperties::default()
                     },
                     style: StrokeStyle {
                         pen_size: Some(size),

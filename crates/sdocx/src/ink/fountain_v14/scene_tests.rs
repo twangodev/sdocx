@@ -35,13 +35,8 @@ fn saved_scene_candidate_replays_original_native_frames() {
     let mut ids: Vec<_> = sources.keys().copied().collect();
     ids.sort_unstable();
     let page = crate::Page {
-        uuid: String::new(),
         width: 128,
         height: 256,
-        content_bbox: Default::default(),
-        background_color: None,
-        template: None,
-        background: Default::default(),
         objects: {
             use crate::{ObjectRenderLayer, PageElement, PageObject, PageObjectContent};
             let object = |id: u64, render_layer| PageObject {
@@ -73,6 +68,7 @@ fn saved_scene_candidate_replays_original_native_frames() {
                 object(3, ObjectRenderLayer::Other(9)),
             ]
         },
+        ..crate::Page::default()
     };
     let composed = page.composed_objects_with_context();
     let composed_strokes: Vec<_> = composed

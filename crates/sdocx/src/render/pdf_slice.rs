@@ -136,7 +136,7 @@ impl<'a> PageSceneRequest<'a> {
 #[cfg(all(test, feature = "pdf"))]
 mod tests {
     use super::{PageSceneRequest, PageSlice, PageSliceError};
-    use crate::{BoundingBox, LayoutPage, Page};
+    use crate::{LayoutPage, Page};
 
     fn layout_page(height: u32) -> LayoutPage {
         LayoutPage {
@@ -144,11 +144,7 @@ mod tests {
                 uuid: "test".to_owned(),
                 width: 100,
                 height,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
-                objects: Vec::new(),
+                ..Page::default()
             },
             source_page_index: 0,
             body_text: None,

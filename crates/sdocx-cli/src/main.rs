@@ -843,10 +843,6 @@ mod tests {
                 uuid: "page".into(),
                 width: 100,
                 height: 100,
-                content_bbox: sdocx::BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
                 objects: vec![
                     sdocx::Stroke {
                         rendering: None,
@@ -864,6 +860,7 @@ mod tests {
                     }
                     .into(),
                 ],
+                ..sdocx::Page::default()
             }],
             metadata: sdocx::DocumentMetadata::default(),
         };

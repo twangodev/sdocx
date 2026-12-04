@@ -1097,7 +1097,7 @@ mod tests {
     use super::super::{TextContext, TextSettings};
     use super::*;
     use crate::fonts::FontBook;
-    use crate::{BoundingBox, RichTextBox, RichTextRun, RichTextSpan, RichTextSpanType};
+    use crate::{RichTextBox, RichTextRun, RichTextSpan, RichTextSpanType};
 
     fn font_with_unicode_mappings(source: &[u8], mappings: &[(char, u16)]) -> Vec<u8> {
         use rustybuzz::ttf_parser::RawFace;
@@ -1468,21 +1468,9 @@ mod tests {
 
     fn text_box(text: &str) -> RichTextBox {
         RichTextBox {
-            text_area_type: None,
-            bbox: BoundingBox::default(),
-            rotation_degrees: None,
             text: text.into(),
-            color: None,
-            highlight_color: None,
-            underline: false,
             font_size: Some(45.0),
-            runs: Vec::new(),
-            spans: Vec::new(),
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..RichTextBox::default()
         }
     }
 

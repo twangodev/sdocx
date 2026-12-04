@@ -4,38 +4,23 @@ use std::time::Instant;
 
 use sdocx::fonts::FontBook;
 use sdocx::{
-    BoundingBox, Document, DocumentMetadata, Page, PageElement, RenderOptions, RichTextBox,
-    TextDiagnostic, TextDiagnosticKind, render_document_svg_with_fonts,
+    Document, DocumentMetadata, Page, PageElement, RenderOptions, RichTextBox, TextDiagnostic,
+    TextDiagnosticKind, render_document_svg_with_fonts,
 };
 
 fn document(source: &str) -> Document {
     let text = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(17.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     };
     Document {
         pages: vec![Page {
             uuid: "text-layout-scaling".into(),
             width: 640,
             height: 100_000,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![PageElement::TextBox(text).into()],
+            ..Page::default()
         }],
         metadata: DocumentMetadata {
             default_page_dimensions: Some((360, 640)),

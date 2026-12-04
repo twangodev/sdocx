@@ -123,11 +123,7 @@ impl Fixture {
                 uuid: "object-width-feedback".into(),
                 width: self.page_width,
                 height: 500 * self.density,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
-                objects: vec![],
+                ..sdocx::Page::default()
             }],
             metadata: DocumentMetadata {
                 note_text: Some(body),
@@ -143,21 +139,9 @@ impl Fixture {
 
 fn text(source: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
         text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(10.0),
-        runs: vec![],
-        spans: vec![],
-        paragraphs: vec![],
-        object_spans: vec![],
-        text_sections: vec![],
-        margins: None,
-        gravity: None,
+        ..RichTextBox::default()
     }
 }
 

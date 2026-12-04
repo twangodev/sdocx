@@ -1098,15 +1098,7 @@ mod tests {
             SpellCorrection, Suggestion,
         };
         crate::RichTextBox {
-            text_area_type: None,
-            bbox: Default::default(),
-            rotation_degrees: None,
             text: "A😀B\r\nC".into(),
-            color: None,
-            highlight_color: None,
-            underline: false,
-            font_size: None,
-            runs: Vec::new(),
             spans: [
                 (ComposingBackgroundColor, 0, 1),
                 (Composing, 1, 3),
@@ -1131,11 +1123,7 @@ mod tests {
                 payload: vec![1, 0, 0, 255],
             })
             .collect(),
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..crate::RichTextBox::default()
         }
     }
 

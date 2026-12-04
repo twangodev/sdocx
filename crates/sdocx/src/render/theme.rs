@@ -186,14 +186,9 @@ mod tests {
     #[test]
     fn page_resolution_selects_background_span_reversal_with_compatibility() {
         let page = Page {
-            uuid: String::new(),
             width: 100,
             height: 100,
-            content_bbox: Default::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
-            objects: Vec::new(),
+            ..Page::default()
         };
         let color = Color {
             r: 244,

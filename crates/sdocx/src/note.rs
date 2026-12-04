@@ -432,7 +432,6 @@ impl TextCommon {
             == Some(true);
 
         RichTextBox {
-            text_area_type: None,
             bbox: placement.bbox,
             rotation_degrees: placement.rotation_degrees,
             text: self.text,
@@ -447,6 +446,7 @@ impl TextCommon {
             text_sections: self.text_sections,
             margins: self.margins,
             gravity: self.gravity,
+            ..RichTextBox::default()
         }
     }
 }

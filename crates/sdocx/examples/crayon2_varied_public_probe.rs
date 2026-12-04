@@ -1,6 +1,4 @@
-use sdocx::{
-    BoundingBox, Color, Document, Page, Point, RenderOptions, Stroke, StrokeRendering, StrokeStyle,
-};
+use sdocx::{Color, Document, Page, Point, RenderOptions, Stroke, StrokeRendering, StrokeStyle};
 use std::path::PathBuf;
 fn main() {
     let dir = PathBuf::from(std::env::args_os().nth(1).expect("output directory"));
@@ -14,24 +12,27 @@ fn main() {
             "properties": {"compressed":true,"replay_only":false,"stylus_channels":false,"eraser":false,"fixed_width":false,"millisecond_timestamps":false,"top_layer_pen":false,"alpha_lock":false,"binary_added":true,"generated":false,"fixed_opacity":false,"rainbow_effect":false,"straighten":false,"reveal_mode":false},
             "style": style
         })).unwrap()),
-        bbox: BoundingBox::default(),
         points: vec![Point{x:64.0,y:64.0}, Point{x:72.0,y:70.0}, Point{x:82.0,y:60.0}],
-        pressures: vec![0.3,0.6,1.0], timestamps: vec![100,110,120], tilts: vec![0.0;3], orientations: vec![0.0;3], color: Some(Color{r:51,g:102,b:153}), pen_width: 10.0,
+        pressures: vec![0.3,0.6,1.0],
+        timestamps: vec![100,110,120],
+        tilts: vec![0.0;3],
+        orientations: vec![0.0;3],
+        color: Some(Color{r:51,g:102,b:153}),
+        pen_width: 10.0,
+        ..Stroke::default()
     };
     let document = Document {
         pages: vec![Page {
             uuid: "crayon2-varied".into(),
             width: 256,
             height: 256,
-            content_bbox: BoundingBox::default(),
             background_color: Some(Color {
                 r: 64,
                 g: 128,
                 b: 192,
             }),
-            template: None,
-            background: Default::default(),
             objects: vec![stroke.into()],
+            ..Page::default()
         }],
         metadata: Default::default(),
     };

@@ -1322,15 +1322,9 @@ mod tests {
     use crate::Point;
     fn stroke(points: &[(f64, f64)]) -> Stroke {
         Stroke {
-            rendering: None,
-            bbox: BoundingBox::default(),
             points: points.iter().map(|&(x, y)| Point { x, y }).collect(),
-            pressures: vec![],
-            timestamps: vec![],
-            tilts: vec![],
-            orientations: vec![],
-            color: None,
             pen_width: 2.5,
+            ..Stroke::default()
         }
     }
     #[test]
@@ -1476,20 +1470,8 @@ mod tests {
             advanced_settings: Some("4;".into()),
             tool_type_raw: 8,
             properties: crate::StrokeProperties {
-                compressed: false,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
                 binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..crate::StrokeProperties::default()
             },
             style: crate::StrokeStyle {
                 color_argb: Some(0x8033_6699),
@@ -1584,19 +1566,8 @@ mod tests {
             tool_type_raw: 1,
             properties: crate::StrokeProperties {
                 compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
                 binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..crate::StrokeProperties::default()
             },
             style: crate::StrokeStyle {
                 color_argb: Some(0x0033_6699),
@@ -1753,19 +1724,8 @@ mod tests {
             tool_type_raw: 2,
             properties: crate::StrokeProperties {
                 compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
                 binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..crate::StrokeProperties::default()
             },
             style: crate::StrokeStyle {
                 pen_size: (advanced_settings != "14;").then_some(2.5),
@@ -2383,19 +2343,8 @@ mod tests {
                 tool_type_raw: input["tool_type"].as_u64().unwrap() as u16,
                 properties: crate::StrokeProperties {
                     compressed: input["curve_enabled"].as_bool().unwrap(),
-                    replay_only: false,
-                    stylus_channels: false,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: false,
-                    top_layer_pen: false,
-                    alpha_lock: false,
                     binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
+                    ..crate::StrokeProperties::default()
                 },
                 style: crate::StrokeStyle {
                     color_argb: Some(0xff33_6699),
@@ -2569,20 +2518,8 @@ mod tests {
                 advanced_settings: None,
                 tool_type_raw: input["tool_type"].as_u64().unwrap() as u16,
                 properties: crate::StrokeProperties {
-                    compressed: false,
-                    replay_only: false,
-                    stylus_channels: false,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: false,
-                    top_layer_pen: false,
-                    alpha_lock: false,
                     binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
+                    ..crate::StrokeProperties::default()
                 },
                 style: crate::StrokeStyle {
                     color_argb: Some(0xff33_6699),
@@ -2697,19 +2634,8 @@ mod tests {
                     tool_type_raw: input["tool_type"].as_u64().unwrap() as u16,
                     properties: crate::StrokeProperties {
                         compressed: input["curve_enabled"].as_bool().unwrap(),
-                        replay_only: false,
-                        stylus_channels: false,
-                        eraser: false,
-                        fixed_width: false,
-                        millisecond_timestamps: false,
-                        top_layer_pen: false,
-                        alpha_lock: false,
                         binary_added: true,
-                        generated: false,
-                        fixed_opacity: false,
-                        rainbow_effect: false,
-                        straighten: false,
-                        reveal_mode: false,
+                        ..crate::StrokeProperties::default()
                     },
                     style: crate::StrokeStyle {
                         color_argb: argb,
@@ -2814,19 +2740,8 @@ mod tests {
                     tool_type_raw: source["tool_type"].as_u64().unwrap() as u16,
                     properties: crate::StrokeProperties {
                         compressed: source["curve_enabled"].as_bool().unwrap(),
-                        replay_only: false,
-                        stylus_channels: false,
-                        eraser: false,
-                        fixed_width: false,
-                        millisecond_timestamps: false,
-                        top_layer_pen: false,
-                        alpha_lock: false,
                         binary_added: true,
-                        generated: false,
-                        fixed_opacity: false,
-                        rainbow_effect: false,
-                        straighten: false,
-                        reveal_mode: false,
+                        ..crate::StrokeProperties::default()
                     },
                     style: crate::StrokeStyle {
                         color_argb: Some(0xff33_6699),
@@ -2942,19 +2857,7 @@ mod tests {
             tool_type_raw: 1,
             properties: crate::StrokeProperties {
                 compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
-                binary_added: false,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
+                ..crate::StrokeProperties::default()
             },
             style: crate::StrokeStyle {
                 color_argb: argb,
@@ -3124,19 +3027,10 @@ mod tests {
                 tool_type_raw: 2,
                 properties: crate::StrokeProperties {
                     compressed: true,
-                    replay_only: false,
                     stylus_channels: true,
-                    eraser: false,
-                    fixed_width: false,
                     millisecond_timestamps: true,
-                    top_layer_pen: false,
-                    alpha_lock: false,
                     binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
+                    ..crate::StrokeProperties::default()
                 },
                 style: crate::StrokeStyle {
                     color_argb: None,
@@ -3254,11 +3148,8 @@ mod tests {
             uuid: "inkpen-v4-native-control".into(),
             width: 1920,
             height: 1080,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
             objects: vec![v4_input.clone().into()],
+            ..crate::Page::default()
         };
         let theme = crate::RenderTheme::resolve(
             &page,
