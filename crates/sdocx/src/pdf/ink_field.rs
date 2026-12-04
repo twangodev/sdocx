@@ -326,6 +326,39 @@ fn fmt(value: f64) -> String {
     value.to_string()
 }
 
+/// Formats `value` with 18 significant digits in PDF's exponent-free number
+/// grammar, which Type 4 calculator code requires; f32 inputs round-trip.
+fn pdf_number(value: f64) -> String {
+    if value == 0.0 {
+        return "0".into();
+    }
+    let scientific = format!("{:.17e}", value.abs());
+    let (mantissa, exponent) = scientific.split_once('e').expect("PDF numbers are finite");
+    let digits = mantissa.replace('.', "");
+    let point = exponent.parse::<i32>().expect("integer exponent") + 1;
+    let mut number = String::from(if value < 0.0 { "-" } else { "" });
+    match usize::try_from(point) {
+        Ok(point) if point >= digits.len() => {
+            number.push_str(&digits);
+            number.extend(std::iter::repeat_n('0', point - digits.len()));
+        }
+        Ok(point) if point > 0 => {
+            number.push_str(&digits[..point]);
+            number.push('.');
+            number.push_str(&digits[point..]);
+        }
+        _ => {
+            number.push_str("0.");
+            number.extend(std::iter::repeat_n('0', point.unsigned_abs() as usize));
+            number.push_str(&digits);
+        }
+    }
+    if number.contains('.') {
+        number.truncate(number.trim_end_matches('0').trim_end_matches('.').len());
+    }
+    number
+}
+
 fn plane(triangle: Triangle) -> (f64, f64, f64, f64) {
     let [[x0, y0, z0], [x1, y1, z1], [x2, y2, z2]] = triangle.0;
     let determinant = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
@@ -1741,6 +1774,43 @@ fn marker_pdf_with_bounds(
 mod tests {
     use super::*;
     use crate::{CoverageTriangle, CoverageVertex};
+    use proptest::prelude::*;
+
+    /// Sign, significant digits and decimal exponent of a decimal numeral.
+    fn decimal_value(numeral: &str) -> (bool, String, i64) {
+        let (negative, unsigned) = match numeral.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, numeral),
+        };
+        let (mantissa, exponent) = unsigned.split_once('e').unwrap_or((unsigned, "0"));
+        let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        let digits = format!("{integer}{fraction}");
+        let leading = digits.len() - digits.trim_start_matches('0').len();
+        let significant = digits.trim_matches('0').to_owned();
+        let exponent = exponent.parse::<i64>().unwrap() + integer.len() as i64 - leading as i64;
+        (negative && !significant.is_empty(), significant, exponent)
+    }
+
+    proptest! {
+        #[test]
+        fn pdf_numbers_are_exponent_free_eighteen_digit_decimals(bits in any::<u64>()) {
+            let value = f64::from_bits(bits);
+            prop_assume!(value.is_finite());
+            let number = pdf_number(value);
+            prop_assert!(number.bytes().all(|byte| byte.is_ascii_digit() || b"-.".contains(&byte)));
+            prop_assert!(!number.contains('.') || !number.ends_with(['0', '.']));
+            prop_assert_eq!(decimal_value(&number), decimal_value(&format!("{value:.17e}")));
+        }
+    }
+
+    #[test]
+    fn pdf_numbers_keep_zero_unsigned_and_integers_exact() {
+        assert_eq!(pdf_number(0.0), "0");
+        assert_eq!(pdf_number(-0.0), "0");
+        assert_eq!(pdf_number(1e20), "100000000000000000000");
+        assert_eq!(pdf_number(-0.5), "-0.5");
+        assert_eq!(pdf_number(f64::from(0.1_f32)), "0.100000001490116119");
+    }
 
     fn calculator_numbers_are_fixed(code: &[u8]) -> bool {
         std::str::from_utf8(code).is_ok_and(|code| {

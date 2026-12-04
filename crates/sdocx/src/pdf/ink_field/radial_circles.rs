@@ -4,6 +4,7 @@
 //! This preserves fractional RGB and saved stroke opacity in an isolated
 //! transparency Form; smaller stamps stay on the original SVG radial field.
 
+use super::pdf_number;
 use std::fmt::Write as _;
 
 pub(crate) type PdfRadialCircleRecord = [f32; 9];
@@ -149,38 +150,6 @@ fn write_ellipse(content: &mut String, cx: f64, cy: f64, rx: f64, ry: f64) {
     )
     .expect("writing to String cannot fail");
     content.push_str("h\n");
-}
-
-fn pdf_number(value: f64) -> String {
-    if value == 0.0 {
-        return "0".into();
-    }
-    let scientific = format!("{value:.17e}");
-    let (mantissa, exponent) = scientific
-        .split_once('e')
-        .expect("scientific formatter emits an exponent");
-    let exponent = exponent.parse::<i32>().expect("integer exponent");
-    let negative = mantissa.starts_with('-');
-    let digits = mantissa
-        .trim_start_matches('-')
-        .chars()
-        .filter(|character| *character != '.')
-        .collect::<String>();
-    let point = 1 + exponent;
-    let fixed = if point <= 0 {
-        format!("0.{}{}", "0".repeat((-point) as usize), digits)
-    } else if point as usize >= digits.len() {
-        format!("{}{}", digits, "0".repeat(point as usize - digits.len()))
-    } else {
-        let point = point as usize;
-        format!("{}.{}", &digits[..point], &digits[point..])
-    };
-    let fixed = if fixed.contains('.') {
-        fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
-    } else {
-        fixed
-    };
-    if negative { format!("-{fixed}") } else { fixed }
 }
 
 #[cfg(test)]

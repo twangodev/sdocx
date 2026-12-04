@@ -52,6 +52,7 @@ flate2 = { version = "1.1.9", optional = true }
 
 [dev-dependencies]
 flate2 = "1.1.9"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 roxmltree = "0.21.1"
 svgtypes = "0.16.1"
 resvg = "0.47.0"

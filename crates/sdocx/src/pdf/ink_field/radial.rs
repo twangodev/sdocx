@@ -3,6 +3,8 @@
 //! Records retain the native nine-f32 layout:
 //! `[cx, cy, rx, ry, edge, coverage, r, g, b]`.
 
+use super::pdf_number;
+
 pub(crate) type PdfRadialRecord = [f32; 9];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,49 +134,6 @@ fn compile_with_quantization(
         rgb: rgb_code,
         mask: mask_code,
     })
-}
-
-fn pdf_number(value: f64) -> String {
-    // Use 18 significant decimal digits, then expand any exponent to PDF's
-    // fixed-decimal number grammar. Exponent notation is not valid in Type 4
-    // calculator code. This preserves f32 inputs and normalized f64 ratios.
-    let scientific = format!("{value:.17e}");
-    let (mantissa, exponent) = scientific
-        .split_once('e')
-        .expect("Rust scientific formatting always contains an exponent");
-    let exponent = exponent
-        .parse::<i32>()
-        .expect("formatted exponent is an integer");
-    let negative = mantissa.starts_with('-');
-    let digits = mantissa
-        .trim_start_matches('-')
-        .chars()
-        .filter(|character| *character != '.')
-        .collect::<String>();
-    let point = 1 + exponent;
-    let mut fixed = if point <= 0 {
-        format!("0.{}{}", "0".repeat((-point) as usize), digits)
-    } else if point as usize >= digits.len() {
-        format!("{}{}", digits, "0".repeat(point as usize - digits.len()))
-    } else {
-        let point = point as usize;
-        format!("{}.{}", &digits[..point], &digits[point..])
-    };
-    if fixed.contains('.') {
-        while fixed.ends_with('0') {
-            fixed.pop();
-        }
-        if fixed.ends_with('.') {
-            fixed.pop();
-        }
-    }
-    if fixed
-        .chars()
-        .all(|character| character == '0' || character == '.')
-    {
-        return "0".into();
-    }
-    if negative { format!("-{fixed}") } else { fixed }
 }
 
 fn coverage_expression(record: &[f64; 9], xy_depth: usize) -> String {
