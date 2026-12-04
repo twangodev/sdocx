@@ -1,3 +1,8 @@
 [workspace]
 members = ["crates/*", "conformance"]
 resolver = "2"
+
+# Test time is dominated by rasterization inside dependencies; optimizing them
+# once keeps sdocx rebuilds fast while cutting test CPU time roughly 3.7x.
+[profile.dev.package."*"]
+opt-level = 3
