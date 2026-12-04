@@ -13275,6 +13275,7 @@ fn allows_only_safe_svg_hyperlink_targets() {
         "blob:https://example.com/id",
         "//example.com/note",
         r"\\example.com\note",
+        r"/\example.com\note",
         "https://example.com/line\nfeed",
     ] {
         assert_eq!(
