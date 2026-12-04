@@ -536,7 +536,31 @@ fn convert(cli: Cli) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{Format, resolve_format, validate_pdf_only_options};
+    use proptest::prelude::*;
     use std::path::Path;
+
+    proptest! {
+        /// Regression e36b644c: output extensions are case-insensitive and the flag wins.
+        #[test]
+        fn output_format_follows_any_extension_casing_unless_flagged(
+            stem in "[A-Za-z0-9 _.-]{1,12}",
+            (extension, format) in prop_oneof![
+                Just(("svg", Format::Svg)),
+                Just(("png", Format::Png)),
+                Just(("pdf", Format::Pdf)),
+            ],
+            uppercase in proptest::collection::vec(any::<bool>(), 3),
+            flag in proptest::option::of(prop_oneof![Just(Format::Svg), Just(Format::Png), Just(Format::Pdf)]),
+        ) {
+            let extension: String = extension
+                .chars()
+                .zip(uppercase)
+                .map(|(c, upper)| if upper { c.to_ascii_uppercase() } else { c })
+                .collect();
+            let path = format!("{stem}.{extension}");
+            prop_assert_eq!(resolve_format(flag, Some(Path::new(&path))), Ok(flag.unwrap_or(format)));
+        }
+    }
 
     #[test]
     fn marker2_scale_is_explicit_and_rejects_one_x_png() {
