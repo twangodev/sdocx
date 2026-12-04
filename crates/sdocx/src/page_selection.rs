@@ -56,6 +56,65 @@ pub fn parse_page_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    fn page_ranges(page_count: usize) -> impl Strategy<Value = Vec<(usize, usize)>> {
+        proptest::collection::vec((1..=page_count, 1..=page_count), 1..6).prop_map(|ranges| {
+            ranges
+                .into_iter()
+                .map(|(a, b)| (a.min(b), a.max(b)))
+                .collect()
+        })
+    }
+
+    fn spelling(ranges: &[(usize, usize)], spaces: &[bool]) -> String {
+        let space = |index: usize| {
+            if spaces[index % spaces.len()] {
+                " "
+            } else {
+                ""
+            }
+        };
+        ranges
+            .iter()
+            .enumerate()
+            .map(|(index, &(start, end))| {
+                let pad = space(index);
+                if start == end && index % 2 == 0 {
+                    format!("{pad}{start}{pad}")
+                } else {
+                    let dash = if index % 3 == 0 { '–' } else { '-' };
+                    format!("{pad}{start}{pad}{dash}{pad}{end}{pad}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    proptest! {
+        #[test]
+        fn selections_resolve_to_the_sorted_union_of_their_ranges(
+            (page_count, ranges) in (1_usize..40).prop_flat_map(|count| (Just(count), page_ranges(count))),
+            spaces in proptest::collection::vec(any::<bool>(), 1..4),
+        ) {
+            let expected: BTreeSet<usize> =
+                ranges.iter().flat_map(|&(start, end)| start - 1..end).collect();
+            let selected = parse_page_selection(&spelling(&ranges, &spaces), page_count);
+            prop_assert_eq!(selected, Ok(expected.into_iter().collect::<Vec<_>>()));
+        }
+
+        #[test]
+        fn any_input_selects_sorted_unique_pages_inside_the_document(
+            input in "[0-9 ,–-]{0,24}|\\PC{0,12}",
+            page_count in 0_usize..50,
+        ) {
+            if let Ok(selected) = parse_page_selection(&input, page_count) {
+                prop_assert!(!selected.is_empty());
+                prop_assert!(selected.windows(2).all(|pair| pair[0] < pair[1]));
+                prop_assert!(selected.iter().all(|&page| page < page_count));
+            }
+        }
+    }
 
     #[test]
     fn normalizes_ranges_and_duplicates_into_document_order() {
