@@ -349,12 +349,12 @@ fn assert_inkpen2_pdf_export(
 #[cfg(feature = "pdf")]
 fn inkpen2_bounds(records: &[[f32; 9]]) -> BoundingBox {
     records.iter().fold(
-        BoundingBox {
-            x_min: f64::INFINITY,
-            y_min: f64::INFINITY,
-            x_max: f64::NEG_INFINITY,
-            y_max: f64::NEG_INFINITY,
-        },
+        BoundingBox::new(
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ),
         |mut bounds, record| {
             let [cx, cy, rx, ry] = [record[0], record[1], record[2], record[3]];
             bounds.x_min = bounds.x_min.min(f64::from(cx) - f64::from(rx));
@@ -617,12 +617,12 @@ fn inkpen2_native_gradient_records_reach_retained_vector_pdf() {
         format!("{:x}", sha2::Sha256::digest(&bytes)),
         "570044bb059690f865cfa6f4f99c8ba7801573144242ee0913654973b0d0e987"
     );
-    let mut bounds = BoundingBox {
-        x_min: f64::INFINITY,
-        y_min: f64::INFINITY,
-        x_max: f64::NEG_INFINITY,
-        y_max: f64::NEG_INFINITY,
-    };
+    let mut bounds = BoundingBox::new(
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
     for &[x, y, rx, ry, ..] in &output.vertices {
         bounds.x_min = bounds.x_min.min(f64::from(x) - f64::from(rx));
         bounds.y_min = bounds.y_min.min(f64::from(y) - f64::from(ry));
@@ -715,12 +715,12 @@ fn inkpen2_native_thin_rainbow_records_reach_retained_vector_pdf() {
             .collect();
         assert_eq!(bytes.len(), 900);
         assert_eq!(format!("{:x}", sha2::Sha256::digest(&bytes)), expected_hash);
-        let mut bounds = BoundingBox {
-            x_min: f64::INFINITY,
-            y_min: f64::INFINITY,
-            x_max: f64::NEG_INFINITY,
-            y_max: f64::NEG_INFINITY,
-        };
+        let mut bounds = BoundingBox::new(
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        );
         for &[x, y, rx, ry, ..] in &output.vertices {
             bounds.x_min = bounds.x_min.min(f64::from(x) - f64::from(rx));
             bounds.y_min = bounds.y_min.min(f64::from(y) - f64::from(ry));
@@ -5138,12 +5138,7 @@ fn pencil3_native_profile_stroke() -> Stroke {
     stroke.tilts = vec![0.; 4];
     stroke.orientations = vec![0.; 4];
     stroke.pen_width = 10.;
-    stroke.bbox = BoundingBox {
-        x_min: 160.,
-        y_min: 100.,
-        x_max: 190.,
-        y_max: 110.,
-    };
+    stroke.bbox = BoundingBox::new(160., 100., 190., 110.);
     stroke
 }
 
@@ -6506,12 +6501,7 @@ fn inkpen2_active_rainbow_aa_off_uses_native_per_stamp_vbo() {
 
     // Exercise public dispatch from the parsed source, including PDF transport.
     let mut source = stroke.clone();
-    source.bbox = BoundingBox {
-        x_min: 0.,
-        y_min: 0.,
-        x_max: 24.,
-        y_max: 3.,
-    };
+    source.bbox = BoundingBox::new(0., 0., 24., 3.);
     let mut page = page_with_uncolored_stroke();
     page.width = 128;
     page.height = 96;
@@ -6563,12 +6553,7 @@ fn inkpen2_out_of_range_rainbow_uses_whole_stroke_fallback() {
     };
     assert!(prepare_inkpen2_v9(&stroke, Some(profile), RenderTheme::for_canvas(false)).is_none());
 
-    stroke.bbox = BoundingBox {
-        x_min: 0.,
-        y_min: 0.,
-        x_max: 24.,
-        y_max: 3.,
-    };
+    stroke.bbox = BoundingBox::new(0., 0., 24., 3.);
     let mut page = page_with_uncolored_stroke();
     page.width = 128;
     page.height = 96;
@@ -7874,12 +7859,7 @@ fn public_airbrush_v2_document() -> Document {
     stroke.orientations = vec![0.2, 0.35, 0.55];
     stroke.color = None;
     stroke.pen_width = 3.144;
-    stroke.bbox = BoundingBox {
-        x_min: 1.0,
-        y_min: -2.0,
-        x_max: 6.0,
-        y_max: 4.0,
-    };
+    stroke.bbox = BoundingBox::new(1.0, -2.0, 6.0, 4.0);
     let rendering = stroke.rendering.as_mut().unwrap();
     rendering.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.AirBrushPen".into());
     rendering.advanced_settings = Some(String::new());
@@ -9082,12 +9062,7 @@ fn saved_v2_integer_edge_overlay_matches_native_full_rgba() {
     stroke.timestamps = vec![300, 315];
     stroke.tilts = vec![0.12, 0.32];
     stroke.orientations = vec![0.2, 0.35];
-    stroke.bbox = BoundingBox {
-        x_min: 128.0,
-        y_min: 128.0,
-        x_max: 128.03125,
-        y_max: 128.0,
-    };
+    stroke.bbox = BoundingBox::new(128.0, 128.0, 128.03125, 128.0);
     document.pages[0].objects = vec![stroke.into()];
     let source_stroke = document.pages[0].strokes().next().unwrap();
     assert_eq!(
@@ -9395,12 +9370,7 @@ fn saved_v2_public_transparent_material_r125_matches_native_full_rgba() {
     stroke.timestamps = vec![300, 315];
     stroke.tilts = vec![0.12, 0.32];
     stroke.orientations = vec![0.2, 0.35];
-    stroke.bbox = BoundingBox {
-        x_min: 128.453125,
-        y_min: 128.515625,
-        x_max: 128.484375,
-        y_max: 128.515625,
-    };
+    stroke.bbox = BoundingBox::new(128.453125, 128.515625, 128.484375, 128.515625);
     let sampler = crate::ink::airbrush::saved_v2_from_stroke(stroke)
         .expect("explicit-empty SavedV2 R8 material control");
     assert_eq!(sampler.rows.len(), 1);
@@ -11470,12 +11440,7 @@ fn stored_backgrounds_and_foregrounds_resolve_together() {
 
 fn theme_test_text() -> RichTextBox {
     RichTextBox {
-        bbox: BoundingBox {
-            x_min: 10.,
-            y_min: 20.,
-            x_max: 95.,
-            y_max: 90.,
-        },
+        bbox: BoundingBox::new(10., 20., 95., 90.),
         text: "visible".into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
         font_size: Some(12.),
@@ -11707,12 +11672,7 @@ fn continuous_body_block_image_lines_match_native_layout_cases() {
         body.bbox = if quiz {
             BoundingBox::default()
         } else {
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: f64::from(width),
-                y_max: f64::from(page_height),
-            }
+            BoundingBox::new(0.0, 0.0, f64::from(width), f64::from(page_height))
         };
         body.text = format!("{}\u{fffc}\n\n\n", "\n".repeat(anchor));
         body.font_size = Some(17.0);
@@ -11722,12 +11682,12 @@ fn continuous_body_block_image_lines_match_native_layout_cases() {
             object_type: ObjectType::Image,
             object_data: Vec::new(),
             content: Some(RichTextObjectContent::Image(Box::new(PlacedImage {
-                bbox: BoundingBox {
-                    x_min: f64::from(left),
-                    y_min: image_top,
-                    x_max: f64::from(left + 519.48206),
-                    y_max: image_top + image_height,
-                },
+                bbox: BoundingBox::new(
+                    f64::from(left),
+                    image_top,
+                    f64::from(left + 519.48206),
+                    image_top + image_height,
+                ),
                 rotation_degrees: None,
                 media_id: Some(0),
                 media_index: Some(0),
@@ -11950,12 +11910,7 @@ fn continuous_body_two_block_images_keep_one_sdk_owner_per_anchor() {
             object_type: ObjectType::Image,
             object_data: Vec::new(),
             content: Some(RichTextObjectContent::Image(Box::new(PlacedImage {
-                bbox: BoundingBox {
-                    x_min: x,
-                    y_min: 0.0,
-                    x_max: x + 20.0,
-                    y_max: 20.0,
-                },
+                bbox: BoundingBox::new(x, 0.0, x + 20.0, 20.0),
                 rotation_degrees: None,
                 media_id: Some(media_id),
                 media_index: Some(media_id as usize),
@@ -12169,12 +12124,7 @@ fn single_page_continuous_uses_full_source_without_replacing_inspection_slice() 
         object_type: ObjectType::Image,
         object_data: Vec::new(),
         content: Some(RichTextObjectContent::Image(Box::new(PlacedImage {
-            bbox: BoundingBox {
-                x_min: 40.0,
-                y_min: 5_400.0,
-                x_max: 180.0,
-                y_max: 5_600.0,
-            },
+            bbox: BoundingBox::new(40.0, 5_400.0, 180.0, 5_600.0),
             rotation_degrees: None,
             media_id: Some(7),
             media_index: Some(0),
@@ -12754,12 +12704,7 @@ fn collapsed_native_clone_keeps_source_without_stale_code_artwork() {
             object_data: Vec::new(),
             content: Some(crate::RichTextObjectContent::CodeBlock(Box::new(
                 crate::RichTextCodeBlock {
-                    bbox: BoundingBox {
-                        x_min: 0.0,
-                        y_min: 0.0,
-                        x_max: 1.0,
-                        y_max: 20.0,
-                    },
+                    bbox: BoundingBox::new(0.0, 0.0, 1.0, 20.0),
                     rotation_degrees: None,
                     title: None,
                     body: None,
@@ -13235,12 +13180,7 @@ fn top_layer_marker_is_one_darken_batch_after_text() {
     page.objects = vec![marker(false, 10.).into(), marker(true, 40.).into()];
     page.objects.push(
         PageElement::TextBox(RichTextBox {
-            bbox: BoundingBox {
-                x_min: 4.,
-                y_min: 4.,
-                x_max: 80.,
-                y_max: 40.,
-            },
+            bbox: BoundingBox::new(4., 4., 80., 40.),
             text: "under the highlighter".into(),
             color: Some(Color { r: 0, g: 0, b: 0 }),
             font_size: Some(12.),
@@ -13444,12 +13384,7 @@ fn inkpen2_v1_model_tolerance_public_exports_and_boundaries() {
         g: 102,
         b: 153,
     });
-    stroke.bbox = BoundingBox {
-        x_min: 0.,
-        y_min: 0.,
-        x_max: 64.,
-        y_max: 64.,
-    };
+    stroke.bbox = BoundingBox::new(0., 0., 64., 64.);
     let rendering = stroke.rendering.as_mut().unwrap();
     rendering.metadata = None;
     rendering.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.InkPen2".into());
@@ -13562,12 +13497,7 @@ fn inkpen2_null_v1_candidate_beats_generic_at_native_scale() {
         opacity: 1.,
         enhanced_antialias: false,
         per_stamp_rgb: false,
-        bounds: BoundingBox {
-            x_min: 0.,
-            y_min: 0.,
-            x_max: 128.,
-            y_max: 96.,
-        },
+        bounds: BoundingBox::new(0., 0., 128., 96.),
     };
     let mut scene = Scene::new(Svg::new().width(128).height(96));
     super::inkpen2_vector::render(&mut scene, &ink, None);
@@ -14664,12 +14594,7 @@ fn inkpen2_half_grid_mixed_order_exports() {
         stroke.timestamps = vec![0, 10, 20, 30];
         stroke.tilts = vec![0.; 4];
         stroke.orientations = vec![0.; 4];
-        stroke.bbox = BoundingBox {
-            x_min: -100.,
-            y_min: -100.,
-            x_max: 200.,
-            y_max: 200.,
-        };
+        stroke.bbox = BoundingBox::new(-100., -100., 200., 200.);
         strokes.push(stroke);
     }
     let mut line = super::gradient::tests::hf02_line_with_gradient();

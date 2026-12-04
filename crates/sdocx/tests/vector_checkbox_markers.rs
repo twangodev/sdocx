@@ -312,12 +312,7 @@ fn placed_vertical_gravity_moves_the_retained_marker_and_body_together() {
     {
         let mut doc = document(1080, true);
         let content = content(&mut doc);
-        content.bbox = BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 1010.0,
-            y_max: 220.0,
-        };
+        content.bbox = BoundingBox::new(10.0, 20.0, 1010.0, 220.0);
         content.gravity = Some(gravity);
         for page in modes(&doc, PointMarkerTarget::Mobile, RenderColorMode::Light) {
             geometry(&page, 48.0, (40.0, center_y), (88.0, baseline), "item");

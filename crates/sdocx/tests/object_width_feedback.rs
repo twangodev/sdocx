@@ -56,12 +56,12 @@ impl Fixture {
     }
 
     fn document(&self) -> Document {
-        let saved_bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 20.0 * f64::from(self.density),
-            y_max: 20.0 * f64::from(self.density),
-        };
+        let saved_bounds = BoundingBox::new(
+            0.0,
+            0.0,
+            20.0 * f64::from(self.density),
+            20.0 * f64::from(self.density),
+        );
         let mut cell_text = text("T");
         cell_text.paragraphs.push(RichTextParagraph {
             kind: RichTextParagraphType::LineSpacing,

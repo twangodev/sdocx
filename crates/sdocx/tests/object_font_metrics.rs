@@ -9,12 +9,7 @@ use sdocx::{
 };
 
 fn bounds(width: f64, height: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: 0.0,
-        y_min: 0.0,
-        x_max: width,
-        y_max: height,
-    }
+    BoundingBox::new(0.0, 0.0, width, height)
 }
 
 fn document(

@@ -2034,12 +2034,12 @@ fn as18_glv16_thin_native_and_pdf_checks() {
             vector_pdf_summary(&production);
         assert!(circle_sidecar_form_signatures(&production_pdf, plan.stamps.len()).is_empty());
 
-        let mut type4_bounds = crate::BoundingBox {
-            x_min: f64::INFINITY,
-            y_min: f64::INFINITY,
-            x_max: f64::NEG_INFINITY,
-            y_max: f64::NEG_INFINITY,
-        };
+        let mut type4_bounds = crate::BoundingBox::new(
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        );
         for record in &type4_records {
             type4_bounds.x_min = type4_bounds
                 .x_min

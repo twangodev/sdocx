@@ -63,21 +63,16 @@ fn radial_bounds(records: &[PdfRadialRecord]) -> BoundingBox {
             )
         },
     );
-    BoundingBox {
-        x_min: x_min - 0.001,
-        y_min: y_min - 0.001,
-        x_max: x_max + 0.001,
-        y_max: y_max + 0.001,
-    }
+    BoundingBox::new(x_min - 0.001, y_min - 0.001, x_max + 0.001, y_max + 0.001)
 }
 
 fn expand_source_bounds_by_page_points(bounds: BoundingBox, padding: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: bounds.x_min - padding,
-        y_min: bounds.y_min - padding,
-        x_max: bounds.x_max + padding,
-        y_max: bounds.y_max + padding,
-    }
+    BoundingBox::new(
+        bounds.x_min - padding,
+        bounds.y_min - padding,
+        bounds.x_max + padding,
+        bounds.y_max + padding,
+    )
 }
 
 fn gl_up_records_to_svg_down(
@@ -115,12 +110,7 @@ fn captured_gl_y_conversion_uses_full_page_height() {
 
 #[test]
 fn native_mask_page_to_field_matrix_handles_translated_asymmetric_bounds() {
-    let bounds = BoundingBox {
-        x_min: 11.125,
-        y_min: 68.25,
-        x_max: 24.875,
-        y_max: 83.75,
-    };
+    let bounds = BoundingBox::new(11.125, 68.25, 24.875, 83.75);
     let [a, b, c, d, e, f] = native_mask_image_to_field_matrix(bounds).unwrap();
     assert_ne!(e, 0.0);
     assert_ne!(f, 0.0);
@@ -140,12 +130,7 @@ fn native_mask_page_to_field_matrix_handles_translated_asymmetric_bounds() {
 
 #[test]
 fn expanded_source_bounds_preserve_page_geometry_after_inverse_mapping() {
-    let bounds = BoundingBox {
-        x_min: 13.125,
-        y_min: 61.75,
-        x_max: 32.875,
-        y_max: 82.25,
-    };
+    let bounds = BoundingBox::new(13.125, 61.75, 32.875, 82.25);
     let expanded = expand_source_bounds_by_page_points(bounds, 1.0);
     let record = [20.375_f32, 73.125, 2.625, 3.375, 0.125, 0.8, 0.2, 0.4, 0.6];
     let normalize = |bounds: BoundingBox| {

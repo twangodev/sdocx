@@ -645,12 +645,7 @@ fn image_document(mime_type: &str, data: Vec<u8>) -> sdocx::Document {
     let mut image = blank.clone();
     image.objects.push(
         sdocx::PageElement::Image {
-            bbox: sdocx::BoundingBox {
-                x_min: 10.0,
-                y_min: 10.0,
-                x_max: 50.0,
-                y_max: 50.0,
-            },
+            bbox: sdocx::BoundingBox::new(10.0, 10.0, 50.0, 50.0),
             media_index: 0,
         }
         .into(),

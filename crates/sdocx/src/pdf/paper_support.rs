@@ -3594,12 +3594,7 @@ mod tests {
             ..crate::Page::default()
         };
         let body = crate::RichTextBox {
-            bbox: crate::BoundingBox {
-                x_min: 10.0,
-                y_min: 20.0,
-                x_max: 95.0,
-                y_max: 90.0,
-            },
+            bbox: crate::BoundingBox::new(10.0, 20.0, 95.0, 90.0),
             text: format!("{}\u{fffc}tail", "\n".repeat(112)),
             color: Some(crate::Color { r: 0, g: 0, b: 0 }),
             font_size: Some(12.0),
@@ -3608,12 +3603,7 @@ mod tests {
                 object_data: Vec::new(),
                 content: Some(crate::RichTextObjectContent::Image(Box::new(
                     crate::PlacedImage {
-                        bbox: crate::BoundingBox {
-                            x_min: 40.0,
-                            y_min: 5_450.0,
-                            x_max: 180.0,
-                            y_max: 5_550.0,
-                        },
+                        bbox: crate::BoundingBox::new(40.0, 5_450.0, 180.0, 5_550.0),
                         rotation_degrees: None,
                         media_id: Some(7),
                         media_index: Some(0),

@@ -263,13 +263,7 @@ mod tests {
 
     #[test]
     fn underflowed_triangle_control_length_leaves_the_saved_apex_ratio() {
-        let rect = NativeRect::new(crate::BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 1e-23,
-            y_max: 100.0,
-        })
-        .unwrap();
+        let rect = NativeRect::new(crate::BoundingBox::new(0.0, 0.0, 1e-23, 100.0)).unwrap();
         let apex = f64::from(rect.width * 0.5);
         let expected = triangle(&rect, [apex as f32, 0.0], 0.0, false, &[]).unwrap();
         assert_eq!(

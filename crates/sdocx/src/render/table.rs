@@ -666,12 +666,7 @@ fn prepare_cold_grid(
     let rows = initialize_rows(table, half_border)?;
     let mut prepared = PreparedTable {
         content_bbox: BoundingBox::default(),
-        measured_bbox: BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 0.0,
-            y_max: 0.0,
-        },
+        measured_bbox: BoundingBox::new(0.0, 0.0, 0.0, 0.0),
         rows,
         min_first_page_height: 0.0,
         constraint,
@@ -697,12 +692,7 @@ fn initialize_rows(
         let mut cells = Vec::with_capacity(row.cells.len());
         for (column_index, _) in row.cells.iter().enumerate() {
             let right = native_add(left, f64::from(table.column_widths[column_index]))?;
-            let frame = BoundingBox {
-                x_min: left,
-                y_min: top,
-                x_max: right,
-                y_max: bottom,
-            };
+            let frame = BoundingBox::new(left, top, right, bottom);
             if [left, right, top, frame.y_max]
                 .into_iter()
                 .any(|value| finite_native_geometry(value).is_none())
@@ -754,12 +744,12 @@ fn table_bands(
 fn cell_text_bounds(frame: BoundingBox) -> Result<BoundingBox, ObjectDiagnosticKind> {
     let width = native_sub(frame.x_max, frame.x_min)? as f32 as i32;
     let height = native_sub(frame.y_max, frame.y_min)? as f32 as i32;
-    Ok(BoundingBox {
-        x_min: 0.0,
-        y_min: 0.0,
-        x_max: f64::from(width),
-        y_max: f64::from(height),
-    })
+    Ok(BoundingBox::new(
+        0.0,
+        0.0,
+        f64::from(width),
+        f64::from(height),
+    ))
 }
 
 impl PreparedTable {
@@ -884,12 +874,12 @@ impl PreparedTable {
             .checked_sub(1)
             .ok_or(ObjectDiagnosticKind::UnsupportedContent)?;
         let (_, last) = self.frame_cell(CellPosition { row, column })?;
-        Ok(BoundingBox {
-            x_min: first.frame.x_min.min(last.frame.x_min),
-            y_min: first.frame.y_min.min(last.frame.y_min),
-            x_max: first.frame.x_max.max(last.frame.x_max),
-            y_max: first.frame.y_max.max(last.frame.y_max),
-        })
+        Ok(BoundingBox::new(
+            first.frame.x_min.min(last.frame.x_min),
+            first.frame.y_min.min(last.frame.y_min),
+            first.frame.x_max.max(last.frame.x_max),
+            first.frame.y_max.max(last.frame.y_max),
+        ))
     }
 
     fn first_line_minimum(
@@ -1072,12 +1062,12 @@ pub(super) fn table_drawn_bounds(table: &RichTextTable) -> BoundingBox {
 
 fn drawn_bounds_for_rect(table: &RichTextTable, rect: BoundingBox) -> BoundingBox {
     let [left, top, right, bottom] = table_border_widths(table);
-    BoundingBox {
-        x_min: f64::from(rect.x_min as f32 - left as f32 * 0.5),
-        y_min: f64::from(rect.y_min as f32 - top as f32 * 0.5),
-        x_max: f64::from(rect.x_max as f32 + right as f32 * 0.5),
-        y_max: f64::from(rect.y_max as f32 + bottom as f32 * 0.5),
-    }
+    BoundingBox::new(
+        f64::from(rect.x_min as f32 - left as f32 * 0.5),
+        f64::from(rect.y_min as f32 - top as f32 * 0.5),
+        f64::from(rect.x_max as f32 + right as f32 * 0.5),
+        f64::from(rect.y_max as f32 + bottom as f32 * 0.5),
+    )
 }
 
 fn table_border_widths(table: &RichTextTable) -> [f64; 4] {
@@ -1200,18 +1190,18 @@ pub(super) mod tests {
     #[test]
     fn saved_model_border_translation_overflow_is_diagnosed() {
         let mut table = grid(&[20.0], &[100.0]);
-        table.bbox = BoundingBox {
-            x_min: -f64::from(f32::MAX),
-            y_min: 0.0,
-            x_max: -f64::from(f32::from_bits(f32::MAX.to_bits() - 1)),
-            y_max: 20.0,
-        };
-        table.style.content_bbox = Some(BoundingBox {
-            x_min: f64::from(f32::MAX),
-            y_min: 0.0,
-            x_max: f64::from(f32::MAX),
-            y_max: 20.0,
-        });
+        table.bbox = BoundingBox::new(
+            -f64::from(f32::MAX),
+            0.0,
+            -f64::from(f32::from_bits(f32::MAX.to_bits() - 1)),
+            20.0,
+        );
+        table.style.content_bbox = Some(BoundingBox::new(
+            f64::from(f32::MAX),
+            0.0,
+            f64::from(f32::MAX),
+            20.0,
+        ));
         table.style.border = Some(border([0.0; 4], 0));
         table.style.default_cell_border = Some(border([1.0; 4], 0xff123456));
         table.rows[0].cells[0].bbox = table.bbox;
@@ -1239,12 +1229,9 @@ pub(super) mod tests {
             &[],
             theme,
             &renderer,
-            Some(super::super::viewport::Viewport::new(BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 100.0,
-                y_max: 20.0,
-            })),
+            Some(super::super::viewport::Viewport::new(BoundingBox::new(
+                0.0, 0.0, 100.0, 20.0,
+            ))),
         );
         let svg = scene.finish();
         let xml = roxmltree::Document::parse(&svg).unwrap();
@@ -1303,24 +1290,14 @@ pub(super) mod tests {
     #[test]
     fn cloned_outer_frame_changes_drawn_origin_without_fitting_columns() {
         let mut table = grid(&[100.0], &[200.0]);
-        table.bbox = BoundingBox {
-            x_min: 100.0,
-            y_min: 200.0,
-            x_max: 300.0,
-            y_max: 300.0,
-        };
+        table.bbox = BoundingBox::new(100.0, 200.0, 300.0, 300.0);
         table.style.border = Some(border([2.0; 4], 0xff000000));
         let fonts = crate::fonts::FontBook::default();
         let renderer = TextRenderer::new(super::super::text::TextSettings::default(), &fonts);
         let drawing = prepare_table_clone_drawing(
             &table,
             ObjectSpanLayoutConstraint::Normal,
-            BoundingBox {
-                x_min: 10.0,
-                y_min: 20.0,
-                x_max: 111.0,
-                y_max: 122.0,
-            },
+            BoundingBox::new(10.0, 20.0, 111.0, 122.0),
             RenderTheme::for_canvas(false),
             &renderer,
         )
@@ -1357,15 +1334,8 @@ pub(super) mod tests {
             (0.0, Err(ObjectDiagnosticKind::UnsupportedContent)),
             (100.0, Ok(())),
         ] {
-            prepared.rows[0].cells[0].bands = Some(
-                BandList::new(vec![BoundingBox {
-                    x_min: 0.0,
-                    y_min: top,
-                    x_max: 50.0,
-                    y_max: top + 20.0,
-                }])
-                .unwrap(),
-            );
+            prepared.rows[0].cells[0].bands =
+                Some(BandList::new(vec![BoundingBox::new(0.0, top, 50.0, top + 20.0)]).unwrap());
             assert_eq!(
                 prepared.layout_cell(0, 0, &table, theme, &renderer),
                 expected
@@ -1379,12 +1349,7 @@ pub(super) mod tests {
         let mut table = grid(&[108.0; 2], &[492.0; 2]);
         for row in &mut table.rows {
             for cell in &mut row.cells {
-                cell.bbox = BoundingBox {
-                    x_min: 9000.0,
-                    y_min: -100.0,
-                    x_max: 9001.0,
-                    y_max: -99.0,
-                };
+                cell.bbox = BoundingBox::new(9000.0, -100.0, 9001.0, -99.0);
                 cell.content.text = "A".into();
                 cell.content.font_size = Some(15.0);
                 cell.content.margins = Some([0.0, 4.0, 0.0, 4.0]);
@@ -1409,23 +1374,10 @@ pub(super) mod tests {
             }
         }
         let plan = prepared(&table);
-        assert_eq!(
-            plan.measured_bbox,
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 985.0,
-                y_max: 217.0
-            }
-        );
+        assert_eq!(plan.measured_bbox, BoundingBox::new(0.0, 0.0, 985.0, 217.0));
         assert_eq!(
             plan.rows[0].cells[0].frame,
-            BoundingBox {
-                x_min: 0.5,
-                y_min: 0.5,
-                x_max: 492.5,
-                y_max: 108.5,
-            }
+            BoundingBox::new(0.5, 0.5, 492.5, 108.5)
         );
         assert_eq!(plan.rows[0].cells[1].frame.x_min, 492.5);
         assert_eq!(plan.rows[1].cells[0].frame.y_min, 108.5);
@@ -1499,21 +1451,11 @@ pub(super) mod tests {
         .unwrap();
         assert_eq!(
             drawing.measured_bbox,
-            BoundingBox {
-                x_min: 48.0,
-                y_min: 948.0,
-                x_max: 1033.0,
-                y_max: 1166.0
-            }
+            BoundingBox::new(48.0, 948.0, 1033.0, 1166.0)
         );
         assert_eq!(
             drawing.rows[0].cells[0].frame,
-            BoundingBox {
-                x_min: 48.0,
-                y_min: 948.0,
-                x_max: 541.0,
-                y_max: 1057.0
-            }
+            BoundingBox::new(48.0, 948.0, 541.0, 1057.0)
         );
         close(drawing.rows[0].cells[0].layout.lines[0].baseline, 1028.25);
         close(drawing.rows[0].cells[0].layout.lines[0].x, 72.0);
@@ -1565,50 +1507,20 @@ pub(super) mod tests {
         for (origin, bbox, frame, baseline) in [
             (
                 [10.25, -7.75],
-                BoundingBox {
-                    x_min: 10.0,
-                    y_min: -8.0,
-                    x_max: 212.0,
-                    y_max: 7.0,
-                },
-                BoundingBox {
-                    x_min: 10.0,
-                    y_min: -8.0,
-                    x_max: 211.0,
-                    y_max: 6.0,
-                },
+                BoundingBox::new(10.0, -8.0, 212.0, 7.0),
+                BoundingBox::new(10.0, -8.0, 211.0, 6.0),
                 2.0,
             ),
             (
                 [-10.25, -20.75],
-                BoundingBox {
-                    x_min: -11.0,
-                    y_min: -21.0,
-                    x_max: 191.0,
-                    y_max: -6.0,
-                },
-                BoundingBox {
-                    x_min: -11.0,
-                    y_min: -21.0,
-                    x_max: 190.0,
-                    y_max: -7.0,
-                },
+                BoundingBox::new(-11.0, -21.0, 191.0, -6.0),
+                BoundingBox::new(-11.0, -21.0, 190.0, -7.0),
                 -11.0,
             ),
             (
                 [16_777_216.5, 0.0],
-                BoundingBox {
-                    x_min: 16_777_216.0,
-                    y_min: 0.0,
-                    x_max: 16_777_416.0,
-                    y_max: 15.0,
-                },
-                BoundingBox {
-                    x_min: 16_777_216.0,
-                    y_min: 0.0,
-                    x_max: 16_777_416.0,
-                    y_max: 14.0,
-                },
+                BoundingBox::new(16_777_216.0, 0.0, 16_777_416.0, 15.0),
+                BoundingBox::new(16_777_216.0, 0.0, 16_777_416.0, 14.0),
                 10.0,
             ),
         ] {
@@ -1793,12 +1705,7 @@ pub(super) mod tests {
                 layout_table_cell_text(
                     &styled,
                     TextFrame {
-                        bbox: BoundingBox {
-                            x_min: 0.0,
-                            y_min: 0.0,
-                            x_max: 80.0,
-                            y_max: 1000.0,
-                        },
+                        bbox: BoundingBox::new(0.0, 0.0, 80.0, 1000.0),
                         gravity: Some(0),
                         exclusions: &[],
                     },
@@ -2034,22 +1941,9 @@ pub(super) mod tests {
         let plan = prepared(&table);
         assert_eq!(
             plan.rows[0].cells[0].frame,
-            BoundingBox {
-                x_min: 4.0,
-                y_min: 4.0,
-                x_max: 104.0,
-                y_max: 112.0,
-            }
+            BoundingBox::new(4.0, 4.0, 104.0, 112.0)
         );
-        assert_eq!(
-            plan.measured_bbox,
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 150.0,
-                y_max: 158.0
-            }
-        );
+        assert_eq!(plan.measured_bbox, BoundingBox::new(0.0, 0.0, 150.0, 158.0));
         close(plan.min_first_page_height, 72.85);
         table.style.border = Some(border([2.0, 4.0, 6.0, 8.0], 0));
         let transparent = prepared(&table);
@@ -2467,12 +2361,7 @@ pub(super) mod tests {
                 default_cell_background_color: None,
                 metadata: TableRecordMetadata::default(),
             },
-            bbox: BoundingBox {
-                x_min: 48.5,
-                y_min: 949.2509765625,
-                x_max: 1032.5,
-                y_max: 1165.2509765625,
-            },
+            bbox: BoundingBox::new(48.5, 949.2509765625, 1032.5, 1165.2509765625),
             rotation_degrees: None,
             column_widths: Vec::new(),
             rows: Vec::new(),
@@ -2523,12 +2412,7 @@ pub(super) mod tests {
         table.style.border = Some(border([2.0, 4.0, 6.0, 8.0], 0));
         assert_eq!(
             table_drawn_bounds(&table),
-            BoundingBox {
-                x_min: 47.5,
-                y_min: 947.2509765625,
-                x_max: 1035.5,
-                y_max: 1169.2509765625,
-            }
+            BoundingBox::new(47.5, 947.2509765625, 1035.5, 1169.2509765625)
         );
         table.style.border = Some(border([0.0; 4], 0xff000000));
         assert_eq!(table_drawn_bounds(&table), table.bbox);
@@ -2558,12 +2442,7 @@ pub(super) mod tests {
         ];
         assert_eq!(
             table_drawn_bounds(&table),
-            BoundingBox {
-                x_min: 47.5,
-                y_min: 947.2509765625,
-                x_max: 1035.5,
-                y_max: 1169.2509765625,
-            }
+            BoundingBox::new(47.5, 947.2509765625, 1035.5, 1169.2509765625)
         );
     }
 

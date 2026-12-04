@@ -11,12 +11,7 @@ fn measure_cell(
     layout_table_cell_text(
         &styled,
         TextFrame {
-            bbox: BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: f64::from(width),
-                y_max: 100.0,
-            },
+            bbox: BoundingBox::new(0.0, 0.0, f64::from(width), 100.0),
             gravity: Some(0),
             exclusions: &[],
         },

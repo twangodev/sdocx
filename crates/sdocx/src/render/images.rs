@@ -54,12 +54,12 @@ pub(super) fn image_drawn_bbox(image: &PlacedImage) -> BoundingBox {
     let drawn_height = width * sin.abs() + height * cos.abs();
     let cx = (bbox.x_min + bbox.x_max) / 2.0;
     let cy = (bbox.y_min + bbox.y_max) / 2.0;
-    BoundingBox {
-        x_min: cx - drawn_width / 2.0,
-        y_min: cy - drawn_height / 2.0,
-        x_max: cx + drawn_width / 2.0,
-        y_max: cy + drawn_height / 2.0,
-    }
+    BoundingBox::new(
+        cx - drawn_width / 2.0,
+        cy - drawn_height / 2.0,
+        cx + drawn_width / 2.0,
+        cy + drawn_height / 2.0,
+    )
 }
 
 pub(super) fn render_placed_image(

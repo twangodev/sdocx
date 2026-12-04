@@ -1370,12 +1370,7 @@ mod tests {
             object_type: ObjectType::Image,
             object_data: Vec::new(),
             content: Some(RichTextObjectContent::Image(Box::new(PlacedImage {
-                bbox: BoundingBox {
-                    x_min: -10.0,
-                    y_min: -20.0,
-                    x_max: -10.0 + width,
-                    y_max: 40.0,
-                },
+                bbox: BoundingBox::new(-10.0, -20.0, -10.0 + width, 40.0),
                 rotation_degrees: None,
                 media_id: None,
                 media_index: None,

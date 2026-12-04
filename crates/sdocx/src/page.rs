@@ -156,12 +156,12 @@ impl PageDecoder<'_, '_> {
                             ];
                             rect.iter().all(|coord| coord.is_finite()).then_some((
                                 media_index,
-                                BoundingBox {
-                                    x_min: f64::from(rect[0]),
-                                    y_min: f64::from(rect[1]),
-                                    x_max: f64::from(rect[2]),
-                                    y_max: f64::from(rect[3]),
-                                },
+                                BoundingBox::new(
+                                    f64::from(rect[0]),
+                                    f64::from(rect[1]),
+                                    f64::from(rect[2]),
+                                    f64::from(rect[3]),
+                                ),
                             ))
                         });
                 if let Some((media_index, bbox)) = placement {

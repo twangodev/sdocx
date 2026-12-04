@@ -492,12 +492,7 @@ mod paper_sampling_tests {
         PreparedPencil3V3 {
             records: vec![[1.0, 1.0, 0.5, 0.0, 0.0]],
             sample_ends: vec![1],
-            bounds: BoundingBox {
-                x_min: 0.5,
-                y_min: 0.5,
-                x_max: 1.5,
-                y_max: 1.5,
-            },
+            bounds: BoundingBox::new(0.5, 0.5, 1.5, 1.5),
             color: crate::Color {
                 r: 255,
                 g: 255,

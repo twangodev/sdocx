@@ -22,12 +22,7 @@ const UNITS: f64 = 2048.0;
 
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
-        bbox: BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 510.0,
-            y_max: 620.0,
-        },
+        bbox: BoundingBox::new(10.0, 20.0, 510.0, 620.0),
         text: value.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
         font_size: Some(SIZE as f32),

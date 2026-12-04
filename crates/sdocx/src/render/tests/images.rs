@@ -81,23 +81,13 @@ fn render_test_placed_image(image: PlacedImage, data: Vec<u8>) -> String {
 #[cfg(feature = "pdf")]
 fn simple_original_crop(rotation_degrees: Option<f64>) -> PlacedImage {
     PlacedImage {
-        bbox: BoundingBox {
-            x_min: 20.0,
-            y_min: 30.0,
-            x_max: 70.0,
-            y_max: 50.0,
-        },
+        bbox: BoundingBox::new(20.0, 30.0, 70.0, 50.0),
         rotation_degrees,
         media_id: Some(0),
         media_index: Some(0),
         fill_effect_transparency: 0.0,
         crop_rect: Some([1, 1, 3, 2]),
-        original_bbox: Some(BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 4.0,
-            y_max: 3.0,
-        }),
+        original_bbox: Some(BoundingBox::new(0.0, 0.0, 4.0, 3.0)),
         border_media_id: None,
         original_media_id: None,
         nine_patch: None,
@@ -108,12 +98,7 @@ fn simple_original_crop(rotation_degrees: Option<f64>) -> PlacedImage {
 #[test]
 fn nine_patch_uses_page_width_and_crop_takes_precedence() {
     let mut image = simple_original_crop(None);
-    image.bbox = BoundingBox {
-        x_min: 20.0,
-        y_min: 30.0,
-        x_max: 70.0,
-        y_max: 60.0,
-    };
+    image.bbox = BoundingBox::new(20.0, 30.0, 70.0, 60.0);
     image.crop_rect = None;
     image.original_bbox = None;
     image.nine_patch = Some(([1, 1, 3, 2], 500));
@@ -255,12 +240,7 @@ fn nine_patch_svg_raster_preserves_nine_colored_regions() {
             .unwrap();
     }
     let mut image = simple_original_crop(None);
-    image.bbox = BoundingBox {
-        x_min: 20.0,
-        y_min: 30.0,
-        x_max: 70.0,
-        y_max: 60.0,
-    };
+    image.bbox = BoundingBox::new(20.0, 30.0, 70.0, 60.0);
     image.crop_rect = None;
     image.original_bbox = None;
     image.nine_patch = Some(([3, 3, 6, 6], 200));

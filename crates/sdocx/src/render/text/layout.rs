@@ -1744,12 +1744,7 @@ mod tests {
         layout_text_with_context(
             &styled,
             TextFrame {
-                bbox: BoundingBox {
-                    x_min: 10.0,
-                    y_min: 100.0,
-                    x_max: 1010.0,
-                    y_max: 200.0,
-                },
+                bbox: BoundingBox::new(10.0, 100.0, 1010.0, 200.0),
                 gravity: text.gravity,
                 exclusions,
             },
@@ -1936,12 +1931,7 @@ mod tests {
         let collapsed_endpoint = origin + f64::from(width);
         assert_eq!(collapsed_endpoint, origin);
         let frame = |right| TextFrame {
-            bbox: BoundingBox {
-                x_min: origin,
-                y_min: 0.0,
-                x_max: right,
-                y_max: 200.0,
-            },
+            bbox: BoundingBox::new(origin, 0.0, right, 200.0),
             gravity: None,
             exclusions: &[],
         };
@@ -1966,12 +1956,7 @@ mod tests {
         let native = layout_text_with_size(
             &styled,
             TextFrame {
-                bbox: BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: 100.0,
-                    y_max: 1e30,
-                },
+                bbox: BoundingBox::new(0.0, 0.0, 100.0, 1e30),
                 gravity: Some(2),
                 exclusions: &[],
             },
@@ -2110,12 +2095,7 @@ mod tests {
                 context: super::super::objects::ObjectMeasurementContext::Frame,
                 source: 0..1,
                 span_index: 0,
-                bounds: BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: 50.0,
-                    y_max: 100.0,
-                },
+                bounds: BoundingBox::new(0.0, 0.0, 50.0, 100.0),
                 height: 100.0,
                 width: 50.0,
                 advance: 50.0,
@@ -2469,12 +2449,7 @@ mod tests {
             let plan = layout_text_with_context(
                 &styled,
                 TextFrame {
-                    bbox: BoundingBox {
-                        x_min: 0.0,
-                        y_min: 0.0,
-                        x_max: 720.0,
-                        y_max: 200.0,
-                    },
+                    bbox: BoundingBox::new(0.0, 0.0, 720.0, 200.0),
                     gravity: content.gravity,
                     exclusions: &[],
                 },
@@ -2549,12 +2524,7 @@ mod tests {
         let renderer = TextRenderer::new(settings, &fonts);
         let styled = StyledText::new(&content, TextContext::Flow, settings);
         let frame = || TextFrame {
-            bbox: BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 800.0,
-                y_max: 200.0,
-            },
+            bbox: BoundingBox::new(0.0, 0.0, 800.0, 200.0),
             gravity: None,
             exclusions: &[],
         };
@@ -2822,12 +2792,7 @@ mod tests {
             object_data: Vec::new(),
             content: Some(crate::RichTextObjectContent::Image(Box::new(
                 crate::PlacedImage {
-                    bbox: BoundingBox {
-                        x_min: 500.0,
-                        y_min: 700.0,
-                        x_max: 540.0,
-                        y_max: 760.0,
-                    },
+                    bbox: BoundingBox::new(500.0, 700.0, 540.0, 760.0),
                     rotation_degrees: None,
                     media_id: None,
                     media_index: None,
@@ -2860,12 +2825,7 @@ mod tests {
                 let plan = layout_text_with_context(
                     &styled,
                     TextFrame {
-                        bbox: BoundingBox {
-                            x_min: 10.0,
-                            y_min: 100.0,
-                            x_max: 1010.0,
-                            y_max: 1000.0,
-                        },
+                        bbox: BoundingBox::new(10.0, 100.0, 1010.0, 1000.0),
                         gravity: None,
                         exclusions: &[],
                     },
@@ -2907,12 +2867,7 @@ mod tests {
                 object_data: Vec::new(),
                 content: Some(crate::RichTextObjectContent::Image(Box::new(
                     crate::PlacedImage {
-                        bbox: BoundingBox {
-                            x_min: 0.0,
-                            y_min: -20.0,
-                            x_max: 50.0,
-                            y_max: 80.0,
-                        },
+                        bbox: BoundingBox::new(0.0, -20.0, 50.0, 80.0),
                         rotation_degrees: None,
                         media_id: None,
                         media_index: None,
@@ -2933,12 +2888,7 @@ mod tests {
             let renderer = TextRenderer::new(settings, &fonts);
             let styled = StyledText::new(&content, TextContext::Placed, settings);
             let frame = || TextFrame {
-                bbox: BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: 1000.0,
-                    y_max: 1000.0,
-                },
+                bbox: BoundingBox::new(0.0, 0.0, 1000.0, 1000.0),
                 gravity: None,
                 exclusions: &[],
             };
@@ -2982,12 +2932,7 @@ mod tests {
                 object_data: Vec::new(),
                 content: Some(crate::RichTextObjectContent::Image(Box::new(
                     crate::PlacedImage {
-                        bbox: BoundingBox {
-                            x_min: 0.0,
-                            y_min: 0.0,
-                            x_max: 50.0,
-                            y_max: 100.0,
-                        },
+                        bbox: BoundingBox::new(0.0, 0.0, 50.0, 100.0),
                         rotation_degrees: None,
                         media_id: None,
                         media_index: None,
@@ -3045,12 +2990,7 @@ mod tests {
         let mut body = text("A\nB\nC\nD\nE\nF");
         body.font_size = Some(15.0);
         let code = crate::RichTextCodeBlock {
-            bbox: BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 600.0,
-                y_max: 10.0,
-            },
+            bbox: BoundingBox::new(0.0, 0.0, 600.0, 10.0),
             rotation_degrees: None,
             title: Some(title),
             body: Some(body),
@@ -3082,12 +3022,7 @@ mod tests {
         let plan = layout_capture_text(
             &styled,
             TextFrame {
-                bbox: BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: 1080.0,
-                    y_max: 0.0,
-                },
+                bbox: BoundingBox::new(0.0, 0.0, 1080.0, 0.0),
                 gravity: None,
                 exclusions: &bands,
             },
@@ -3126,12 +3061,7 @@ mod tests {
         let mut child_text = text("A");
         child_text.font_size = Some(15.0);
         let code = crate::RichTextCodeBlock {
-            bbox: BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 600.0,
-                y_max: 10.0,
-            },
+            bbox: BoundingBox::new(0.0, 0.0, 600.0, 10.0),
             rotation_degrees: None,
             title: Some(child_text.clone()),
             body: Some(child_text),
@@ -3299,12 +3229,7 @@ mod tests {
                 object_data: Vec::new(),
                 content: Some(crate::RichTextObjectContent::CodeBlock(Box::new(
                     crate::RichTextCodeBlock {
-                        bbox: BoundingBox {
-                            x_min: 0.0,
-                            y_min: 0.0,
-                            x_max: 500.0,
-                            y_max: 10.0,
-                        },
+                        bbox: BoundingBox::new(0.0, 0.0, 500.0, 10.0),
                         rotation_degrees: None,
                         title: Some(text("Title")),
                         body: Some(text("Body")),
@@ -3318,12 +3243,7 @@ mod tests {
             let plan = layout_text(
                 &styled,
                 TextFrame {
-                    bbox: BoundingBox {
-                        x_min: 0.0,
-                        y_min: 100.0,
-                        x_max: 500.0,
-                        y_max: 1000.0,
-                    },
+                    bbox: BoundingBox::new(0.0, 100.0, 500.0, 1000.0),
                     gravity: None,
                     exclusions: &[],
                 },

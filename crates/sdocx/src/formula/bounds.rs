@@ -170,12 +170,12 @@ mod tests {
             format_version: 5500,
             uuid: String::new(),
             modified_time_raw: 0,
-            bbox: BoundingBox {
-                x_min: f64::from(rect[0]),
-                y_min: f64::from(rect[1]),
-                x_max: f64::from(rect[2]),
-                y_max: f64::from(rect[3]),
-            },
+            bbox: BoundingBox::new(
+                f64::from(rect[0]),
+                f64::from(rect[1]),
+                f64::from(rect[2]),
+                f64::from(rect[3]),
+            ),
             replay_timestamp_raw: 0,
             resize_mode_raw: 0,
             rotatable: false,

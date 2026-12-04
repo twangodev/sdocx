@@ -123,12 +123,8 @@ fn cropped_type3_document(
     image.rotation_degrees = None;
     document.pages[0].width = page_size.0;
     document.pages[0].height = page_size.1;
-    document.pages[0].content_bbox = sdocx::BoundingBox {
-        x_min: 0.0,
-        y_min: 0.0,
-        x_max: f64::from(page_size.0),
-        y_max: f64::from(page_size.1),
-    };
+    document.pages[0].content_bbox =
+        sdocx::BoundingBox::new(0.0, 0.0, f64::from(page_size.0), f64::from(page_size.1));
     document.pages[0].background_color = None;
     document.pages[0].objects = vec![PageElement::PlacedImage(image).into()];
     document
@@ -152,12 +148,7 @@ fn type3_crop_embeds_exact_native_png_pixels_at_existing_svg_bounds() {
     let document = cropped_type3_document(
         SOURCE,
         [1, 1, 3, 3],
-        sdocx::BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 50.0,
-            y_max: 50.0,
-        },
+        sdocx::BoundingBox::new(10.0, 20.0, 50.0, 50.0),
         (64, 64),
     );
     let rendered = sdocx::render_page_svg(&document, 0, &Default::default()).unwrap();
@@ -205,12 +196,7 @@ fn type3_png_crop_remains_a_pdf_image_with_a_cropped_soft_mask() {
     let document = cropped_type3_document(
         SOURCE,
         [1, 1, 3, 3],
-        sdocx::BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 50.0,
-            y_max: 50.0,
-        },
+        sdocx::BoundingBox::new(10.0, 20.0, 50.0, 50.0),
         (64, 64),
     );
     let options = sdocx::PdfOptions::new(std::sync::Arc::new(Default::default()));
@@ -269,12 +255,7 @@ fn native_upscale_crop_edges_reduce_alpha_error_versus_legacy_full_image_clip() 
     let document = cropped_type3_document(
         SOURCE,
         [8, 4, 24, 12],
-        sdocx::BoundingBox {
-            x_min: 8.0,
-            y_min: 8.0,
-            x_max: 40.0,
-            y_max: 24.0,
-        },
+        sdocx::BoundingBox::new(8.0, 8.0, 40.0, 24.0),
         (48, 32),
     );
     let cropped_svg = sdocx::render_page_svg(&document, 0, &Default::default())
@@ -286,12 +267,7 @@ fn native_upscale_crop_edges_reduce_alpha_error_versus_legacy_full_image_clip() 
     // destination, and alpha.
     let mut legacy = document.clone();
     let mut image = placed(legacy.pages[0].elements().next().unwrap()).clone();
-    image.original_bbox = Some(sdocx::BoundingBox {
-        x_min: -8.0,
-        y_min: 0.0,
-        x_max: 56.0,
-        y_max: 32.0,
-    });
+    image.original_bbox = Some(sdocx::BoundingBox::new(-8.0, 0.0, 56.0, 32.0));
     // Keep the renderer on its pre-crop fallback path now that original_bbox
     // alone is eligible for source-pixel cropping. The current renderer does
     // not draw border_media_id; this inert reference only selects the legacy
@@ -1012,12 +988,7 @@ fn cropped_embedded_images_keep_original_placement_and_clip_the_render() {
     assert_eq!(image.crop_rect, Some([10, 20, 110, 100]));
     assert_eq!(
         image.original_bbox,
-        Some(sdocx::BoundingBox {
-            x_min: -20.0,
-            y_min: 0.0,
-            x_max: 180.0,
-            y_max: 160.0,
-        })
+        Some(sdocx::BoundingBox::new(-20.0, 0.0, 180.0, 160.0))
     );
     assert!(
         !parsed
@@ -1083,12 +1054,7 @@ fn parsed_fractional_original_rect_uses_integer_bounds_at_the_visible_clip_edge(
     assert_eq!(image.crop_rect, Some([0, 0, 4, 3]));
     assert_eq!(
         image.original_bbox,
-        Some(sdocx::BoundingBox {
-            x_min: -2.0,
-            y_min: -1.0,
-            x_max: 7.0,
-            y_max: 8.0,
-        })
+        Some(sdocx::BoundingBox::new(-2.0, -1.0, 7.0, 8.0))
     );
 
     let rendered = sdocx::render_page_svg(&parsed.document, 0, &Default::default()).unwrap();
@@ -1178,12 +1144,12 @@ fn parsed_image_original_rect_matches_native_integer_conversion_controls() {
         assert_eq!(image.crop_rect, Some([1, 2, 3, 4]));
         assert_eq!(
             image.original_bbox,
-            Some(sdocx::BoundingBox {
-                x_min: expected[0],
-                y_min: expected[1],
-                x_max: expected[2],
-                y_max: expected[3],
-            })
+            Some(sdocx::BoundingBox::new(
+                expected[0],
+                expected[1],
+                expected[2],
+                expected[3]
+            ))
         );
         assert!(
             !parsed
@@ -1887,12 +1853,7 @@ fn pixel_crop_without_original_placement_selects_the_source_region() {
     let mut image = placed(document.pages[0].elements().next().unwrap()).clone();
     assert_eq!(image.crop_rect, Some([1, 2, 3, 3]));
     assert_eq!(image.original_bbox, None);
-    image.bbox = sdocx::BoundingBox {
-        x_min: 10.0,
-        y_min: 20.0,
-        x_max: 50.0,
-        y_max: 50.0,
-    };
+    image.bbox = sdocx::BoundingBox::new(10.0, 20.0, 50.0, 50.0);
     image.rotation_degrees = Some(0.0);
     document.pages[0].objects = vec![PageElement::PlacedImage(image.clone()).into()];
     let rendered = sdocx::render_page_svg(&document, 0, &Default::default()).unwrap();
@@ -1953,12 +1914,7 @@ fn image_rendering_keeps_extent_and_cropped_transform_admission() {
         ([0.0, 0.0, 1.0, 1.0], f64::NAN, false, true),
     ] {
         let mut image = original.clone();
-        image.bbox = sdocx::BoundingBox {
-            x_min: bounds[0],
-            y_min: bounds[1],
-            x_max: bounds[2],
-            y_max: bounds[3],
-        };
+        image.bbox = sdocx::BoundingBox::new(bounds[0], bounds[1], bounds[2], bounds[3]);
         image.rotation_degrees = Some(angle);
         if cropped {
             image.crop_rect = Some([0, 0, 1, 1]);
@@ -2310,12 +2266,7 @@ fn check_image_alpha_controls(include_native_rounding_edge: bool) {
             image.fill_effect_transparency.to_bits(),
             transparency.to_bits()
         );
-        image.bbox = sdocx::BoundingBox {
-            x_min: 8.0,
-            y_min: 8.0,
-            x_max: 40.0,
-            y_max: 24.0,
-        };
+        image.bbox = sdocx::BoundingBox::new(8.0, 8.0, 40.0, 24.0);
         image.crop_rect = Some([73, 50, 405, 222]);
         // The native direct-draw control has orientation zero; the parser
         // fixture's unrelated stored rotation must not enter this comparison.
@@ -2323,12 +2274,7 @@ fn check_image_alpha_controls(include_native_rounding_edge: bool) {
         image.original_bbox = None;
         document.pages[0].width = 48;
         document.pages[0].height = 32;
-        document.pages[0].content_bbox = sdocx::BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 48.0,
-            y_max: 32.0,
-        };
+        document.pages[0].content_bbox = sdocx::BoundingBox::new(0.0, 0.0, 48.0, 32.0);
         // Keep the normal SDK page background in the public rendering. A
         // separately derived layer SVG below removes only that exact paper
         // rectangle for comparison with the native transparent target.

@@ -10,12 +10,7 @@ use sdocx::{
 
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
-        bbox: BoundingBox {
-            x_min: 10.0,
-            y_min: 10.0,
-            x_max: 310.0,
-            y_max: 200.0,
-        },
+        bbox: BoundingBox::new(10.0, 10.0, 310.0, 200.0),
         text: value.into(),
         font_size: Some(20.0),
         ..RichTextBox::default()

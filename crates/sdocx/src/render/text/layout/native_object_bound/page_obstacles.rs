@@ -32,12 +32,7 @@ impl NativeObjectPageObstacles {
         if width <= 0
             || height <= 20
             || source.bbox
-                != (BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: f64::from(width as f32),
-                    y_max: f64::from(height as f32),
-                })
+                != (BoundingBox::new(0.0, 0.0, f64::from(width as f32), f64::from(height as f32)))
             || f64::from(width as f32) != f64::from(width)
             || f64::from(height as f32) != f64::from(height)
         {

@@ -74,12 +74,12 @@ impl BandList {
         let rectangles = rectangles
             .into_iter()
             .map(|rect| {
-                Ok(BoundingBox {
-                    x_min: native_f32_value(rect.x_min)?,
-                    y_min: native_f32_value(rect.y_min)?,
-                    x_max: native_f32_value(rect.x_max)?,
-                    y_max: native_f32_value(rect.y_max)?,
-                })
+                Ok(BoundingBox::new(
+                    native_f32_value(rect.x_min)?,
+                    native_f32_value(rect.y_min)?,
+                    native_f32_value(rect.x_max)?,
+                    native_f32_value(rect.y_max)?,
+                ))
             })
             .collect::<Result<Vec<_>, ObjectDiagnosticKind>>()?;
         if rectangles

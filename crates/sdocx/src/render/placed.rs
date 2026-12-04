@@ -133,12 +133,12 @@ impl PlacedTextFrame {
         {
             return Err(ShapeTextFrameIssue::InvalidGeometry);
         }
-        let bounds = BoundingBox {
-            x_min: f64::from(left),
-            y_min: f64::from(top),
-            x_max: f64::from(right),
-            y_max: f64::from(bottom),
-        };
+        let bounds = BoundingBox::new(
+            f64::from(left),
+            f64::from(top),
+            f64::from(right),
+            f64::from(bottom),
+        );
         Ok(Self {
             bounds,
             background_bounds: rect.bounds(),
@@ -156,12 +156,7 @@ mod tests {
     use super::*;
 
     fn bounds(left: f64, top: f64, right: f64, bottom: f64) -> BoundingBox {
-        BoundingBox {
-            x_min: left,
-            y_min: top,
-            x_max: right,
-            y_max: bottom,
-        }
+        BoundingBox::new(left, top, right, bottom)
     }
 
     #[test]

@@ -28,12 +28,12 @@ pub(super) fn render(
     };
     let color = format!("#{:02x}{:02x}{:02x}", ink.color.r, ink.color.g, ink.color.b);
     for ((x, y), alpha) in pixels {
-        let bounds = BoundingBox {
-            x_min: f64::from(x) * 2.,
-            y_min: f64::from(y) * 2.,
-            x_max: f64::from(x + 1) * 2.,
-            y_max: f64::from(y + 1) * 2.,
-        };
+        let bounds = BoundingBox::new(
+            f64::from(x) * 2.,
+            f64::from(y) * 2.,
+            f64::from(x + 1) * 2.,
+            f64::from(y + 1) * 2.,
+        );
         scene.push(
             rectangle(bounds, 0., 5)
                 .fill(Paint::from_hex(&color))
@@ -145,12 +145,7 @@ mod tests {
             opacity: 1.,
             per_stamp_rgb: false,
             enhanced_antialias: false,
-            bounds: BoundingBox {
-                x_min: 0.,
-                y_min: 0.,
-                x_max: 16.,
-                y_max: 16.,
-            },
+            bounds: BoundingBox::new(0., 0., 16., 16.),
         };
         let view = InkPen2HalfGridViewport {
             width: 16,
@@ -213,12 +208,7 @@ mod tests {
                 opacity: 1.,
                 per_stamp_rgb: false,
                 enhanced_antialias: false,
-                bounds: BoundingBox {
-                    x_min: 0.,
-                    y_min: 0.,
-                    x_max: 128.,
-                    y_max: 96.,
-                },
+                bounds: BoundingBox::new(0., 0., 128., 96.),
             };
             let view = InkPen2HalfGridViewport {
                 width: 64,

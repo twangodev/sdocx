@@ -91,12 +91,12 @@ impl NativeInkRegistry {
             .iter()
             .flat_map(|triangle| triangle.vertices.iter());
         let first = vertices.next().ok_or("native ink mesh has no vertices")?;
-        let mut derived = BoundingBox {
-            x_min: f64::from(first.x),
-            y_min: f64::from(first.y),
-            x_max: f64::from(first.x),
-            y_max: f64::from(first.y),
-        };
+        let mut derived = BoundingBox::new(
+            f64::from(first.x),
+            f64::from(first.y),
+            f64::from(first.x),
+            f64::from(first.y),
+        );
         for vertex in vertices {
             derived.x_min = derived.x_min.min(f64::from(vertex.x));
             derived.y_min = derived.y_min.min(f64::from(vertex.y));
@@ -229,12 +229,7 @@ mod tests {
             sample_ends: vec![1],
             terminal_start: 1,
             terminal_end: 1,
-            bounds: Some(BoundingBox {
-                x_min: 2.0,
-                y_min: 3.0,
-                x_max: 9.0,
-                y_max: 8.0,
-            }),
+            bounds: Some(BoundingBox::new(2.0, 3.0, 9.0, 8.0)),
         }
     }
 
@@ -261,12 +256,7 @@ mod tests {
     #[test]
     fn radial_registration_preserves_records_and_owns_outer_alpha_once() {
         let records = [[2., 3., 1., 2., 0.25, 0.8, 1., 0., 0.]];
-        let bounds = BoundingBox {
-            x_min: 1.,
-            y_min: 1.,
-            x_max: 3.,
-            y_max: 5.,
-        };
+        let bounds = BoundingBox::new(1., 1., 3., 5.);
         let alpha = 128.0_f32 / 255.;
         let mut registry = NativeInkRegistry::default();
         registry
@@ -297,12 +287,7 @@ mod tests {
     fn radial_preflight_failure_leaves_registry_and_ids_untouched() {
         let mut registry = NativeInkRegistry::default();
         let invalid = [[2., 3., 1., 2., 0.5, 0.8, 1., 0., 0.]];
-        let bounds = BoundingBox {
-            x_min: 1.,
-            y_min: 1.,
-            x_max: 3.,
-            y_max: 5.,
-        };
+        let bounds = BoundingBox::new(1., 1., 3., 5.);
         assert!(
             registry
                 .register_radial(&invalid, bounds, 0.5, true)
@@ -317,12 +302,7 @@ mod tests {
     fn circle_preflight_failure_does_not_register_a_partial_stroke() {
         let mut registry = NativeInkRegistry::default();
         let records = [[2.0, 3.0, 1.0, 1.0, 0.0, 0.5, 1.0, 0.0, 0.0]];
-        let bounds = BoundingBox {
-            x_min: 1.0,
-            y_min: 1.0,
-            x_max: 3.0,
-            y_max: 5.0,
-        };
+        let bounds = BoundingBox::new(1.0, 1.0, 3.0, 5.0);
         assert!(
             registry
                 .register_radial_circles(&records, bounds, 0.5)

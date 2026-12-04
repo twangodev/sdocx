@@ -479,26 +479,13 @@ mod tests {
         assert_eq!(imagesize::blob_size(QUADRANTS).unwrap().width, 4);
         assert_eq!(imagesize::blob_size(QUADRANTS).unwrap().height, 3);
 
-        let displayed = BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 50.0,
-            y_max: 50.0,
-        };
+        let displayed = BoundingBox::new(10.0, 20.0, 50.0, 50.0);
         let original = crop_only_placement(QUADRANTS, [1, 1, 3, 2], displayed).unwrap();
 
         // Source edge (1,1) maps to displayed top-left (10,20), and (3,2)
         // maps to bottom-right (50,50). Red and green source pixel centers
         // consequently land at (20,35) and (40,35), respectively.
-        assert_eq!(
-            original,
-            BoundingBox {
-                x_min: -10.0,
-                y_min: -10.0,
-                x_max: 70.0,
-                y_max: 80.0,
-            }
-        );
+        assert_eq!(original, BoundingBox::new(-10.0, -10.0, 70.0, 80.0));
         let map_x =
             |source_x: f64| original.x_min + source_x * (displayed.x_max - displayed.x_min) / 2.0;
         let map_y = |source_y: f64| original.y_min + source_y * (displayed.y_max - displayed.y_min);
@@ -511,12 +498,7 @@ mod tests {
 
     #[test]
     fn rejects_empty_inverted_negative_and_out_of_bounds_crops() {
-        let bbox = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 10.0,
-            y_max: 10.0,
-        };
+        let bbox = BoundingBox::new(0.0, 0.0, 10.0, 10.0);
         for crop in [
             [1, 1, 1, 2],
             [1, 2, 3, 2],
@@ -538,30 +520,10 @@ mod tests {
     #[test]
     fn rejects_invalid_destination_and_unreadable_image_dimensions() {
         for bbox in [
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 0.0,
-                y_max: 1.0,
-            },
-            BoundingBox {
-                x_min: 1.0,
-                y_min: 0.0,
-                x_max: 0.0,
-                y_max: 1.0,
-            },
-            BoundingBox {
-                x_min: f64::NAN,
-                y_min: 0.0,
-                x_max: 1.0,
-                y_max: 1.0,
-            },
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: f64::INFINITY,
-                y_max: 1.0,
-            },
+            BoundingBox::new(0.0, 0.0, 0.0, 1.0),
+            BoundingBox::new(1.0, 0.0, 0.0, 1.0),
+            BoundingBox::new(f64::NAN, 0.0, 1.0, 1.0),
+            BoundingBox::new(0.0, 0.0, f64::INFINITY, 1.0),
         ] {
             assert_eq!(crop_only_placement(QUADRANTS, [0, 0, 1, 1], bbox), None);
         }
@@ -569,12 +531,7 @@ mod tests {
             crop_only_placement(
                 b"not an image",
                 [0, 0, 1, 1],
-                BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: 1.0,
-                    y_max: 1.0,
-                }
+                BoundingBox::new(0.0, 0.0, 1.0, 1.0)
             ),
             None
         );

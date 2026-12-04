@@ -622,12 +622,7 @@ mod source_tests {
             stored[2].payload_offset,
         ];
         let stroke = sdocx::Stroke {
-            bbox: sdocx::BoundingBox {
-                x_min: 8.,
-                y_min: 8.,
-                x_max: 32.,
-                y_max: 32.,
-            },
+            bbox: sdocx::BoundingBox::new(8., 8., 32., 32.),
             points: vec![
                 sdocx::Point { x: 10., y: 10. },
                 sdocx::Point { x: 20., y: 20. },
@@ -781,12 +776,7 @@ mod source_tests {
         }
         parsed.document.pages[1].objects.push(
             sdocx::Stroke {
-                bbox: sdocx::BoundingBox {
-                    x_min: 10.,
-                    y_min: 10.,
-                    x_max: 30.,
-                    y_max: 30.,
-                },
+                bbox: sdocx::BoundingBox::new(10., 10., 30., 30.),
                 points: vec![
                     sdocx::Point { x: 10., y: 10. },
                     sdocx::Point { x: 30., y: 30. },

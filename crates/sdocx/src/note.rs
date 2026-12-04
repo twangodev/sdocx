@@ -926,12 +926,12 @@ fn parse_table_cell(
     let row_span = reader.read_u32("table cell row span")?;
     let column_span = reader.read_u32("table cell column span")?;
     let background_color = reader.read_u32("table cell background color")?;
-    let bbox = BoundingBox {
-        x_min: reader.read_f64("table cell left")?,
-        y_min: reader.read_f64("table cell top")?,
-        x_max: reader.read_f64("table cell right")?,
-        y_max: reader.read_f64("table cell bottom")?,
-    };
+    let bbox = BoundingBox::new(
+        reader.read_f64("table cell left")?,
+        reader.read_f64("table cell top")?,
+        reader.read_f64("table cell right")?,
+        reader.read_f64("table cell bottom")?,
+    );
     let editable = reader.read_u8("table cell editable flag")? != 0;
     let content = parse_sized_text_object(
         reader,

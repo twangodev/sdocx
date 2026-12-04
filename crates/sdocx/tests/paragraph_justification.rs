@@ -12,12 +12,7 @@ use sdocx::{
 
 fn text(value: &str, width: f64) -> RichTextBox {
     RichTextBox {
-        bbox: BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 10.0 + width,
-            y_max: 620.0,
-        },
+        bbox: BoundingBox::new(10.0, 20.0, 10.0 + width, 620.0),
         text: value.into(),
         font_size: Some(45.0),
         paragraphs: vec![RichTextParagraph {

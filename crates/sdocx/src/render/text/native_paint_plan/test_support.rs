@@ -166,12 +166,7 @@ pub(super) fn prepare_content(
     let layout = layout_table_cell_text(
         &styled,
         TextFrame {
-            bbox: BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: f64::from(width),
-                y_max: 1000.0,
-            },
+            bbox: BoundingBox::new(0.0, 0.0, f64::from(width), 1000.0),
             gravity: Some(0),
             exclusions: &[],
         },

@@ -379,12 +379,12 @@ pub(crate) fn apply_fountain_v14_output_scale(
     };
     let mut bounds: Option<BoundingBox> = None;
     for (point, radius) in dots.points.iter().zip(&dots.radii) {
-        let b = bounds.get_or_insert(BoundingBox {
-            x_min: point.x - radius,
-            y_min: point.y - radius,
-            x_max: point.x + radius,
-            y_max: point.y + radius,
-        });
+        let b = bounds.get_or_insert(BoundingBox::new(
+            point.x - radius,
+            point.y - radius,
+            point.x + radius,
+            point.y + radius,
+        ));
         b.x_min = b.x_min.min(point.x - radius);
         b.y_min = b.y_min.min(point.y - radius);
         b.x_max = b.x_max.max(point.x + radius);
@@ -500,12 +500,12 @@ pub(crate) fn prepare_oblique_mesh(
         .collect::<Vec<_>>();
     let mut bounds: Option<BoundingBox> = None;
     for vertex in triangles.iter().flat_map(|triangle| triangle.vertices) {
-        let next = BoundingBox {
-            x_min: f64::from(vertex.x),
-            y_min: f64::from(vertex.y),
-            x_max: f64::from(vertex.x),
-            y_max: f64::from(vertex.y),
-        };
+        let next = BoundingBox::new(
+            f64::from(vertex.x),
+            f64::from(vertex.y),
+            f64::from(vertex.x),
+            f64::from(vertex.y),
+        );
         if let Some(old) = &mut bounds {
             old.x_min = old.x_min.min(next.x_min);
             old.y_min = old.y_min.min(next.y_min);
@@ -927,12 +927,7 @@ fn prepare_stroke_inner<'a>(
                 (sin.abs() * s.width + cos.abs() * s.height) / 2.,
             )
         });
-        let next = BoundingBox {
-            x_min: point.x - rx,
-            y_min: point.y - ry,
-            x_max: point.x + rx,
-            y_max: point.y + ry,
-        };
+        let next = BoundingBox::new(point.x - rx, point.y - ry, point.x + rx, point.y + ry);
         if let Some(old) = &mut bounds {
             old.x_min = old.x_min.min(next.x_min);
             old.y_min = old.y_min.min(next.y_min);
@@ -1231,12 +1226,12 @@ fn prepare_oblique_v1_mesh(
         .collect::<Vec<_>>();
     let mut bounds: Option<BoundingBox> = None;
     for vertex in triangles.iter().flat_map(|triangle| triangle.vertices) {
-        let next = BoundingBox {
-            x_min: f64::from(vertex.x),
-            y_min: f64::from(vertex.y),
-            x_max: f64::from(vertex.x),
-            y_max: f64::from(vertex.y),
-        };
+        let next = BoundingBox::new(
+            f64::from(vertex.x),
+            f64::from(vertex.y),
+            f64::from(vertex.x),
+            f64::from(vertex.y),
+        );
         if let Some(old) = &mut bounds {
             old.x_min = old.x_min.min(next.x_min);
             old.y_min = old.y_min.min(next.y_min);

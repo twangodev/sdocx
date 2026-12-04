@@ -859,12 +859,7 @@ impl PreparedBodyPlan {
             });
         let styled = StyledText::new(&text, TextContext::Flow, renderer.settings);
         let frame = text::TextFrame {
-            bbox: BoundingBox {
-                x_min: padding,
-                y_min: 0.0,
-                x_max: frame_width - padding,
-                y_max: 0.0,
-            },
+            bbox: BoundingBox::new(padding, 0.0, frame_width - padding, 0.0),
             gravity: None,
             exclusions: &bands,
         };
@@ -905,12 +900,7 @@ impl PreparedBodyPlan {
                 )
             } else {
                 let fallback_frame = text::TextFrame {
-                    bbox: BoundingBox {
-                        x_min: padding,
-                        y_min: 0.0,
-                        x_max: frame_width - padding,
-                        y_max: 0.0,
-                    },
+                    bbox: BoundingBox::new(padding, 0.0, frame_width - padding, 0.0),
                     gravity: None,
                     exclusions: &bands,
                 };
@@ -1494,12 +1484,12 @@ fn try_render_full_page_stroke(
                     "#{:02x}{:02x}{:02x}",
                     fragment.rgb[0], fragment.rgb[1], fragment.rgb[2]
                 );
-                let bounds = BoundingBox {
-                    x_min: f64::from(fragment.x),
-                    y_min: f64::from(fragment.y),
-                    x_max: f64::from(fragment.x + 1),
-                    y_max: f64::from(fragment.y + 1),
-                };
+                let bounds = BoundingBox::new(
+                    f64::from(fragment.x),
+                    f64::from(fragment.y),
+                    f64::from(fragment.x + 1),
+                    f64::from(fragment.y + 1),
+                );
                 svg.push(
                     rectangle(bounds, 0., 5)
                         .fill(Paint::from_hex(&color))
@@ -2099,12 +2089,12 @@ fn render_flow_text_box(
     let layout = text::layout_flow_text(
         &styled,
         text::TextFrame {
-            bbox: BoundingBox {
-                x_min: horizontal_padding,
-                y_min: 0.0,
-                x_max: f64::from(page.width) - horizontal_padding,
-                y_max: 0.0,
-            },
+            bbox: BoundingBox::new(
+                horizontal_padding,
+                0.0,
+                f64::from(page.width) - horizontal_padding,
+                0.0,
+            ),
             gravity: None,
             exclusions: &[],
         },

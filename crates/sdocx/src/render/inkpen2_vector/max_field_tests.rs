@@ -71,12 +71,7 @@ fn planner_preserves_fractional_phases_and_packs_disjoint_backplates() {
             [-10.25, 12.5, 3.75, 4.5, 0.3, 0.6, 0., 1., 0.],
             [10.5, 15.5, 3.75, 4.5, 0.3, 0.9, 1., 0., 1.],
         ],
-        BoundingBox {
-            x_min: -14.0,
-            y_min: -6.0,
-            x_max: 34.0,
-            y_max: 20.0,
-        },
+        BoundingBox::new(-14.0, -6.0, 34.0, 20.0),
     );
     let atlas = MaxAtlas::new(&ink).unwrap();
     assert_eq!(atlas.cells.len(), 5);
@@ -117,24 +112,19 @@ fn reflected_translated_chart_rebuilds_complete_atlas_resources() {
             [20.625, 31.875, 1.5, 2.25, 0.25, 0.6, 0.0, 0.0, 1.0],
             [28.125, 25.5, 2.75, 1.875, 0.2, 0.7, 0.0, 1.0, 0.0],
         ],
-        BoundingBox {
-            x_min: 10.25,
-            y_min: 15.5,
-            x_max: 31.0,
-            y_max: 34.25,
-        },
+        BoundingBox::new(10.25, 15.5, 31.0, 34.25),
     );
     let page_height = 96.0_f32;
     let mut reflected = source.clone();
     for record in &mut reflected.records {
         record[1] = page_height - record[1];
     }
-    reflected.bounds = BoundingBox {
-        x_min: source.bounds.x_min,
-        y_min: f64::from(page_height) - source.bounds.y_max,
-        x_max: source.bounds.x_max,
-        y_max: f64::from(page_height) - source.bounds.y_min,
-    };
+    reflected.bounds = BoundingBox::new(
+        source.bounds.x_min,
+        f64::from(page_height) - source.bounds.y_max,
+        source.bounds.x_max,
+        f64::from(page_height) - source.bounds.y_min,
+    );
 
     let atlas = MaxAtlas::new(&reflected).expect("reflected field remains in staged range");
     assert_eq!(atlas.cells.len(), reflected.records.len());
@@ -168,12 +158,7 @@ fn atlas_mask_crops_distant_asymmetric_stamps_without_phantom_cells() {
             [8.5, 9.5, 3.75, 4.5, 0.3, 0.8, 1., 0., 0.],
             [40.5, 12.5, 4.5, 4.5, 0.3, 0.6, 0., 0., 1.],
         ],
-        BoundingBox {
-            x_min: 4.75,
-            y_min: 5.0,
-            x_max: 45.0,
-            y_max: 17.0,
-        },
+        BoundingBox::new(4.75, 5.0, 45.0, 17.0),
     );
     let pixels = render_mask(&ink, 64, 32);
     assert!((i16::from(pixel_alpha(&pixels, 8, 9)) - 204).abs() <= 1);
@@ -190,12 +175,7 @@ fn atlas_mask_keeps_max_coverage_for_coincident_large_stamps() {
             [32.5, 32.5, 8., 8., 0.3, 0.8, 1., 0., 0.],
             [32.5, 32.5, 8., 8., 0.3, 0.6, 0., 0., 1.],
         ],
-        BoundingBox {
-            x_min: 24.5,
-            y_min: 24.5,
-            x_max: 40.5,
-            y_max: 40.5,
-        },
+        BoundingBox::new(24.5, 24.5, 40.5, 40.5),
     );
     ink.opacity = 128.0 / 255.0;
     for _ in 0..2 {
@@ -209,12 +189,7 @@ fn atlas_mask_keeps_max_coverage_for_coincident_large_stamps() {
 fn atlas_coverage_is_not_quantized_before_the_radial_falloff() {
     let ink = ink(
         vec![[32.5, 32.5, 8., 8., 0.1, 0.0021, 1., 0., 0.]],
-        BoundingBox {
-            x_min: 24.5,
-            y_min: 24.5,
-            x_max: 40.5,
-            y_max: 40.5,
-        },
+        BoundingBox::new(24.5, 24.5, 40.5, 40.5),
     );
     let pixels = render_mask(&ink, 64, 64);
     // At the center .0021*255 rounds to one. Four units away, the
@@ -231,12 +206,7 @@ fn serialized_rgb_replay_prefix_removes_only_later_stamp_channels() {
             [8.5, 9.5, 3.75, 4.5, 0.3, 0.8, 1., 0., 0.],
             [40.5, 12.5, 4.5, 4.5, 0.3, 0.6, 0., 0., 1.],
         ],
-        BoundingBox {
-            x_min: 4.75,
-            y_min: 5.0,
-            x_max: 45.0,
-            y_max: 17.0,
-        },
+        BoundingBox::new(4.75, 5.0, 45.0, 17.0),
     );
     let mut scene = Scene::new(Svg::new().width(64).height(32));
     render(&mut scene, &ink, Some(3));
@@ -282,12 +252,7 @@ fn serialized_rgb_replay_prefix_removes_only_later_stamp_channels() {
 #[test]
 fn atlas_planner_rejects_invalid_inputs_and_resource_limits() {
     let valid_record = [0., 0., 1., 1., 0.25, 0.8, 1., 0., 0.];
-    let valid_bounds = BoundingBox {
-        x_min: -1.,
-        y_min: -1.,
-        x_max: 1.,
-        y_max: 1.,
-    };
+    let valid_bounds = BoundingBox::new(-1., -1., 1., 1.);
     assert!(MaxAtlas::new(&ink(vec![valid_record], valid_bounds)).is_ok());
 
     let bad_records = [

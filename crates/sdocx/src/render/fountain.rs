@@ -606,12 +606,12 @@ impl V16Plan {
                 let y_min = f64::from(y) - f64::from(extent_y);
                 let y_max = f64::from(y) + f64::from(extent_y);
                 field_bounds = Some(match field_bounds {
-                    Some(bounds) => crate::BoundingBox {
-                        x_min: bounds.x_min.min(x_min),
-                        y_min: bounds.y_min.min(y_min),
-                        x_max: bounds.x_max.max(x_max),
-                        y_max: bounds.y_max.max(y_max),
-                    },
+                    Some(bounds) => crate::BoundingBox::new(
+                        bounds.x_min.min(x_min),
+                        bounds.y_min.min(y_min),
+                        bounds.x_max.max(x_max),
+                        bounds.y_max.max(y_max),
+                    ),
                     None => crate::BoundingBox {
                         x_min,
                         y_min,
@@ -914,12 +914,7 @@ mod tests {
         paint.points = Cow::Owned(vec![Point { x: 32., y: 32. }; count]);
         paint.dot_radii = Some(vec![20.; count]);
         paint.dot_directions = Some(vec![direction; count]);
-        paint.bounds = Some(BoundingBox {
-            x_min: 12.,
-            y_min: 12.,
-            x_max: 52.,
-            y_max: 52.,
-        });
+        paint.bounds = Some(BoundingBox::new(12., 12., 52., 52.));
         paint.color = color.into();
         paint.opacity = 0.6;
         let mut svg = Scene::new(Svg::new().width(64).height(64));
@@ -999,12 +994,7 @@ mod tests {
         paint.points = Cow::Owned(stamps.iter().map(|stamp| stamp.0).collect());
         paint.dot_radii = Some(stamps.iter().map(|stamp| stamp.1).collect());
         paint.dot_directions = Some(stamps.iter().map(|stamp| stamp.2).collect());
-        paint.bounds = Some(BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 64.0,
-            y_max: 64.0,
-        });
+        paint.bounds = Some(BoundingBox::new(0.0, 0.0, 64.0, 64.0));
         paint.color = "#000000".into();
         paint.opacity = 1.0;
         paint.fountain_output_scale = output_scale;
@@ -1058,12 +1048,7 @@ mod tests {
         );
         paint.dot_radii = Some(stamps.iter().map(|(_, _, r)| *r).collect());
         paint.dot_directions = None;
-        paint.bounds = Some(BoundingBox {
-            x_min: 0.,
-            y_min: 0.,
-            x_max: 64.,
-            y_max: 64.,
-        });
+        paint.bounds = Some(BoundingBox::new(0., 0., 64., 64.));
         paint.color = "#1a1a1a".into();
         paint.opacity = opacity;
         paint.fountain_output_scale = output_scale;
@@ -1084,12 +1069,7 @@ mod tests {
             paint.points = Cow::Owned(vec![Point { x: 32.25, y: 31.75 }]);
             paint.dot_radii = Some(vec![radius]);
             paint.dot_directions = None;
-            paint.bounds = Some(BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 64.0,
-                y_max: 64.0,
-            });
+            paint.bounds = Some(BoundingBox::new(0.0, 0.0, 64.0, 64.0));
             paint.fountain_v17_rgb = Some(vec![[0.2, 0.4, 0.6]]);
             paint.fountain_output_scale = scale;
             V16Plan::prepare(&paint).unwrap()
@@ -1154,12 +1134,7 @@ mod tests {
         paint.points = Cow::Owned(vec![Point { x: 32.0, y: 32.0 }]);
         paint.dot_radii = Some(vec![2.0]);
         paint.dot_directions = None;
-        paint.bounds = Some(BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 64.0,
-            y_max: 64.0,
-        });
+        paint.bounds = Some(BoundingBox::new(0.0, 0.0, 64.0, 64.0));
         paint.fountain_v17_rgb = Some(vec![[0.2, 0.4, 0.6]]);
         for scale in [f32::NAN, f32::INFINITY, 0.0, -1.0, f32::from_bits(1)] {
             paint.fountain_output_scale = Some(scale);
@@ -1521,12 +1496,7 @@ mod tests {
         paint.points = Cow::Owned(vec![Point { x: 32.25, y: 31.75 }]);
         paint.dot_radii = Some(vec![0.1]);
         paint.dot_directions = Some(vec![Point { x: 1., y: 0. }]);
-        paint.bounds = Some(BoundingBox {
-            x_min: 0.,
-            y_min: 0.,
-            x_max: 64.,
-            y_max: 64.,
-        });
+        paint.bounds = Some(BoundingBox::new(0., 0., 64., 64.));
         let render_svg = |paint: &PreparedStroke<'_>| {
             let mut svg = Scene::new(Svg::new().width(64).height(64));
             assert!(render(&mut svg, paint, false, None));
@@ -1580,12 +1550,7 @@ mod tests {
         paint.points = Cow::Owned(vec![Point { x: 10.0, y: 10.0 }]);
         paint.dot_radii = Some(vec![0.25]);
         paint.dot_directions = None;
-        paint.bounds = Some(BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 20.0,
-            y_max: 20.0,
-        });
+        paint.bounds = Some(BoundingBox::new(0.0, 0.0, 20.0, 20.0));
         let page = LayoutPage {
             page: Page {
                 uuid: "slice-test".to_owned(),
@@ -1927,12 +1892,7 @@ mod tests {
         paint.points = Cow::Owned(input.iter().map(|(point, _, _)| *point).collect());
         paint.dot_radii = Some(input.iter().map(|(_, radius, _)| *radius).collect());
         paint.dot_directions = None;
-        paint.bounds = Some(BoundingBox {
-            x_min: 0.,
-            y_min: 0.,
-            x_max: 2048.,
-            y_max: 2048.,
-        });
+        paint.bounds = Some(BoundingBox::new(0., 0., 2048., 2048.));
         paint.color = "#000000".into();
         paint.opacity = 1.;
         let plan = V16Plan::prepare(&paint).unwrap();
@@ -2163,12 +2123,7 @@ mod tests {
             paint.points = Cow::Owned(vec![Point { x: 32.25, y: 31.75 }; 2]);
             paint.dot_radii = Some(vec![1.5; 2]);
             paint.dot_directions = None;
-            paint.bounds = Some(BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 64.0,
-                y_max: 64.0,
-            });
+            paint.bounds = Some(BoundingBox::new(0.0, 0.0, 64.0, 64.0));
             paint.color = "#336699".into();
             paint.opacity = opacity;
             paint.fountain_v17_rgb = None;
@@ -2515,12 +2470,7 @@ mod tests {
             paint.points = Cow::Owned(vec![Point { x: 32.25, y: 31.75 }; count]);
             paint.dot_radii = Some(vec![radius; count]);
             paint.dot_directions = None;
-            paint.bounds = Some(BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 64.0,
-                y_max: 64.0,
-            });
+            paint.bounds = Some(BoundingBox::new(0.0, 0.0, 64.0, 64.0));
             paint.color = "#000000".into();
             paint.opacity = 0.5;
             paint.fountain_v17_rgb = Some(vec![[0.25, 0.5, 0.75]; count]);
@@ -2782,12 +2732,7 @@ mod tests {
             paint.points = Cow::Owned(vec![center]);
             paint.dot_radii = Some(vec![f64::from(0.1_f32)]);
             paint.dot_directions = None;
-            paint.bounds = Some(BoundingBox {
-                x_min: 0.,
-                y_min: 0.,
-                x_max: 1920.,
-                y_max: 1080.,
-            });
+            paint.bounds = Some(BoundingBox::new(0., 0., 1920., 1080.));
             paint.color = "#000000".into();
             paint.opacity = f64::from(alpha as f32 / 255.0);
             paint.fountain_v17_rgb = None;

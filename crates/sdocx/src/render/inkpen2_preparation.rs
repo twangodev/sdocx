@@ -291,12 +291,12 @@ pub(super) fn prepare_inkpen2_internal(
     *sample_ends.last_mut()? = output.terminal.end;
     let mut bounds: Option<BoundingBox> = None;
     for [cx, cy, rx, ry, ..] in &output.vertices {
-        let current = BoundingBox {
-            x_min: f64::from(*cx) - f64::from(*rx),
-            y_min: f64::from(*cy) - f64::from(*ry),
-            x_max: f64::from(*cx) + f64::from(*rx),
-            y_max: f64::from(*cy) + f64::from(*ry),
-        };
+        let current = BoundingBox::new(
+            f64::from(*cx) - f64::from(*rx),
+            f64::from(*cy) - f64::from(*ry),
+            f64::from(*cx) + f64::from(*rx),
+            f64::from(*cy) + f64::from(*ry),
+        );
         if let Some(old) = &mut bounds {
             old.x_min = old.x_min.min(current.x_min);
             old.y_min = old.y_min.min(current.y_min);

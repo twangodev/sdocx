@@ -15,12 +15,12 @@ impl Viewport {
     }
 
     pub fn translated(self, dx: f64, dy: f64) -> Self {
-        Self::new(BoundingBox {
-            x_min: self.bounds.x_min + dx,
-            y_min: self.bounds.y_min + dy,
-            x_max: self.bounds.x_max + dx,
-            y_max: self.bounds.y_max + dy,
-        })
+        Self::new(BoundingBox::new(
+            self.bounds.x_min + dx,
+            self.bounds.y_min + dy,
+            self.bounds.x_max + dx,
+            self.bounds.y_max + dy,
+        ))
     }
 
     pub fn intersects(self, bounds: BoundingBox) -> bool {
@@ -181,12 +181,7 @@ mod tests {
     use std::sync::Arc;
 
     fn bounds(left: f64, top: f64, right: f64, bottom: f64) -> BoundingBox {
-        BoundingBox {
-            x_min: left,
-            y_min: top,
-            x_max: right,
-            y_max: bottom,
-        }
+        BoundingBox::new(left, top, right, bottom)
     }
 
     fn viewport(top: f64, bottom: f64) -> Viewport {

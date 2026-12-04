@@ -405,12 +405,7 @@ fn captured_controls_shared_scene_exports() {
     .enumerate()
     {
         let mut stroke = crate::Stroke {
-            bbox: crate::BoundingBox {
-                x_min: 0.,
-                y_min: 0.,
-                x_max: 256.,
-                y_max: 256.,
-            },
+            bbox: crate::BoundingBox::new(0., 0., 256., 256.),
             pen_width: width,
             ..crate::Stroke::default()
         };

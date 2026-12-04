@@ -457,12 +457,12 @@ fn project_groups(
             run.layout
         };
         let [left, top, right, bottom] = bounds.0.map(f64::from);
-        let bounds = crate::BoundingBox {
-            x_min: left + plan.translation[0],
-            y_min: top + plan.translation[1],
-            x_max: right + plan.translation[0],
-            y_max: bottom + plan.translation[1],
-        };
+        let bounds = crate::BoundingBox::new(
+            left + plan.translation[0],
+            top + plan.translation[1],
+            right + plan.translation[0],
+            bottom + plan.translation[1],
+        );
         if viewport.is_some_and(|viewport| !viewport.intersects(bounds)) {
             continue;
         }

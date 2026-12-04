@@ -27,12 +27,12 @@ fn source(positions: &[f32]) -> ColorPaintSource {
 }
 
 fn line(reference_bbox: BoundingBox) -> NativeLine {
-    let other_bbox = BoundingBox {
-        x_min: reference_bbox.x_min - 6.44654846,
-        y_min: reference_bbox.y_min - 6.44656372,
-        x_max: reference_bbox.x_max + 6.44654846,
-        y_max: reference_bbox.y_max + 6.44656372,
-    };
+    let other_bbox = BoundingBox::new(
+        reference_bbox.x_min - 6.44654846,
+        reference_bbox.y_min - 6.44656372,
+        reference_bbox.x_max + 6.44654846,
+        reference_bbox.y_max + 6.44656372,
+    );
     NativeLine {
         metadata: crate::ObjectMetadata {
             format_version: 5500,
@@ -102,12 +102,12 @@ fn captured_linear_rotation_source() -> ColorPaintSource {
 }
 
 fn test_line() -> NativeLine {
-    line(BoundingBox {
-        x_min: f64::from(RECT[0]),
-        y_min: f64::from(RECT[1]),
-        x_max: f64::from(RECT[2]),
-        y_max: f64::from(RECT[3]),
-    })
+    line(BoundingBox::new(
+        f64::from(RECT[0]),
+        f64::from(RECT[1]),
+        f64::from(RECT[2]),
+        f64::from(RECT[3]),
+    ))
 }
 
 fn radial_line_source() -> ColorPaintSource {
@@ -134,12 +134,12 @@ fn captured_rotatable_radial_line_source() -> ColorPaintSource {
 }
 
 pub(in crate::render) fn hf02_line_with_gradient() -> NativeLine {
-    let mut line = line(BoundingBox {
-        x_min: 97.64480590820312,
-        y_min: 434.66650390625,
-        x_max: 222.5447540283203,
-        y_max: 572.0924682617188,
-    });
+    let mut line = line(BoundingBox::new(
+        97.64480590820312,
+        434.66650390625,
+        222.5447540283203,
+        572.0924682617188,
+    ));
     line.style.paint = ShapePaint::Gradient;
     line.style.paint_source = Some(ShapePaintSource::Color(line_source()));
     line
@@ -150,12 +150,12 @@ fn line_linear_gradient_uses_native_reference_bbox_not_other_saved_bounds() {
     // V21's actual Skia CreateLinear arguments pin these endpoint words and
     // the HF02 reference RectF. Its paint is synthetic, so this locks frame
     // selection rather than saved-archive appearance or native pixel parity.
-    let frame = BoundingBox {
-        x_min: 97.64480590820312,
-        y_min: 434.66650390625,
-        x_max: 222.5447540283203,
-        y_max: 572.0924682617188,
-    };
+    let frame = BoundingBox::new(
+        97.64480590820312,
+        434.66650390625,
+        222.5447540283203,
+        572.0924682617188,
+    );
     let line = line(frame);
     let plan = Plan::for_line(&line, &line_source()).unwrap();
     let Geometry::Linear(points) = plan.geometry else {
@@ -170,12 +170,12 @@ fn line_linear_gradient_uses_native_reference_bbox_not_other_saved_bounds() {
 
 #[test]
 fn line_linear_gradient_is_independent_of_endpoint_direction() {
-    let frame = BoundingBox {
-        x_min: 97.64480590820312,
-        y_min: 434.66650390625,
-        x_max: 222.5447540283203,
-        y_max: 572.0924682617188,
-    };
+    let frame = BoundingBox::new(
+        97.64480590820312,
+        434.66650390625,
+        222.5447540283203,
+        572.0924682617188,
+    );
     let mut line = line(frame);
     let source = line_source();
     let Geometry::Linear(forward) = Plan::for_line(&line, &source).unwrap().geometry else {
@@ -198,12 +198,12 @@ fn rotatable_linear_line_flag_matches_pinned_native_zero_rotation_frame() {
     // ApplyBinary changed only property byte 1 from V21's 0 to 1. The native
     // helper bool changed 0->1 while object rotation stayed +0; Skia received
     // the same four point words and the complete 1,638,400-byte frame matched.
-    let frame = BoundingBox {
-        x_min: f64::from(f32::from_bits(0x42c3_4a24)),
-        y_min: f64::from(f32::from_bits(0x43d9_5550)),
-        x_max: f64::from(f32::from_bits(0x435e_8b75)),
-        y_max: f64::from(f32::from_bits(0x440f_05eb)),
-    };
+    let frame = BoundingBox::new(
+        f64::from(f32::from_bits(0x42c3_4a24)),
+        f64::from(f32::from_bits(0x43d9_5550)),
+        f64::from(f32::from_bits(0x435e_8b75)),
+        f64::from(f32::from_bits(0x440f_05eb)),
+    );
     let mut control = line_source();
     control.position = [0.5_f32; 2].map(|value| PaintFloat32::from_bits(value.to_bits()));
     control.stops = vec![
@@ -281,12 +281,12 @@ fn linear_line_rotation_pair_matches_native_factory_and_step_paint() {
     // native factory points are respectively
     // [42c34a24,43fbb093,435e8b75,43fbb093] and
     // [42d405e6,43ec13c6,43562d94,4405a6b0].
-    let frame = BoundingBox {
-        x_min: f64::from(f32::from_bits(0x42c3_4a24)),
-        y_min: f64::from(f32::from_bits(0x43d9_5550)),
-        x_max: f64::from(f32::from_bits(0x435e_8b75)),
-        y_max: f64::from(f32::from_bits(0x440f_05eb)),
-    };
+    let frame = BoundingBox::new(
+        f64::from(f32::from_bits(0x42c3_4a24)),
+        f64::from(f32::from_bits(0x43d9_5550)),
+        f64::from(f32::from_bits(0x435e_8b75)),
+        f64::from(f32::from_bits(0x440f_05eb)),
+    );
     let source = captured_linear_rotation_source();
     let control = Plan::for_line(&line(frame), &source).unwrap();
     let mut rotated_line = line(frame);
@@ -557,12 +557,12 @@ fn line_radial_geometry_matches_centered_and_off_center_native_factory_words() {
     // unchanged reference bbox. V23 uses the centered half-diagonal branch;
     // V24 uses position (.25,.75), the full diagonal radius, and an off-center
     // computed center. Their serialized effect is synthetic, not archive paint.
-    let frame = BoundingBox {
-        x_min: 97.64480590820312,
-        y_min: 434.66650390625,
-        x_max: 222.5447540283203,
-        y_max: 572.0924682617188,
-    };
+    let frame = BoundingBox::new(
+        97.64480590820312,
+        434.66650390625,
+        222.5447540283203,
+        572.0924682617188,
+    );
     for (position, center_words, radius_word) in [
         ([0.5_f32, 0.5], [0x4320_1844, 0x43fb_b093], 0x42b9_b42b),
         ([0.25_f32, 0.75], [0x4300_deab, 0x4406_6f1a], 0x4339_b42b),
@@ -587,12 +587,12 @@ fn rotatable_radial_line_flag_matches_pinned_native_zero_angle_geometry_and_stop
     // Its exact effect bytes set outline property flag 1, type 1, angle 0,
     // position (.25,.75), red@0 and blue@1. Actual helper/factory geometry
     // and the flag-0 V24 RGBA frame are pinned by that capture.
-    let frame = BoundingBox {
-        x_min: f64::from(f32::from_bits(0x42c3_4a24)),
-        y_min: f64::from(f32::from_bits(0x43d9_5550)),
-        x_max: f64::from(f32::from_bits(0x435e_8b75)),
-        y_max: f64::from(f32::from_bits(0x440f_05eb)),
-    };
+    let frame = BoundingBox::new(
+        f64::from(f32::from_bits(0x42c3_4a24)),
+        f64::from(f32::from_bits(0x43d9_5550)),
+        f64::from(f32::from_bits(0x435e_8b75)),
+        f64::from(f32::from_bits(0x440f_05eb)),
+    );
     let mut control = captured_rotatable_radial_line_source();
     control.property_flags = 0;
     let rotatable = captured_rotatable_radial_line_source();
@@ -645,12 +645,12 @@ fn rotatable_radial_line_metadata_rotation_matches_native_0_30_pair() {
     // Native V4 pair receipt SHA-256:
     // 5fef3cbe04ec9f9d6576aeaa6225719bc55f21909680b9c9b3cbac6ef3f77247
     // Paired results retain native CreateRadial centers/radius and cache32.
-    let frame = BoundingBox {
-        x_min: f64::from(f32::from_bits(0x42c3_4a24)),
-        y_min: f64::from(f32::from_bits(0x43d9_5550)),
-        x_max: f64::from(f32::from_bits(0x435e_8b75)),
-        y_max: f64::from(f32::from_bits(0x440f_05eb)),
-    };
+    let frame = BoundingBox::new(
+        f64::from(f32::from_bits(0x42c3_4a24)),
+        f64::from(f32::from_bits(0x43d9_5550)),
+        f64::from(f32::from_bits(0x435e_8b75)),
+        f64::from(f32::from_bits(0x440f_05eb)),
+    );
     let mut source = captured_rotatable_radial_line_source();
     source.stops = vec![
         GradientStopSource {
@@ -720,12 +720,12 @@ fn rotatable_radial_line_metadata_rotation_matches_native_0_30_pair() {
 
 #[test]
 fn line_radial_geometry_rejects_nonfinite_active_position_before_paint_allocation() {
-    let frame = BoundingBox {
-        x_min: 97.64480590820312,
-        y_min: 434.66650390625,
-        x_max: 222.5447540283203,
-        y_max: 572.0924682617188,
-    };
+    let frame = BoundingBox::new(
+        97.64480590820312,
+        434.66650390625,
+        222.5447540283203,
+        572.0924682617188,
+    );
     let mut radial = radial_line_source();
     radial.position[0] = PaintFloat32::from_bits(f32::NAN.to_bits());
     assert!(matches!(
@@ -741,12 +741,12 @@ fn line_radial_geometry_rejects_nonfinite_active_position_before_paint_allocatio
 
 #[test]
 fn line_gradient_keeps_unproven_frames_and_styles_on_fallback() {
-    let frame = BoundingBox {
-        x_min: 97.64480590820312,
-        y_min: 434.66650390625,
-        x_max: 222.5447540283203,
-        y_max: 572.0924682617188,
-    };
+    let frame = BoundingBox::new(
+        97.64480590820312,
+        434.66650390625,
+        222.5447540283203,
+        572.0924682617188,
+    );
     let source = line_source();
     let mut line = line(frame);
     line.metadata.rotation_degrees = Some(1.0);
@@ -1077,12 +1077,12 @@ fn ascending_line_source_projects_the_native_descending_copy_as_red() {
     );
     assert_eq!(ascending, original);
 
-    let mut line = line(BoundingBox {
-        x_min: 97.64480590820312,
-        y_min: 434.66650390625,
-        x_max: 222.5447540283203,
-        y_max: 572.0924682617188,
-    });
+    let mut line = line(BoundingBox::new(
+        97.64480590820312,
+        434.66650390625,
+        222.5447540283203,
+        572.0924682617188,
+    ));
     line.style.paint = ShapePaint::Gradient;
     line.style.paint_source = Some(ShapePaintSource::Color(ascending.clone()));
     assert_eq!(Plan::for_line(&line, &ascending).unwrap().stops, projected);
@@ -1843,12 +1843,7 @@ fn svg_stops_keep_hidden_rgb_alpha_and_inverse_element_rotation() {
 }
 
 fn shape() -> NativeShape {
-    let bbox = BoundingBox {
-        x_min: 10.25,
-        y_min: 20.5,
-        x_max: 310.25,
-        y_max: 70.5,
-    };
+    let bbox = BoundingBox::new(10.25, 20.5, 310.25, 70.5);
     NativeShape {
         horizontal_flip: false,
         vertical_flip: false,
@@ -1999,12 +1994,7 @@ fn unconsumed_overflow_center_does_not_reject_finite_paint() {
 fn collapsed_rotated_axis_has_no_admitted_svg_fallback() {
     // Constructed exporter-capability regression, not a native capture.
     let mut shape = shape();
-    shape.geometry_bbox = BoundingBox {
-        x_min: 1073741824.0,
-        y_min: 0.0,
-        x_max: 1073741952.0,
-        y_max: 1.0,
-    };
+    shape.geometry_bbox = BoundingBox::new(1073741824.0, 0.0, 1073741952.0, 1.0);
     let mut source = source(&[0.0, 1.0]);
     source.linear_angle = 90;
     assert!(Plan::for_shape(&shape, &source, PaintRole::Fill, None).is_ok());
@@ -2048,12 +2038,7 @@ fn synthetic_radial_line_exports_preserve_alpha_step_and_geometry() {
     // Migrated from direct-radial-shape: a constructed source control, not a
     // native pixel oracle. External PDF-reader differences remain historical.
     for size in [2.0, 64.0] {
-        let bbox = BoundingBox {
-            x_min: 40.0,
-            y_min: 40.0,
-            x_max: 40.0 + size,
-            y_max: 40.0 + size,
-        };
+        let bbox = BoundingBox::new(40.0, 40.0, 40.0 + size, 40.0 + size);
         let mut source = radial_line_source();
         source.position = [PaintFloat32::from_bits(0.5_f32.to_bits()); 2];
         source.stops = [(0xff00_0000, 0.25_f32), (0, 0.75)]

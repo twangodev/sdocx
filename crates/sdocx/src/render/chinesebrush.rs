@@ -531,12 +531,7 @@ mod tests {
             .into_iter()
             .map(f64::from)
             .collect();
-        let bbox = BoundingBox {
-            x_min: 1.0,
-            y_min: -2.0,
-            x_max: 6.0,
-            y_max: 4.0,
-        };
+        let bbox = BoundingBox::new(1.0, -2.0, 6.0, 4.0);
         let metadata = ObjectMetadata {
             format_version: 1,
             uuid: "synthetic-native-glv3-pair".into(),

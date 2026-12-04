@@ -39,12 +39,12 @@ impl ObjectFlexibleMetadata {
             let [left, top, right, bottom, rotation_degrees] =
                 std::array::from_fn(|index| f32::from_le_bytes(components[index]));
             ObjectSpanSnapshot {
-                bbox: BoundingBox {
-                    x_min: f64::from(left),
-                    y_min: f64::from(top),
-                    x_max: f64::from(right),
-                    y_max: f64::from(bottom),
-                },
+                bbox: BoundingBox::new(
+                    f64::from(left),
+                    f64::from(top),
+                    f64::from(right),
+                    f64::from(bottom),
+                ),
                 rotation_degrees,
             }
         })

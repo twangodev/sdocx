@@ -1473,6 +1473,18 @@ pub struct BoundingBox {
     pub y_max: f64,
 }
 
+impl BoundingBox {
+    /// A box spanning `x_min..x_max` and `y_min..y_max`, in field order.
+    pub const fn new(x_min: f64, y_min: f64, x_max: f64, y_max: f64) -> Self {
+        Self {
+            x_min,
+            y_min,
+            x_max,
+            y_max,
+        }
+    }
+}
+
 impl Default for BoundingBox {
     fn default() -> Self {
         Self {

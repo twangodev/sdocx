@@ -31,12 +31,7 @@ fn document(source: &str, start: u32, end: u32, interval: u32, right_aligned: bo
             payload: 1_u32.to_le_bytes().into(),
         });
     }
-    let bounds = BoundingBox {
-        x_min: 20.0,
-        y_min: 20.0,
-        x_max: 300.0,
-        y_max: 350.0,
-    };
+    let bounds = BoundingBox::new(20.0, 20.0, 300.0, 350.0);
     let content = RichTextBox {
         bbox: bounds,
         text: source.into(),

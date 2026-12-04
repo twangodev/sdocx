@@ -8,12 +8,7 @@ use sdocx::{
 
 fn text_box(spans: Vec<RichTextSpan>) -> RichTextBox {
     RichTextBox {
-        bbox: BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 100_000.0,
-            y_max: 100.0,
-        },
+        bbox: BoundingBox::new(0.0, 0.0, 100_000.0, 100.0),
         text: "A".repeat(10_000),
         color: Some(Color {
             r: 38,

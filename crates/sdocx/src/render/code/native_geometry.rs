@@ -84,12 +84,12 @@ impl NativeCodeGeometry {
 
     pub fn absolute_frame(&self, local: BoundingBox) -> Option<BoundingBox> {
         let [x, y, _, _] = self.source.0.map(f64::from);
-        let result = BoundingBox {
-            x_min: local.x_min + x,
-            y_min: local.y_min + y,
-            x_max: local.x_max + x,
-            y_max: local.y_max + y,
-        };
+        let result = BoundingBox::new(
+            local.x_min + x,
+            local.y_min + y,
+            local.x_max + x,
+            local.y_max + y,
+        );
         let unchanged_dimensions = result.x_max - result.x_min == local.x_max - local.x_min
             && result.y_max - result.y_min == local.y_max - local.y_min;
         unchanged_dimensions.then_some(result)

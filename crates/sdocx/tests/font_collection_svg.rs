@@ -22,12 +22,7 @@ fn document(family: &str) -> Document {
     payload.extend_from_slice(family.as_bytes());
     payload.push(0);
     let content = RichTextBox {
-        bbox: BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 310.0,
-            y_max: 120.0,
-        },
+        bbox: BoundingBox::new(10.0, 20.0, 310.0, 120.0),
         text: "iiiWWW".into(),
         font_size: Some(45.0),
         spans: vec![RichTextSpan {

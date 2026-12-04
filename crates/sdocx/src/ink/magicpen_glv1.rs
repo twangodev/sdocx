@@ -141,12 +141,12 @@ pub(crate) fn prepare_source_v1(stroke: &Stroke) -> Option<PreparedMagicPenV1> {
             y: f64::from(y),
         });
         radii.push(radius);
-        let next = BoundingBox {
-            x_min: f64::from(x - radius),
-            y_min: f64::from(y - radius),
-            x_max: f64::from(x + radius),
-            y_max: f64::from(y + radius),
-        };
+        let next = BoundingBox::new(
+            f64::from(x - radius),
+            f64::from(y - radius),
+            f64::from(x + radius),
+            f64::from(y + radius),
+        );
         if let Some(current) = &mut bounds {
             current.x_min = current.x_min.min(next.x_min);
             current.y_min = current.y_min.min(next.y_min);

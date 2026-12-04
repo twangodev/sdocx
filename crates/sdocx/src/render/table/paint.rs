@@ -296,12 +296,12 @@ impl TableCellPaint<'_> {
             0.0
         };
         let guard = f64::from(guard);
-        let mut bounds = BoundingBox {
-            x_min: self.artwork_frame.x_min - guard,
-            y_min: self.artwork_frame.y_min + offset_y - guard,
-            x_max: self.artwork_frame.x_max + guard,
-            y_max: self.artwork_frame.y_max + offset_y + guard,
-        };
+        let mut bounds = BoundingBox::new(
+            self.artwork_frame.x_min - guard,
+            self.artwork_frame.y_min + offset_y - guard,
+            self.artwork_frame.x_max + guard,
+            self.artwork_frame.y_max + offset_y + guard,
+        );
         if matches!(artwork, table::TableArtworkGeometry::Saved { .. }) {
             for &path in border_paths {
                 let Some(width) = path.paint_width() else {
@@ -415,12 +415,12 @@ pub(super) fn paint_table_border(
 mod tests {
     use super::*;
     fn bounds([left, top, right, bottom]: [f32; 4]) -> BoundingBox {
-        BoundingBox {
-            x_min: f64::from(left),
-            y_min: f64::from(top),
-            x_max: f64::from(right),
-            y_max: f64::from(bottom),
-        }
+        BoundingBox::new(
+            f64::from(left),
+            f64::from(top),
+            f64::from(right),
+            f64::from(bottom),
+        )
     }
     #[test]
     fn artwork_visibility_includes_border_ink_beyond_the_cell_frame() {

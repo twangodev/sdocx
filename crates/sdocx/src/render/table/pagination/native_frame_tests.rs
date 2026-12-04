@@ -155,12 +155,7 @@ fn native_initialization_and_row_frame_updates_match() {
             callback_top: 0.0,
             content_bbox: BoundingBox::default(),
             topology: super::super::TableGrid::new(&source).unwrap(),
-            measured_bbox: BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 0.0,
-                y_max: 0.0,
-            },
+            measured_bbox: BoundingBox::new(0.0, 0.0, 0.0, 0.0),
             rows,
             min_first_page_height: 0.0,
             constraint: ObjectSpanLayoutConstraint::OverPages,

@@ -353,12 +353,12 @@ impl NativeDocumentTablePlacement {
 }
 
 fn native_bounds([x_min, y_min, x_max, y_max]: [f32; 4]) -> BoundingBox {
-    BoundingBox {
-        x_min: f64::from(x_min),
-        y_min: f64::from(y_min),
-        x_max: f64::from(x_max),
-        y_max: f64::from(y_max),
-    }
+    BoundingBox::new(
+        f64::from(x_min),
+        f64::from(y_min),
+        f64::from(x_max),
+        f64::from(y_max),
+    )
 }
 
 #[cfg(all(test, feature = "serde"))]

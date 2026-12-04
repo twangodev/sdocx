@@ -45,12 +45,12 @@ impl NativeRect {
     }
 
     pub fn bounds(self) -> BoundingBox {
-        BoundingBox {
-            x_min: f64::from(self.left),
-            y_min: f64::from(self.top),
-            x_max: f64::from(self.right),
-            y_max: f64::from(self.bottom),
-        }
+        BoundingBox::new(
+            f64::from(self.left),
+            f64::from(self.top),
+            f64::from(self.right),
+            f64::from(self.bottom),
+        )
     }
 
     pub fn restore_point(
@@ -170,13 +170,7 @@ mod tests {
     use super::*;
 
     fn rect() -> NativeRect {
-        NativeRect::new(BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 200.0,
-            y_max: 100.0,
-        })
-        .unwrap()
+        NativeRect::new(BoundingBox::new(0.0, 0.0, 200.0, 100.0)).unwrap()
     }
 
     #[test]
@@ -199,23 +193,13 @@ mod tests {
     fn noncardinal_rotation_preserves_native_narrowing_and_center_rounding() {
         for (bounds, point, angle, expected) in [
             (
-                BoundingBox {
-                    x_min: 1868.2598,
-                    y_min: 33.549805,
-                    x_max: 2305.0388,
-                    y_max: 1003.1478,
-                },
+                BoundingBox::new(1868.2598, 33.549805, 2305.0388, 1003.1478),
                 [2_646.705_749_634_719, 116.720_810_392_523_43],
                 102.409_91,
                 [0x44c4_c180, 0x4266_c230],
             ),
             (
-                BoundingBox {
-                    x_min: -470.1499,
-                    y_min: -4018.32,
-                    x_max: 42.617096,
-                    y_max: -3168.339,
-                },
+                BoundingBox::new(-470.1499, -4018.32, 42.617096, -3168.339),
                 [-69.716_888_304_734_37, -3_734.565_063_020_562_3],
                 251.150_02,
                 [0xc2fd_4b3e, 0xc555_35fb],

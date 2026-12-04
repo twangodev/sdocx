@@ -212,12 +212,12 @@ pub(crate) fn prepare_pencil3_v3_source(
         {
             return None;
         }
-        let next = BoundingBox {
-            x_min: f64::from(x - half_size),
-            y_min: f64::from(y - half_size),
-            x_max: f64::from(x + half_size),
-            y_max: f64::from(y + half_size),
-        };
+        let next = BoundingBox::new(
+            f64::from(x - half_size),
+            f64::from(y - half_size),
+            f64::from(x + half_size),
+            f64::from(y + half_size),
+        );
         if !next.x_min.is_finite()
             || !next.y_min.is_finite()
             || !next.x_max.is_finite()

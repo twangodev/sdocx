@@ -97,12 +97,7 @@ fn measure(input: &MeasuredInput, fonts: &FontBook) -> NativePageLayout {
     let layout = layout_table_cell_text(
         &styled,
         TextFrame {
-            bbox: BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: f64::from(width),
-                y_max: f64::from(height),
-            },
+            bbox: BoundingBox::new(0.0, 0.0, f64::from(width), f64::from(height)),
             gravity: Some(0),
             exclusions: &[],
         },
@@ -462,12 +457,7 @@ fn producer_certificate_rejects_unsupported_source_without_mutating_it() {
     let layout = layout_table_cell_text(
         &styled,
         TextFrame {
-            bbox: BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 90.0,
-                y_max: 1000.0,
-            },
+            bbox: BoundingBox::new(0.0, 0.0, 90.0, 1000.0),
             gravity: Some(0),
             exclusions: &[],
         },

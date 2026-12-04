@@ -643,12 +643,7 @@ mod tests {
             has_trigonometry_calculation: false,
             plottable: false,
             latex: Vec::new(),
-            latex_result_rect: Some(BoundingBox {
-                x_min: 10.0,
-                y_min: 20.0,
-                x_max: 30.0,
-                y_max: 40.0,
-            }),
+            latex_result_rect: Some(BoundingBox::new(10.0, 20.0, 30.0, 40.0)),
             nine_patch_rect: None,
             latex_image_media_id: media_id,
             latex_result: Vec::new(),

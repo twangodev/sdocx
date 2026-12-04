@@ -235,12 +235,12 @@ mod tests {
 
     fn fixture_stroke(fixture: &Value) -> Stroke {
         let bbox_bits = bits::<4>(&fixture["bbox_f32_bits"]);
-        let bbox = BoundingBox {
-            x_min: f64::from(bbox_bits[0]),
-            y_min: f64::from(bbox_bits[1]),
-            x_max: f64::from(bbox_bits[2]),
-            y_max: f64::from(bbox_bits[3]),
-        };
+        let bbox = BoundingBox::new(
+            f64::from(bbox_bits[0]),
+            f64::from(bbox_bits[1]),
+            f64::from(bbox_bits[2]),
+            f64::from(bbox_bits[3]),
+        );
         let samples = fixture["samples_f32_bits"]
             .as_array()
             .unwrap()
@@ -291,12 +291,12 @@ mod tests {
         let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
         let one = &fixture["one_point"];
         let bbox_values = bits::<4>(&one["bbox_f32_bits"]);
-        let bbox = BoundingBox {
-            x_min: f64::from(bbox_values[0]),
-            y_min: f64::from(bbox_values[1]),
-            x_max: f64::from(bbox_values[2]),
-            y_max: f64::from(bbox_values[3]),
-        };
+        let bbox = BoundingBox::new(
+            f64::from(bbox_values[0]),
+            f64::from(bbox_values[1]),
+            f64::from(bbox_values[2]),
+            f64::from(bbox_values[3]),
+        );
         let sample = one["samples_f32_bits"].as_array().unwrap()[0]
             .as_array()
             .unwrap()
@@ -319,12 +319,12 @@ mod tests {
 
         let zero_segment = &fixture["zero_size_segment"];
         let bbox = bits::<4>(&zero_segment["bbox_f32_bits"]);
-        let bbox = BoundingBox {
-            x_min: f64::from(bbox[0]),
-            y_min: f64::from(bbox[1]),
-            x_max: f64::from(bbox[2]),
-            y_max: f64::from(bbox[3]),
-        };
+        let bbox = BoundingBox::new(
+            f64::from(bbox[0]),
+            f64::from(bbox[1]),
+            f64::from(bbox[2]),
+            f64::from(bbox[3]),
+        );
         let samples = zero_segment["samples_f32_bits"]
             .as_array()
             .unwrap()
@@ -356,12 +356,7 @@ mod tests {
                 Some(expected)
             );
         }
-        let zero_extent = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 10.0,
-            y_max: 0.0,
-        };
+        let zero_extent = BoundingBox::new(0.0, 0.0, 10.0, 0.0);
         let missing_size = stroke(zero_extent, &[[0.0, 0.0], [10.0, 0.0]], None);
         assert_eq!(
             native_selection_rect(rect_from_bbox(zero_extent).unwrap(), 0.0),
@@ -409,12 +404,7 @@ mod tests {
 
         let maximum = f64::from(f32::MAX);
         let overflow = stroke(
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 0.0,
-                y_max: 0.0,
-            },
+            BoundingBox::new(0.0, 0.0, 0.0, 0.0),
             &[[maximum, 0.0], [maximum, 0.0]],
             Some(f32::MAX),
         );

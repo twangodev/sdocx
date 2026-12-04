@@ -567,12 +567,8 @@ pub(super) fn emit(scene: &mut super::vector::Scene, prepared: PreparedStroke) -
     let [x, y, x2, y2] = prepared.bounds;
     let group = Group::new();
     let group = if scene.retains_text() {
-        let bounds = crate::BoundingBox {
-            x_min: f64::from(x),
-            y_min: f64::from(y),
-            x_max: f64::from(x2),
-            y_max: f64::from(y2),
-        };
+        let bounds =
+            crate::BoundingBox::new(f64::from(x), f64::from(y), f64::from(x2), f64::from(y2));
         let id = scene
             .native_ink()
             .register_legacy_marker(prepared.form, bounds);

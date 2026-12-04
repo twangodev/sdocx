@@ -14,12 +14,7 @@ fn document(sections: &[(i32, i32)]) -> Document {
                 uuid: format!("reflow-{index}"),
                 width: 30,
                 height: 40,
-                content_bbox: BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: 30.0,
-                    y_max: 40.0,
-                },
+                content_bbox: BoundingBox::new(0.0, 0.0, 30.0, 40.0),
                 background_color: None,
                 template: None,
                 background: Default::default(),

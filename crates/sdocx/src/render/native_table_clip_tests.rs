@@ -7,12 +7,12 @@ fn captured_rect(value: &serde_json::Value) -> BoundingBox {
     let coordinates = std::array::from_fn::<_, 4, _>(|axis| {
         f64::from(f32::from_bits(values[axis].as_u64().unwrap() as u32))
     });
-    BoundingBox {
-        x_min: coordinates[0],
-        y_min: coordinates[1],
-        x_max: coordinates[2],
-        y_max: coordinates[3],
-    }
+    BoundingBox::new(
+        coordinates[0],
+        coordinates[1],
+        coordinates[2],
+        coordinates[3],
+    )
 }
 
 fn capture() -> serde_json::Value {
@@ -37,15 +37,7 @@ fn parsed_consecutive_newlines_preserve_certified_cell_positions() {
     let document = crate::parse_bytes(bytes).unwrap();
     let original = document.metadata.note_text.clone();
     let source = document.metadata.note_text.as_ref().unwrap();
-    assert_eq!(
-        source.bbox,
-        BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 80.0,
-            y_max: 1000.0
-        }
-    );
+    assert_eq!(source.bbox, BoundingBox::new(0.0, 0.0, 80.0, 1000.0));
     assert_eq!(source.text_sections.len(), 1);
     assert_eq!(
         source.object_spans[0].layout_option,
@@ -143,12 +135,7 @@ fn native_page_line_selection_limits_paint_and_diagnostics_without_an_ink_viewpo
     let layout = text::layout_capture_text(
         &styled,
         text::TextFrame {
-            bbox: BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 240.0,
-                y_max: 0.0,
-            },
+            bbox: BoundingBox::new(0.0, 0.0, 240.0, 0.0),
             gravity: None,
             exclusions: &[],
         },

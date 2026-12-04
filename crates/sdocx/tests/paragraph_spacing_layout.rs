@@ -57,12 +57,7 @@ fn block_object(content: &mut RichTextBox) {
         object_data: Vec::new(),
         content: Some(RichTextObjectContent::CodeBlock(Box::new(
             RichTextCodeBlock {
-                bbox: BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: 300.0,
-                    y_max: 192.0,
-                },
+                bbox: BoundingBox::new(0.0, 0.0, 300.0, 192.0),
                 rotation_degrees: None,
                 title: None,
                 body: None,
@@ -80,12 +75,7 @@ fn render(context: Context, content: RichTextBox) -> String {
 
 fn render_with_page_padding(context: Context, mut content: RichTextBox, vertical: u32) -> String {
     if matches!(context, Context::Placed) {
-        content.bbox = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 1000.0,
-            y_max: 2000.0,
-        };
+        content.bbox = BoundingBox::new(0.0, 0.0, 1000.0, 2000.0);
     }
     let document = Document {
         pages: vec![Page {

@@ -52,12 +52,12 @@ pub(super) fn cloned_raw_bounds(
     {
         return Err(ObjectDiagnosticKind::InvalidBounds);
     }
-    Ok(BoundingBox {
-        x_min: f64::from(left),
-        y_min: f64::from(top),
-        x_max: f64::from(right),
-        y_max: f64::from(bottom),
-    })
+    Ok(BoundingBox::new(
+        f64::from(left),
+        f64::from(top),
+        f64::from(right),
+        f64::from(bottom),
+    ))
 }
 
 pub(super) enum PreparedObject {

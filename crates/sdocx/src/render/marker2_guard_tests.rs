@@ -496,12 +496,7 @@ fn marker2_both_widths_improve_native_overlap_rgb() {
             .iter()
             .map(|v| v.as_i64().unwrap())
             .collect();
-        s.bbox = BoundingBox {
-            x_min: 10.,
-            y_min: 20.,
-            x_max: 34.,
-            y_max: 25.,
-        };
+        s.bbox = BoundingBox::new(10., 20., 34., 25.);
         let mut second = s.clone();
         for point in &mut second.points {
             point.x += 2.;
@@ -509,12 +504,7 @@ fn marker2_both_widths_improve_native_overlap_rgb() {
         }
         let mut doc = document(vec![s, second]);
         doc.metadata.page_dimensions = Some((256, 256));
-        doc.pages[0].content_bbox = BoundingBox {
-            x_min: 0.,
-            y_min: 0.,
-            x_max: 256.,
-            y_max: 256.,
-        };
+        doc.pages[0].content_bbox = BoundingBox::new(0., 0., 256., 256.);
         let error = |scale| {
             let tree = resvg::usvg::Tree::from_str(&svg(&doc, scale), &Default::default()).unwrap();
             let mut pixels = resvg::tiny_skia::Pixmap::new(512, 512).unwrap();

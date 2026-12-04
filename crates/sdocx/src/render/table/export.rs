@@ -66,12 +66,12 @@ impl TableExportPage {
             ];
         }
         let bounds = expanded_bounds(bounds);
-        BoundingBox {
-            x_min: bounds.x_min + self.origin[0],
-            y_min: bounds.y_min + self.origin[1],
-            x_max: bounds.x_max + self.origin[0],
-            y_max: bounds.y_max + self.origin[1],
-        }
+        BoundingBox::new(
+            bounds.x_min + self.origin[0],
+            bounds.y_min + self.origin[1],
+            bounds.x_max + self.origin[0],
+            bounds.y_max + self.origin[1],
+        )
     }
 }
 
@@ -142,12 +142,12 @@ mod tests {
     }
 
     fn bounds([left, top, right, bottom]: [f32; 4]) -> BoundingBox {
-        BoundingBox {
-            x_min: f64::from(left),
-            y_min: f64::from(top),
-            x_max: f64::from(right),
-            y_max: f64::from(bottom),
-        }
+        BoundingBox::new(
+            f64::from(left),
+            f64::from(top),
+            f64::from(right),
+            f64::from(bottom),
+        )
     }
 
     #[test]

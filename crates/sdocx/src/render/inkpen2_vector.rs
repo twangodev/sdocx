@@ -388,12 +388,12 @@ mod tests {
                     b: 153,
                 },
                 opacity: 0.5,
-                bounds: crate::BoundingBox {
-                    x_min: 32.25 - f64::from(extent),
-                    y_min: 32.5 - f64::from(extent),
-                    x_max: 32.25 + f64::from(extent),
-                    y_max: 32.5 + f64::from(extent),
-                },
+                bounds: crate::BoundingBox::new(
+                    32.25 - f64::from(extent),
+                    32.5 - f64::from(extent),
+                    32.25 + f64::from(extent),
+                    32.5 + f64::from(extent),
+                ),
             };
             let raster = |ink: &PreparedInkPen2V9| {
                 let mut scene = Scene::new(Svg::new().width(64).height(64));
@@ -475,12 +475,7 @@ mod tests {
                 b: 153,
             },
             opacity: f64::from(f32::from(alpha) / 255.),
-            bounds: crate::BoundingBox {
-                x_min: 31.5,
-                y_min: 31.5,
-                x_max: 33.5,
-                y_max: 33.5,
-            },
+            bounds: crate::BoundingBox::new(31.5, 31.5, 33.5, 33.5),
         };
         let mut scene = Scene::new(Svg::new().width(64).height(64));
         render(&mut scene, &ink, None);
@@ -513,12 +508,7 @@ mod tests {
                 b: 153,
             },
             opacity: f64::from(f32::from(alpha) / 255.),
-            bounds: crate::BoundingBox {
-                x_min: 24.5,
-                y_min: 24.5,
-                x_max: 40.5,
-                y_max: 40.5,
-            },
+            bounds: crate::BoundingBox::new(24.5, 24.5, 40.5, 40.5),
         };
         let mut scene = Scene::new(Svg::new().width(64).height(64));
         render(&mut scene, &ink, Some(3));
@@ -604,12 +594,7 @@ mod tests {
             sample_ends: vec![0, 1],
             color: crate::Color { r: 0, g: 0, b: 0 },
             opacity: 0.0,
-            bounds: crate::BoundingBox {
-                x_min: 31.,
-                y_min: 31.,
-                x_max: 33.,
-                y_max: 33.,
-            },
+            bounds: crate::BoundingBox::new(31., 31., 33., 33.),
         };
         let mut scene = Scene::new(Svg::new().width(64).height(64));
         scene.retain_text();
@@ -629,12 +614,7 @@ mod tests {
                     records,
                     color: crate::Color { r: 0, g: 0, b: 0 },
                     opacity: 0.5,
-                    bounds: crate::BoundingBox {
-                        x_min: 31.,
-                        y_min: 31.,
-                        x_max: 33.,
-                        y_max: 33.,
-                    },
+                    bounds: crate::BoundingBox::new(31., 31., 33., 33.),
                 };
                 let mut scene = Scene::new(Svg::new().width(64).height(64));
                 scene.retain_text();
@@ -658,12 +638,7 @@ mod tests {
             sample_ends: vec![0, 1],
             color: crate::Color { r: 0, g: 0, b: 0 },
             opacity: 0.5,
-            bounds: crate::BoundingBox {
-                x_min: 31.,
-                y_min: 31.,
-                x_max: 33.,
-                y_max: 33.,
-            },
+            bounds: crate::BoundingBox::new(31., 31., 33., 33.),
         };
         let oversized = PreparedInkPen2V9 {
             records: vec![[32., 32., 1., 1., 0.25, 0.8, 1., 0., 0.]; 513],

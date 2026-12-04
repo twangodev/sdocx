@@ -305,12 +305,7 @@ mod tests {
 
     fn code() -> RichTextCodeBlock {
         RichTextCodeBlock {
-            bbox: BoundingBox {
-                x_min: 100.0,
-                y_min: 200.0,
-                x_max: 700.0,
-                y_max: 250.0,
-            },
+            bbox: BoundingBox::new(100.0, 200.0, 700.0, 250.0),
             rotation_degrees: None,
             title: None,
             body: Some(RichTextBox {
@@ -357,12 +352,7 @@ mod tests {
         let drawing = prepare_code_drawing(
             &content,
             ObjectSpanLayoutConstraint::OverPages,
-            BoundingBox {
-                x_min: 10.0,
-                y_min: 20.0,
-                x_max: 190.0,
-                y_max: 300.0,
-            },
+            BoundingBox::new(10.0, 20.0, 190.0, 300.0),
             RenderTheme::for_canvas(false),
             &renderer,
         )
@@ -426,12 +416,7 @@ mod tests {
             object_data: Vec::new(),
             content: Some(crate::RichTextObjectContent::Image(Box::new(
                 crate::PlacedImage {
-                    bbox: BoundingBox {
-                        x_min: 0.0,
-                        y_min: 0.0,
-                        x_max: 50.0,
-                        y_max: 100.0,
-                    },
+                    bbox: BoundingBox::new(0.0, 0.0, 50.0, 100.0),
                     rotation_degrees: None,
                     media_id: None,
                     media_index: None,
@@ -468,15 +453,7 @@ mod tests {
         for saved_height in [50.0, 300.0] {
             code.bbox.y_max = code.bbox.y_min + saved_height;
             let prepared = prepare(&code, 200.0);
-            assert_eq!(
-                prepared.copy,
-                BoundingBox {
-                    x_min: 580.0,
-                    y_min: 236.0,
-                    x_max: 652.0,
-                    y_max: 308.0,
-                }
-            );
+            assert_eq!(prepared.copy, BoundingBox::new(580.0, 236.0, 652.0, 308.0));
             assert_eq!(prepared.panel_bbox.y_max, 513.5);
             let layout = prepared.body_layout.unwrap();
             assert!((layout.height() - 121.5).abs() < 1e-10);

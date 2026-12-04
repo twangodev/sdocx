@@ -76,12 +76,7 @@ fn native_drawn_bounds_use_physical_edges_without_color_gating_and_f32_expansion
         }
         let mut table = tests::grid(&[100.0; 3], &[80.0; 3]);
         let [left, top, right, bottom] = case.native_raw_rect.map(f64::from);
-        table.bbox = BoundingBox {
-            x_min: left,
-            y_min: top,
-            x_max: right,
-            y_max: bottom,
-        };
+        table.bbox = BoundingBox::new(left, top, right, bottom);
         table.style.border = case.outer_border.map(border);
         table.style.default_cell_border = case.default_border.map(border);
         for cell in case.physical_cells {

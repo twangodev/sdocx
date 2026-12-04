@@ -172,12 +172,12 @@ impl<'a> ObjectBaseSource<'a> {
 }
 
 pub(crate) fn read_bbox(reader: &mut Reader<'_>) -> Result<BoundingBox> {
-    let bbox = BoundingBox {
-        x_min: reader.read_f64("left")?,
-        y_min: reader.read_f64("top")?,
-        x_max: reader.read_f64("right")?,
-        y_max: reader.read_f64("bottom")?,
-    };
+    let bbox = BoundingBox::new(
+        reader.read_f64("left")?,
+        reader.read_f64("top")?,
+        reader.read_f64("right")?,
+        reader.read_f64("bottom")?,
+    );
     if [bbox.x_min, bbox.y_min, bbox.x_max, bbox.y_max]
         .iter()
         .any(|value| !value.is_finite())

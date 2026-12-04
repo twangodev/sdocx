@@ -1836,12 +1836,7 @@ mod tests {
         marker_pdf_with_bounds(
             marker_id,
             include_unrelated_image,
-            BoundingBox {
-                x_min: 1.0,
-                y_min: 1.0,
-                x_max: 5.0,
-                y_max: 5.0,
-            },
+            BoundingBox::new(1.0, 1.0, 5.0, 5.0),
             20.0,
             20.0,
             1.0,
@@ -1849,12 +1844,7 @@ mod tests {
     }
 
     fn field() -> (CoverageMesh, BoundingBox) {
-        let bounds = BoundingBox {
-            x_min: 1.0,
-            y_min: 1.0,
-            x_max: 5.0,
-            y_max: 5.0,
-        };
+        let bounds = BoundingBox::new(1.0, 1.0, 5.0, 5.0);
         (
             mesh([[1.0, 1.0, 0.0], [5.0, 1.0, 0.5], [1.0, 5.0, 1.0]]),
             bounds,
@@ -1897,12 +1887,7 @@ mod tests {
 
     #[test]
     fn same_level_union_removes_internal_edges_and_keeps_small_regions() {
-        let bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 10.0,
-            y_max: 10.0,
-        };
+        let bounds = BoundingBox::new(0.0, 0.0, 10.0, 10.0);
         let left = vec![[1.0, 1.0], [5.0, 1.0], [5.0, 5.0], [1.0, 5.0]];
         let right = vec![[5.0, 1.0], [9.0, 1.0], [9.0, 5.0], [5.0, 5.0]];
         let union = union_polygons(&[left, right], bounds, &mut ContourWork::default()).unwrap();
@@ -1920,12 +1905,7 @@ mod tests {
 
     #[test]
     fn union_preserves_duplicate_coverage_and_nonzero_hole_winding() {
-        let bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 10.0,
-            y_max: 10.0,
-        };
+        let bounds = BoundingBox::new(0.0, 0.0, 10.0, 10.0);
         let rect = vec![[1.0, 1.0], [9.0, 1.0], [9.0, 9.0], [1.0, 9.0]];
         let duplicate = union_polygons(
             &[rect.clone(), rect.clone()],
@@ -1976,12 +1956,7 @@ mod tests {
             [base, base + 4.0, 1.0],
         ]);
         let polygon = clip_triangle(triangle, 0.9999).unwrap().unwrap();
-        let bounds = BoundingBox {
-            x_min: base,
-            y_min: base,
-            x_max: base + 4.0,
-            y_max: base + 4.0,
-        };
+        let bounds = BoundingBox::new(base, base, base + 4.0, base + 4.0);
         let union = union_polygons(&[polygon], bounds, &mut ContourWork::default()).unwrap();
         assert_eq!(union.len(), 1);
         assert_eq!(union[0].len(), 1);
@@ -2042,12 +2017,7 @@ mod tests {
 
     #[test]
     fn isocontour_stream_has_bounded_gray_levels_and_no_shading_dependency() {
-        let bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 1.0,
-            y_max: 1.0,
-        };
+        let bounds = BoundingBox::new(0.0, 0.0, 1.0, 1.0);
         let triangle = Triangle([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]]);
         let stream = isocontour_stream(&[triangle], bounds).unwrap();
         let text = std::str::from_utf8(&stream).unwrap();
@@ -2069,12 +2039,7 @@ mod tests {
 
     #[test]
     fn nearest_quantization_separates_threshold_from_painted_gray() {
-        let bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 1.0,
-            y_max: 1.0,
-        };
+        let bounds = BoundingBox::new(0.0, 0.0, 1.0, 1.0);
         let constant = |coverage| {
             Triangle([
                 [0.0, 0.0, coverage],
@@ -2136,12 +2101,7 @@ mod tests {
     fn tiny_island_with_remote_bounds_uses_component_local_overlay_and_path_mapping() {
         let remote = f64::from(1.0e20_f32);
         let remote_step = f64::from(1.0e14_f32);
-        let bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: remote + remote_step,
-            y_max: remote + remote_step,
-        };
+        let bounds = BoundingBox::new(0.0, 0.0, remote + remote_step, remote + remote_step);
         let tiny = Triangle([[0.0, 0.0, 1.0], [450.0, 0.0, 1.0], [0.0, 450.0, 1.0]]);
         let far = Triangle([
             [remote, remote, 0.0],
@@ -2176,12 +2136,7 @@ mod tests {
     fn tiny_islands_at_both_bbox_ends_remain_in_native_vector_forms() {
         let remote = f64::from(1.0e20_f32);
         let remote_step = f64::from(1.0e14_f32);
-        let bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: remote + remote_step,
-            y_max: remote + remote_step,
-        };
+        let bounds = BoundingBox::new(0.0, 0.0, remote + remote_step, remote + remote_step);
         let low = Triangle([[0.0, 0.0, 1.0], [450.0, 0.0, 1.0], [0.0, 450.0, 1.0]]);
         let high = Triangle([
             [remote, remote, 1.0],
@@ -2240,12 +2195,7 @@ mod tests {
             1,
             &mesh,
             [0, 0, 0],
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: remote,
-                y_max: remote,
-            },
+            BoundingBox::new(0.0, 0.0, remote, remote),
         );
         let mut document = Document::with_version("1.7");
         assert!(field_form(&mut document, &field).is_ok());
@@ -2265,12 +2215,7 @@ mod tests {
         ]);
         for remote_x in [remote, -remote] {
             let large = Triangle([[0.0, 0.0, 1.0], [remote_x, 0.0, 1.0], [0.0, 10_000.0, 1.0]]);
-            let bounds = BoundingBox {
-                x_min: remote_x.min(0.0),
-                y_min: 0.0,
-                x_max: remote_x.max(10_000.0),
-                y_max: 20_000.0,
-            };
+            let bounds = BoundingBox::new(remote_x.min(0.0), 0.0, remote_x.max(10_000.0), 20_000.0);
             let triangles = [small, large];
             let mesh_data = CoverageMesh {
                 triangles: triangles
@@ -2309,12 +2254,7 @@ mod tests {
             2,
             &normal,
             [0, 0, 0],
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 10_000.0,
-                y_max: 10_000.0,
-            },
+            BoundingBox::new(0.0, 0.0, 10_000.0, 10_000.0),
         );
         let mut normal_document = Document::with_version("1.7");
         assert!(field_form(&mut normal_document, &normal_field).is_ok());
@@ -2326,12 +2266,7 @@ mod tests {
 
     #[test]
     fn contour_work_budget_routes_to_legacy_type1_without_dropping_field() {
-        let bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 2.0,
-            y_max: 2.0,
-        };
+        let bounds = BoundingBox::new(0.0, 0.0, 2.0, 2.0);
         let first = Triangle([[0.0, 0.0, 1.0], [2.0, 0.0, 1.0], [0.0, 2.0, 1.0]]);
         let second = Triangle([[0.0, 0.0, 1.0], [2.0, 2.0, 1.0], [0.0, 2.0, 1.0]]);
         let mesh = CoverageMesh {
@@ -2372,12 +2307,7 @@ mod tests {
 
     #[test]
     fn empty_positive_meshes_produce_transparent_masks() {
-        let bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 1.0,
-            y_max: 1.0,
-        };
+        let bounds = BoundingBox::new(0.0, 0.0, 1.0, 1.0);
         let zero = Triangle([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
         let subthreshold = Triangle([[0.0, 0.0, 0.001], [1.0, 0.0, 0.001], [0.0, 1.0, 0.001]]);
         assert!(isocontour_stream(&[zero], bounds).unwrap().is_empty());
@@ -2426,17 +2356,7 @@ mod tests {
                     coverage: vertex.coverage,
                 }),
             });
-        let field = PdfInkField::mesh(
-            1,
-            &mesh,
-            [0, 0, 0],
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 1.0,
-                y_max: 1.0,
-            },
-        );
+        let field = PdfInkField::mesh(1, &mesh, [0, 0, 0], BoundingBox::new(0.0, 0.0, 1.0, 1.0));
         assert!(
             field_form(&mut Document::with_version("1.7"), &field)
                 .unwrap_err()
@@ -2447,12 +2367,7 @@ mod tests {
     #[test]
     fn rejects_mesh_without_any_non_degenerate_triangle() {
         let mesh = mesh([[0.0, 0.0, 0.0], [1.0, 1.0, 0.5], [2.0, 2.0, 1.0]]);
-        let bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 2.0,
-            y_max: 2.0,
-        };
+        let bounds = BoundingBox::new(0.0, 0.0, 2.0, 2.0);
         let field = PdfInkField::mesh(1, &mesh, [0, 0, 0], bounds);
         assert!(
             field_form(&mut Document::with_version("1.7"), &field)
@@ -2477,12 +2392,7 @@ mod tests {
                 (index % 3 == 2) as u8 as f32 * 0.7,
             ]
         });
-        let bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 1.0,
-            y_max: 1.0,
-        };
+        let bounds = BoundingBox::new(0.0, 0.0, 1.0, 1.0);
         for mode in [
             PdfRadialCoverage::DirectSourceOver,
             PdfRadialCoverage::EnhancedMax,
@@ -2532,12 +2442,7 @@ mod tests {
             &records,
             0.5,
             PdfRadialCoverage::EnhancedMax,
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 1.0,
-                y_max: 1.0,
-            },
+            BoundingBox::new(0.0, 0.0, 1.0, 1.0),
         );
         let mut document = Document::with_version("1.7");
         let before = document.objects.len();
@@ -2554,12 +2459,12 @@ mod tests {
             [base + delta, base, 0.5],
             [base, base + delta, 1.0],
         ]);
-        let bounds = BoundingBox {
-            x_min: f64::from(base),
-            y_min: f64::from(base),
-            x_max: f64::from(base + delta),
-            y_max: f64::from(base + delta),
-        };
+        let bounds = BoundingBox::new(
+            f64::from(base),
+            f64::from(base),
+            f64::from(base + delta),
+            f64::from(base + delta),
+        );
         let triangles = triangles(&mesh).unwrap();
         assert!(plane(triangles[0]).3 != 0.0);
         assert!(!isocontour_stream(&triangles, bounds).unwrap().is_empty());
@@ -2695,12 +2600,7 @@ mod tests {
 
     #[test]
     fn radial_circle_marker_becomes_transparent_ordered_rgb_vector_form() {
-        let bounds = BoundingBox {
-            x_min: 1.0,
-            y_min: 1.0,
-            x_max: 5.0,
-            y_max: 5.0,
-        };
+        let bounds = BoundingBox::new(1.0, 1.0, 5.0, 5.0);
         let records = [
             [3.0, 3.0, 1.5, 1.5, 0.0, 1.0, 0.25, 0.5, 0.75],
             [3.25, 3.0, 1.25, 1.25, 0.0, 1.0, 0.8, 0.1, 0.2],

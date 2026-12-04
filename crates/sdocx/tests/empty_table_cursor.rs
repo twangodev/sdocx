@@ -15,12 +15,7 @@ fn text(source: &str) -> RichTextBox {
 }
 
 fn document(constraint: ObjectSpanLayoutConstraint, percent: f32) -> Document {
-    let bounds = BoundingBox {
-        x_min: 0.0,
-        y_min: 0.0,
-        x_max: 200.0,
-        y_max: 100.0,
-    };
+    let bounds = BoundingBox::new(0.0, 0.0, 200.0, 100.0);
     let mut empty = text("");
     empty.font_size = Some(100.0);
     empty.margins = Some([0.0, 2.0, 0.0, 3.0]);

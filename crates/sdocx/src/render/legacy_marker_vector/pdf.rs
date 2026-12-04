@@ -385,11 +385,6 @@ pub(crate) fn prepare_pencil(
     let root=w.add(Stream::new(dictionary!{"Type"=>"XObject","Subtype"=>"Form","FormType"=>1,"BBox"=>vec![0.into(),0.into(),1.into(),1.into()],"Resources"=>dictionary!{"ExtGState"=>tile_masks}},root.into_bytes()))?;
     Some((
         Prepared { writer: w, root },
-        crate::BoundingBox {
-            x_min: xmin as f64,
-            y_min: ymin as f64,
-            x_max: xmax as f64,
-            y_max: ymax as f64,
-        },
+        crate::BoundingBox::new(xmin as f64, ymin as f64, xmax as f64, ymax as f64),
     ))
 }

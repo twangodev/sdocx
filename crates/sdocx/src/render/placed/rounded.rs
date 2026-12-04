@@ -260,12 +260,12 @@ mod tests {
 
     #[test]
     fn radius_is_recovered_from_the_reconstructed_native_coordinate() {
-        let rect = NativeRect::new(crate::BoundingBox {
-            x_min: 393_669.656_25,
-            y_min: 0.0,
-            x_max: 2_000_000.0,
-            y_max: 2_000_000.0,
-        })
+        let rect = NativeRect::new(crate::BoundingBox::new(
+            393_669.656_25,
+            0.0,
+            2_000_000.0,
+            2_000_000.0,
+        ))
         .unwrap();
         let mut corners = Corners::read(&PATH).unwrap();
         corners

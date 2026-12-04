@@ -52,12 +52,7 @@ const METRICS: &[Metric] = &[
 ];
 
 fn bounds() -> BoundingBox {
-    BoundingBox {
-        x_min: 20.0,
-        y_min: 20.0,
-        x_max: 520.0,
-        y_max: 620.0,
-    }
+    BoundingBox::new(20.0, 20.0, 520.0, 620.0)
 }
 
 fn text() -> RichTextBox {

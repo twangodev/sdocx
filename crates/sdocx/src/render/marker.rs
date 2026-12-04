@@ -326,12 +326,12 @@ fn marker_bounds(x_min: f64, y_min: f64, x_max: f64, y_max: f64) -> Option<Bound
     if x_max <= x_min || y_max <= y_min {
         return None;
     }
-    Some(BoundingBox {
-        x_min: finite_native_geometry(x_min)?,
-        y_min: finite_native_geometry(y_min)?,
-        x_max: finite_native_geometry(x_max)?,
-        y_max: finite_native_geometry(y_max)?,
-    })
+    Some(BoundingBox::new(
+        finite_native_geometry(x_min)?,
+        finite_native_geometry(y_min)?,
+        finite_native_geometry(x_max)?,
+        finite_native_geometry(y_max)?,
+    ))
 }
 
 fn numbered_value(kind: BulletType, number: i32) -> Option<String> {

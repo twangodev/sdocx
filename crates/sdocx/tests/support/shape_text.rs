@@ -1,12 +1,7 @@
 use sdocx::{BoundingBox, Document, DocumentMetadata, NativeShape, Page, PageElement, RichTextBox};
 
 pub(crate) fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: left,
-        y_min: top,
-        x_max: left + width,
-        y_max: top + height,
-    }
+    BoundingBox::new(left, top, left + width, top + height)
 }
 
 pub(crate) fn text(source: &str) -> RichTextBox {

@@ -110,12 +110,7 @@ fn media_manifest() -> sdocx::MediaManifest {
 }
 
 fn bbox(x0: f64, y0: f64, x1: f64, y1: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: x0,
-        y_min: y0,
-        x_max: x1,
-        y_max: y1,
-    }
+    BoundingBox::new(x0, y0, x1, y1)
 }
 
 fn frame(kind: i16, properties: u16, fields: u32, fixed: &[u8], flexible: &[u8]) -> Vec<u8> {

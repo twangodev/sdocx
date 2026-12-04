@@ -119,12 +119,7 @@ fn parsed_native_indent_paper_certificate_matches_density_three_control() {
                 let fonts = FontBook::default();
                 let renderer = TextRenderer::new(settings, &fonts);
                 let frame = TextFrame {
-                    bbox: BoundingBox {
-                        x_min: 0.0,
-                        y_min: 0.0,
-                        x_max: f64::from(width),
-                        y_max: 0.0,
-                    },
+                    bbox: BoundingBox::new(0.0, 0.0, f64::from(width), 0.0),
                     gravity: None,
                     exclusions: &[],
                 };
@@ -221,12 +216,7 @@ fn parsed_native_indent_paper_certificate_matches_density_three_control() {
                 let fonts = FontBook::default();
                 let renderer = TextRenderer::new(settings, &fonts);
                 let frame = TextFrame {
-                    bbox: BoundingBox {
-                        x_min: 0.0,
-                        y_min: 0.0,
-                        x_max: f64::from(width),
-                        y_max: 0.0,
-                    },
+                    bbox: BoundingBox::new(0.0, 0.0, f64::from(width), 0.0),
                     gravity: None,
                     exclusions: &[],
                 };

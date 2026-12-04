@@ -24,12 +24,7 @@ const CONTEXTS: [Context; 2] = [Context::Placed, Context::Flow];
 
 fn text(source: &str) -> RichTextBox {
     RichTextBox {
-        bbox: BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 310.0,
-            y_max: 220.0,
-        },
+        bbox: BoundingBox::new(10.0, 20.0, 310.0, 220.0),
         text: source.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
         font_size: Some(SIZE as f32),

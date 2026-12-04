@@ -900,12 +900,7 @@ mod tests {
 
     #[test]
     fn positive_body_source_bounds_preserve_capture_and_reflow_ownership() {
-        let bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 240.0,
-            y_max: 600.0,
-        };
+        let bounds = BoundingBox::new(0.0, 0.0, 240.0, 600.0);
         for sections in [Vec::new(), vec![(0, 6)]] {
             let mut document = capture_document("AV abc", &sections);
             document.pages[0].width = 240;
@@ -950,15 +945,7 @@ mod tests {
             crate::parse_bytes(include_bytes!("../tests/fixtures/native_body_table.sdocx"))
                 .unwrap();
         let source = document.metadata.note_text.as_ref().unwrap();
-        assert_eq!(
-            source.bbox,
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 240.0,
-                y_max: 600.0,
-            }
-        );
+        assert_eq!(source.bbox, BoundingBox::new(0.0, 0.0, 240.0, 600.0));
         let original = source.clone();
         let page = layout_document(&document).pages.remove(0);
         let body = page.body_text_reflow(&document).unwrap();
@@ -1013,12 +1000,7 @@ mod tests {
                 object_data: Vec::new(),
                 content: Some(RichTextObjectContent::CodeBlock(Box::new(
                     crate::RichTextCodeBlock {
-                        bbox: BoundingBox {
-                            x_min: 10.0,
-                            y_min: 205.0,
-                            x_max: 100.0,
-                            y_max: 235.0,
-                        },
+                        bbox: BoundingBox::new(10.0, 205.0, 100.0, 235.0),
                         rotation_degrees: None,
                         title: None,
                         body: None,
@@ -1281,12 +1263,7 @@ mod tests {
                 object_type: crate::ObjectType::Image,
                 object_data: Vec::new(),
                 content: Some(RichTextObjectContent::Image(Box::new(crate::PlacedImage {
-                    bbox: BoundingBox {
-                        x_min: 10.0,
-                        y_min: 20.0,
-                        x_max: 40.0,
-                        y_max: 60.0,
-                    },
+                    bbox: BoundingBox::new(10.0, 20.0, 40.0, 60.0),
                     rotation_degrees: None,
                     media_id: None,
                     media_index: Some(7),

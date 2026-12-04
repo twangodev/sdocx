@@ -34,12 +34,7 @@ fn font_name(range: Range<u32>, name: &str) -> RichTextSpan {
 }
 
 fn document() -> Document {
-    let bbox = BoundingBox {
-        x_min: 10.0,
-        y_min: 20.0,
-        x_max: 310.0,
-        y_max: 220.0,
-    };
+    let bbox = BoundingBox::new(10.0, 20.0, 310.0, 220.0);
     let text = RichTextBox {
         bbox,
         text: "WW".into(),

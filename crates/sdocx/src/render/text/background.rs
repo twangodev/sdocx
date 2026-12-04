@@ -163,12 +163,7 @@ fn line_backgrounds_for_paint(
         }
         let left = origin + position.x;
         let right = left + placement.cluster.advance + position.extra_advance;
-        let bounds = BoundingBox {
-            x_min: left,
-            y_min: line.background_top,
-            x_max: right,
-            y_max: line.bottom,
-        };
+        let bounds = BoundingBox::new(left, line.background_top, right, line.bottom);
         if !background_bounds_visible(bounds, viewport) {
             continue;
         }
@@ -224,12 +219,12 @@ fn object_background_bounds(
     } else {
         placement.object.width()
     };
-    Some(BoundingBox {
-        x_min: left,
-        y_min: line.background_top,
-        x_max: left + width,
-        y_max: line.bottom,
-    })
+    Some(BoundingBox::new(
+        left,
+        line.background_top,
+        left + width,
+        line.bottom,
+    ))
 }
 
 fn background_bounds_visible(bounds: BoundingBox, viewport: Option<Viewport>) -> bool {
@@ -290,12 +285,7 @@ mod tests {
             object_data: Vec::new(),
             content: Some(crate::RichTextObjectContent::Image(Box::new(
                 crate::PlacedImage {
-                    bbox: BoundingBox {
-                        x_min: 0.0,
-                        y_min: 0.0,
-                        x_max: 30.0,
-                        y_max: 40.0,
-                    },
+                    bbox: BoundingBox::new(0.0, 0.0, 30.0, 40.0),
                     rotation_degrees: None,
                     media_id: None,
                     media_index: None,
@@ -321,12 +311,7 @@ mod tests {
         super::super::layout_text(
             &styled,
             TextFrame {
-                bbox: BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: width,
-                    y_max: 200.0,
-                },
+                bbox: BoundingBox::new(0.0, 0.0, width, 200.0),
                 gravity: Some(0),
                 exclusions: &[],
             },
@@ -466,12 +451,7 @@ mod tests {
         let mut layout = measure(&text, 200.0);
         let line = &mut layout.lines[0];
         line.background_top = 30.0;
-        let viewport = Viewport::new(BoundingBox {
-            x_min: 0.0,
-            y_min: 50.0,
-            x_max: 100.0,
-            y_max: 60.0,
-        });
+        let viewport = Viewport::new(BoundingBox::new(0.0, 50.0, 100.0, 60.0));
         let theme = RenderTheme::for_canvas(false);
         assert!(!viewport.text_visible(&styled, line, theme));
         let (rectangles, issues) = line_backgrounds(&styled, line, theme, Some(viewport));
@@ -479,12 +459,7 @@ mod tests {
         assert_eq!(rectangles.len(), 1);
         assert_eq!(rectangles[0].bounds.y_min, 30.0);
         line.line.placements.clear();
-        let margin = Viewport::new(BoundingBox {
-            x_min: 0.0,
-            y_min: 1.0,
-            x_max: 100.0,
-            y_max: 20.0,
-        });
+        let margin = Viewport::new(BoundingBox::new(0.0, 1.0, 100.0, 20.0));
         assert!(margin.line_visible(line));
         assert!(!margin.background_visible(line));
         let (rectangles, issues) = line_backgrounds(&styled, line, theme, Some(margin));
@@ -535,12 +510,7 @@ mod tests {
                     context: super::super::objects::ObjectMeasurementContext::Frame,
                     source: 1..2,
                     span_index: 0,
-                    bounds: BoundingBox {
-                        x_min: 0.0,
-                        y_min: 0.0,
-                        x_max: 20.0,
-                        y_max: 20.0,
-                    },
+                    bounds: BoundingBox::new(0.0, 0.0, 20.0, 20.0),
                     height: 20.0,
                     width: 20.0,
                     advance: 20.0,
@@ -679,12 +649,7 @@ mod tests {
         let layout = super::super::layout_text(
             &styled,
             TextFrame {
-                bbox: BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: 200.0,
-                    y_max: 200.0,
-                },
+                bbox: BoundingBox::new(0.0, 0.0, 200.0, 200.0),
                 gravity: Some(0),
                 exclusions: &[],
             },
@@ -866,12 +831,7 @@ mod tests {
             native_bands: None,
         };
         let theme = RenderTheme::for_canvas(false);
-        let offscreen = Viewport::new(BoundingBox {
-            x_min: 0.0,
-            y_min: 80.0,
-            x_max: 100.0,
-            y_max: 100.0,
-        });
+        let offscreen = Viewport::new(BoundingBox::new(0.0, 80.0, 100.0, 100.0));
         for canonical in [false, true] {
             let (rectangles, issues) =
                 line_backgrounds_for_paint(&styled, &line, theme, None, canonical);

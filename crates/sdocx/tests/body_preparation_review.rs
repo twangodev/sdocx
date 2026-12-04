@@ -16,12 +16,7 @@ fn document(source: &str, width: u32, height: u32, count: usize) -> Document {
                 uuid: format!("body-preparation-{index}"),
                 width,
                 height,
-                content_bbox: BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: f64::from(width),
-                    y_max: f64::from(height),
-                },
+                content_bbox: BoundingBox::new(0.0, 0.0, f64::from(width), f64::from(height)),
                 background_color: Some(if index % 2 == 0 {
                     Color {
                         r: 252,

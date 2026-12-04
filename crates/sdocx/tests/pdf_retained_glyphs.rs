@@ -31,12 +31,7 @@ fn options() -> PdfOptions {
 
 fn text(source: &str) -> RichTextBox {
     RichTextBox {
-        bbox: BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 310.0,
-            y_max: 220.0,
-        },
+        bbox: BoundingBox::new(10.0, 20.0, 310.0, 220.0),
         text: source.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
         font_size: Some(20.0),
@@ -538,12 +533,7 @@ fn partial_synthetic_styles_do_not_slant_or_stroke_the_normal_neighbor() {
 #[test]
 fn synthesized_glyph_fill_and_outline_follow_the_original_rotation_pivot() {
     let mut content = text("لَا");
-    content.bbox = BoundingBox {
-        x_min: 30.0,
-        y_min: 80.0,
-        x_max: 190.0,
-        y_max: 180.0,
-    };
+    content.bbox = BoundingBox::new(30.0, 80.0, 190.0, 180.0);
     content.rotation_degrees = Some(90.0);
     synthesize(&mut content, 0, 3);
     let bytes = export(content);
@@ -722,12 +712,7 @@ fn inline_code(content: &mut RichTextBox, index_utf16: i32, body: RichTextBox) {
         object_data: Vec::new(),
         content: Some(sdocx::RichTextObjectContent::CodeBlock(Box::new(
             sdocx::RichTextCodeBlock {
-                bbox: BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: 160.0,
-                    y_max: 100.0,
-                },
+                bbox: BoundingBox::new(0.0, 0.0, 160.0, 100.0),
                 rotation_degrees: None,
                 title: None,
                 body: Some(body),
@@ -799,12 +784,7 @@ fn inline_code_title_and_body_follow_the_object_source_anchor() {
 #[cfg(feature = "serde")]
 fn inline_table_cell_reading_order_is_row_major_at_the_object_anchor() {
     let mut content = text("A\u{fffc}لا");
-    let frame = BoundingBox {
-        x_min: 0.0,
-        y_min: 0.0,
-        x_max: 160.0,
-        y_max: 100.0,
-    };
+    let frame = BoundingBox::new(0.0, 0.0, 160.0, 100.0);
     let rows = [["Q", "R"], ["S", "T"]]
         .into_iter()
         .enumerate()
@@ -818,12 +798,12 @@ fn inline_table_cell_reading_order_is_row_major_at_the_object_anchor() {
                 .into_iter()
                 .enumerate()
                 .map(|(column, source)| {
-                    let bbox = BoundingBox {
-                        x_min: column as f64 * 80.0,
-                        y_min: row as f64 * 50.0,
-                        x_max: (column + 1) as f64 * 80.0,
-                        y_max: (row + 1) as f64 * 50.0,
-                    };
+                    let bbox = BoundingBox::new(
+                        column as f64 * 80.0,
+                        row as f64 * 50.0,
+                        (column + 1) as f64 * 80.0,
+                        (row + 1) as f64 * 50.0,
+                    );
                     let mut child = text(source);
                     child.bbox = bbox;
                     sdocx::RichTextTableCell {
@@ -967,12 +947,7 @@ fn arabic_combining_mark_keeps_independent_native_offsets() {
 fn native_contextual_glyph_positions_follow_the_text_box_rotation() {
     let source = "\u{2066}لا\u{2069}_123";
     let mut content = text(source);
-    content.bbox = BoundingBox {
-        x_min: 30.0,
-        y_min: 80.0,
-        x_max: 190.0,
-        y_max: 180.0,
-    };
+    content.bbox = BoundingBox::new(30.0, 80.0, 190.0, 180.0);
     content.rotation_degrees = Some(90.0);
     let bytes = export(content);
     assert_glyph(&glyphs(&bytes), 5365, 1168, 140.0, 98.173828125);
@@ -1255,12 +1230,7 @@ fn an_inline_code_object_keeps_neighboring_contextual_glyphs_and_its_own_text() 
         object_data: Vec::new(),
         content: Some(sdocx::RichTextObjectContent::CodeBlock(Box::new(
             sdocx::RichTextCodeBlock {
-                bbox: BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: 160.0,
-                    y_max: 100.0,
-                },
+                bbox: BoundingBox::new(0.0, 0.0, 160.0, 100.0),
                 rotation_degrees: None,
                 title: None,
                 body: Some(text("Q")),

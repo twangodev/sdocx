@@ -395,12 +395,7 @@ fn parsed_saved_page_sections_remain_separate_from_measured_page_ownership() {
     let existing = super::super::text::layout_capture_text(
         &styled,
         super::super::text::TextFrame {
-            bbox: crate::BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 90.0,
-                y_max: 0.0,
-            },
+            bbox: crate::BoundingBox::new(0.0, 0.0, 90.0, 0.0),
             gravity: None,
             exclusions: &[],
         },

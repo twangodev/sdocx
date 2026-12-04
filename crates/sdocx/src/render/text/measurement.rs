@@ -155,12 +155,12 @@ impl FontGeometry {
     ) -> BoundingBox {
         let x = origin[0] + glyph.owner_offset[0];
         let baseline = origin[1] + glyph.owner_offset[1];
-        BoundingBox {
-            x_min: x + self.project(f64::from(ink.x_min)),
-            y_min: baseline - self.project(f64::from(ink.y_max)),
-            x_max: x + self.project(f64::from(ink.x_max)),
-            y_max: baseline - self.project(f64::from(ink.y_min)),
-        }
+        BoundingBox::new(
+            x + self.project(f64::from(ink.x_min)),
+            baseline - self.project(f64::from(ink.y_max)),
+            x + self.project(f64::from(ink.x_max)),
+            baseline - self.project(f64::from(ink.y_min)),
+        )
     }
 
     pub fn vertical_ink_bounds(

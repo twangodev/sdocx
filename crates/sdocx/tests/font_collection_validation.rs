@@ -53,12 +53,7 @@ fn render(bytes: Vec<u8>) -> sdocx::RenderedPage {
     database.set_sans_serif_family("Roboto");
     let fonts = FontBook::new(Arc::new(database));
     assert_eq!(fonts.resolve("Roboto", false, false).unwrap().index, 0);
-    let bounds = BoundingBox {
-        x_min: 10.0,
-        y_min: 10.0,
-        x_max: 290.0,
-        y_max: 190.0,
-    };
+    let bounds = BoundingBox::new(10.0, 10.0, 290.0, 190.0);
     let text = RichTextBox {
         bbox: bounds,
         text: "Font validation".into(),

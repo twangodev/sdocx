@@ -937,12 +937,7 @@ mod tests {
         shape.path_data.clear();
         shape.metadata.uuid = "report geometry".into();
         shape.metadata.visible = true;
-        shape.geometry_bbox = sdocx::BoundingBox {
-            x_min: 10.0,
-            y_min: 10.0,
-            x_max: 30.0,
-            y_max: 30.0,
-        };
+        shape.geometry_bbox = sdocx::BoundingBox::new(10.0, 10.0, 30.0, 30.0);
         shape.rotation_degrees = 0.0;
         for page in &mut parsed.document.pages {
             page.objects = vec![

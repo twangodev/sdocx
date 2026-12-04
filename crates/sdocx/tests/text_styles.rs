@@ -38,12 +38,7 @@ fn uses_prepared_table_drawing(context: Context) -> bool {
 }
 
 fn bounds() -> BoundingBox {
-    BoundingBox {
-        x_min: 20.0,
-        y_min: 20.0,
-        x_max: 1620.0,
-        y_max: 420.0,
-    }
+    BoundingBox::new(20.0, 20.0, 1620.0, 420.0)
 }
 
 fn text(value: &str) -> RichTextBox {

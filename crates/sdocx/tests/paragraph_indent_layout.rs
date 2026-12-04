@@ -13,12 +13,7 @@ fn document(alignment: u32, direction: u32, value: &str, width: f64) -> Document
         payload,
     };
     let content = RichTextBox {
-        bbox: BoundingBox {
-            x_min: 20.0,
-            y_min: 20.0,
-            x_max: 20.0 + width,
-            y_max: 220.0,
-        },
+        bbox: BoundingBox::new(20.0, 20.0, 20.0 + width, 220.0),
         text: value.into(),
         font_size: Some(10.0),
         paragraphs: vec![

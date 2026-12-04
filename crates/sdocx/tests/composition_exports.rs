@@ -10,12 +10,7 @@ use sdocx::{
 };
 
 fn bounds(left: f64, top: f64, right: f64, bottom: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: left,
-        y_min: top,
-        x_max: right,
-        y_max: bottom,
-    }
+    BoundingBox::new(left, top, right, bottom)
 }
 
 fn stroke(color: Color, points: [[f64; 2]; 2]) -> PageObject {

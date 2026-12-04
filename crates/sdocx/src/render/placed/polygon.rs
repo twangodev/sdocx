@@ -179,13 +179,7 @@ mod tests {
     use crate::BoundingBox;
 
     fn rect() -> NativeRect {
-        NativeRect::new(BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 200.0,
-            y_max: 100.0,
-        })
-        .unwrap()
+        NativeRect::new(BoundingBox::new(0.0, 0.0, 200.0, 100.0)).unwrap()
     }
 
     fn hexagon() -> [[f32; 2]; 6] {
@@ -313,13 +307,8 @@ mod tests {
 
     #[test]
     fn native_center_clamping_keeps_endpoint_rounding_instead_of_substituting_half_width() {
-        let rect = NativeRect::new(BoundingBox {
-            x_min: 16_777_216.0,
-            y_min: 0.0,
-            x_max: 16_777_222.0,
-            y_max: 100.0,
-        })
-        .unwrap();
+        let rect =
+            NativeRect::new(BoundingBox::new(16_777_216.0, 0.0, 16_777_222.0, 100.0)).unwrap();
         let points = hexagon().map(|[x, y]| [rect.left + x * 0.03, y]);
         let points =
             apply_hexagon_control(points, [16_777_220.0, 0.0], &rect, false, false).unwrap();
@@ -330,13 +319,7 @@ mod tests {
 
     #[test]
     fn native_margin_intermediate_overflow_is_reported() {
-        let rect = NativeRect::new(BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 1e37,
-            y_max: 100.0,
-        })
-        .unwrap();
+        let rect = NativeRect::new(BoundingBox::new(0.0, 0.0, 1e37, 100.0)).unwrap();
         let points = hexagon().map(|[x, y]| [x * 5e34, y]);
         assert!(matches!(
             hexagon_insets(points, &rect),

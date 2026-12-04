@@ -21,12 +21,7 @@ fn code(anchor: i32) -> RichTextObjectSpan {
         object_data: Vec::new(),
         content: Some(RichTextObjectContent::CodeBlock(Box::new(
             RichTextCodeBlock {
-                bbox: BoundingBox {
-                    x_min: 20.0,
-                    y_min: 20.0,
-                    x_max: 420.0,
-                    y_max: 420.0,
-                },
+                bbox: BoundingBox::new(20.0, 20.0, 420.0, 420.0),
                 rotation_degrees: None,
                 title: None,
                 body: Some(text("OBJECT CONTENT", Vec::new())),

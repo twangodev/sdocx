@@ -1510,12 +1510,7 @@ mod tests {
             sample_ends: vec![1],
             terminal_start: 1,
             terminal_end: 1,
-            bounds: Some(BoundingBox {
-                x_min: 10.0,
-                y_min: 10.0,
-                x_max: 30.0,
-                y_max: 30.0,
-            }),
+            bounds: Some(BoundingBox::new(10.0, 10.0, 30.0, 30.0)),
         };
         let mut registry = NativeInkRegistry::default();
         registry.register(&mesh, [0x33, 0x66, 0x99], 0.5).unwrap();

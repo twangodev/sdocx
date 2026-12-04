@@ -1414,12 +1414,7 @@ mod tests {
                 context: super::super::objects::ObjectMeasurementContext::Frame,
                 source: 0..1,
                 span_index: 0,
-                bounds: crate::BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: 100.0,
-                    y_max: 80.0,
-                },
+                bounds: crate::BoundingBox::new(0.0, 0.0, 100.0, 80.0),
                 width: 100.0,
                 advance: 100.0,
                 height: 80.0,

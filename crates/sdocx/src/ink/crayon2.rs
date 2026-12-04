@@ -1000,12 +1000,7 @@ mod tests {
             P { x: 82., y: 60. },
         ];
         let mut stroke = matched_stroke(&points, &[0.3, 0.6, 1.]);
-        stroke.bbox = crate::BoundingBox {
-            x_min: 50.,
-            y_min: 50.,
-            x_max: 100.,
-            y_max: 100.,
-        };
+        stroke.bbox = crate::BoundingBox::new(50., 50., 100., 100.);
         let native = parse_profile(&fixture());
         let document = crate::Document {
             metadata: Default::default(),

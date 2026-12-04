@@ -60,12 +60,7 @@ fn document(table: crate::RichTextTable) -> Document {
         layout_option: ObjectSpanLayoutOption::Inline,
         layout_constraint: ObjectSpanLayoutConstraint::OverPages,
     }];
-    let bounds = BoundingBox {
-        x_min: 0.0,
-        y_min: 0.0,
-        x_max: 360.0,
-        y_max: 400.0,
-    };
+    let bounds = BoundingBox::new(0.0, 0.0, 360.0, 400.0);
     Document {
         pages: vec![Page {
             uuid: "measurement-width".into(),

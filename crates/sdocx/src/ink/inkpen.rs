@@ -75,12 +75,7 @@ impl Bounds {
     }
     fn finish(self) -> BoundingBox {
         let b = self.0.unwrap_or([0.; 4]);
-        BoundingBox {
-            x_min: b[0] as f64,
-            y_min: b[1] as f64,
-            x_max: b[2] as f64,
-            y_max: b[3] as f64,
-        }
+        BoundingBox::new(b[0] as f64, b[1] as f64, b[2] as f64, b[3] as f64)
     }
 }
 

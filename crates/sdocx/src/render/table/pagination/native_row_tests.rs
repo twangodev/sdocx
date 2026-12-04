@@ -152,12 +152,7 @@ fn native_warm_row_sizing_uses_owner_measurements() {
             callback_top: 0.0,
             content_bbox: BoundingBox::default(),
             topology,
-            measured_bbox: BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 0.0,
-                y_max: 0.0,
-            },
+            measured_bbox: BoundingBox::new(0.0, 0.0, 0.0, 0.0),
             rows,
             min_first_page_height: 0.0,
             constraint: ObjectSpanLayoutConstraint::OverPages,

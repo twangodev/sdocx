@@ -340,12 +340,7 @@ mod tests {
                     uuid: "marker3-tool-one".into(),
                     width: 256,
                     height: 256,
-                    content_bbox: BoundingBox {
-                        x_min: 30.0,
-                        y_min: 30.0,
-                        x_max: 70.0,
-                        y_max: 60.0,
-                    },
+                    content_bbox: BoundingBox::new(30.0, 30.0, 70.0, 60.0),
                     objects: vec![crate::PageObject::from(stroke)],
                     ..crate::Page::default()
                 }],
@@ -1175,12 +1170,7 @@ mod tests {
                     uuid: "marker3".into(),
                     width: 128,
                     height: 32,
-                    content_bbox: BoundingBox {
-                        x_min: 19.5,
-                        y_min: 11.5,
-                        x_max: 48.5,
-                        y_max: 20.5,
-                    },
+                    content_bbox: BoundingBox::new(19.5, 11.5, 48.5, 20.5),
                     objects: vec![crate::PageObject::from(stroke)],
                     ..crate::Page::default()
                 }],
@@ -1263,12 +1253,7 @@ mod tests {
                         uuid: "marker3-control".into(),
                         width: 128,
                         height: 64,
-                        content_bbox: BoundingBox {
-                            x_min: 19.5,
-                            y_min: 11.5,
-                            x_max: 49.0,
-                            y_max: 31.0,
-                        },
+                        content_bbox: BoundingBox::new(19.5, 11.5, 49.0, 31.0),
                         objects: vec![crate::PageObject::from(stroke)],
                         ..crate::Page::default()
                     }],

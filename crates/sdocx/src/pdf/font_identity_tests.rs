@@ -2,12 +2,7 @@ use super::*;
 use crate::{BoundingBox, Color, DocumentMetadata, Page, PageElement, RichTextBox};
 
 fn scene() -> crate::render::RenderedScene {
-    let bounds = BoundingBox {
-        x_min: 10.0,
-        y_min: 10.0,
-        x_max: 90.0,
-        y_max: 90.0,
-    };
+    let bounds = BoundingBox::new(10.0, 10.0, 90.0, 90.0);
     let content = RichTextBox {
         bbox: bounds,
         text: "W".into(),
@@ -101,12 +96,7 @@ fn pdf_with_svg_font(font_bytes: Vec<u8>, text_color: Color) -> lopdf::Document 
     database.load_font_data(font_bytes);
     database.set_sans_serif_family("Roboto");
     let fonts = FontBook::new(Arc::new(database));
-    let bounds = BoundingBox {
-        x_min: 10.0,
-        y_min: 10.0,
-        x_max: 90.0,
-        y_max: 90.0,
-    };
+    let bounds = BoundingBox::new(10.0, 10.0, 90.0, 90.0);
     let document = Document {
         metadata: DocumentMetadata {
             default_page_dimensions: Some((100, 100)),

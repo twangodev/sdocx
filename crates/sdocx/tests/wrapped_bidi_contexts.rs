@@ -13,12 +13,7 @@ enum Context {
 
 fn render(context: Context, source: &str, width: u32, replay: bool) -> RenderedPage {
     let mut text = RichTextBox {
-        bbox: BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 10.0 + f64::from(width),
-            y_max: 320.0,
-        },
+        bbox: BoundingBox::new(10.0, 20.0, 10.0 + f64::from(width), 320.0),
         text: source.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
         font_size: Some(20.0),

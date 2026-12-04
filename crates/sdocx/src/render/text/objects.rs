@@ -290,12 +290,7 @@ mod tests {
             object_type: ObjectType::Image,
             object_data: Vec::new(),
             content: Some(RichTextObjectContent::Image(Box::new(PlacedImage {
-                bbox: BoundingBox {
-                    x_min: -10.0,
-                    y_min: -20.0,
-                    x_max: -10.0 + width,
-                    y_max: 40.0,
-                },
+                bbox: BoundingBox::new(-10.0, -20.0, -10.0 + width, 40.0),
                 rotation_degrees: None,
                 media_id: None,
                 media_index: None,
@@ -552,36 +547,11 @@ mod tests {
     fn native_float_overflow_rejects_finite_coordinates_and_extents() {
         let maximum = f64::from(f32::MAX);
         for bounds in [
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 1e308,
-                y_max: 60.0,
-            },
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 30.0,
-                y_max: 1e308,
-            },
-            BoundingBox {
-                x_min: 1e100,
-                y_min: 0.0,
-                x_max: 2e100,
-                y_max: 60.0,
-            },
-            BoundingBox {
-                x_min: -maximum,
-                y_min: 0.0,
-                x_max: maximum,
-                y_max: 60.0,
-            },
-            BoundingBox {
-                x_min: 0.0,
-                y_min: -maximum,
-                x_max: 30.0,
-                y_max: maximum,
-            },
+            BoundingBox::new(0.0, 0.0, 1e308, 60.0),
+            BoundingBox::new(0.0, 0.0, 30.0, 1e308),
+            BoundingBox::new(1e100, 0.0, 2e100, 60.0),
+            BoundingBox::new(-maximum, 0.0, maximum, 60.0),
+            BoundingBox::new(0.0, -maximum, 30.0, maximum),
         ] {
             assert!(
                 [bounds.x_min, bounds.y_min, bounds.x_max, bounds.y_max]
@@ -617,12 +587,7 @@ mod tests {
         let maximum = f64::from(f32::MAX);
         let mut span = image(0, 30.0);
         if let Some(RichTextObjectContent::Image(image)) = span.content.as_mut() {
-            image.bbox = BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: maximum,
-                y_max: maximum,
-            };
+            image.bbox = BoundingBox::new(0.0, 0.0, maximum, maximum);
             assert!(valid_bounds(image.bbox));
             image.rotation_degrees = Some(45.0);
         }
@@ -634,12 +599,12 @@ mod tests {
 
     #[test]
     fn float_representability_validation_preserves_original_double_precision() {
-        let bounds = BoundingBox {
-            x_min: 0.1234567890123456,
-            y_min: 0.9876543210987654,
-            x_max: 100.98765432109876,
-            y_max: 60.123456789012344,
-        };
+        let bounds = BoundingBox::new(
+            0.1234567890123456,
+            0.9876543210987654,
+            100.98765432109876,
+            60.123456789012344,
+        );
         let mut code = image(0, 30.0);
         code.object_type = ObjectType::CodeBlock;
         code.content = Some(RichTextObjectContent::CodeBlock(Box::new(
@@ -681,12 +646,7 @@ mod tests {
 
     #[test]
     fn code_dimensions_do_not_depend_on_nested_text_content() {
-        let bounds = BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 100.0,
-            y_max: 200.0,
-        };
+        let bounds = BoundingBox::new(10.0, 20.0, 100.0, 200.0);
         let mut code = image(0, 20.0);
         code.object_type = ObjectType::CodeBlock;
         code.content = Some(RichTextObjectContent::CodeBlock(Box::new(
@@ -789,35 +749,30 @@ mod tests {
 
     #[test]
     fn table_uses_object_bounds_instead_of_content_bounds() {
-        let bounds = BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 100.0,
-            y_max: 200.0,
-        };
+        let bounds = BoundingBox::new(10.0, 20.0, 100.0, 200.0);
         let table = table_object(0, bounds);
         let text = text("\u{fffc}", vec![table]);
         let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
         assert_eq!(
             object_bounds(index.in_range(0..1)[0].span).unwrap(),
-            BoundingBox {
-                x_min: bounds.x_min - 0.5,
-                y_min: bounds.y_min - 0.5,
-                x_max: bounds.x_max + 0.5,
-                y_max: bounds.y_max + 0.5
-            }
+            BoundingBox::new(
+                bounds.x_min - 0.5,
+                bounds.y_min - 0.5,
+                bounds.x_max + 0.5,
+                bounds.y_max + 0.5
+            )
         );
         assert!(index.issues().is_empty());
     }
 
     #[test]
     fn table_border_expansion_uses_native_float_precision_and_rejects_invalid_originals() {
-        let bounds = BoundingBox {
-            x_min: 0.1234567890123456,
-            y_min: 0.9876543210987654,
-            x_max: 984.1234567890123,
-            y_max: 216.98765432109877,
-        };
+        let bounds = BoundingBox::new(
+            0.1234567890123456,
+            0.9876543210987654,
+            984.1234567890123,
+            216.98765432109877,
+        );
         let content = text("\u{fffc}", vec![table_object(0, bounds)]);
         let index = TextObjectIndex::new(&content, &TextIndex::new(&content.text));
         let selected = &index.in_range(0..1)[0];
@@ -847,12 +802,7 @@ mod tests {
 
     #[test]
     fn expanded_table_bounds_are_checked_before_the_object_consumes_source() {
-        let bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: f64::from(f32::MAX),
-            y_max: 20.0,
-        };
+        let bounds = BoundingBox::new(0.0, 0.0, f64::from(f32::MAX), 20.0);
         let mut span = table_object(1, bounds);
         if let Some(RichTextObjectContent::Table(table)) = span.content.as_mut() {
             let edge = crate::TableEdgeStyle {
@@ -898,43 +848,13 @@ mod tests {
         let text = text("\u{fffc}", vec![overflow]);
         let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
         assert_eq!(index.issues()[0].kind, ObjectDiagnosticKind::InvalidBounds);
-        assert!(valid_bounds(BoundingBox {
-            x_min: -40.0,
-            y_min: -20.0,
-            x_max: -10.0,
-            y_max: -5.0
-        }));
+        assert!(valid_bounds(BoundingBox::new(-40.0, -20.0, -10.0, -5.0)));
         for bounds in [
-            BoundingBox {
-                x_min: f64::NAN,
-                y_min: 0.0,
-                x_max: 10.0,
-                y_max: 10.0,
-            },
-            BoundingBox {
-                x_min: 0.0,
-                y_min: f64::NEG_INFINITY,
-                x_max: 10.0,
-                y_max: 10.0,
-            },
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 10.0,
-                x_max: 10.0,
-                y_max: 10.0,
-            },
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 11.0,
-                x_max: 10.0,
-                y_max: 10.0,
-            },
-            BoundingBox {
-                x_min: 0.0,
-                y_min: -f64::MAX,
-                x_max: 10.0,
-                y_max: f64::MAX,
-            },
+            BoundingBox::new(f64::NAN, 0.0, 10.0, 10.0),
+            BoundingBox::new(0.0, f64::NEG_INFINITY, 10.0, 10.0),
+            BoundingBox::new(0.0, 10.0, 10.0, 10.0),
+            BoundingBox::new(0.0, 11.0, 10.0, 10.0),
+            BoundingBox::new(0.0, -f64::MAX, 10.0, f64::MAX),
         ] {
             assert!(!valid_bounds(bounds));
         }

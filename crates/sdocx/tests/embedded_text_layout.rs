@@ -13,12 +13,7 @@ use sdocx::{RichTextParagraph, RichTextParagraphType};
 mod pdf_geometry;
 
 fn bounds() -> BoundingBox {
-    BoundingBox {
-        x_min: 20.0,
-        y_min: 20.0,
-        x_max: 420.0,
-        y_max: 420.0,
-    }
+    BoundingBox::new(20.0, 20.0, 420.0, 420.0)
 }
 
 fn text(value: &str) -> RichTextBox {
@@ -368,12 +363,12 @@ fn saved_grid(rows: usize, columns: usize, spans: &[(usize, u32, u32)]) -> RichT
                     let mut cell = template.cells[0].clone();
                     cell.column_index = column as u32;
                     cell.content = text(&format!("A{}", row * columns + column));
-                    cell.bbox = BoundingBox {
-                        x_min: 20.0 + column as f64 * 100.0,
-                        y_min: 20.0 + row as f64 * 100.0,
-                        x_max: 120.0 + column as f64 * 100.0,
-                        y_max: 120.0 + row as f64 * 100.0,
-                    };
+                    cell.bbox = BoundingBox::new(
+                        20.0 + column as f64 * 100.0,
+                        20.0 + row as f64 * 100.0,
+                        120.0 + column as f64 * 100.0,
+                        120.0 + row as f64 * 100.0,
+                    );
                     cell
                 })
                 .collect();
@@ -1413,12 +1408,7 @@ fn placed_live_code_candidate_reproduces_the_captured_page_gap() {
     else {
         panic!()
     };
-    parent.bbox = BoundingBox {
-        x_min: 20.0,
-        y_min: native_top,
-        x_max: 420.0,
-        y_max: 1997.751953125,
-    };
+    parent.bbox = BoundingBox::new(20.0, native_top, 420.0, 1997.751953125);
     parent.object_spans[0].layout_constraint = ObjectSpanLayoutConstraint::OverPagesOverlapPadding;
     let layout = sdocx::layout_document(&doc);
     for page in [

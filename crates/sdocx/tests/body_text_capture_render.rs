@@ -57,12 +57,7 @@ fn document(styled: bool) -> Document {
                 uuid: format!("capture-page-{index}"),
                 width: 360,
                 height: 40,
-                content_bbox: BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: 360.0,
-                    y_max: 40.0,
-                },
+                content_bbox: BoundingBox::new(0.0, 0.0, 360.0, 40.0),
                 background_color: None,
                 template: None,
                 background: Default::default(),
@@ -350,12 +345,7 @@ fn code_capture_document(styled: bool) -> Document {
         object_data: Vec::new(),
         content: Some(RichTextObjectContent::CodeBlock(Box::new(
             RichTextCodeBlock {
-                bbox: BoundingBox {
-                    x_min: 0.0,
-                    y_min: 0.0,
-                    x_max: 300.0,
-                    y_max: 10.0,
-                },
+                bbox: BoundingBox::new(0.0, 0.0, 300.0, 10.0),
                 rotation_degrees: None,
                 title: Some(title),
                 body: Some(body),
@@ -560,12 +550,7 @@ fn native_wrap_fallback_retains_a_complete_combining_cluster_in_a_narrow_root_fr
     let mut content = doc.metadata.note_text.take().unwrap();
     content.text = "e\u{301}".into();
     content.text_sections.clear();
-    content.bbox = BoundingBox {
-        x_min: 0.0,
-        y_min: 0.0,
-        x_max: 1.0,
-        y_max: 40.0,
-    };
+    content.bbox = BoundingBox::new(0.0, 0.0, 1.0, 40.0);
     doc.metadata = DocumentMetadata::default();
     doc.pages.truncate(1);
     doc.pages[0].objects = vec![PageElement::TextBox(content).into()];
