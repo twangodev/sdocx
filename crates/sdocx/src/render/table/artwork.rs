@@ -39,15 +39,6 @@ impl TableArtworkGeometry {
         }
     }
 
-    #[cfg(test)]
-    fn native_drawing(
-        constraint: ObjectSpanLayoutConstraint,
-        source_drawn_bounds: BoundingBox,
-        scroll_x: f32,
-    ) -> Result<Self, ObjectDiagnosticKind> {
-        Self::compatibility_export(constraint, source_drawn_bounds, [f64::from(scroll_x), 0.0])
-    }
-
     pub fn cached(self) -> bool {
         matches!(self, Self::Cached)
     }
@@ -96,17 +87,6 @@ impl TableArtworkGeometry {
             Self::Cached => path.on_frame(frame),
         }
     }
-}
-
-#[cfg(test)]
-fn offset_frame(frame: BoundingBox, origin: [f64; 2]) -> Result<BoundingBox, ObjectDiagnosticKind> {
-    let [left, top, right, bottom] = frame.f32_edges();
-    let [x, y] = origin.map(|coordinate| coordinate as f32);
-    let coordinates = [left + x, top + y, right + x, bottom + y];
-    if !coordinates.into_iter().all(f32::is_finite) {
-        return Err(ObjectDiagnosticKind::InvalidBounds);
-    }
-    Ok(BoundingBox::from_f32_edges(coordinates))
 }
 
 pub(super) struct CellBackgroundGeometry {
@@ -162,9 +142,3 @@ impl CellBackgroundGeometry {
 pub(super) fn finite_artwork_rect(rect: BoundingBox) -> bool {
     rect.f32_edges().into_iter().all(f32::is_finite)
 }
-
-#[cfg(test)]
-mod native_tests;
-
-#[cfg(test)]
-mod clone_origin_tests;

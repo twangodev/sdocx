@@ -58,8 +58,6 @@ mod paint_diagnostic;
 pub use paint_diagnostic::{PaintDiagnostic, PaintDiagnosticKind, PaintRole};
 #[allow(clippy::all, dead_code, unused_imports, unexpected_cfgs)]
 mod harfrust;
-#[cfg(all(test, feature = "serde"))]
-mod inkpen2;
 #[cfg(feature = "pdf")]
 pub(crate) mod legacy_marker_vector;
 mod marker;

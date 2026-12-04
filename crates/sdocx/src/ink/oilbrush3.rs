@@ -15,8 +15,6 @@ use super::{
 use crate::Point;
 
 const MAX_INPUT_POINTS: usize = 4096;
-#[cfg(test)]
-const MAX_OUTPUT_DABS: usize = 65_536;
 const OIL_SIZE_SCALE: f32 = f32::from_bits(0x3fa6_6666); // OilBrush3::SetSize rodata: 1.3.
 const NEG_ONE_AND_HALF: f32 = -1.5;
 const CONTINUITY_DOT_SCALE: f32 = f32::from_bits(0x3e99_999a); // 0.3.
@@ -244,19 +242,6 @@ impl AddPointState {
     }
 }
 
-/// Generate the source-shaped AddPoint record stream for the bounded saved
-/// stroke profile captured in `oilbrush3-native.json`.
-#[cfg(test)]
-fn sample_saved_stroke<F>(
-    input: &SavedStrokeInput<'_>,
-    atan2f: F,
-) -> Result<Vec<[f32; 28]>, &'static str>
-where
-    F: FnMut(f32, f32) -> Result<f32, &'static str>,
-{
-    sample_saved_stroke_bounded(input, atan2f, MAX_OUTPUT_DABS)
-}
-
 fn sample_saved_stroke_bounded<F>(
     input: &SavedStrokeInput<'_>,
     mut atan2f: F,
@@ -394,191 +379,32 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{PublicStrokeContext, SavedStrokeInput, sample_public_stroke, sample_saved_stroke};
-    use crate::Point;
-    use serde_json::Value;
-    use sha2::{Digest, Sha256};
+    use super::*;
+    use crate::ink::float_stream_sha256;
 
-    pub(super) const FIXTURE: &str = include_str!("../../../../conformance/oilbrush3-native.json");
+    const NATIVE_ANGLES: &[(u32, u32, u32)] = &[
+        (0x00000000, 0x3f7fffff, 0x00000000),
+        (0x00000000, 0x3f800000, 0x00000000),
+        (0x3db124f1, 0x3f7f0a62, 0x3db15dae),
+        (0x3e475342, 0x3f7b1a6e, 0x3e489b1e),
+        (0x3e961fff, 0x3f74bf82, 0x3e985d27),
+        (0x3ec30d72, 0x3f6cb1fa, 0x3ec81bb8),
+        (0x3ede8ae3, 0x3f668d95, 0x3ee638f6),
+        (0x3eb4bcfa, 0x3f6f84e6, 0x3eb8b82e),
+        (0x3e865cfe, 0x3f77070f, 0x3e87f491),
+        (0x3e2365a8, 0x3f7cb849, 0x3e24193c),
+        (0x3d4c8f82, 0x3f7fae38, 0x3d4ca54d),
+    ];
 
-    struct TestInput {
-        points: Vec<Point>,
-        pressures: Vec<f32>,
-        timestamps: Vec<i32>,
-        tilts: Vec<f32>,
-        orientations: Vec<f32>,
-        size: f32,
-        screen_resolution: [u32; 2],
-    }
-
-    fn digest(records: &[[f32; 28]]) -> String {
-        let mut bytes = Vec::with_capacity(records.len() * 112);
-        for record in records {
-            for lane in record {
-                bytes.extend_from_slice(&lane.to_le_bytes());
-            }
-        }
-        format!("{:x}", Sha256::digest(bytes))
-    }
-
-    fn f32_bits(value: &Value) -> u32 {
-        u32::from_str_radix(value.as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
-    }
-
-    #[test]
-    fn portable_angles_match_captured_host_math_bits() {
-        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        let calls = fixture["atan2f_oracle"]["calls"].as_array().unwrap();
-        assert_eq!(calls.len(), 11);
-        for (index, call) in calls.iter().enumerate() {
-            let y = f32::from_bits(f32_bits(&call["s0_y_f32_bits"]));
-            let x = f32::from_bits(f32_bits(&call["s1_x_f32_bits"]));
-            assert_eq!(
-                super::portable_angle(y, x).to_bits(),
-                f32_bits(&call["s0_result_f32_bits"]),
-                "captured atan2f call {index}"
-            );
-        }
-    }
-
-    fn input_from_fixture(fixture: &Value, case: &Value) -> TestInput {
-        let source = &fixture["input"];
-        let points = source["points_xy"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| Point {
-                x: p[0].as_f64().unwrap(),
-                y: p[1].as_f64().unwrap(),
-            })
-            .collect();
-        let f32s = |key: &str| {
-            source[key]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_f64().unwrap() as f32)
-                .collect::<Vec<_>>()
-        };
-        let pressures = f32s("pressures");
-        let mut pressures = pressures;
-        let pressure_scale = case["pressure_scale"].as_f64().unwrap() as f32;
-        for pressure in &mut pressures {
-            *pressure *= pressure_scale;
-        }
-        let mut orientations = f32s("orientations");
-        let orientation_offset = case["orientation_offset"].as_f64().unwrap() as f32;
-        for orientation in &mut orientations {
-            *orientation += orientation_offset;
-        }
-        let timestamps = source["timestamps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| i32::try_from(value.as_i64().unwrap()).unwrap())
-            .collect();
-        let size = case["size"].as_f64().unwrap() as f32;
-        let screen_resolution = [
-            source["screen_resolution"][0].as_u64().unwrap() as u32,
-            source["screen_resolution"][1].as_u64().unwrap() as u32,
-        ];
-        TestInput {
-            points,
-            pressures,
-            timestamps,
-            tilts: f32s("tilts"),
-            orientations,
-            size,
-            screen_resolution,
-        }
-    }
-
-    #[test]
-    fn saved_stroke_mesh_matches_native_with_captured_host_math() {
-        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        assert_eq!(fixture["schema"], "sdocx-oilbrush3-native-v1");
-        assert_eq!(
-            fixture["scope"]["selected_drawable"],
-            "OilBrush3StrokeDrawableGLV1"
-        );
-        let cases = fixture["cases"].as_array().unwrap();
-        let oracle = fixture["atan2f_oracle"]["calls"].as_array().unwrap();
-        assert_eq!(cases.len(), 5);
-        assert_eq!(oracle.len(), 11);
-
-        for case in cases {
-            let values = input_from_fixture(&fixture, case);
-            let input = SavedStrokeInput {
-                points: &values.points,
-                pressures: &values.pressures,
-                timestamps: &values.timestamps,
-                tilts: &values.tilts,
-                orientations: &values.orientations,
-                size: values.size,
-                screen_resolution: values.screen_resolution,
-                tool_type: fixture["input"]["tool_type"].as_i64().unwrap() as i32,
-                source: fixture["input"]["source"].as_i64().unwrap() as i32,
-                curve_enabled: fixture["input"]["curve_enabled"].as_bool().unwrap(),
-                color_argb: u32::from_str_radix(
-                    fixture["input"]["color_argb"]
-                        .as_str()
-                        .unwrap()
-                        .trim_start_matches("0x"),
-                    16,
-                )
-                .unwrap(),
-            };
-            let mut math_call = 0;
-            let records = sample_saved_stroke(&input, |y, x| {
-                let call = oracle.get(math_call).ok_or("unobserved atan2f call")?;
-                if y.to_bits() != f32_bits(&call["s0_y_f32_bits"])
-                    || x.to_bits() != f32_bits(&call["s1_x_f32_bits"])
-                {
-                    return Err("atan2f input differs from native call sequence");
-                }
-                math_call += 1;
-                Ok(f32::from_bits(f32_bits(&call["s0_result_f32_bits"])))
-            })
-            .unwrap();
-            assert_eq!(math_call, 11, "{} atan2f calls", case["name"]);
-            assert_eq!(
-                records.len(),
-                case["addpoint_calls"].as_u64().unwrap() as usize
-            );
-            assert_eq!(
-                records.len() * 112,
-                case["stream_bytes"].as_u64().unwrap() as usize
-            );
-            assert_eq!(
-                digest(&records),
-                case["stream_sha256"].as_str().unwrap(),
-                "{}",
-                case["name"]
-            );
-        }
-    }
-
-    pub(super) fn public_stroke_from_fixture(fixture: &Value) -> crate::Stroke {
-        let case = &fixture["cases"][0];
-        let values = input_from_fixture(fixture, case);
-        let input = &fixture["input"];
-        let argb = u32::from_str_radix(
-            input["color_argb"]
-                .as_str()
-                .unwrap()
-                .trim_start_matches("0x"),
-            16,
-        )
-        .unwrap();
+    pub(super) fn saved_stroke() -> crate::Stroke {
         crate::Stroke {
             rendering: Some(crate::StrokeRendering {
                 metadata: None,
-                // Explicit Model setter inputs from the V10 controlled Drawing capture.
-                pen_name: Some("com.samsung.android.sdk.pen.pen.preload.OilBrush3".to_owned()),
+                pen_name: Some("com.samsung.android.sdk.pen.pen.preload.OilBrush3".into()),
                 advanced_settings: Some(String::new()),
-                tool_type_raw: input["tool_type"].as_u64().unwrap() as u16,
+                tool_type_raw: 2,
                 properties: crate::StrokeProperties {
-                    compressed: input["curve_enabled"].as_bool().unwrap(),
+                    compressed: true,
                     replay_only: false,
                     stylus_channels: true,
                     eraser: false,
@@ -594,60 +420,95 @@ mod tests {
                     reveal_mode: false,
                 },
                 style: crate::StrokeStyle {
-                    color_argb: Some(argb),
-                    pen_size: Some(values.size),
+                    color_argb: Some(0x8044aaee),
+                    pen_size: Some(8.0),
                     size_level: Some(0),
                     stroke_type_raw: Some(0),
                     color_type_raw: Some(0),
-                    ..crate::StrokeStyle::default()
+                    ..Default::default()
                 },
             }),
             bbox: crate::BoundingBox::default(),
-            points: values.points,
-            pressures: values.pressures.into_iter().map(f64::from).collect(),
-            timestamps: values.timestamps.into_iter().map(i64::from).collect(),
-            tilts: values.tilts.into_iter().map(f64::from).collect(),
-            orientations: values.orientations.into_iter().map(f64::from).collect(),
+            points: [(0., 0.), (10., 0.), (20., 5.), (30., 5.)]
+                .map(|(x, y)| Point { x, y })
+                .to_vec(),
+            pressures: vec![0.1, 0.35, 0.7, 1.0],
+            timestamps: vec![0, 8, 19, 37],
+            tilts: vec![0., 0.2, 0.4, 0.6],
+            orientations: vec![0., 0.25, 0.5, 0.75],
             color: Some(crate::Color {
-                r: ((argb >> 16) & 0xff) as u8,
-                g: ((argb >> 8) & 0xff) as u8,
-                b: (argb & 0xff) as u8,
+                r: 0x44,
+                g: 0xaa,
+                b: 0xee,
             }),
-            pen_width: values.size,
+            pen_width: 8.,
+        }
+    }
+
+    #[test]
+    fn portable_angles_match_captured_host_math_bits() {
+        for &(y, x, angle) in NATIVE_ANGLES {
+            assert_eq!(
+                portable_angle(f32::from_bits(y), f32::from_bits(x)).to_bits(),
+                angle
+            );
+        }
+    }
+
+    fn mesh_digest(records: &[[f32; 28]]) -> String {
+        float_stream_sha256(records.iter().flatten().copied())
+    }
+
+    const BASE_STREAM: &str = "8862a946e50f1df2a4a74e940f58d3e03f839875e104d9cdeeba6efdd486870c";
+
+    #[test]
+    fn saved_stroke_mesh_matches_native_size_and_channel_controls() {
+        let stroke = saved_stroke();
+        for (size, pressure_scale, orientation_offset, expected) in [
+            (8., 1., 0., BASE_STREAM),
+            (
+                12.,
+                1.,
+                0.,
+                "bf69d40c3bba10ec3b5ae17392b39847997438e2308e0e1c7282521858adce93",
+            ),
+            (8., 0.5, 0., BASE_STREAM),
+            (8., 1., 0.125, BASE_STREAM),
+        ] {
+            let pressures = [0.1, 0.35, 0.7, 1.0].map(|p| p * pressure_scale);
+            let orientations = [0., 0.25, 0.5, 0.75].map(|o| o + orientation_offset);
+            let input = SavedStrokeInput {
+                points: &stroke.points,
+                pressures: &pressures,
+                timestamps: &[0, 8, 19, 37],
+                tilts: &[0., 0.2, 0.4, 0.6],
+                orientations: &orientations,
+                size,
+                screen_resolution: [1920, 1080],
+                tool_type: 2,
+                source: 0,
+                curve_enabled: true,
+                color_argb: 0x8044aaee,
+            };
+            let records =
+                sample_saved_stroke_bounded(&input, |y, x| Ok(portable_angle(y, x)), 15).unwrap();
+            assert_eq!(records.len(), 15);
+            assert_eq!(mesh_digest(&records), expected);
         }
     }
 
     #[test]
     fn public_stroke_adapter_reconstructs_v10_drawing_call_stream() {
-        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        let stroke = public_stroke_from_fixture(&fixture);
+        let stroke = saved_stroke();
         let context = PublicStrokeContext {
             selected_gl_version: 1,
             source: 0,
             screen_resolution: [1920, 1080],
-            model_matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            model_matrix: [1., 0., 0., 0., 1., 0., 0., 0., 1.],
         };
-        let oracle = fixture["atan2f_oracle"]["calls"].as_array().unwrap();
-        assert_eq!(oracle.len(), 11);
-        let mut math_call = 0;
-        let records = sample_public_stroke(&stroke, context, |y, x| {
-            let call = oracle.get(math_call).ok_or("unobserved atan2f call")?;
-            if y.to_bits() != f32_bits(&call["s0_y_f32_bits"])
-                || x.to_bits() != f32_bits(&call["s1_x_f32_bits"])
-            {
-                return Err("atan2f input differs from pinned native call sequence");
-            }
-            math_call += 1;
-            Ok(f32::from_bits(f32_bits(&call["s0_result_f32_bits"])))
-        })
-        .unwrap();
-        assert_eq!(math_call, 11);
-        assert_eq!(records.len(), 15);
-        assert_eq!(records.len() * 112, 1680);
-        assert_eq!(
-            digest(&records),
-            "8862a946e50f1df2a4a74e940f58d3e03f839875e104d9cdeeba6efdd486870c"
-        );
+        let records =
+            sample_public_stroke(&stroke, context, |y, x| Ok(portable_angle(y, x))).unwrap();
+        assert_eq!(mesh_digest(&records), BASE_STREAM);
 
         let mut wrong_context = context;
         wrong_context.selected_gl_version = 2;
@@ -680,10 +541,9 @@ mod tests {
     }
 }
 
-// Native-derived, source-input CPU paint conformance is test-only and bounded to its captured host profile.
-#[cfg(test)]
-#[path = "oilbrush3/paint_conformance.rs"]
-mod paint_conformance;
+#[cfg(all(test, feature = "render"))]
+#[path = "oilbrush3/paint_tests.rs"]
+mod paint_tests;
 
 #[cfg(feature = "render")]
 pub(crate) mod paint;

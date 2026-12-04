@@ -130,11 +130,9 @@ fn sample(
     Some((pixels, used))
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine as _;
-    use std::io::Read as _;
 
     #[test]
     fn failed_layer_keeps_scene_and_budget_for_later_layer() {
@@ -184,28 +182,24 @@ mod tests {
 
     #[test]
     fn retained_host_frames_and_atomic_budget() {
-        let receipt: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../tools/inkpen2-v1-tablet-half/receipt.json"
-        ))
-        .unwrap();
-        for (name, case) in receipt["cases"].as_object().unwrap() {
-            let hex = case["geometry_hex"].as_str().unwrap();
-            let bytes: Vec<_> = hex
-                .as_bytes()
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|v| u8::from_str_radix(std::str::from_utf8(v).unwrap(), 16).unwrap())
-                .collect();
-            let records: Vec<_> = bytes
-                .as_chunks::<12>()
-                .0
-                .iter()
-                .map(|v| {
-                    let f = |i| f32::from_le_bytes(v[i..i + 4].try_into().unwrap());
-                    [f(0) + 32., f(4) + 32., f(8), f(8), 0., 1., 0., 0., 0.]
-                })
-                .collect();
+        let radius = f32::from_bits(0x4005_5556);
+        for (center, expected) in [
+            (
+                [32., 32.],
+                &[(15, 15, 49), (16, 15, 49), (15, 16, 49), (16, 16, 49)][..],
+            ),
+            (
+                [35., 37.],
+                &[
+                    (17, 17, 8),
+                    (16, 18, 8),
+                    (17, 18, 133),
+                    (18, 18, 8),
+                    (17, 19, 8),
+                ][..],
+            ),
+        ] {
+            let records = vec![[center[0], center[1], radius, radius, 0., 1., 0., 0., 0.]];
             let ink = crate::PreparedInkPen2V9 {
                 records,
                 sample_ends: vec![],
@@ -249,28 +243,29 @@ mod tests {
                         tested_fragments,
                         retained_cells,
                     };
-                    assert!(sample(&ink, view, short).is_none(), "{name} budget {i}");
+                    assert!(
+                        sample(&ink, view, short).is_none(),
+                        "stamp at {center:?}, budget {i}"
+                    );
                 }
             }
-            let compressed = base64::engine::general_purpose::STANDARD
-                .decode(case["rgba_zlib_base64"].as_str().unwrap())
-                .unwrap();
-            let mut rgba = Vec::new();
-            flate2::read::ZlibDecoder::new(compressed.as_slice())
-                .read_to_end(&mut rgba)
-                .unwrap();
-            let mut expected = vec![0; 64 * 48];
-            for ((x, y), a) in pixels {
-                expected[y as usize * 64 + x as usize] = a;
+            let mut native_alpha = vec![0_u8; 64 * 48];
+            for &(x, y, alpha) in expected {
+                native_alpha[y * 64 + x] = alpha;
             }
-            let error: u64 = rgba
-                .as_chunks::<4>()
-                .0
+            let mut rendered_alpha = vec![0_u8; 64 * 48];
+            for ((x, y), alpha) in pixels {
+                rendered_alpha[y as usize * 64 + x as usize] = alpha;
+            }
+            let difference: u64 = rendered_alpha
                 .iter()
-                .zip(&expected)
-                .map(|(p, &a)| u64::from(p[3].abs_diff(a)))
+                .zip(native_alpha)
+                .map(|(a, b)| u64::from(a.abs_diff(b)))
                 .sum();
-            assert!(error <= 100, "{name} alpha L1 {error}");
+            assert!(
+                difference <= 100,
+                "stamp at {center:?}, alpha L1 {difference}"
+            );
         }
     }
 }

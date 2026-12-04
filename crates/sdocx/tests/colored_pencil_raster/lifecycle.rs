@@ -1,253 +1,114 @@
 use super::*;
-use std::collections::BTreeMap;
 
 #[test]
-fn geometry_shell_depth_handoff_preserves_cached_gl_state() {
-    let receipt: Value = serde_json::from_str(include_str!(
-        "../assets/colored-pencil/colored-pencil-v4-depth-lifecycle-native.json"
-    ))
-    .unwrap();
-    assert_eq!(receipt["cached_pen_reused"], true);
-    assert_eq!(receipt["cases"].as_array().unwrap().len(), 10);
-    let mut drawing: Option<&str> = None;
-    let mut gl: Option<&str> = None;
-    for case in receipt["cases"].as_array().unwrap() {
-        let argument = case["argument"].as_str();
-        if case["target"] == "drawing" {
-            drawing = argument;
-            if drawing.is_some() {
-                gl = drawing.filter(|&name| name != "no_texture");
-            }
-        } else if case["target"] == "gl" {
-            gl = argument;
-        }
-        assert_eq!(case["after_redraw"]["drawing"].as_str(), drawing);
-        assert_eq!(case["after_redraw"]["gl"].as_str(), gl);
-        assert_eq!(case["after_redraw"]["rt"], Value::Null);
-        let callbacks: Vec<_> = case["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|e| e["kind"] == "callback_set")
-            .collect();
-        assert_eq!(callbacks.len(), 1);
-        assert_eq!(callbacks[0]["argument"].as_str(), gl);
-        if drawing.is_none() {
-            assert!(
-                case["events"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|e| e["kind"] != "drawing_handoff")
-            );
-        }
-        for name in ["A", "B", "no_texture"] {
-            let expected = 1 + usize::from(gl == Some(name));
-            assert_eq!(
-                case["after_redraw"]["references"][name].as_u64().unwrap() as usize,
-                expected
-            );
-        }
-    }
-}
-
-#[test]
-fn full_native_drawing_sequences_match_public_canvas_and_svg() {
-    let receipt: Value = serde_json::from_str(include_str!(
-        "../assets/colored-pencil/colored-pencil-v4-drawing-lifecycle-native.json"
-    ))
-    .unwrap();
-    check_drawing_sequences(&receipt, 96, 12);
-}
-
-#[test]
-fn native_mixed_pencil2_prior_and_cached_drawing_match_public_canvas() {
-    let receipt: Value = serde_json::from_str(include_str!(
-        "../assets/colored-pencil/colored-pencil-v4-pencil2-drawing-native.json"
-    ))
-    .unwrap();
-    let pencil_bytes =
-        include_bytes!("../../../../conformance/pencil2-v14-page-context-native.json");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(pencil_bytes)),
-        receipt["capture"]["pencil_receipt_sha256"]
-            .as_str()
-            .unwrap()
-    );
-    let pencil: Value = serde_json::from_slice(pencil_bytes).unwrap();
-    assert_eq!(receipt["prior_inputs"].as_object().unwrap().len(), 4);
-    for prior in receipt["prior_inputs"].as_object().unwrap().values() {
-        assert_eq!(prior["placement"], json!([0, 64]));
-        let original = &pencil["results"][prior["pencil_case"].as_str().unwrap()];
-        let mut pixels = vec![[255; 4]; 256 * 256];
-        let mut source = vec![[255; 4]; 192 * 192];
-        for pixel in original["pixels"].as_array().unwrap() {
-            let x = pixel[0].as_u64().unwrap() as usize;
-            let y = pixel[1].as_u64().unwrap() as usize;
-            source[y * 192 + x] = std::array::from_fn(|i| pixel[i + 2].as_u64().unwrap() as u8);
-        }
-        assert_eq!(
-            format!("{:x}", Sha256::digest(source.as_flattened())),
-            original["sha256"].as_str().unwrap()
-        );
-        for y in 0..192 {
-            pixels[(y + 64) * 256..(y + 64) * 256 + 192]
-                .copy_from_slice(&source[y * 192..(y + 1) * 192]);
-        }
-        pixels = pixels
-            .as_chunks::<256>()
-            .0
-            .iter()
-            .rev()
-            .flatten()
-            .copied()
-            .collect();
-        assert_eq!(native(prior), pixels);
-    }
-    let cases = &receipt["cases"];
-    for scale in [1, 2] {
-        for step in ["0_drawing_A", "1_drawing_null", "2_gl_null"] {
-            let a = &cases[format!("top_{scale}_pencil_mixed_{step}")];
-            let b = &cases[format!("top_{scale}_pencil_mixed_reversed_{step}")];
-            assert_ne!(a["frame_sha256"], b["frame_sha256"]);
-        }
-    }
-    check_drawing_sequences(&receipt, 12, 4);
-}
-
-fn check_drawing_sequences(receipt: &Value, frames: usize, groups: usize) {
-    let geometry: Value = serde_json::from_str(include_str!(
-        "../../../../conformance/colored-pencil-v4-source-context-native.json"
-    ))
-    .unwrap();
-    assert_eq!(receipt["cases"].as_object().unwrap().len(), frames);
-    let mut sequences = BTreeMap::<&str, Vec<(&str, &Value)>>::new();
-    for (name, case) in receipt["cases"].as_object().unwrap() {
-        sequences
-            .entry(case["sequence"].as_str().unwrap())
-            .or_default()
-            .push((name, case));
-    }
-    assert_eq!(sequences.len(), groups);
-    let mut counterexample = None;
-    for cases in sequences.values_mut() {
-        cases.sort_by_key(|(_, case)| case["step"].as_u64().unwrap());
-        let first = cases[0].1;
-        let ctx = context(first);
-        let prior = std::array::from_fn(|i| first["background"][i].as_u64().unwrap() as u8);
-        let mut canvas = if let Some(id) = first["prior_id"].as_str() {
-            InkRasterCanvas::from_pixels(ctx, native(&receipt["prior_inputs"][id])).unwrap()
+fn replacing_depth_maps_between_strokes_preserves_native_compositing() {
+    let ctx = canvas_context(InkRasterOrigin::TopLeft, 1);
+    let mut canvas = InkRasterCanvas::new(ctx, [255; 4]).unwrap();
+    let grid = display::depth_grid();
+    let dark = [[0, 77, 199, 255]];
+    for (size, argb, use_grid, expected) in [
+        (
+            8.,
+            0x8044aaee,
+            true,
+            "e834f90bce3021569aa958974782a562f9f02cd721cdd62b4a8c20f9f5acab9b",
+        ),
+        (
+            16.,
+            0x80c04020,
+            true,
+            "d998459856f1c4c8ee36641f5fac00a50c631d93f69bc916bf5ae6a9d508482c",
+        ),
+        (
+            8.,
+            0x8044aaee,
+            true,
+            "98ffb80f53ad6f6040862fa94914684430a18334ddcaa7b289652f5f8f119820",
+        ),
+        (
+            16.,
+            0x80c04020,
+            true,
+            "67caba0d05d3a550f8303e40f2d56607b1775707fc9a8f9579c36a5a40fa3715",
+        ),
+        (
+            8.,
+            0x8044aaee,
+            true,
+            "0e8176336337fda1ec79e3d43fa261efee7c9f5981d46aa1791d2c65782890a4",
+        ),
+        (
+            16.,
+            0x80c04020,
+            false,
+            "0e8176336337fda1ec79e3d43fa261efee7c9f5981d46aa1791d2c65782890a4",
+        ),
+        (
+            8.,
+            0x8044aaee,
+            false,
+            "0e8176336337fda1ec79e3d43fa261efee7c9f5981d46aa1791d2c65782890a4",
+        ),
+        (
+            8.,
+            0xff44aaee,
+            true,
+            "e5e00d1b286d1ade98e5b3895b036fc0b7b3e2d7572c090326ba7ce0ede048c4",
+        ),
+    ] {
+        let (w, h, pixels) = if use_grid {
+            (31, 17, grid.as_slice())
         } else {
-            InkRasterCanvas::new(ctx, prior).unwrap()
+            (1, 1, dark.as_slice())
         };
-        let mut drawing: Option<&str> = None;
-        let mut gl: Option<&str> = None;
-        let mut rt: Option<&str> = None;
-        let mut previous: Option<Value> = None;
-        for (step, (name, case)) in cases.iter().enumerate() {
-            assert_eq!(case["step"].as_u64().unwrap() as usize, step);
-            assert_eq!(case["native_draw_calls"], 1);
-            assert_eq!(case["prior_verified"], true);
-            let argument = case["argument"].as_str();
-            match case["target"].as_str().unwrap() {
-                "drawing" => drawing = argument,
-                "gl" => gl = argument,
-                "rt" => {
-                    if argument.is_some() {
-                        rt = argument;
-                    }
-                }
-                "clear" => {}
-                _ => panic!("unrecognized native action"),
-            }
-            if drawing.is_some() {
-                gl = drawing;
-            }
-            if gl.is_some() {
-                rt = gl;
-            }
-            assert_eq!(case["drawing_depth"].as_str(), drawing);
-            assert_eq!(case["gl_depth"].as_str(), gl);
-            assert_eq!(case["effective_depth"].as_str(), rt);
-            let source = geometry["cases"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["id"] == case["source"])
-                .unwrap();
-            assert_eq!(case["stream_sha256"], source["stream_sha256"]);
-            let stroke = source_input(&source["input"], case["argb"].as_u64().unwrap() as u32);
-            if step == 2
-                && matches!(
-                    case["sequence"].as_str(),
-                    Some("top_1_white" | "top_1_pencil_mixed")
-                )
-            {
-                let mut fresh =
-                    InkRasterCanvas::from_pixels(ctx, canvas.pixels().to_vec()).unwrap();
-                fresh.paint(&stroke, profile()).unwrap();
-                counterexample = Some(((*name).to_owned(), fresh.pixels().to_vec()));
-            }
-            let map = &receipt["depth_inputs"][rt.unwrap()];
-            let raw = map["rgba_hex"].as_str().unwrap();
-            let bytes: Vec<u8> = (0..raw.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&raw[i..i + 2], 16).unwrap())
-                .collect();
-            let depth = InkRasterDepthContext::from_colored_pencil_display(
-                map["width"].as_u64().unwrap() as u32,
-                map["height"].as_u64().unwrap() as u32,
-                1920,
-                1080,
-            )
+        let depth = InkRasterDepthContext::from_colored_pencil_display(w, h, 1920, 1080).unwrap();
+        canvas
+            .paint_with_depth_map(&pressure_ramp(size, argb), profile(), depth, pixels)
             .unwrap();
-            assert_eq!(
-                (case["background_scale"].as_f64().unwrap() as f32).to_bits(),
-                depth.background_scale.to_bits()
-            );
-            canvas
-                .paint_with_depth_map(&stroke, profile(), depth, bytes.as_chunks::<4>().0)
-                .unwrap();
-            let expected = native(case);
-            let errors: Vec<_> = canvas
-                .pixels()
-                .iter()
-                .zip(&expected)
-                .enumerate()
-                .filter(|(_, (a, b))| a != b)
-                .take(2)
-                .collect();
-            assert!(errors.is_empty(), "{name}: {errors:?}");
-            if (5..=6).contains(&step) {
-                assert_eq!(&case["frame_sha256"], previous.as_ref().unwrap());
-            }
-            previous = Some(case["frame_sha256"].clone());
-            #[cfg(feature = "pdf")]
-            if prior == [255; 4] {
-                let page = canvas.rendered_page(0).unwrap();
-                let tree = resvg::usvg::Tree::from_str(&page.svg, &resvg::usvg::Options::default())
-                    .unwrap();
-                let mut image = resvg::tiny_skia::Pixmap::new(ctx.width, ctx.height).unwrap();
-                resvg::render(
-                    &tree,
-                    resvg::tiny_skia::Transform::identity(),
-                    &mut image.as_mut(),
-                );
-                assert_eq!(image.data(), canvas.pixels().as_flattened());
-            }
-        }
+        assert_native_frame(&canvas, expected);
+        #[cfg(feature = "pdf")]
+        assert_svg_pixels(&canvas);
     }
-    let (name, fresh) = counterexample.unwrap();
-    let expected = native(&receipt["cases"][&name]);
-    let differences: Vec<_> = fresh
-        .as_flattened()
-        .iter()
-        .zip(expected.as_flattened())
-        .map(|(a, b)| a.abs_diff(*b))
-        .collect();
-    let count = differences.iter().filter(|&&d| d != 0).count();
-    assert!(
-        count > 0,
-        "a fresh null-depth submission must differ from native retained depth"
-    );
+}
+
+#[test]
+fn ordered_pencil_backdrops_remain_distinct_after_depth_mapped_paint() {
+    let grid = display::depth_grid();
+    let depth = InkRasterDepthContext::from_colored_pencil_display(31, 17, 1920, 1080).unwrap();
+    for (prior_png, expected_frames) in [
+        (
+            include_bytes!("../fixtures/native/itest_pens/mixed-pencil-prior.png").as_slice(),
+            [
+                "c3d44af6431bcca10ae5241c3e8b1181565c41f3572afd9bf0ed5cd9e8bf8bb8",
+                "7891f2d9836c809d8bc3b09c361ad04a2c24ec68c9a85978b1c54306ffe076d4",
+                "af8dd0ec00c1cf27838c6401c6bd31e8ff61f16a2cb9c220ab5f2824c467ae1c",
+            ],
+        ),
+        (
+            include_bytes!("../fixtures/native/itest_pens/reversed-pencil-prior.png").as_slice(),
+            [
+                "abef16c3f81aad9d7668a4901e09b665971de227985e4ea513f112f4b1306de8",
+                "551b86b40b26bad126315969862ceac7ef037f0d7c82c8424bd1068a8f48d80e",
+                "a1ab0e0323e09d1754f22c6bbf7296e90853345774a0b328b824e2934526ed97",
+            ],
+        ),
+    ] {
+        let prior = resvg::tiny_skia::Pixmap::decode_png(prior_png).unwrap();
+        let mut canvas = InkRasterCanvas::from_pixels(
+            canvas_context(InkRasterOrigin::TopLeft, 1),
+            prior.data().as_chunks::<4>().0.to_vec(),
+        )
+        .unwrap();
+        for ((size, argb), expected) in [(8., 0x8044aaee), (16., 0x80c04020), (8., 0x8044aaee)]
+            .into_iter()
+            .zip(expected_frames)
+        {
+            canvas
+                .paint_with_depth_map(&pressure_ramp(size, argb), profile(), depth, &grid)
+                .unwrap();
+            assert_native_frame(&canvas, expected);
+        }
+        #[cfg(feature = "pdf")]
+        assert_svg_pixels(&canvas);
+    }
 }

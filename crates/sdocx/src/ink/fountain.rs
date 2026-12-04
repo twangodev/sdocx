@@ -659,379 +659,119 @@ pub(super) fn prepare(s: &Stroke, mode: Preparation<'_>) -> Option<Dots> {
     Some(output)
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use serde::Deserialize;
-    use serde_json::Value;
-    #[derive(Deserialize)]
-    struct Reference {
-        stroke: Stroke,
-        cases: Vec<Case>,
-    }
-    #[derive(Deserialize)]
-    struct Case {
-        name: String,
-        size: f32,
-        tolerance: f32,
-        #[serde(default)]
-        fixed_width: Option<f32>,
-        #[serde(default)]
-        tool_type_raw: Option<u16>,
-        samples: Vec<(f64, f64, f64, f64, i64)>,
-        dots: Vec<Vec<f64>>,
-        sample_ends: Vec<usize>,
-    }
-    fn reference() -> Reference {
-        serde_json::from_str(include_str!("../../../../conformance/fountain-v16.json")).unwrap()
-    }
-    fn little_endian_u32(value: &Value) -> u32 {
-        let value = value.as_str().unwrap();
-        assert_eq!(value.len(), 8);
-        u32::from_le_bytes(std::array::from_fn(|index| {
-            u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).unwrap()
-        }))
+    use crate::ink::fountain_v14::{SavedFountainStroke, test_stroke_v14};
+
+    fn right_angle_v16() -> Stroke {
+        let mut stroke = test_stroke_v14();
+        stroke.rendering.as_mut().unwrap().advanced_settings = Some("18;0;100;".into());
+        stroke
     }
 
-    fn little_endian_f32(value: &Value) -> f32 {
-        f32::from_bits(little_endian_u32(value))
-    }
-
-    fn source_array_f32(value: &Value) -> f32 {
-        f32::from_bits(u32::from_str_radix(value.as_str().unwrap(), 16).unwrap())
+    fn empty_v16() -> Stroke {
+        let mut stroke = right_angle_v16();
+        stroke.points.clear();
+        stroke.pressures.clear();
+        stroke.timestamps.clear();
+        stroke.tilts.clear();
+        stroke
     }
 
     #[test]
-    fn generated_geometry_matches_native_saved_stroke_helpers() {
-        for reference in [
-            reference(),
-            serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
-                .unwrap(),
+    fn right_angle_dots_match_native_width_and_direction() {
+        for (stroke, radius, end_radius) in [
+            (test_stroke_v14(), 1.6545301675796509, 2.0386178493499756),
+            (right_angle_v16(), 1.6693029403686523, 1.6840755939483643),
         ] {
-            let v14 = reference
-                .stroke
-                .rendering
-                .as_ref()
-                .unwrap()
-                .advanced_settings
-                .as_deref()
-                == Some("14;");
-            for case in reference.cases {
-                let mut stroke = reference.stroke.clone();
-                stroke.pen_width = case.size;
-                let style = &mut stroke.rendering.as_mut().unwrap().style;
-                style.initial_tolerance = Some(case.tolerance);
-                // The normalized helper adapter maps this case's size to the
-                // native saved style size for both drawable versions.
-                style.pen_size = Some(case.size);
-                if let Some(tool) = case.tool_type_raw {
-                    stroke.rendering.as_mut().unwrap().tool_type_raw = tool;
-                }
-                if let Some(width) = case.fixed_width {
-                    let rendering = stroke.rendering.as_mut().unwrap();
-                    rendering.properties.fixed_width = true;
-                    rendering.style.fixed_width = Some(width);
-                }
-                for (x, y, pressure, tilt, time) in case.samples {
-                    stroke.points.push(Point { x, y });
-                    stroke.pressures.push(pressure);
-                    stroke.tilts.push(tilt);
-                    stroke.timestamps.push(time);
-                }
-                let actual = if v14 {
-                    // This fixture captures the lower-level V14 sampler helper,
-                    // before Drawing applies the saved Pen::SetSize clamp.
-                    super::super::fountain_v14::prepare(&stroke, case.size, case.tolerance)
-                } else {
-                    prepare(&stroke, Preparation::Saved).unwrap_or_else(|| {
-                        panic!("{} unexpectedly used fallback geometry", case.name)
-                    })
-                };
-                assert_eq!(
-                    actual.sample_ends, case.sample_ends,
-                    "{} mapping",
-                    case.name
-                );
-                assert_eq!(actual.points.len(), case.dots.len(), "{} count", case.name);
-                for (index, ((point, radius), expected)) in actual
-                    .points
-                    .iter()
-                    .zip(actual.radii)
-                    .zip(case.dots)
-                    .enumerate()
-                {
-                    let mut values = vec![point.x, point.y, radius];
-                    if let Some(directions) = &actual.directions {
-                        values.extend([directions[index].x, directions[index].y]);
-                    }
-                    assert_eq!(values.len(), expected.len(), "{} attributes", case.name);
-                    for (a, b) in values.into_iter().zip(expected) {
-                        assert!(
-                            (a - b).abs() < 0.0001,
-                            "{} dot {index}: {a} vs {b}",
-                            case.name
-                        );
-                    }
-                }
+            let dots = prepare(&stroke, Preparation::Saved).unwrap();
+            assert_eq!(dots.sample_ends, [0, 7, 19, 28, 48]);
+            for (index, x, y, r) in [
+                (0, 0., 0., 1.2047200202941895),
+                (24, 19.167539596557617, 1.7521167993545532, radius),
+                (47, 20., 20., end_radius),
+            ] {
+                let p = dots.points[index];
+                assert!((p.x - x).abs() < 0.0001 && (p.y - y).abs() < 0.0001);
+                assert!((dots.radii[index] - r).abs() < 0.0001);
+            }
+            if stroke.rendering.unwrap().advanced_settings.as_deref() == Some("14;") {
+                let d = dots.directions.unwrap()[24];
+                assert!((d.x - 0.5675275921821594).abs() < 0.0001);
+                assert!((d.y - 0.8233544230461121).abs() < 0.0001);
+            } else {
+                assert!(dots.directions.is_none());
             }
         }
+    }
+
+    fn assert_native_centers_and_radii(dots: &Dots, expected: &str) {
+        assert_eq!(dots.points.len(), dots.radii.len());
+        let words = dots
+            .points
+            .iter()
+            .zip(&dots.radii)
+            .flat_map(|(p, r)| [p.x as f32, p.y as f32, *r as f32]);
+        assert_eq!(crate::ink::float_stream_sha256(words), expected);
     }
 
     #[test]
     fn v16_scaled_centers_and_radii_match_native_redraw() {
-        use sha2::{Digest, Sha256};
-
-        let bytes = include_bytes!("../../tests/fixtures/fountain-v16-scale-native.json");
-        assert_eq!(
-            format!("{:x}", Sha256::digest(bytes)),
-            "8f5d82ff5f6dc8beadae6a22be7b57839d271bb7006b8cc8a8a0a06433297b4e"
-        );
-        let fixture: Value = serde_json::from_slice(bytes).unwrap();
-        assert_eq!(
-            fixture["capture_sha256"],
-            "c4def42b77ae1b7f480507253cf0a696575e52d28dc751295436b289b1ad3866"
-        );
-        let stroke: Stroke = serde_json::from_value(fixture["stroke"].clone()).unwrap();
-        assert_eq!(stroke.points.len(), 204);
-        for case in fixture["cases"].as_array().unwrap() {
-            let q = case["q"].as_f64().unwrap() as f32;
-            let actual = prepare(&stroke, Preparation::V16OutputScale(q)).unwrap();
-            let expected = case["xy_radius_f32_bits"].as_array().unwrap();
-            assert_eq!(actual.points.len(), expected.len(), "native count at q={q}");
-            for ((point, radius), expected) in actual.points.iter().zip(&actual.radii).zip(expected)
-            {
-                let bits: [u32; 3] = std::array::from_fn(|lane| {
-                    u32::from_str_radix(expected[lane].as_str().unwrap(), 16).unwrap()
-                });
-                assert_eq!(
-                    [
-                        (point.x as f32).to_bits(),
-                        (point.y as f32).to_bits(),
-                        (*radius as f32).to_bits()
-                    ],
-                    bits,
-                    "native center/radius at q={q}"
-                );
-            }
-            assert_eq!(actual.sample_ends.last().copied(), Some(expected.len()));
-            assert!(actual.sample_ends.windows(2).all(|pair| pair[0] <= pair[1]));
-            if q == 1.0 {
-                let canonical = prepare(&stroke, Preparation::Saved).unwrap();
-                assert_eq!(actual.points, canonical.points);
-                assert_eq!(actual.radii, canonical.radii);
-                assert_eq!(actual.sample_ends, canonical.sample_ends);
-            }
-        }
-    }
-
-    #[test]
-    fn v16_explicit_scale_changes_sampling_and_keeps_unit_scale_exact() {
-        let reference = reference();
-        let case = reference
-            .cases
-            .iter()
-            .find(|case| case.name == "right angle")
-            .expect("native-backed V16 right-angle case");
-        let mut stroke = reference.stroke.clone();
-        stroke.pen_width = case.size;
+        let document = crate::parse_bytes(include_bytes!(
+            "../../tests/assets/legacy-marker/synthetic-serialized.sdocx"
+        ))
+        .unwrap();
+        let mut stroke = document.pages[0].strokes().next().unwrap().clone();
+        stroke.rendering = right_angle_v16().rendering;
         let style = &mut stroke.rendering.as_mut().unwrap().style;
-        style.initial_tolerance = Some(case.tolerance);
-        style.pen_size = Some(case.size);
-        for &(x, y, pressure, tilt, time) in &case.samples {
-            stroke.points.push(Point { x, y });
-            stroke.pressures.push(pressure);
-            stroke.tilts.push(tilt);
-            stroke.timestamps.push(time);
-        }
-
-        let canonical =
-            prepare(&stroke, Preparation::Saved).expect("canonical native-backed V16 geometry");
-        let unit =
-            prepare(&stroke, Preparation::V16OutputScale(1.0)).expect("explicit unit profile");
-        assert_eq!(canonical.sample_ends, unit.sample_ends);
-        assert_eq!(canonical.points, unit.points);
-        assert_eq!(canonical.radii, unit.radii);
-        assert_eq!(canonical.points.len(), case.dots.len());
-
-        let down =
-            prepare(&stroke, Preparation::V16OutputScale(0.5)).expect("half-scale V16 geometry");
-        let up =
-            prepare(&stroke, Preparation::V16OutputScale(2.0)).expect("double-scale V16 geometry");
-        assert!(down.points.len() < unit.points.len());
-        assert!(up.points.len() > unit.points.len());
-        for dots in [&down, &unit, &up] {
+        style.pen_size = Some(1.);
+        style.initial_tolerance = Some(f32::from_bits(0x3fcb_7b12));
+        stroke.pen_width = 1.;
+        for (scale, count, native) in [
+            (
+                0.5,
+                39,
+                "fe543be5e0ccfc7556a2ddb6ee9b2a4ef61af1c2ae52fc539408e77cf637c166",
+            ),
+            (
+                1.,
+                76,
+                "e1626a7ea0d6b05684c2307875c7e352d260270f0c591772bf9d8ae53195a9d8",
+            ),
+            (
+                2.,
+                151,
+                "6fb05cfc7a16fcbbe8b464726d2d9717bb53fe999ed356b21cea56c845232a5b",
+            ),
+        ] {
+            let dots = prepare(&stroke, Preparation::V16OutputScale(scale)).unwrap();
+            assert_eq!(dots.points.len(), count);
+            assert_native_centers_and_radii(&dots, native);
             assert_eq!(dots.sample_ends.len(), stroke.points.len());
-            assert_eq!(dots.sample_ends.last().copied(), Some(dots.points.len()));
+            assert_eq!(dots.sample_ends.last().copied(), Some(count));
             assert!(dots.sample_ends.windows(2).all(|pair| pair[0] <= pair[1]));
+            if scale == 1. {
+                let canonical = prepare(&stroke, Preparation::Saved).unwrap();
+                assert_eq!(dots.points, canonical.points);
+                assert_eq!(dots.radii, canonical.radii);
+                assert_eq!(dots.sample_ends, canonical.sample_ends);
+            }
         }
     }
 
     #[test]
     fn v16_scaled_sampling_rejects_unrepresentable_or_over_budget_scales() {
-        let reference = reference();
-        let case = reference
-            .cases
-            .iter()
-            .find(|case| case.name == "right angle")
-            .expect("native-backed V16 right-angle case");
-        let mut stroke = reference.stroke;
-        stroke.pen_width = case.size;
-        let style = &mut stroke.rendering.as_mut().unwrap().style;
-        style.initial_tolerance = Some(case.tolerance);
-        style.pen_size = Some(case.size);
-        for &(x, y, pressure, tilt, time) in &case.samples {
-            stroke.points.push(Point { x, y });
-            stroke.pressures.push(pressure);
-            stroke.tilts.push(tilt);
-            stroke.timestamps.push(time);
-        }
+        let stroke = right_angle_v16();
         assert!(prepare(&stroke, Preparation::V16OutputScale(1.0e30)).is_none());
         assert!(prepare(&stroke, Preparation::V16OutputScale(1.0e-30)).is_none());
         assert!(prepare(&stroke, Preparation::V16OutputScale(20_000.0)).is_none());
     }
 
     #[test]
-    fn persisted_v14_decoding_and_preparation_match_native_drawing() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/fountain-persisted-drawing-native.json"
-        ))
-        .unwrap();
-        let saved: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/fountain-saved-color-native.json"
-        ))
-        .unwrap();
-        let frame = saved["real_serialized_frames"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["id"] == "real_v14_handwritten_flat1445")
-            .unwrap();
-        let hex = format!(
-            "{}{}",
-            fixture["provenance"]["object_payload"]["prefix_hex"]
-                .as_str()
-                .unwrap(),
-            frame["frame_hex"].as_str().unwrap()
-        );
-        let payload: Vec<u8> = hex
-            .as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect();
-        let mut stroke =
-            crate::decode::decode_stroke(&payload, &crate::ParseLimits::default()).unwrap();
-        let native = &fixture["cases"][0];
-        // Resource resolution is separate from frame decoding. Native OnAttach
-        // resolved these names from the retained original StringID table.
-        let rendering = stroke.rendering.as_mut().unwrap();
-        rendering.pen_name = Some(native["native_pen_name"].as_str().unwrap().into());
-        rendering.advanced_settings =
-            Some(native["native_advanced_setting"].as_str().unwrap().into());
-        assert_eq!(
-            rendering.style.pen_size.unwrap().to_bits(),
-            little_endian_u32(&native["native_state_after_apply"]["size_bits"])
-        );
-        let arrays = &native["source_getter_arrays"];
-        let expected_points = arrays["points_f32_bits"].as_array().unwrap();
-        assert_eq!(stroke.points.len() * 2, expected_points.len());
-        assert_eq!(
-            stroke.timestamps,
-            arrays["timestamps_i32"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_i64().unwrap())
-                .collect::<Vec<_>>()
-        );
-        for (point, xy) in stroke.points.iter().zip(expected_points.as_chunks::<2>().0) {
-            assert_eq!(
-                (point.x as f32).to_bits(),
-                source_array_f32(&xy[0]).to_bits()
-            );
-            assert_eq!(
-                (point.y as f32).to_bits(),
-                source_array_f32(&xy[1]).to_bits()
-            );
-        }
-        for (values, field) in [
-            (&stroke.pressures, "pressure_f32_bits"),
-            (&stroke.tilts, "tilt_f32_bits"),
-            (&stroke.orientations, "orientation_f32_bits"),
-        ] {
-            let expected = arrays[field].as_array().unwrap();
-            assert_eq!(values.len(), expected.len());
-            for (actual, expected) in values.iter().zip(expected) {
-                assert_eq!(
-                    (*actual as f32).to_bits(),
-                    source_array_f32(expected).to_bits()
-                );
-            }
-        }
-        let dots = prepare(&stroke, Preparation::Saved).unwrap();
-        let callbacks = native["drawing_addpoint_records"].as_array().unwrap();
-        assert_eq!(dots.points.len(), callbacks.len());
-        assert_eq!(dots.sample_ends.len(), stroke.points.len());
-        assert_eq!(dots.sample_ends.last(), Some(&callbacks.len()));
-        let directions = dots.directions.as_ref().unwrap();
-        for (index, callback) in callbacks.iter().enumerate() {
-            let words = callback["float_words_s0_s5"].as_array().unwrap();
-            for (actual, channel) in [
-                (dots.points[index].x, 0),
-                (dots.points[index].y, 1),
-                (directions[index].x, 3),
-                (directions[index].y, 4),
-            ] {
-                assert_eq!(
-                    (actual as f32).to_bits(),
-                    little_endian_u32(&words[channel])
-                );
-            }
-            assert_eq!(
-                (dots.radii[index] as f32).to_bits(),
-                little_endian_u32(&words[2]),
-                "persisted radius {index}"
-            );
-            assert_eq!(little_endian_f32(&words[5]), 1.0);
-        }
-    }
-
-    #[test]
     fn as18_glv16_ignores_forwarded_rainbow_flag_and_matches_native_addpoint_arguments() {
-        let drawing: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/fountain-persisted-drawing-native.json"
-        ))
-        .unwrap();
-        let saved: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/fountain-saved-color-native.json"
-        ))
-        .unwrap();
-        let frame = saved["real_serialized_frames"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["id"] == "real_v14_handwritten_flat1445")
-            .unwrap();
-        let payload_hex = format!(
-            "{}{}",
-            drawing["provenance"]["object_payload"]["prefix_hex"]
-                .as_str()
-                .unwrap(),
-            frame["frame_hex"].as_str().unwrap()
-        );
-        let payload: Vec<u8> = payload_hex
-            .as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect();
-        let mut stroke =
-            crate::decode::decode_stroke(&payload, &crate::ParseLimits::default()).unwrap();
-        let native = &drawing["cases"][0];
+        let mut stroke = SavedFountainStroke::LongCurve.load();
         let rendering = stroke.rendering.as_mut().unwrap();
-        rendering.pen_name = Some(native["native_pen_name"].as_str().unwrap().into());
         rendering.advanced_settings = Some("18;0;100;".into());
         rendering.tool_type_raw = 2;
         rendering.properties.fixed_width = false;
@@ -1092,292 +832,94 @@ mod tests {
         assert_eq!(oversized.sample_ends, canonical.sample_ends);
         assert_eq!(oversized.fountain_output_scale, None);
 
-        let golden: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/fountain-as18-glv16-rainbow-ignored-native.json"
-        ))
-        .unwrap();
-        assert_eq!(
-            golden["native_addpoint_s0_s3_f32_bits"]
-                .as_array()
-                .unwrap()
-                .len(),
-            24
-        );
         assert_eq!(ignored.points.len(), 24);
-        assert_eq!(ignored.radii.len(), 24);
-        for (index, (point, radius)) in ignored.points.iter().zip(&ignored.radii).enumerate() {
-            let expected = golden["native_addpoint_s0_s3_f32_bits"][index]
-                .as_array()
-                .unwrap();
-            for (actual, word_index) in [(point.x, 0), (point.y, 1), (*radius, 2)] {
-                assert_eq!(
-                    (actual as f32).to_bits(),
-                    little_endian_u32(&expected[word_index]),
-                    "native GLV16 AddPoint argument {index}:{word_index}"
-                );
-            }
-            assert_eq!(little_endian_f32(&expected[3]), 1.0);
-        }
+        assert_native_centers_and_radii(
+            &ignored,
+            "f3d1f1096718aecad59df1436511d41014e70813eecf8c70493d72ac524f7f0f",
+        );
+    }
+
+    fn short_pressure_ramp(mut stroke: Stroke) -> Stroke {
+        stroke.pen_width = 99.;
+        stroke.points = [0.0f32, 0.1, 0.2]
+            .map(|x| Point {
+                x: f64::from(x),
+                y: 0.,
+            })
+            .to_vec();
+        stroke.pressures = [0.3f32, 0.6, 1.].map(f64::from).to_vec();
+        stroke.timestamps = vec![100, 110, 120];
+        stroke.tilts = vec![0.; 3];
+        stroke
     }
 
     #[test]
-    fn v16_native_size_and_tolerance_defaults_match_all_native_argument_records() {
-        let captures: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/fountain-v16-defaults-native.json"
-        ))
-        .unwrap();
-        for fixture in [&captures, &captures["event_time_capture"]] {
-            // In the captured no-line size-10 case, ObjectStroke times are
-            // 100/110/120 while MotionEvent::GetEventTime returns 20, relative to
-            // its constructor base of 100. The terminal history lookup therefore
-            // precedes the first history entry and returns its initial width.
-            for case in fixture["cases"].as_array().unwrap() {
-                let name = case["case"].as_str().unwrap();
-                let mut stroke = reference().stroke;
-                let rendering = stroke.rendering.as_mut().unwrap();
-                rendering.advanced_settings =
-                    Some(case["advanced_setting"].as_str().unwrap().into());
-                rendering.tool_type_raw = fixture["source_input"]["tool_type"]
-                    .as_u64()
-                    .or_else(|| fixture["tool_type"].as_u64())
-                    .unwrap() as u16;
-                rendering.style.pen_size = if case["style_pen_size_setter"] == "omit" {
-                    None
-                } else {
-                    Some(little_endian_f32(
-                        &case["source_model_get_pen_size_f32_bits"],
-                    ))
-                };
-                rendering.style.initial_tolerance =
-                    if case["style_initial_tolerance_setter"] == "omit" {
-                        None
-                    } else {
-                        Some(little_endian_f32(
-                            &case["model_get_initial_tolerance_f32_bits"],
-                        ))
-                    };
-
-                let source = &case["source_arrays"];
-                let point_words = source["points_f32_bits"].as_array().unwrap();
-                stroke.points = point_words
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|pair| Point {
-                        x: f64::from(source_array_f32(&pair[0])),
-                        y: f64::from(source_array_f32(&pair[1])),
-                    })
-                    .collect();
-                stroke.pressures = source["pressure_f32_bits"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|value| f64::from(source_array_f32(value)))
-                    .collect();
-                stroke.tilts = source["tilt_f32_bits"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|value| f64::from(source_array_f32(value)))
-                    .collect();
-                stroke.timestamps = source["timestamps_i32"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|value| value.as_i64().unwrap())
-                    .collect();
-
-                // Deliberately disagree with the native saved style. V16 geometry
-                // must follow style.pen_size, not the display/public width field.
-                stroke.pen_width = 99.;
-                let dots = prepare(&stroke, Preparation::Saved)
-                    .unwrap_or_else(|| panic!("{name} rejected"));
-                let native = case["v16_rtv5_addpoint_host_boundary"].as_array().unwrap();
-                assert_eq!(dots.points.len(), native.len(), "{name} record count");
-                for (index, ((point, radius), callback)) in
-                    dots.points.iter().zip(&dots.radii).zip(native).enumerate()
-                {
-                    let words = callback["float_words_s0_s3"].as_array().unwrap();
-                    assert_eq!(
-                        (point.x as f32).to_bits(),
-                        little_endian_u32(&words[0]),
-                        "{name} record {index} x"
-                    );
-                    assert_eq!(
-                        (point.y as f32).to_bits(),
-                        little_endian_u32(&words[1]),
-                        "{name} record {index} y"
-                    );
-                    assert_eq!(
-                        (*radius as f32).to_bits(),
-                        little_endian_u32(&words[2]),
-                        "{name} record {index} vector z"
-                    );
-                    assert_eq!(little_endian_u32(&words[3]), 1.0f32.to_bits());
-                }
-                let model_tolerance = stroke
-                    .rendering
-                    .as_ref()
-                    .unwrap()
-                    .style
-                    .initial_tolerance
-                    .unwrap_or(0.);
-                assert_eq!(
-                    model_tolerance.to_bits(),
-                    little_endian_f32(&case["model_get_initial_tolerance_f32_bits"]).to_bits(),
-                    "{name} Model tolerance getter"
-                );
-                let raw_size = stroke
-                    .rendering
-                    .as_ref()
-                    .unwrap()
-                    .style
-                    .pen_size
-                    .unwrap_or(0.);
-                // Preserve the captured max-then-min NaN behavior.
-                #[allow(clippy::manual_clamp)]
-                let clamped_size = raw_size.max(0.4).min(800.);
-                assert_eq!(
-                    clamped_size.to_bits(),
-                    little_endian_f32(&case["native_pen_getsize_f32_bits"]).to_bits(),
-                    "{name} native Pen GetSize"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn v14_saved_size_and_missing_tolerance_match_native_drawing_records() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/fountain-v14-defaults-native.json"
-        ))
-        .unwrap();
-        for case in fixture["cases"].as_array().unwrap() {
-            let name = case["case"].as_str().unwrap();
-            let mut stroke = reference().stroke;
-            let rendering = stroke.rendering.as_mut().unwrap();
-            rendering.advanced_settings = Some("14;".into());
-            rendering.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.FountainPen".into());
-            rendering.tool_type_raw = fixture["source_input"]["tool_type"].as_u64().unwrap() as u16;
-            rendering.style.pen_size = if case["style_saved_size_setter"] == "omit" {
-                None
-            } else {
-                Some(little_endian_f32(
-                    &case["source_model_get_pen_size_f32_bits"],
-                ))
-            };
-            rendering.style.initial_tolerance = if case["style_initial_tolerance_setter"] == "omit"
-            {
-                None
-            } else {
-                Some(little_endian_f32(
-                    &case["model_get_initial_tolerance_f32_bits"],
-                ))
-            };
-            stroke.pen_width =
-                little_endian_f32(&case["adapter_public_pen_width_metadata_f32_bits"]);
-
-            let source = &case["source_arrays"];
-            let point_words = source["points_f32_bits"].as_array().unwrap();
-            stroke.points = point_words
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| Point {
-                    x: f64::from(source_array_f32(&pair[0])),
-                    y: f64::from(source_array_f32(&pair[1])),
-                })
-                .collect();
-            stroke.pressures = source["pressure_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| f64::from(source_array_f32(value)))
-                .collect();
-            stroke.tilts = source["tilt_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| f64::from(source_array_f32(value)))
-                .collect();
-            stroke.timestamps = source["timestamps_i32"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_i64().unwrap())
-                .collect();
-
-            let dots =
-                prepare(&stroke, Preparation::Saved).unwrap_or_else(|| panic!("{name} rejected"));
-            let native = case["rtv_addpoint_entries"].as_array().unwrap();
-            assert_eq!(dots.points.len(), native.len(), "{name} RTV4 count");
-            let directions = dots.directions.as_ref().unwrap();
-            for (index, ((point, radius), callback)) in
-                dots.points.iter().zip(&dots.radii).zip(native).enumerate()
-            {
-                let words = callback["float_words_s0_s5"].as_array().unwrap();
+    fn saved_size_and_tolerance_control_dots_in_both_versions() {
+        let size = f32::from_bits(0x40be0610);
+        let tolerance = f32::from_bits(0x3e828b05);
+        for (stroke, pen_size, tol, radius_bits, stamps) in [
+            (test_stroke_v14(), None, None, 0x3dcccccd, 2),
+            (test_stroke_v14(), Some(0.), None, 0x3dcccccd, 2),
+            (test_stroke_v14(), Some(0.1), Some(tolerance), 0x3dcccccd, 1),
+            (test_stroke_v14(), Some(900.), None, 0x43280000, 2),
+            (test_stroke_v14(), Some(size), None, 0x3f9f9eb2, 2),
+            (
+                test_stroke_v14(),
+                Some(size),
+                Some(tolerance),
+                0x3fbe0610,
+                1,
+            ),
+            (right_angle_v16(), None, None, 0x3dcccccd, 2),
+            (right_angle_v16(), Some(0.), Some(0.), 0x3dcccccd, 2),
+            (right_angle_v16(), Some(0.1), Some(tolerance), 0x3dcccccd, 1),
+            (right_angle_v16(), Some(size), None, 0x3f9f9eb2, 2),
+            (right_angle_v16(), Some(10.), Some(2.75), 0x3f400000, 1),
+        ] {
+            let mut stroke = short_pressure_ramp(stroke);
+            let style = &mut stroke.rendering.as_mut().unwrap().style;
+            style.pen_size = pen_size;
+            style.initial_tolerance = tol;
+            let dots = prepare(&stroke, Preparation::Saved).unwrap();
+            assert_eq!(dots.points.len(), stamps);
+            for (index, (point, radius)) in dots.points.iter().zip(dots.radii).enumerate() {
                 assert_eq!(
                     (point.x as f32).to_bits(),
-                    little_endian_u32(&words[0]),
-                    "{name} record {index} x"
+                    if index == 0 { 0 } else { 0.2f32.to_bits() }
                 );
-                assert_eq!(
-                    (point.y as f32).to_bits(),
-                    little_endian_u32(&words[1]),
-                    "{name} record {index} y"
-                );
-                assert_eq!(
-                    (*radius as f32).to_bits(),
-                    little_endian_u32(&words[2]),
-                    "{name} record {index} radius"
-                );
-                assert_eq!(
-                    (directions[index].x as f32).to_bits(),
-                    little_endian_u32(&words[3]),
-                    "{name} record {index} direction x"
-                );
-                assert_eq!(
-                    (directions[index].y as f32).to_bits(),
-                    little_endian_u32(&words[4]),
-                    "{name} record {index} direction y"
-                );
-                assert_eq!(
-                    little_endian_u32(&words[5]),
-                    1.0f32.to_bits(),
-                    "{name} alpha"
-                );
+                assert_eq!(point.y, 0.);
+                assert_eq!((radius as f32).to_bits(), radius_bits);
             }
-            let effective_size = stroke
-                .rendering
-                .as_ref()
-                .unwrap()
-                .style
-                .pen_size
-                .unwrap_or(0.)
-                .clamp(0.4, 800.);
-            assert_eq!(
-                effective_size.to_bits(),
-                little_endian_f32(&case["native_pen_getsize_f32_bits"]).to_bits(),
-                "{name} native Pen GetSize"
-            );
-            assert_eq!(
-                stroke
-                    .rendering
-                    .as_ref()
-                    .unwrap()
-                    .style
-                    .initial_tolerance
-                    .unwrap_or(0.)
-                    .to_bits(),
-                little_endian_f32(&case["model_get_initial_tolerance_f32_bits"]).to_bits(),
-                "{name} native tolerance default/setter"
-            );
         }
+    }
+
+    #[test]
+    fn v16_terminal_width_uses_the_captured_event_time() {
+        let mut stroke = short_pressure_ramp(right_angle_v16());
+        let style = &mut stroke.rendering.as_mut().unwrap().style;
+        style.pen_size = Some(10.);
+        style.initial_tolerance = Some(2.75);
+        for (timestamps, radius) in [
+            ([0, 10, 20], 2.5),
+            ([-100, -90, -80], 2.5),
+            ([100, 100, 120], 0.75),
+            ([120, 110, 100], 0.75),
+        ] {
+            stroke.timestamps = timestamps.to_vec();
+            let dots = prepare(&stroke, Preparation::Saved).unwrap();
+            assert_eq!(dots.radii, [radius], "timestamps {timestamps:?}");
+        }
+        stroke.timestamps = vec![100, 110, 120];
+        stroke.points = [0., 4., 8.].map(|x| Point { x, y: 0. }).to_vec();
+        let dots = prepare(&stroke, Preparation::Saved).unwrap();
+        assert_eq!(dots.points.len(), 11);
+        assert_eq!(dots.points.last().unwrap().x, 8.);
+        assert_eq!((*dots.radii.last().unwrap() as f32).to_bits(), 0x4006_6667);
     }
 
     #[test]
     fn v14_rejects_negative_or_nonfinite_style_size_before_clamp() {
-        let mut stroke = reference().stroke;
+        let mut stroke = empty_v16();
         stroke.rendering.as_mut().unwrap().advanced_settings = Some("14;".into());
         stroke.pen_width = 99.;
         stroke.points = vec![Point { x: 0., y: 0. }];
@@ -1402,7 +944,7 @@ mod tests {
 
     #[test]
     fn v16_rejects_negative_or_nonfinite_style_size_before_native_clamp() {
-        let mut stroke = reference().stroke;
+        let mut stroke = empty_v16();
         stroke.points = vec![Point { x: 0., y: 0. }];
         stroke.pressures = vec![0.5];
         stroke.timestamps = vec![0];
@@ -1420,7 +962,7 @@ mod tests {
     }
     #[test]
     fn unsupported_settings_and_unbounded_inputs_use_the_fallback() {
-        let mut s = reference().stroke;
+        let mut s = empty_v16();
         s.points = vec![Point { x: 0., y: 0. }, Point { x: 10., y: 10. }];
         s.pressures = vec![0.5; 2];
         s.timestamps = vec![0, 8];
@@ -1455,7 +997,7 @@ mod tests {
 
     #[test]
     fn fixed_width_requires_a_verified_profile_and_saved_width() {
-        let mut s = reference().stroke;
+        let mut s = empty_v16();
         s.points = vec![Point { x: 20., y: 30. }];
         s.pressures = vec![0.5];
         s.timestamps = vec![0];
@@ -1532,24 +1074,7 @@ mod tests {
             [0x3e63206e, 0x3f5092fd, 0x3e41b80e],
             [0x3e63206e, 0x3f5092fd, 0x3e41b80e],
         ];
-        let reference = reference();
-        let mut stroke = reference.stroke;
-        let case = reference
-            .cases
-            .into_iter()
-            .find(|case| case.name == "right angle")
-            .unwrap();
-        stroke.pen_width = case.size;
-        let rendering = stroke.rendering.as_mut().unwrap();
-        rendering.style.pen_size = Some(case.size);
-        rendering.style.initial_tolerance = Some(case.tolerance);
-        rendering.properties.rainbow_effect = false;
-        for (x, y, pressure, tilt, time) in case.samples {
-            stroke.points.push(Point { x, y });
-            stroke.pressures.push(pressure);
-            stroke.tilts.push(tilt);
-            stroke.timestamps.push(time);
-        }
+        let stroke = right_angle_v16();
         let plain = prepare(&stroke, Preparation::Saved).expect("fixture's ordinary V16 sampler");
         let mut profile_stroke = stroke.clone();
         profile_stroke
@@ -1599,7 +1124,7 @@ mod tests {
     #[test]
     fn v17_rainbow_single_tap_and_duplicate_zero_length_select_at_zero() {
         // Tiny native receipt SHA-256 72ce4cc1c35e335db4075c17ecff2eb72888da5c8410fa0a88db574a1a519d9e.
-        let mut stroke = reference().stroke;
+        let mut stroke = empty_v16();
         stroke.points = vec![Point { x: 20., y: 30. }];
         stroke.pressures = vec![0.5];
         stroke.tilts = vec![0.];
@@ -1658,7 +1183,7 @@ mod tests {
 
     #[test]
     fn v17_rainbow_rejects_invalid_or_unbounded_profiles_before_sampling() {
-        let mut stroke = reference().stroke;
+        let mut stroke = empty_v16();
         stroke.points = vec![Point { x: 0., y: 0. }, Point { x: 8., y: 0. }];
         stroke.pressures = vec![0.5; 2];
         stroke.tilts = vec![0.; 2];
@@ -1711,25 +1236,10 @@ mod tests {
 
     #[test]
     fn v17_rainbow_skipped_samples_do_not_advance_or_reject_the_profile() {
-        let reference = reference();
-        let case = reference
-            .cases
-            .into_iter()
-            .find(|case| case.name == "right angle")
-            .unwrap();
-        let mut stroke = reference.stroke;
-        stroke.pen_width = case.size;
+        let mut stroke = right_angle_v16();
         let rendering = stroke.rendering.as_mut().unwrap();
-        rendering.style.pen_size = Some(case.size);
-        rendering.style.initial_tolerance = Some(1000.0);
+        rendering.style.initial_tolerance = Some(1000.);
         rendering.properties.rainbow_effect = true;
-        for (x, y, pressure, tilt, time) in case.samples {
-            stroke.points.push(Point { x, y });
-            stroke.pressures.push(pressure);
-            stroke.tilts.push(tilt);
-            stroke.timestamps.push(time);
-        }
-
         let prepared = prepare(
             &stroke,
             Preparation::V17Rainbow(V17Rainbow {

@@ -1,10 +1,14 @@
-#![cfg(all(feature = "pdf", feature = "serde"))]
+#![cfg(feature = "pdf")]
 
 use sdocx::{BoundingBox, Color, Document, DocumentMetadata, Page, RenderOptions, Stroke};
 fn stroke() -> Stroke {
-    let base: serde_json::Value =
-        serde_json::from_str(include_str!("../../../conformance/marker4-v7.json")).unwrap();
-    let mut s: Stroke = serde_json::from_value(base["stroke"].clone()).unwrap();
+    let template = sdocx::parse_bytes(include_bytes!(
+        "assets/legacy-marker/synthetic-serialized.sdocx"
+    ))
+    .unwrap();
+    let mut s = template.pages[0].strokes().next().unwrap().clone();
+    s.bbox = BoundingBox::default();
+    s.orientations.clear();
     s.points = vec![
         sdocx::Point { x: 30., y: 30. },
         sdocx::Point { x: 50., y: 40. },
@@ -14,7 +18,21 @@ fn stroke() -> Stroke {
     s.tilts = vec![0.; 3];
     s.timestamps = vec![0, 8, 16];
     let r = s.rendering.as_mut().unwrap();
+    r.metadata = None;
+    r.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.Marker4".into());
+    r.advanced_settings = Some("7;".into());
     r.tool_type_raw = 0;
+    r.properties.straighten = false;
+    r.properties.fixed_width = false;
+    r.properties.replay_only = false;
+    r.properties.eraser = false;
+    r.properties.alpha_lock = false;
+    r.properties.fixed_opacity = false;
+    r.properties.rainbow_effect = false;
+    r.properties.reveal_mode = false;
+    r.properties.generated = false;
+    r.style = sdocx::StrokeStyle::default();
+    r.style.color_argb = Some(0x803396ff);
     r.style.pen_size = Some(4.);
     s.pen_width = 4.;
     s.color = Some(Color {

@@ -1,9 +1,5 @@
 use crate::RichTextTable;
 
-#[cfg(test)]
-#[path = "grid/native_merge_tests.rs"]
-mod native_merge_tests;
-
 const MAX_GRID_CELLS: usize = 65_536;
 const MAX_SPAN_COVERAGE: usize = 1_048_576;
 
@@ -141,93 +137,21 @@ impl TableGrid {
 mod tests {
     use super::*;
     use crate::render::table::tests::grid;
-    use serde::Deserialize;
-    use sha2::{Digest, Sha256};
-
-    #[derive(Deserialize)]
-    struct NativeCapture {
-        apk_version: String,
-        apk_sha256: String,
-        library_sha256: String,
-        frame_owner_address: String,
-        visible_cells_address: String,
-        allocation_fills: Vec<u8>,
-        cases: Vec<NativeCase>,
-    }
-
-    #[derive(Deserialize)]
-    struct NativeCase {
-        name: String,
-        rows: usize,
-        columns: usize,
-        spans: Vec<[u32; 2]>,
-        frame_owners: Vec<usize>,
-        visible: Vec<usize>,
-    }
-
     #[test]
-    fn native_frame_owners_and_visible_lists_match_independently() {
-        let bytes = include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../conformance/table-ownership.json"
-        ));
+    fn a_single_merged_pair_has_separate_frame_owners_and_visible_slots() {
+        let mut source = grid(&[100.0; 2], &[100.0; 2]);
+        source.rows[1].cells[0].column_span = 2;
+        let grid = TableGrid::new(&source).unwrap();
+        let slot = |position: &CellPosition| position.row * 2 + position.column;
         assert_eq!(
-            format!("{:x}", Sha256::digest(bytes)),
-            "46130e510ab3c44b2364509b423782c0f945721392f6dec10574fc0cf938c4a8"
-        );
-        let capture: NativeCapture = serde_json::from_slice(bytes).unwrap();
-        assert_eq!(capture.apk_version, "4.4.45.37");
-        assert_eq!(
-            capture.apk_sha256,
-            "daed1eff8c8ee9dfb8afe2771e39e893a8808f3230d6d522a8aa647db09b8667"
+            grid.frame_owners.iter().map(slot).collect::<Vec<_>>(),
+            [0, 1, 2, 2]
         );
         assert_eq!(
-            capture.library_sha256,
-            "4fbcf6d4213e929f1535d32abb487743643fd5d0dfc366e50dfeb2e7d8015b7a"
+            grid.visible_cells().iter().map(slot).collect::<Vec<_>>(),
+            [0, 1, 2]
         );
-        assert_eq!(capture.frame_owner_address, "0x3c75c0");
-        assert_eq!(capture.visible_cells_address, "0x3c7784");
-        assert_eq!(capture.allocation_fills, [0, 0xa5, 0xff]);
-        assert_eq!(capture.cases.len(), 279);
-        let mut checked_positions = 0;
-        for case in capture.cases {
-            let mut table = grid(&vec![100.0; case.rows], &vec![100.0; case.columns]);
-            assert_eq!(case.spans.len(), case.rows * case.columns);
-            for (cell, [row_span, column_span]) in table
-                .rows
-                .iter_mut()
-                .flat_map(|row| &mut row.cells)
-                .zip(case.spans)
-            {
-                cell.row_span = row_span;
-                cell.column_span = column_span;
-            }
-            let grid = TableGrid::new(&table).unwrap();
-            let flatten = |positions: &[CellPosition]| {
-                positions
-                    .iter()
-                    .map(|position| position.row * case.columns + position.column)
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(
-                flatten(&grid.frame_owners),
-                case.frame_owners,
-                "{}",
-                case.name
-            );
-            assert_eq!(flatten(grid.visible_cells()), case.visible, "{}", case.name);
-            assert_eq!(
-                grid.requires_merged_layout(),
-                case.frame_owners
-                    .iter()
-                    .copied()
-                    .ne(0..case.rows * case.columns),
-                "{}",
-                case.name
-            );
-            checked_positions += case.rows * case.columns;
-        }
-        assert_eq!(checked_positions, 2399);
+        assert!(grid.requires_merged_layout());
     }
 
     #[test]

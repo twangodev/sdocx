@@ -44,8 +44,7 @@ remain the upstream tables; the bridge adds no alternate property data or
 Script_Extensions processing.
 
 The floor policy matches the executed Samsung horizontal `ValueFormat4`
-`x_advance` path in
-[`table-text-shaping-gpos.json`](../../../../../conformance/table-text-shaping-gpos.json).
+`x_advance` path recorded in the archived `table-text-shaping-gpos.json` capture.
 That capture establishes the signed floor operation and exact source-font
 operands for four supplied Roboto cases. It does not establish every GPOS
 format, variable-font positioning, font fallback, or complete document layout.

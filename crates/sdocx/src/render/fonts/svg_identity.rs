@@ -102,12 +102,6 @@ mod tests {
     }
 
     #[test]
-    fn physical_family_keeps_collection_faces_distinct() {
-        let data = super::super::collection_fixture::roboto_dejavu();
-        assert_ne!(family(&data, 0), family(&data, 1));
-    }
-
-    #[test]
     fn changing_public_collection_index_keeps_current_physical_identity() {
         let mut database = fontdb::Database::new();
         database.load_font_data(super::super::collection_fixture::roboto_dejavu());

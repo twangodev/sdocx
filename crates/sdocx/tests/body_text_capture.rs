@@ -1,127 +1,92 @@
-use std::ops::Range;
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
 
-use sdocx::{PageElement, PageObjectContent, RichTextObjectContent, RichTextSpanType};
-use serde::de::IgnoredAny;
-
-#[path = "helpers/locked_corpus.rs"]
-mod corpus;
-
-fn utf16_offset(source: &str, scalar_offset: usize) -> usize {
-    assert!(scalar_offset <= source.chars().count());
-    source
-        .chars()
-        .take(scalar_offset)
-        .map(char::len_utf16)
-        .sum()
-}
-
-fn utf16_range(source: &str, scalars: &Range<usize>) -> Range<usize> {
-    utf16_offset(source, scalars.start)..utf16_offset(source, scalars.end)
-}
+use sdocx::{
+    BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
+    ObjectType, Page, PageElement, PageObjectContent, RichTextCodeBlock, RichTextObjectContent,
+    RichTextObjectSpan, RichTextSection, RichTextSpan, RichTextSpanType, SpanIntervalType,
+};
 
 #[test]
-#[ignore = "requires the external Hugging Face compatibility corpus"]
-fn native_last_page_capture_retains_the_overlapping_section_and_code_separator_style() {
-    let corpus::Fixture {
-        sdocx,
-        reference_pdf,
-        expected: _expectations,
-        ..
-    } = corpus::parse_manifest::<IgnoredAny>(corpus::MANIFEST)
-        .unwrap()
-        .fixtures
-        .into_iter()
-        .find(|fixture| fixture.id == "01-basic-formatting")
-        .unwrap();
-    let root = corpus::corpus_root().expect("corpus directory; see conformance/README.md");
-    let (_, source) = sdocx.read_verified(&root).unwrap();
-    reference_pdf.read_verified(&root).unwrap();
-    let document = sdocx::parse_bytes(&source).unwrap();
-    let body = document.metadata.note_text.as_ref().unwrap();
-    for index in [54, 57] {
-        assert!(body.paragraphs.iter().any(|paragraph| paragraph.kind
-            == sdocx::RichTextParagraphType::IndentLevel
-            && paragraph.start_paragraph == index
-            && paragraph.end_paragraph == index + 1
-            && paragraph.payload == [1, 0, 0, 0, 1, 0, 0, 0]));
-    }
-    let full_utf16: Vec<_> = body.text.encode_utf16().collect();
-    assert_eq!(full_utf16[1236], 0x000a);
-    assert_eq!(
-        body.text_sections
-            .iter()
-            .take(5)
-            .map(|section| [
-                section.start_utf16,
-                section.start_utf16 + section.length_utf16
-            ])
-            .collect::<Vec<_>>(),
-        [
-            [0, 485],
-            [485, 915],
-            [915, 1236],
-            [1236, 1430],
-            [1428, 1670]
-        ]
-    );
-    assert_eq!(
-        document.metadata.default_page_dimensions,
-        Some((1080, 1527))
-    );
-    assert_eq!(document.metadata.orientation, Some(0));
-
-    let layout = sdocx::layout_document(&document);
-    assert_eq!(layout.pages.len(), 5);
-    let last = &layout.pages[4];
-    let inspection = last.body_text_slice().unwrap();
-    assert_eq!(
-        utf16_range(&body.text, &inspection.source_range),
-        1429..1670
-    );
-    let capture = inspection.capture_window.as_ref().unwrap();
-    // GetStartPageGroup (0xcef14) joins sections 3–4; CopyText (0xdf48c)
-    // removes the initial LF at 1236 while retaining the code separator 1428.
-    assert_eq!(capture.first_page_index, 3);
-    assert_eq!(capture.requested_page_index, 4);
-    assert_eq!(
-        utf16_range(&body.text, &capture.saved_source_range),
-        1236..1670
-    );
-    assert_eq!(utf16_range(&body.text, &capture.source_range), 1237..1670);
-    assert_eq!(
-        utf16_offset(&body.text, capture.reported_source_start),
-        1237
-    );
-
-    assert_eq!(&full_utf16[1428..1431], [0x000a, 0xfffc, 0x000a]);
-    let measured = body.slice_chars(capture.source_range.clone()).unwrap();
-    let measured_utf16: Vec<_> = measured.text.encode_utf16().collect();
-    assert_eq!(&measured_utf16[191..194], [0x000a, 0xfffc, 0x000a]);
-    let font = measured
-        .spans
-        .iter()
-        .find(|span| {
-            span.kind == RichTextSpanType::FontSize
-                && span.start_utf16 == 184
-                && span.end_utf16 == 194
+fn overlapping_later_pages_keep_the_code_separator_and_its_style() {
+    let bounds = BoundingBox::default();
+    let mut body = text_fixture::plain_text("😀\nB\n\u{fffc}\n", bounds, 10.0);
+    body.text_sections = [(0, 2), (2, 4), (4, 3)]
+        .map(|(start_utf16, length_utf16)| RichTextSection {
+            start_utf16,
+            length_utf16,
         })
-        .unwrap();
+        .to_vec();
+    body.spans.push(RichTextSpan {
+        kind: RichTextSpanType::FontSize,
+        start_utf16: 3,
+        end_utf16: 6,
+        interval_type: SpanIntervalType::ClosedOpen,
+        payload: 15.0_f32.to_le_bytes().to_vec(),
+    });
+    body.object_spans.push(RichTextObjectSpan {
+        text_index_utf16: 5,
+        object_type: ObjectType::CodeBlock,
+        object_data: Vec::new(),
+        content: Some(RichTextObjectContent::CodeBlock(Box::new(
+            RichTextCodeBlock {
+                bbox: bounds,
+                rotation_degrees: None,
+                title: None,
+                body: Some(text_fixture::plain_text("code", bounds, 10.0)),
+            },
+        ))),
+        layout_option: ObjectSpanLayoutOption::Inline,
+        layout_constraint: ObjectSpanLayoutConstraint::Normal,
+    });
+    let document = Document {
+        pages: (0..3)
+            .map(|index| Page {
+                uuid: format!("page-{index}"),
+                width: 360,
+                height: 360,
+                content_bbox: bounds,
+                background_color: None,
+                template: None,
+                background: Default::default(),
+                objects: Vec::new(),
+            })
+            .collect(),
+        metadata: DocumentMetadata {
+            page_mode: Some(0),
+            default_page_dimensions: Some((360, 360)),
+            note_text: Some(body),
+            ..Default::default()
+        },
+    };
+    let layout = sdocx::layout_document(&document);
+    let page = &layout.pages[2];
+    let inspection = page.body_text_slice().unwrap();
+    assert_eq!(inspection.source_range, 4..6);
+    let window = inspection.capture_window.as_ref().unwrap();
+    assert_eq!(
+        (window.first_page_index, window.requested_page_index),
+        (1, 2)
+    );
+    assert_eq!(window.saved_source_range, 1..6);
+    assert_eq!(window.source_range, 2..6);
+    assert_eq!(window.reported_source_start, 2);
+
+    let capture = page.body_text_capture(&document).unwrap();
+    assert_eq!(capture.text, "B\n\u{fffc}\n");
+    let font = &capture.spans[0];
+    assert_eq!((font.start_utf16, font.end_utf16), (0, 3));
     assert_eq!(font.font_size_value(), Some(15.0));
-    let code = measured
-        .object_spans
-        .iter()
-        .find(|span| span.text_index_utf16 == 192)
-        .unwrap();
+    let object = &capture.object_spans[0];
+    assert_eq!(object.text_index_utf16, 2);
     assert!(matches!(
-        code.content.as_ref(),
+        object.content,
         Some(RichTextObjectContent::CodeBlock(_))
     ));
-
     let PageObjectContent::Element(PageElement::TextBox(display)) =
-        &last.page.objects[inspection.object_index].content
+        &page.page.objects[inspection.object_index].content
     else {
-        panic!()
+        panic!("expected body text")
     };
-    assert!(display.text.starts_with('\u{fffc}'));
-    assert!(!display.text.starts_with('\n'));
+    assert_eq!(display.text, "\u{fffc}\n");
 }

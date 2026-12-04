@@ -585,80 +585,32 @@ impl Core<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
     use sha2::{Digest, Sha256};
+    const NATIVE_RECORDS: &[u8; 16_236] =
+        include_bytes!("../../tests/assets/crayon2-v2-native/records.bin");
 
-    const FIXTURE: &str = include_str!("../../../../conformance/crayon2-v2-native.json");
-    const BINARY: &[u8] = include_bytes!("../../tests/assets/crayon2-v2-native/records.bin");
-
-    fn fixture() -> Value {
-        serde_json::from_str(FIXTURE).expect("valid compact Crayon2 V2 fixture")
-    }
     fn sha(bytes: &[u8]) -> String {
         format!("{:x}", Sha256::digest(bytes))
     }
-    fn stream<'a>(f: &Value, name: &str) -> &'a [u8] {
-        let desc = &f["native"]["streams"][name];
-        let start = desc["offset"].as_u64().unwrap() as usize;
-        let len = desc["length"].as_u64().unwrap() as usize;
-        let data = &BINARY[start..start + len];
-        assert_eq!(
-            sha(data),
-            desc["sha256"].as_str().unwrap(),
-            "{name} stream hash"
-        );
-        data
-    }
-    fn bits_f32(s: &str) -> f32 {
-        f32::from_bits(u32::from_str_radix(s, 16).unwrap())
-    }
-    fn native_f32(s: &str) -> f32 {
-        let bytes = hex_bytes(s);
-        f32::from_le_bytes(bytes.try_into().unwrap())
-    }
-    fn hex_bytes(s: &str) -> Vec<u8> {
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect()
-    }
-    fn parse_source(f: &Value) -> (Vec<P>, Vec<f32>) {
-        parse_source_channels(&f["source"])
-    }
-    fn parse_source_channels(source: &Value) -> (Vec<P>, Vec<f32>) {
-        let xy = source["points_f32_bits"].as_array().unwrap();
-        let points = xy
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|p| P {
-                x: bits_f32(p[0].as_str().unwrap()),
-                y: bits_f32(p[1].as_str().unwrap()),
+
+    fn native_profile() -> NativeProfile {
+        let table = |offset| {
+            std::array::from_fn(|i| {
+                let start = offset + 4 * i;
+                u32::from_le_bytes(NATIVE_RECORDS[start..start + 4].try_into().unwrap())
             })
-            .collect();
-        let pressure = source["pressure_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| bits_f32(p.as_str().unwrap()))
-            .collect();
-        (points, pressure)
-    }
-    fn parse_profile(f: &Value) -> NativeProfile {
-        let read = |name: &str| {
-            let bytes = stream(f, name);
-            let mut table = [0u32; 50];
-            for (i, slot) in table.iter_mut().enumerate() {
-                *slot = u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
-            }
-            table
         };
         NativeProfile {
-            phase_x: read("phase_x_u32_le"),
-            phase_y: read("phase_y_u32_le"),
+            phase_x: table(15_836),
+            phase_y: table(16_036),
             rng: RngProfile::CapturedHostType3,
         }
     }
+
+    fn native_source() -> [P; 3] {
+        [P { x: 0., y: 0. }, P { x: 10., y: 0. }, P { x: 20., y: 2. }]
+    }
+
     fn output_bytes(output: &Output) -> Vec<u8> {
         output
             .records
@@ -752,57 +704,21 @@ mod tests {
 
     #[test]
     fn native_v2_geometry_matches_source_channels_and_all_outputs() {
-        let f = fixture();
-        assert_eq!(f["schema"], "sdocx-crayon2-v2-native-geometry-v1");
-        assert_eq!(
-            f["provenance"]["crayon2_dso_sha256"],
-            "4e9de0e699eb3781e7cdb17d6816370ce3e2f75cf6fe2087fada50cfa816739e"
-        );
-        assert_eq!(
-            f["provenance"]["base_dso_sha256"],
-            "e10da0116946691cf68302437ef261282e1dfe0eec15bf2dfa66093286985deb"
-        );
-        assert_eq!(
-            f["native"]["binary_file"],
-            "conformance/crayon2-v2-native.bin"
-        );
-        assert_eq!(sha(BINARY), f["native"]["binary_sha256"].as_str().unwrap());
-        let (points, pressure) = parse_source(&f);
-        assert_eq!(f["profile"]["advanced_setting"], "2;");
-        assert_eq!(f["profile"]["tool_type"], 2);
-        assert_eq!(f["profile"]["stroke_type"], 0);
-        assert_eq!(f["profile"]["curve_enabled"], true);
+        let points = native_source();
         let input = SourceInput {
             advanced_version: 2,
             tool_type: 2,
             stroke_type: 0,
             curve_enabled: true,
             points: &points,
-            pressure: &pressure,
-            size: native_f32(f["profile"]["size_f32_le_hex"].as_str().unwrap()),
+            pressure: &[0.3, 0.6, 1.0],
+            size: 10.0,
         };
-        let output = sample(&input, &parse_profile(&f)).expect("bounded V2 source sampler");
-        assert_eq!(
-            output.drawpoint_inputs.len(),
-            f["native"]["drawpoint_count"]
-        );
-        assert_eq!(output.records.len(), f["native"]["record_count"]);
-        assert_eq!(output.rand_values.len(), f["native"]["rand_count"]);
-        for (name, got) in [
-            ("drawpoint_xy", drawpoint_xy(&output)),
-            ("drawpoint_pressure", drawpoint_pressure(&output)),
-            ("rng_u32_le", rng_bytes(&output)),
-            ("rtv1_records", output_bytes(&output)),
-        ] {
-            let expected = stream(&f, name);
-            assert_eq!(got.len(), expected.len(), "{name} byte length");
-            assert_eq!(
-                sha(&got),
-                f["native"]["expected_sha256"][name].as_str().unwrap(),
-                "{name} SHA-256"
-            );
-            assert_eq!(got, expected, "{name} native stream parity");
-        }
+        let output = sample(&input, &native_profile()).unwrap();
+        assert_eq!(drawpoint_xy(&output), NATIVE_RECORDS[..2904]);
+        assert_eq!(drawpoint_pressure(&output), NATIVE_RECORDS[2904..4356]);
+        assert_eq!(rng_bytes(&output), NATIVE_RECORDS[4356..9404]);
+        assert_eq!(output_bytes(&output), NATIVE_RECORDS[9404..15_836]);
     }
 
     #[test]
@@ -822,7 +738,7 @@ mod tests {
             pressure: &pressure,
             size: 10.0,
         };
-        let output = sample(&input, &parse_profile(&fixture())).unwrap();
+        let output = sample(&input, &native_profile()).unwrap();
         assert_eq!(output.records.len(), 303);
         assert_eq!(
             sha(&output_bytes(&output)),
@@ -891,7 +807,7 @@ mod tests {
             P { x: 82.0, y: 60.0 },
         ];
         let mut stroke = matched_stroke(&points, &[0.3, 0.6, 1.0]);
-        let profile = parse_profile(&fixture());
+        let profile = native_profile();
         let point = [128; 300];
         let background = [128; 150 * 150];
         let mut material = Crayon2HostMaterial {
@@ -939,21 +855,17 @@ mod tests {
 
     #[test]
     fn independent_source_matches_native_sampled_records() {
-        use std::io::Read;
         let points = [
             P { x: 40.0, y: 45.0 },
             P { x: 53.0, y: 28.0 },
             P { x: 75.0, y: 49.0 },
         ];
         let stroke = matched_stroke(&points, &[0.3, 0.6, 1.0]);
-        let output = sample_stroke(&stroke, &parse_profile(&fixture())).unwrap();
-        let mut native = Vec::new();
-        flate2::read::ZlibDecoder::new(
-            &include_bytes!("../../../../tools/crayon2-independent-control/native-vector.z")[..],
-        )
-        .read_to_end(&mut native)
-        .unwrap();
-        assert_eq!(output_bytes(&output), native);
+        let output = sample_stroke(&stroke, &native_profile()).unwrap();
+        assert_eq!(
+            sha(&output_bytes(&output)),
+            "4c6abae2cb7e163e959a42a21c8962b7adc8b9add770c279bfb27f1164b35b6a"
+        );
     }
 
     #[cfg(feature = "pdf")]
@@ -971,7 +883,7 @@ mod tests {
             x_max: 100.,
             y_max: 100.,
         };
-        let native = parse_profile(&fixture());
+        let native = native_profile();
         let document = crate::Document {
             metadata: Default::default(),
             pages: vec![crate::Page {
@@ -1119,7 +1031,7 @@ mod tests {
             P { x: 82.0, y: 60.0 },
         ];
         let stroke = matched_stroke(&points, &[0.3, 0.6, 1.0]);
-        let profile = parse_profile(&fixture());
+        let profile = native_profile();
         let point = [128; 300];
         let background = [128; 22500];
         let grid = Crayon2HostGrid {
@@ -1170,7 +1082,7 @@ mod tests {
 
     #[test]
     fn document_holdout_sources_match_native_record_hashes() {
-        let profile = parse_profile(&fixture());
+        let profile = native_profile();
         for (points, expected) in [
             (
                 [[33., 58.], [57., 39.], [82., 72.]],
@@ -1190,65 +1102,13 @@ mod tests {
 
     #[test]
     fn translated_source_paint_capture_matches_source_derived_records() {
-        let capture: Value = serde_json::from_slice(include_bytes!(
-            "../../tests/assets/crayon2-v2-native/matched-opaque.json"
-        ))
-        .unwrap();
-        let case = &capture["source_case"];
-        let metadata = &case["native_model_metadata"];
-        assert_eq!(metadata["tool_type"], 2);
-        assert_eq!(metadata["stroke_type"], 0);
-        assert_eq!(metadata["curve_enabled"], true);
-        assert_eq!(metadata["color_argb"], "0x80336699");
-        assert_eq!(case["advanced_setting"], "2;");
-        assert_eq!(case["source_model_get_pen_size_f32_bits"], "00002041");
-        let (points, pressure) = parse_source_channels(&case["source_arrays"]);
-        assert_eq!(
-            points.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>(),
-            [(64.0, 64.0), (72.0, 70.0), (82.0, 60.0)]
-        );
-        assert_eq!(pressure, [0.3, 0.6, 1.0]);
-        let input = SourceInput {
-            advanced_version: 2,
-            tool_type: 2,
-            stroke_type: 0,
-            curve_enabled: true,
-            points: &points,
-            pressure: &pressure,
-            size: 10.0,
-        };
-        let output = sample(&input, &parse_profile(&fixture())).unwrap();
-        let native: Vec<u8> = capture["paint"]["native_records_f32"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|row| {
-                let row = row.as_array().unwrap();
-                assert_eq!(row.len(), 6);
-                row.iter()
-                    .flat_map(|value| {
-                        let value = value.as_f64().unwrap() as f32;
-                        assert!(value.is_finite());
-                        value.to_le_bytes()
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        assert_eq!(
-            native.len(),
-            capture["paint"]["native_vector_bytes"].as_u64().unwrap() as usize
-        );
-        assert_eq!(
-            sha(&native),
-            capture["paint"]["native_vector_sha256"].as_str().unwrap()
-        );
-        assert_eq!(output.records.len(), native.len() / 24);
-        assert_eq!(output_bytes(&output), native);
+        let points = [[64., 64.], [72., 70.], [82., 60.]].map(|[x, y]| P { x, y });
+        let pressure = [0.3, 0.6, 1.];
         let mut stroke = matched_stroke(&points, &pressure);
-        let profile = parse_profile(&fixture());
+        let profile = native_profile();
         assert_eq!(
-            output_bytes(&sample_stroke(&stroke, &profile).unwrap()),
-            native
+            sha(&output_bytes(&sample_stroke(&stroke, &profile).unwrap())),
+            "a70a03345714235011fd28a90162b325f39e9ce28739181bae7941c39b0ed483"
         );
         stroke.rendering.as_mut().unwrap().style.stroke_type_raw = None;
         assert!(matches!(
@@ -1296,67 +1156,59 @@ mod tests {
 
     #[test]
     fn native_negative_and_phase_controls_match_source_derived_stream_hashes() {
-        let f = fixture();
-        let profile = parse_profile(&f);
-        for control in f["additional_native_controls"].as_array().unwrap() {
-            let id = control["control_id"].as_str().unwrap();
-            assert_eq!(control["profile"]["advanced_setting"], "2;", "{id}");
-            assert_eq!(control["profile"]["tool_type"], 2, "{id}");
-            assert_eq!(control["profile"]["stroke_type"], 0, "{id}");
-            assert_eq!(control["profile"]["curve_enabled"], true, "{id}");
-            let (points, pressure) = parse_source_channels(&control["source"]);
+        let negative = [[-4., 3.], [1., 9.], [8., -2.], [15., 6.]].map(|[x, y]| P { x, y });
+        let zigzag: Vec<_> = (0..74)
+            .map(|i| P {
+                x: (-40 + 2 * i) as f32,
+                y: if i % 2 == 0 { -3. } else { 4. },
+            })
+            .collect();
+        let pressures: Vec<_> = [0.25, 0.5, 0.75, 1.]
+            .into_iter()
+            .cycle()
+            .take(zigzag.len())
+            .collect();
+        for (points, pressure, size, phases, expected_points, expected_rng, expected_records) in [
+            (
+                &negative[..],
+                &[0.25, 0.5, 0.75, 1.][..],
+                5.0,
+                0,
+                "f7a35974359117dc6e4356e3d9b0624039916b08cf3b163f6eb1a86b75880e4c",
+                "0b13c57baa418ec8df7987f638141bb243c162a7dc93e1ffbc865c0f363646a4",
+                "983f3cdb78968e809e3d8fb90c3b0bf92868715a6902d6621ae6e30a4eb16258",
+            ),
+            (
+                &zigzag[..],
+                &pressures[..],
+                16.0,
+                1,
+                "52e979013c85731e477d18432b86c857f6abfca72448dbbaeb305b54af50bbb9",
+                "cdf0b091598352990f99dfd6ea7fdd27dd2e15c4b6b5907f91e603fd88c3c481",
+                "40a9cd0528a2ee77dad802cd3db7eef992c4e189fb2496ef34abad7c488679c0",
+            ),
+        ] {
             let input = SourceInput {
                 advanced_version: 2,
                 tool_type: 2,
                 stroke_type: 0,
                 curve_enabled: true,
-                points: &points,
-                pressure: &pressure,
-                size: native_f32(control["profile"]["size_f32_le_hex"].as_str().unwrap()),
+                points,
+                pressure,
+                size,
             };
-            let output = sample(&input, &profile).expect("bounded native control sampler");
-            let native = &control["native"];
-            assert_eq!(
-                output.drawpoint_inputs.len(),
-                native["drawpoint_count"],
-                "{id}"
-            );
-            assert_eq!(output.records.len(), native["record_count"], "{id}");
-            assert_eq!(output.rand_values.len(), native["rand_count"], "{id}");
-            assert_eq!(output.phase_updates, native["phase_updates"], "{id}");
-            for (name, bytes) in [
-                ("drawpoint_xy_size_f32_le", drawpoint_xy_size(&output)),
-                ("rng_u32_le", rng_bytes(&output)),
-                ("rtv1_six_f32_lanes_le", output_bytes(&output)),
-            ] {
-                let expected = &native["streams"][name];
-                assert_eq!(bytes.len(), expected["bytes"], "{id} {name} byte length");
-                assert_eq!(
-                    sha(&bytes),
-                    expected["sha256"].as_str().unwrap(),
-                    "{id} {name} SHA-256"
-                );
-            }
-            if id == "phase-advance-size16" {
-                assert_eq!(
-                    output.phase_updates, 1,
-                    "phase-advance control must cross one native phase step"
-                );
-                assert_eq!(
-                    native["phase_counter_transitions"]
-                        .as_array()
-                        .unwrap()
-                        .len(),
-                    1
-                );
-            }
+            let output = sample(&input, &native_profile()).unwrap();
+            assert_eq!(output.phase_updates, phases);
+            assert_eq!(sha(&drawpoint_xy_size(&output)), expected_points);
+            assert_eq!(sha(&rng_bytes(&output)), expected_rng);
+            assert_eq!(sha(&output_bytes(&output)), expected_records);
         }
     }
 
     #[test]
     fn unsupported_crayon2_routes_are_rejected() {
-        let f = fixture();
-        let (points, pressure) = parse_source(&f);
+        let points = native_source();
+        let pressure = [0.3, 0.6, 1.];
         let mut input = SourceInput {
             advanced_version: 2,
             tool_type: 2,
@@ -1366,7 +1218,7 @@ mod tests {
             pressure: &pressure,
             size: 10.0,
         };
-        let profile = parse_profile(&f);
+        let profile = native_profile();
         input.advanced_version = 1;
         assert!(matches!(
             sample(&input, &profile),

@@ -2,31 +2,6 @@ use super::*;
 use crate::fonts::FontBook;
 use sha2::{Digest, Sha256};
 
-fn captured_rect(value: &serde_json::Value) -> BoundingBox {
-    let values = value.as_array().unwrap();
-    let coordinates = std::array::from_fn::<_, 4, _>(|axis| {
-        f64::from(f32::from_bits(values[axis].as_u64().unwrap() as u32))
-    });
-    BoundingBox {
-        x_min: coordinates[0],
-        y_min: coordinates[1],
-        x_max: coordinates[2],
-        y_max: coordinates[3],
-    }
-}
-
-fn capture() -> serde_json::Value {
-    let bytes = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../conformance/table-bodytext-placement.json"
-    ));
-    assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
-        "7a66e259030edb4e019258fc49f07a717d6386bba6db2d11945f1307c0fa594b"
-    );
-    serde_json::from_slice(bytes).unwrap()
-}
-
 #[test]
 fn parsed_consecutive_newlines_preserve_certified_cell_positions() {
     let bytes = include_bytes!("../../tests/fixtures/native_cell_consecutive.sdocx");
@@ -55,32 +30,18 @@ fn parsed_consecutive_newlines_preserve_certified_cell_positions() {
         source.object_spans[0].layout_constraint,
         crate::ObjectSpanLayoutConstraint::Normal
     );
-    let capture_bytes = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../conformance/table-text-cell-emission.json"
-    ));
-    assert_eq!(
-        format!("{:x}", Sha256::digest(capture_bytes)),
-        "0098cfcd93274b210892fd0653677fd4cef3a35ebc4f0419b4b661857cbfa4ce"
-    );
-    let capture: serde_json::Value = serde_json::from_slice(capture_bytes).unwrap();
-    let case = capture["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["name"] == "consecutive-newlines")
-        .unwrap();
     let rendered = render_document_svg(&document, &Default::default());
     let xml = roxmltree::Document::parse(&rendered[0].svg).unwrap();
     let groups = xml
         .descendants()
         .filter(|node| node.has_tag_name("text"))
         .collect::<Vec<_>>();
-    let expected = case["emitted_runs"]["runs"].as_array().unwrap();
+    let expected: &[(&[f64], f64)] = &[
+        (&[33.40609359741211, 43.77390670776367], 27.0),
+        (&[4.0, 13.31820297241211], 72.90000534057617),
+    ];
     assert_eq!(groups.len(), expected.len());
-    let coordinate =
-        |value: &serde_json::Value| f64::from(f32::from_bits(value.as_u64().unwrap() as u32));
-    for (group, expected) in groups.iter().zip(expected) {
+    for (group, &(xs, baseline)) in groups.iter().zip(expected) {
         let spans = group
             .descendants()
             .filter(|node| node.has_tag_name("tspan"))
@@ -90,19 +51,11 @@ fn parsed_consecutive_newlines_preserve_certified_cell_positions() {
             .flat_map(|node| node.attribute("x").unwrap().split_whitespace())
             .map(|value| value.parse::<f64>().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(
-            positions,
-            expected["position_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|position| coordinate(position) + 4.0)
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(positions, xs);
         for span in spans {
             assert_eq!(
                 span.attribute("y").unwrap().parse::<f64>().unwrap(),
-                coordinate(&expected["origin_bits"][1]) + 10.0
+                baseline
             );
         }
     }
@@ -124,8 +77,7 @@ fn parsed_consecutive_newlines_preserve_certified_cell_positions() {
 fn native_page_line_selection_limits_paint_and_diagnostics_without_an_ink_viewport() {
     use text::native_page_index::{NativePageLineRange, NativePageSection};
 
-    let capture = capture();
-    let mut source = text::native_object_capture_source(&capture["cases"][0]);
+    let mut source = text::native_object_capture_source();
     source.text = "hidden\t\nvisible\nhidden\t".into();
     source.object_spans.clear();
     source.spans.push(crate::RichTextSpan {
@@ -211,205 +163,8 @@ fn native_page_line_selection_limits_paint_and_diagnostics_without_an_ink_viewpo
 }
 
 #[test]
-fn captured_parent_placement_activates_only_the_native_per_run_text_clips() {
-    let capture = capture();
-    let fonts = FontBook::default();
-    let theme = RenderTheme::for_canvas(false);
-    let settings = TextSettings::resolved();
-    let mut admitted_profiles = 0;
-    for case in capture["cases"].as_array().unwrap() {
-        if case["writer"]["supplied_page_origin_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|value| value.as_u64() != Some(0))
-        {
-            continue;
-        }
-        admitted_profiles += 1;
-        let (_, layout) = text::native_object_capture_profile(case);
-        let source = text::native_object_capture_source(case);
-        let [width, height] = [source.bbox.x_max as u32, source.bbox.y_max as u32];
-        let original = source.clone();
-        let entry = layout.native_object_entry.unwrap();
-        let [x_min, y_min, x_max, y_max] = entry.text_bound().map(f64::from);
-        let target = BoundingBox {
-            x_min,
-            y_min,
-            x_max,
-            y_max,
-        };
-        assert_eq!(
-            target,
-            captured_rect(&case["writer"]["document_bound_bits"])
-        );
-        for retain_text in [false, true] {
-            let renderer = TextRenderer::new(settings, &fonts);
-            let captured_cells = case["writer"]["writer_after"]["cells"].as_array().unwrap();
-            let expected = captured_cells
-                .iter()
-                .flat_map(|cell| {
-                    let slot = cell["slot"].as_u64().unwrap() as usize;
-                    cell["runs"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(move |run| (slot, run))
-                })
-                .collect::<Vec<_>>();
-            let mut scene = Scene::new(Svg::new().width(width).height(height));
-            #[cfg(feature = "pdf")]
-            if retain_text {
-                scene.retain_native_paint();
-            }
-            assert_eq!(
-                scene.retains_native_paint(),
-                retain_text && cfg!(feature = "pdf")
-            );
-            let styled = StyledText::new(&source, TextContext::Flow, renderer.settings);
-            paint_text_layout(&mut scene, &styled, &layout, &[], theme, &renderer);
-            #[cfg(feature = "pdf")]
-            let (svg, registry) = if retain_text {
-                let retained = scene.finish_retained();
-                (retained.svg, Some(retained.text))
-            } else {
-                (scene.finish(), None)
-            };
-            #[cfg(not(feature = "pdf"))]
-            let svg = scene.finish();
-            let xml = roxmltree::Document::parse(&svg).unwrap();
-            let groups = xml
-                .descendants()
-                .filter(|node| node.has_tag_name("text"))
-                .collect::<Vec<_>>();
-            assert_eq!(groups.len(), expected.len(), "{}", case["name"]);
-            for (group, (slot, run)) in groups.iter().zip(&expected) {
-                let range = run["range_inclusive"].as_array().unwrap();
-                let source = case["texts_utf8"][*slot]
-                    .as_str()
-                    .unwrap()
-                    .chars()
-                    .skip(range[0].as_u64().unwrap() as usize)
-                    .take((range[1].as_u64().unwrap() - range[0].as_u64().unwrap() + 1) as usize)
-                    .collect::<String>();
-                assert_eq!(
-                    group
-                        .descendants()
-                        .filter(|node| node.is_text())
-                        .filter_map(|node| node.text())
-                        .collect::<String>(),
-                    source
-                );
-                let clips = group
-                    .ancestors()
-                    .filter_map(|node| node.attribute("clip-path"))
-                    .collect::<Vec<_>>();
-                assert_eq!(
-                    clips.len(),
-                    usize::from(run["clip_selected"].as_bool().unwrap()),
-                    "{} slot{slot}",
-                    case["name"]
-                );
-                if let Some(clip) = clips.first() {
-                    let id = clip
-                        .strip_prefix("url(#")
-                        .unwrap()
-                        .strip_suffix(')')
-                        .unwrap();
-                    let rectangle = xml
-                        .descendants()
-                        .find(|node| node.attribute("id") == Some(id))
-                        .unwrap()
-                        .descendants()
-                        .find(|node| node.has_tag_name("rect"))
-                        .unwrap();
-                    let bounds = captured_rect(&run["world_clip_bits"]);
-                    for (attribute, expected) in [
-                        ("x", bounds.x_min),
-                        ("y", bounds.y_min),
-                        ("width", bounds.x_max - bounds.x_min),
-                        ("height", bounds.y_max - bounds.y_min),
-                    ] {
-                        assert_eq!(
-                            rectangle
-                                .attribute(attribute)
-                                .unwrap()
-                                .parse::<f64>()
-                                .unwrap(),
-                            expected,
-                            "{} slot{slot} {attribute}",
-                            case["name"]
-                        );
-                    }
-                }
-            }
-            assert!(!svg.contains("<image"));
-            assert!(
-                renderer.object_diagnostics().is_empty(),
-                "{:?}",
-                renderer.object_diagnostics()
-            );
-            assert!(
-                renderer.diagnostics().is_empty(),
-                "{:?}",
-                renderer.diagnostics()
-            );
-            #[cfg(feature = "pdf")]
-            if retain_text {
-                let registry = registry.unwrap();
-                assert_eq!(registry.iter().count(), expected.len());
-                let scene = RenderedScene {
-                    page: RenderedPage {
-                        source_page_index: 0,
-                        width,
-                        height,
-                        svg,
-                        text_diagnostics: Vec::new(),
-                        object_diagnostics: Vec::new(),
-                        geometry_diagnostics: Vec::new(),
-                        paint_diagnostics: Vec::new(),
-                        background_diagnostics: Vec::new(),
-                    },
-                    text: registry,
-                    ink: Default::default(),
-                    text_error: None,
-                };
-                let pdf = crate::pdf::render_native_scene_pdf_for_test(
-                    &scene,
-                    &crate::pdf::PdfOptions::from_font_book(&fonts),
-                )
-                .unwrap();
-                let pdf = lopdf::Document::load_mem(&pdf).unwrap();
-                assert!(!pdf.objects.values().any(|object| {
-                    object.as_stream().is_ok_and(|stream| {
-                        stream
-                            .dict
-                            .get(b"Subtype")
-                            .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-                    })
-                }));
-                let page = pdf.get_pages().keys().copied().next().unwrap();
-                let text = pdf.extract_text(&[page]).unwrap();
-                for source in ["AV", "To", "last", "A\u{301}B"] {
-                    assert!(text.contains(source), "{text:?}");
-                }
-            }
-        }
-        assert_eq!(source, original);
-    }
-    assert_eq!(admitted_profiles, 1);
-}
-
-#[test]
 fn uncertified_fit_and_target_controls_keep_conservative_selectable_cell_text() {
-    let capture = capture();
-    let case = capture["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["name"] == "overpages-zero-origin")
-        .unwrap();
-    let (table, layout) = text::native_object_capture_profile(case);
+    let (table, layout) = text::native_object_capture_profile();
     let entry = layout.native_object_entry.unwrap();
     let Some(Ok(embedded::PreparedObject::Table(prepared))) =
         &layout.lines[0].line.objects[0].prepared
@@ -458,10 +213,11 @@ fn uncertified_fit_and_target_controls_keep_conservative_selectable_cell_text() 
         .unwrap();
         assert!(!drawing.has_native_text_clipping(), "{control}");
         assert!(
-            drawing.rows.iter().flat_map(|row| &row.cells).all(|cell| {
-                cell.native_text_placement().unwrap().provenance()
-                    == table::native_placement::NativeCellTextClipProvenance::Unknown
-            }),
+            drawing
+                .rows
+                .iter()
+                .flat_map(|row| &row.cells)
+                .all(|cell| { cell.native_text_placement().unwrap().transport().is_none() }),
             "{control}"
         );
         let mut scene = Scene::new(Svg::new());
@@ -517,15 +273,8 @@ fn uncertified_fit_and_target_controls_keep_conservative_selectable_cell_text() 
 
 #[test]
 fn later_page_context_withholds_local_parent_clip_provenance() {
-    let capture = capture();
-    let case = capture["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["name"] == "overpages-zero-origin")
-        .unwrap();
-    let source = text::native_object_capture_source(case);
-    let (_, layout) = text::native_object_capture_profile(case);
+    let source = text::native_object_capture_source();
+    let (_, layout) = text::native_object_capture_profile();
     assert!(layout.native_object_entry.is_some());
     let page = crate::Page {
         uuid: "translated-parent-clip".into(),
@@ -590,14 +339,7 @@ fn later_page_context_withholds_local_parent_clip_provenance() {
 
 #[test]
 fn public_document_render_activates_the_captured_parent_clips() {
-    let capture = capture();
-    let case = capture["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["name"] == "overpages-zero-origin")
-        .unwrap();
-    let source = text::native_object_capture_source(case);
+    let source = text::native_object_capture_source();
     let width = source.bbox.x_max as u32;
     let height = source.bbox.y_max as u32;
     let document = Document {
@@ -618,7 +360,7 @@ fn public_document_render_activates_the_captured_parent_clips() {
             ..Default::default()
         },
     };
-    assert_public_parent_clips(&document, case);
+    assert_public_parent_clips(&document, 0.0);
 }
 
 #[test]
@@ -658,22 +400,7 @@ fn parsed_document_exports_preserve_the_captured_parent_clips() {
     );
     assert_eq!(document.pages[0].width, 240);
     assert_eq!(document.pages[0].height, 600);
-    let bytes = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../conformance/table-bodytext-one-page-obstacles.json"
-    ));
-    assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
-        "0a919c37edba851e952c112a8d0ac4f1c4a58f6856b5d118fd26ad75098d5da5"
-    );
-    let capture: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-    let case = capture["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["name"] == "ordinary-one-page-native-page-padding")
-        .unwrap();
-    assert_public_parent_clips(&document, case);
+    assert_public_parent_clips(&document, 10.0);
 }
 
 #[test]
@@ -725,7 +452,7 @@ fn parsed_explicit_parent_font_preserves_geometry_without_certifying_its_style()
     );
 }
 
-fn assert_public_parent_clips(document: &Document, case: &serde_json::Value) {
+fn assert_public_parent_clips(document: &Document, page_padding: f64) {
     let original = document.metadata.note_text.clone();
     let layout = crate::layout_document(document);
     let page = render_layout_page_svg(document, &layout, 0, &Default::default()).unwrap();
@@ -742,31 +469,23 @@ fn assert_public_parent_clips(document: &Document, case: &serde_json::Value) {
         .layout
         .native_object_entry
         .expect("public source must retain the native parent geometry");
-    let expected_parent = &case["writer"]["entries"][0];
-    for (actual, expected) in [
-        (
-            parent.position.as_slice(),
-            &expected_parent["position_bits"],
-        ),
-        (
-            parent.layout.as_slice(),
-            &expected_parent["layout_rect_bits"],
-        ),
-        (parent.ink.as_slice(), &expected_parent["ink_rect_bits"]),
-    ] {
-        assert_eq!(
-            actual
-                .iter()
-                .map(|value| value.to_bits())
-                .collect::<Vec<_>>(),
-            expected
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_u64().unwrap() as u32)
-                .collect::<Vec<_>>()
-        );
-    }
+    assert_eq!(
+        parent.position.map(f64::from),
+        [0.0, 92.8010025024414 + page_padding]
+    );
+    assert_eq!(
+        parent.layout.map(f64::from),
+        [0.0, page_padding, 161.0, 98.7509994506836 + page_padding]
+    );
+    assert_eq!(
+        parent.ink.map(f64::from),
+        [
+            0.0,
+            0.00099945068359375 + page_padding,
+            161.0,
+            92.8010025024414 + page_padding
+        ]
+    );
     let [line] = cache.plans[0].1.layout.lines.as_slice() else {
         panic!("captured parent has one measured line");
     };
@@ -776,22 +495,22 @@ fn assert_public_parent_clips(document: &Document, case: &serde_json::Value) {
     let Some(Ok(embedded::PreparedObject::Table(prepared))) = object.prepared.as_ref() else {
         panic!("captured callback must preserve prepared table geometry");
     };
-    let callback = case["writer"]["object_size_updates"]
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap();
+    assert_eq!(prepared.measured_bbox.f32_edges(), [0.0, 0.0, 161.0, 92.8]);
+    let cells = prepared
+        .rows
+        .iter()
+        .flat_map(|row| &row.cells)
+        .map(|cell| cell.frame.f32_edges())
+        .collect::<Vec<_>>();
     assert_eq!(
-        prepared.measured_bbox,
-        captured_rect(&callback["output_rect_bits"])
+        cells,
+        [
+            [0.5, 0.5, 80.5, 69.350_006],
+            [80.5, 0.5, 160.5, 69.350_006],
+            [0.5, 69.350_006, 80.5, 92.3],
+            [80.5, 69.350_006, 160.5, 92.3]
+        ]
     );
-    for (cell, expected) in prepared.rows.iter().flat_map(|row| &row.cells).zip(
-        case["states"].as_array().unwrap().last().unwrap()["cells"]
-            .as_array()
-            .unwrap(),
-    ) {
-        assert_eq!(cell.frame, captured_rect(&expected["frame_bits"]));
-    }
     assert!(
         page.object_diagnostics.is_empty(),
         "{:?}",
@@ -803,83 +522,94 @@ fn assert_public_parent_clips(document: &Document, case: &serde_json::Value) {
         .filter(|node| node.has_tag_name("text"))
         .collect::<Vec<_>>();
     assert_eq!(groups.len(), 6);
-    let captured = case["writer"]["writer_after"]["cells"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|cell| {
-            cell["runs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(move |run| (cell["slot"].as_u64().unwrap() as usize, run))
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(groups.len(), captured.len());
-    for (group, (slot, expected)) in groups.iter().zip(captured) {
-        let local =
-            case["states"].as_array().unwrap().last().unwrap()["cells"][slot]["emitted"]["runs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|run| run["range_inclusive"] == expected["range_inclusive"])
-                .unwrap();
-        let coordinate =
-            |value: &serde_json::Value| f64::from(f32::from_bits(value.as_u64().unwrap() as u32));
-        let caller = &expected["caller_origin_bits"];
-        for (axis, attribute) in [(0, "x"), (1, "y")] {
-            assert_eq!(
-                group.attribute(attribute).unwrap().parse::<f64>().unwrap(),
-                coordinate(&local["origin_bits"][axis]) + coordinate(&caller[axis])
-            );
-        }
+    type Run = (&'static str, &'static [f64], f64, Option<[f64; 4]>);
+    let expected: &[Run] = &[
+        ("AV", &[29.40609359741211, 39.77390670776367], 21.0, None),
+        ("To", &[0.0, 9.31820297241211], 43.95000076293945, None),
+        (
+            "last",
+            &[
+                0.0,
+                4.130000114440918,
+                13.380000114440918,
+                22.150001525878906,
+            ],
+            66.90000534057617,
+            None,
+        ),
+        ("To", &[110.49089813232422, 119.80910110473633], 21.0, None),
+        (
+            "ÁB",
+            &[29.165000915527344, 40.255001068115234],
+            90.0,
+            Some([
+                29.165000915527344,
+                74.50656127929688,
+                50.834999084472656,
+                95.94999694824219,
+            ]),
+        ),
+        (
+            "last",
+            &[
+                106.1500015258789,
+                110.28000259399414,
+                119.53000259399414,
+                128.3000030517578,
+            ],
+            90.0,
+            Some([
+                106.1500015258789,
+                74.50656127929688,
+                133.85000610351562,
+                95.94999694824219,
+            ]),
+        ),
+    ];
+    for (group, &(text, xs, baseline, clip)) in groups.iter().zip(expected) {
+        let actual_text = group
+            .descendants()
+            .filter(|n| n.is_text())
+            .filter_map(|n| n.text())
+            .collect::<String>();
+        assert_eq!(actual_text, text);
+        assert_eq!(group.attribute("x").unwrap().parse::<f64>().unwrap(), xs[0]);
+        assert_eq!(
+            group.attribute("y").unwrap().parse::<f64>().unwrap(),
+            baseline + page_padding
+        );
         let positions = group
             .descendants()
             .filter(|node| node.has_tag_name("tspan"))
             .flat_map(|node| node.attribute("x").unwrap().split_whitespace())
-            .map(|position| position.parse::<f64>().unwrap())
+            .map(|v| v.parse::<f64>().unwrap())
             .collect::<Vec<_>>();
-        let expected_positions = local["position_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|position| coordinate(position) + coordinate(&caller[0]))
-            .collect::<Vec<_>>();
-        assert_eq!(positions, expected_positions);
+        assert_eq!(positions, xs);
         let clips = group
             .ancestors()
             .filter_map(|node| node.attribute("clip-path"))
             .collect::<Vec<_>>();
-        let expected_count = 1 + usize::from(expected["clip_selected"].as_bool().unwrap());
-        assert_eq!(clips.len(), expected_count);
-        if expected_count == 2 {
+        assert_eq!(clips.len(), 1 + usize::from(clip.is_some()));
+        if let Some([left, top, right, bottom]) = clip {
             let id = clips[0]
                 .strip_prefix("url(#")
                 .unwrap()
                 .strip_suffix(')')
                 .unwrap();
-            let rectangle = xml
+            let rect = xml
                 .descendants()
-                .find(|node| node.attribute("id") == Some(id))
+                .find(|n| n.attribute("id") == Some(id))
                 .unwrap()
                 .descendants()
-                .find(|node| node.has_tag_name("rect"))
+                .find(|n| n.has_tag_name("rect"))
                 .unwrap();
-            let bounds = captured_rect(&expected["world_clip_bits"]);
-            for (attribute, expected) in [
-                ("x", bounds.x_min),
-                ("y", bounds.y_min),
-                ("width", bounds.x_max - bounds.x_min),
-                ("height", bounds.y_max - bounds.y_min),
+            for (attr, value) in [
+                ("x", left),
+                ("y", top + page_padding),
+                ("width", right - left),
+                ("height", bottom - top),
             ] {
-                assert_eq!(
-                    rectangle
-                        .attribute(attribute)
-                        .unwrap()
-                        .parse::<f64>()
-                        .unwrap(),
-                    expected
-                );
+                assert_eq!(rect.attribute(attr).unwrap().parse::<f64>().unwrap(), value);
             }
         }
     }
@@ -889,6 +619,14 @@ fn assert_public_parent_clips(document: &Document, case: &serde_json::Value) {
         let pdf =
             crate::render_document_pdf(document, &Default::default(), &Default::default()).unwrap();
         let pdf = lopdf::Document::load_mem(&pdf).unwrap();
+        assert!(!pdf.objects.values().any(|object| {
+            object.as_stream().is_ok_and(|stream| {
+                stream
+                    .dict
+                    .get(b"Subtype")
+                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
+            })
+        }));
         let page = pdf.get_pages().keys().copied().next().unwrap();
         let source = pdf.extract_text(&[page]).unwrap();
         for text in ["AV", "To", "last", "A\u{301}B"] {

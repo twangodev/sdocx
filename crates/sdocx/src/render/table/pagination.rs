@@ -7,30 +7,6 @@ use super::{
 };
 use crate::BoundingBox;
 
-#[cfg(test)]
-mod native_frame_tests;
-
-#[cfg(test)]
-mod native_row_tests;
-
-#[cfg(test)]
-mod native_split_tests;
-
-#[cfg(test)]
-mod native_bottom_tests;
-
-#[cfg(test)]
-mod native_control_tests;
-
-#[cfg(test)]
-mod native_cell_input_tests;
-
-#[cfg(test)]
-mod native_cold_row_tests;
-
-#[cfg(test)]
-mod native_lifecycle_tests;
-
 const CHANGE_EPSILON: f64 = 0.001_f32 as f64;
 const FLOAT_EPSILON: f64 = f32::EPSILON as f64;
 
@@ -124,11 +100,6 @@ impl BandList {
             height_limit,
             width,
         }
-    }
-
-    #[cfg(test)]
-    pub fn spacing_capacity(&self) -> f32 {
-        padding_spacing_capacity(&self.padding_rectangles())
     }
 
     fn for_row(&self, top: f64) -> Result<Self, ObjectDiagnosticKind> {
@@ -510,6 +481,75 @@ mod tests {
                 .collect(),
         )
         .unwrap()
+    }
+
+    fn raw_plan(source: &RichTextTable) -> PreparedTable {
+        PreparedTable {
+            callback_top: 0.0,
+            content_bbox: BoundingBox::default(),
+            topology: super::super::TableGrid::new(source).unwrap(),
+            rows: super::super::initialize_rows(source, 0.5).unwrap(),
+            measured_bbox: BoundingBox::default(),
+            min_first_page_height: 0.0,
+            constraint: crate::ObjectSpanLayoutConstraint::OverPages,
+            bands: BandList::default(),
+            half_border: 0.5,
+        }
+    }
+
+    #[test]
+    fn cold_row_growth_preserves_a_subpixel_delta_after_a_skipped_row() {
+        let source = grid(&[0.0, 0.0005], &[41.125]);
+        let mut plan = raw_plan(&source);
+        plan.rows[0].pending_gap = 10.125;
+        plan.rows[1].pending_gap = 50.25;
+        let mut visited = Vec::new();
+        cold_from_row_using(&mut plan, 1, |cell, position| {
+            visited.push(position);
+            assert_eq!(cell.frame.f32_edges(), [0.5, 0.5, 41.625, 0.5005]);
+            cell.metrics.measured_height = f64::from(0.001f32);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(visited, [CellPosition { row: 1, column: 0 }]);
+        assert_eq!(
+            plan.rows[0].cells[0].frame.f32_edges(),
+            [0.5, 0.5, 41.625, 0.5]
+        );
+        assert_eq!(
+            plan.rows[1].cells[0].frame.f32_edges(),
+            [0.5, 0.5, 41.625, 0.501]
+        );
+        assert_eq!(plan.rows[0].pending_gap, 10.125);
+        assert_eq!(plan.rows[1].pending_gap, 50.25);
+    }
+
+    #[test]
+    fn updating_only_the_second_band_keeps_the_previous_row_cache() {
+        let source = grid(&[31.25, 67.75], &[41.125, 83.875, 126.625]);
+        let mut plan = raw_plan(&source);
+        plan.bands = bands(&[(40.0, 60.0), (150.0, 180.0)]);
+        assert!(update_split(&mut plan, 0).unwrap());
+        plan.bands = bands(&[(40.0, 60.0), (175.0, 180.0)]);
+        assert!(!update_split(&mut plan, 0).unwrap());
+        let expected = bands(&[(39.5, 59.5), (149.5, 179.5)]);
+        for cell in &plan.rows[0].cells {
+            assert_eq!(
+                cell.bands.as_ref().unwrap().rectangles(),
+                expected.rectangles()
+            );
+        }
+        assert!(plan.rows[1].cells.iter().all(|cell| cell.bands.is_none()));
+    }
+
+    #[test]
+    fn first_pair_of_nonempty_padding_bands_sets_cell_capacity() {
+        let padding = bands(&[(60.0, 75.0), (10.0, 30.0), (100.0, 100.0), (80.0, 90.0)]);
+        assert_eq!(padding.cell_constraints(100).height_limit, 30.0);
+        assert_eq!(
+            BandList::default().cell_constraints(100).height_limit,
+            f32::MAX
+        );
     }
 
     #[test]

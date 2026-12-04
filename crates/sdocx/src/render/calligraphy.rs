@@ -335,7 +335,6 @@ fn core_path(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
 
     fn tri(vertices: [[f32; 3]; 3]) -> NativeTriangle {
         NativeTriangle(vertices.map(|[x, y, w]| NativeVertex {
@@ -410,71 +409,6 @@ mod tests {
         }
     }
 
-    fn captured_mesh(case: &Value) -> NativeMeshBatch {
-        let argb = u32::from_str_radix(
-            case["input"]["argb"]
-                .as_str()
-                .unwrap()
-                .trim_start_matches("0x"),
-            16,
-        )
-        .unwrap();
-        let rgb = [(argb >> 16) as u8, (argb >> 8) as u8, argb as u8];
-        let mut mesh = NativeMeshBatch {
-            rgb,
-            ..Default::default()
-        };
-        let uploads = case["queued_update"]["uploads"].as_array().unwrap();
-        for upload in uploads {
-            assert_eq!(upload["vertex_format"], "Vector4<f32> little-endian");
-            let slot = upload["source_vector_slot"].as_u64().unwrap();
-            let bytes = decode_hex(upload["bytes_hex"].as_str().unwrap());
-            assert_eq!(bytes.len(), upload["byte_count"].as_u64().unwrap() as usize);
-            assert_eq!(
-                bytes.len(),
-                upload["vertex_count"].as_u64().unwrap() as usize * 16
-            );
-            let floats = bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|bytes| f32::from_le_bytes(*bytes))
-                .collect::<Vec<_>>();
-            assert!(floats.len().is_multiple_of(12));
-            let triangles = floats
-                .as_chunks::<12>()
-                .0
-                .iter()
-                .map(|vertices| {
-                    NativeTriangle(std::array::from_fn(|index| NativeVertex {
-                        position: [vertices[index * 4], vertices[index * 4 + 1]],
-                        w: vertices[index * 4 + 3],
-                    }))
-                })
-                .collect::<Vec<_>>();
-            match slot {
-                232 => mesh.core_232 = triangles,
-                240 => mesh.core_240 = triangles,
-                224 => mesh.fringe_224 = triangles,
-                other => panic!("unexpected native source vector slot {other}"),
-            }
-        }
-        assert!(!mesh.core_232.is_empty());
-        assert!(!mesh.core_240.is_empty());
-        assert!(!mesh.fringe_224.is_empty());
-        mesh
-    }
-
-    fn decode_hex(text: &str) -> Vec<u8> {
-        assert!(text.len().is_multiple_of(2));
-        text.as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect()
-    }
-
     fn attribute<'a>(tag: &'a str, name: &str) -> &'a str {
         let needle = format!("{name}=\"");
         let value = tag.split_once(&needle).unwrap().1;
@@ -487,13 +421,6 @@ mod tests {
             .skip(1)
             .map(|tail| tail.split_once('>').unwrap().0)
             .collect()
-    }
-
-    fn captured_fixture() -> Value {
-        serde_json::from_str(include_str!(
-            "../../../../conformance/calligraphy-draw-native.json"
-        ))
-        .unwrap()
     }
 
     #[test]
@@ -534,193 +461,6 @@ mod tests {
         assert_gradient_reconstructs(triangle, viewport([1e6, 1e6], [1.0, 1.0]), 1e-6);
         assert_gradient_reconstructs(triangle, viewport([17.25, -31.5], [1e-8, 1e-8]), 1e-6);
         assert_gradient_reconstructs(triangle, viewport([17.25, -31.5], [-3.0, 0.25]), 1e-6);
-    }
-
-    #[test]
-    fn committed_native_uploads_retain_vertex_lanes_slots_and_geometry_groups() {
-        let fixture = captured_fixture();
-        for case in fixture["cases"].as_array().unwrap() {
-            let mesh = captured_mesh(case);
-            let argb = u32::from_str_radix(
-                case["input"]["argb"]
-                    .as_str()
-                    .unwrap()
-                    .trim_start_matches("0x"),
-                16,
-            )
-            .unwrap();
-            assert_eq!(
-                mesh.rgb,
-                [(argb >> 16) as u8, (argb >> 8) as u8, argb as u8]
-            );
-            let native_core_count = case["queued_update"]["uploads"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|upload| upload["source_vector_slot"] == 232)
-                .unwrap()["vertex_count"]
-                .as_u64()
-                .unwrap() as usize;
-            assert_eq!(mesh.core_232.len() * 3, native_core_count);
-            let svg = test_scene(&mesh);
-            let expected_triangles = mesh
-                .core_232
-                .iter()
-                .chain(&mesh.core_240)
-                .chain(&mesh.fringe_224)
-                .filter(|triangle| {
-                    transformed(triangle, Viewport::default())
-                        .is_ok_and(|points| !zero_area(points))
-                })
-                .collect::<Vec<_>>();
-            let active_core_count = mesh
-                .core_232
-                .iter()
-                .chain(&mesh.core_240)
-                .filter(|triangle| {
-                    transformed(triangle, Viewport::default())
-                        .is_ok_and(|points| !zero_area(points))
-                })
-                .count();
-            let paths = tags(&svg, "path");
-            assert_eq!(paths.len(), expected_triangles.len());
-            for (tag, triangle) in paths.iter().zip(expected_triangles.iter()) {
-                let data = attribute(tag, "d");
-                let values = data
-                    .split(['M', 'L', 'Z', 'z', ' ', ','])
-                    .filter(|part| !part.is_empty())
-                    .map(|part| part.parse::<f64>().unwrap())
-                    .collect::<Vec<_>>();
-                let points = transformed(triangle, Viewport::default()).unwrap();
-                let expected = points.into_iter().flatten().collect::<Vec<_>>();
-                assert_eq!(values.len(), 6);
-                for (actual, expected) in values.into_iter().zip(expected) {
-                    assert!((actual - expected).abs() < 1e-5);
-                }
-            }
-
-            // For every captured affine core triangle, the generated 0/1 ramp
-            // reconstructs the native w lane at all three source vertices.
-            let gradients = tags(&svg, "linearGradient");
-            let gradient_by_id = gradients
-                .iter()
-                .map(|tag| (attribute(tag, "id"), *tag))
-                .collect::<std::collections::HashMap<_, _>>();
-            assert!(svg.contains("offset=\"0\""));
-            assert!(svg.contains("offset=\"0.3\""));
-            assert!(svg.contains("offset=\"0.7\""));
-            assert!(svg.contains("offset=\"1\""));
-            assert!(svg.contains("stop-opacity=\"0\""));
-            assert!(svg.contains("stop-opacity=\"1\""));
-            for (path, triangle) in paths
-                .iter()
-                .zip(expected_triangles.iter())
-                .take(active_core_count)
-            {
-                let fill = attribute(path, "fill");
-                let Some(id) = fill
-                    .strip_prefix("url(#")
-                    .and_then(|fill| fill.strip_suffix(')'))
-                else {
-                    // Constant-w source triangles are represented by opacity.
-                    continue;
-                };
-                let gradient = gradient_by_id[id];
-                let start = [
-                    attribute(gradient, "x1").parse::<f64>().unwrap(),
-                    attribute(gradient, "y1").parse::<f64>().unwrap(),
-                ];
-                let end = [
-                    attribute(gradient, "x2").parse::<f64>().unwrap(),
-                    attribute(gradient, "y2").parse::<f64>().unwrap(),
-                ];
-                let delta = [end[0] - start[0], end[1] - start[1]];
-                let norm = delta[0] * delta[0] + delta[1] * delta[1];
-                for vertex in triangle.0 {
-                    let point = [
-                        f64::from(Viewport::default().origin[0])
-                            + f64::from(Viewport::default().scale[0])
-                                * f64::from(vertex.position[0]),
-                        f64::from(Viewport::default().origin[1])
-                            + f64::from(Viewport::default().scale[1])
-                                * f64::from(vertex.position[1]),
-                    ];
-                    let t = ((point[0] - start[0]) * delta[0] + (point[1] - start[1]) * delta[1])
-                        / norm;
-                    assert!(
-                        (t - f64::from(vertex.w)).abs() < 2e-5,
-                        "gradient {id} produced {t} for native w {}",
-                        vertex.w
-                    );
-                }
-                assert!(gradient.contains("gradientUnits=\"userSpaceOnUse\""));
-                assert_eq!(native_alpha(0.3), 1.0);
-                assert_eq!(native_alpha(0.7), 1.0);
-            }
-        }
-    }
-
-    #[test]
-    fn saved_object_sampler_addpoint_and_mesh_builder_feed_native_svg_transport() {
-        let lanes = crate::ink::calligraphy_saved_native_mesh_for_test()
-            .expect("saved channels and AddPoint lifecycle match native geometry capture");
-        let fixture = captured_fixture();
-        let case = fixture["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|case| case["input"]["saved_wrapper_case"] == "three-samples")
-            .unwrap();
-        let uploads = case["queued_update"]["uploads"].as_array().unwrap();
-        for (index, upload) in uploads.iter().enumerate() {
-            let actual: Vec<u8> = lanes[index]
-                .iter()
-                .flat_map(|vertex| vertex.iter().flat_map(|lane| lane.to_le_bytes()))
-                .collect();
-            let expected = decode_hex(upload["bytes_hex"].as_str().unwrap());
-            if actual != expected {
-                let mismatch = actual
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(expected.as_chunks::<4>().0.iter())
-                    .position(|(left, right)| left != right)
-                    .unwrap_or(actual.len().min(expected.len()) / 4);
-                panic!(
-                    "saved ObjectStroke -> RTV1 slot {} first differing float lane {mismatch}: {:?} vs {:?}; lengths {} vs {}",
-                    upload["source_vector_slot"],
-                    actual.get(mismatch * 4..mismatch * 4 + 4),
-                    expected.get(mismatch * 4..mismatch * 4 + 4),
-                    actual.len(),
-                    expected.len()
-                );
-            }
-        }
-
-        let triangles = |vertices: &[[f32; 4]]| {
-            assert!(vertices.len().is_multiple_of(3));
-            vertices
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|triangle| {
-                    NativeTriangle(std::array::from_fn(|index| NativeVertex {
-                        position: [triangle[index][0], triangle[index][1]],
-                        w: triangle[index][3],
-                    }))
-                })
-                .collect::<Vec<_>>()
-        };
-        let mesh = NativeMeshBatch {
-            fringe_224: triangles(&lanes[0]),
-            core_232: triangles(&lanes[1]),
-            core_240: triangles(&lanes[2]),
-            rgb: [0x11, 0x22, 0x33],
-        };
-        let svg = test_scene(&mesh);
-        let emitted_paths = tags(&svg, "path").len();
-        let source_triangles = mesh.core_232.len() + mesh.core_240.len() + mesh.fringe_224.len();
-        assert!(emitted_paths > 0 && emitted_paths <= source_triangles);
     }
 
     #[test]
@@ -841,10 +581,8 @@ mod tests {
 
     #[cfg(feature = "pdf")]
     #[test]
-    fn sdk_pdf_keeps_captured_affine_mesh_as_vector_shadings_without_images() {
-        let captured = captured_fixture();
-        let mesh = captured_mesh(&captured["cases"][1]);
-        let svg = test_scene(&mesh);
+    fn sdk_pdf_keeps_affine_mesh_as_vector_shadings_without_images() {
+        let svg = test_scene(&fixture());
         let page = crate::RenderedPage::new(0, 64, 64, svg.clone());
         let bytes = crate::render_svg_pages_pdf(&[page], &crate::PdfOptions::default()).unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();

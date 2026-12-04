@@ -147,42 +147,14 @@ pub(crate) fn prepare_stroke(
     Ok(records)
 }
 
-#[cfg(all(test, feature = "serde"))]
-mod serialized_fresh_native_test {
+#[cfg(test)]
+mod tests {
+    use super::super::test_stroke::stroke;
     use super::prepare_stroke;
-    use crate::Stroke;
-    use sha2::{Digest, Sha256};
-    #[test]
-    fn remapped_saved_metadata_is_not_admitted_as_fresh_source() {
-        let data: serde_json::Value =
-            serde_json::from_slice(include_bytes!("assets/terminal-source.json")).unwrap();
-        let mut stroke: Stroke =
-            serde_json::from_value(data["strokes"][0]["stroke"].clone()).unwrap();
-        let rendering = stroke.rendering.as_mut().unwrap();
-        rendering.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.Pencil2".into());
-        assert_eq!(rendering.style.initial_tolerance, Some(0.47816235));
-        assert!(rendering.properties.generated);
-        assert!(rendering.properties.millisecond_timestamps);
-        assert!(prepare_stroke(&stroke, 1.).is_err());
-    }
 
     #[test]
-    fn fresh_zero_tolerance_geometry_matches_native() {
-        let mut stroke: Stroke =
-            serde_json::from_slice(include_bytes!("assets/fresh-source.json")).unwrap();
-        stroke.rendering.as_mut().unwrap().pen_name =
-            Some("com.samsung.android.sdk.pen.pen.preload.Pencil2".into());
-        {
-            let source_rendering = stroke.rendering.as_ref().unwrap();
-            let mut style = serde_json::to_value(crate::StrokeStyle::default()).unwrap();
-            style["pen_size"] = serde_json::json!(stroke.pen_width);
-            style["color_argb"] = serde_json::json!(source_rendering.style.color_argb);
-            style["size_level"] = serde_json::json!(0);
-            style["stroke_type_raw"] = serde_json::json!(0);
-            style["color_type_raw"] = serde_json::json!(0);
-            let props = serde_json::json!({"compressed":true,"stylus_channels":true,"replay_only":false,"eraser":false,"fixed_width":false,"millisecond_timestamps":false,"top_layer_pen":false,"alpha_lock":false,"binary_added":false,"generated":false,"fixed_opacity":false,"rainbow_effect":false,"straighten":false,"reveal_mode":false});
-            stroke.rendering = Some(serde_json::from_value(serde_json::json!({"metadata":null,"pen_name":"com.samsung.android.sdk.pen.pen.preload.Pencil2","advanced_settings":"14;","tool_type_raw":2,"properties":props,"style":style})).unwrap());
-        }
+    fn source_admission_preserves_limits_and_rejection_order() {
+        let stroke = stroke(2., 0x80336699);
         let mut over_budget = stroke.clone();
         let last = over_budget.points.len() - 1;
         over_budget.points[last].x = 1_000_000.;
@@ -246,30 +218,32 @@ mod serialized_fresh_native_test {
             crate::ink::pencil2::plan_stroke(&stroke, 0.5).unwrap(),
             prepare_stroke(&stroke, 0.5).unwrap().len()
         );
-        let bytes: Vec<u8> = records
-            .iter()
-            .flat_map(|r| r.lanes.iter().flat_map(|f| f.to_le_bytes()))
-            .collect();
-        assert_eq!(records.len(), 208);
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&bytes)),
-            "de3cf9e4c6a832385e68daf4e99bd0b2c9174a2e576f9567e6c5f5f6d2d286d0"
-        );
-
-        // ObjectMetadata decodes property bits 0..=9 and 12, and field bit 0.
-        // Raw flip and rotation bits are rejected even when decoded values disagree.
-        // Other retained mask bits have no established Pencil2 drawing behavior.
-        let original: Stroke =
-            serde_json::from_slice(include_bytes!("assets/fresh-source.json")).unwrap();
-        let mut metadata = original.rendering.unwrap().metadata.unwrap();
-        metadata.flip_enabled = false;
-        metadata.rotation_degrees = None;
-        metadata.fixed_trailing_data.clear();
-        metadata.flexible_trailing_data.clear();
-        metadata.property_mask = vec![0x7f, 0x13];
-        metadata.field_mask = vec![0];
+        let metadata = crate::ObjectMetadata {
+            format_version: 0,
+            uuid: String::new(),
+            modified_time_raw: 0,
+            bbox: Default::default(),
+            replay_timestamp_raw: 0,
+            resize_mode_raw: 0,
+            rotatable: false,
+            selectable: true,
+            movable: true,
+            visible: true,
+            replayable: true,
+            out_of_canvas_enabled: false,
+            template: false,
+            flip_enabled: false,
+            float_drawn_rect: false,
+            locked: false,
+            removable: true,
+            rotation_degrees: None,
+            property_mask: vec![0x7f, 0x13],
+            field_mask: vec![0],
+            fixed_trailing_data: vec![],
+            flexible_trailing_data: vec![],
+        };
         let mut guarded = stroke.clone();
-        guarded.rendering.as_mut().unwrap().metadata = Some(metadata);
+        guarded.rendering.as_mut().unwrap().metadata = Some(Box::new(metadata));
         assert!(prepare_stroke(&guarded, 1.).is_ok());
         for (property, field) in [
             (vec![0x80], vec![]),

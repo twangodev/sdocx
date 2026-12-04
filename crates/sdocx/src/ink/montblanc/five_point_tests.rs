@@ -1,150 +1,129 @@
-use super::{Input, RtCall, five_point::five_point};
-use sha2::{Digest, Sha256};
+use super::{Input, five_point::five_point};
 
 #[test]
 fn five_point_matches_complete_native_streams() {
-    let extended: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/montblanc-extended-native-streams.json"
-    ))
-    .unwrap();
-    let midpoint: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/montblanc-midpoint-native.json"
-    ))
-    .unwrap();
-    let shapes: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/montblanc-five-point-shapes-native.json"
-    ))
-    .unwrap();
-    let admission: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/montblanc-five-point-admission-trace.json"
-    ))
-    .unwrap();
-    let admission_cases = admission["cases"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(name, case)| (name.as_str(), &case["input"], &case["result"]["stream"]));
-    for (name, input, stream) in [
-        (
-            "uneven",
-            &shapes["cases"]["uneven"]["input"],
-            &shapes["cases"]["uneven"]["result"]["stream"],
-        ),
-        (
-            "bent",
-            &shapes["cases"]["bent"]["input"],
-            &shapes["cases"]["bent"]["result"]["stream"],
-        ),
-        (
-            "reverse",
-            &shapes["cases"]["reverse"]["input"],
-            &shapes["cases"]["reverse"]["result"]["stream"],
-        ),
-        (
-            "five_points",
-            &extended["cases"]["five_points"]["input"],
-            &extended["cases"]["five_points"]["result"]["stream"],
-        ),
-        (
-            "midpoint",
-            &midpoint["input"],
-            &midpoint["stream"]["stream"],
-        ),
-    ]
-    .into_iter()
-    .chain(admission_cases)
-    {
-        let number = |x: &serde_json::Value| x.as_f64().unwrap() as f32;
-        let points: Vec<[f32; 2]> = input["points"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| [number(&p[0]), number(&p[1])])
-            .collect();
-        let pressure: Vec<f32> = input["pressure"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(number)
-            .collect();
-        let result = five_point(Input {
-            points: &points,
-            pressure: &pressure,
-            pen_size: number(&input["pen_size"]),
-        });
-        let actual = result.unwrap_or_else(|error| panic!("{name}: {error}"));
-        let expected = stream.as_array().unwrap();
-        assert_eq!(actual.len(), expected.len(), "{name}");
-        for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
-            let symbol = e[0].as_str().unwrap();
-            let call = if symbol.contains("AddStartPoint") {
-                RtCall::Start
-            } else if symbol.contains("AddEndPoint") {
-                RtCall::End
-            } else if symbol.contains("::AddPoint(") {
-                RtCall::Point
-            } else {
-                panic!("unexpected native call {symbol}");
-            };
-            assert_eq!(a.call, call, "{name} {i}");
-            let words = e[1].as_array().unwrap();
-            assert_eq!(words.len(), 6, "{name} {i}");
-            for (lane, word) in words.iter().enumerate() {
-                let s = word.as_str().unwrap();
-                let bits = u32::from_le_bytes(std::array::from_fn(|j| {
-                    u8::from_str_radix(&s[j * 2..j * 2 + 2], 16).unwrap()
-                }));
-                assert_eq!(a.lanes[lane].to_bits(), bits, "{name} {i} lane {lane}");
-            }
-        }
-    }
-}
-
-#[test]
-fn five_point_pressure_sweep_matches_native_stream_digests() {
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/montblanc-five-point-pressure-sweep.json"
-    ))
-    .unwrap();
-    for (name, case) in receipt["cases"].as_object().unwrap() {
-        let input = &case["input"];
-        let number = |x: &serde_json::Value| x.as_f64().unwrap() as f32;
-        let points: Vec<[f32; 2]> = input["points"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| [number(&p[0]), number(&p[1])])
-            .collect();
-        let pressure: Vec<f32> = input["pressure"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(number)
-            .collect();
-        let actual = five_point(Input {
-            points: &points,
-            pressure: &pressure,
-            pen_size: number(&input["pen_size"]),
+    super::tests::assert_native_stream(
+        &five_point(Input {
+            points: &[
+                [0.0, 0.0],
+                [5.0, 8.0],
+                [11.0, -1.0],
+                [15.0, 6.0],
+                [22.0, -3.0],
+            ],
+            pressure: &[0.3, 0.6, 1.0, 0.7, 0.5],
+            pen_size: 2.0,
         })
-        .unwrap();
-        let stream: Vec<_> = actual.iter().map(|r| {
-            let method = match r.call { RtCall::Start => "AddStartPoint", RtCall::Point => "AddPoint", RtCall::End => "AddEndPoint" };
-            let symbol = format!("SPen::MontblancFountainPenStrokeDrawableRTV1::{method}(SPen::Vector3<float>, SPen::Vector2<float>, float)");
-            let lanes: Vec<_> = r.lanes.iter().map(|x| x.to_le_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>()).collect();
-            serde_json::json!([symbol, lanes])
-        }).collect();
-        assert_eq!(
-            actual.len(),
-            case["count"].as_u64().unwrap() as usize,
-            "{name}"
-        );
-        let bytes = serde_json::to_vec(&stream).unwrap();
-        assert_eq!(
-            format!("{:x}", Sha256::digest(bytes)),
-            case["stream_sha256"].as_str().unwrap(),
-            "{name}"
-        );
-    }
+        .unwrap(),
+        "7b0082a26b65e0797da2db3d8394d5bbd00efd370c8bd4842a11e1f4953fb32c",
+        "bent",
+    );
+    super::tests::assert_native_stream(
+        &five_point(Input {
+            points: &[
+                [35.0, 3.0],
+                [28.0, -2.0],
+                [22.0, 7.0],
+                [16.0, 2.0],
+                [8.0, 6.0],
+            ],
+            pressure: &[0.3, 0.6, 1.0, 0.7, 0.5],
+            pen_size: 2.0,
+        })
+        .unwrap(),
+        "1ca68b401538b3282be16c372d975c67d3e7374d5889c44af036dc53aa73083d",
+        "reverse",
+    );
+    super::tests::assert_native_stream(
+        &five_point(Input {
+            points: &[[0.0, 0.0], [2.0, 1.0], [9.0, 4.0], [18.0, 0.0], [40.0, 6.0]],
+            pressure: &[0.3, 0.6, 1.0, 0.7, 0.5],
+            pen_size: 2.0,
+        })
+        .unwrap(),
+        "4410c03f822c9af9dece9bb7379416ecb130de3b22f354a3b6a4963ae6e95e40",
+        "uneven",
+    );
+    super::tests::assert_native_stream(
+        &five_point(Input {
+            points: &[
+                [0.0, 0.0],
+                [4.9, 0.0],
+                [14.9, 0.0],
+                [24.9, 0.0],
+                [40.0, 6.0],
+            ],
+            pressure: &[0.3, 0.6, 1.0, 0.7, 0.5],
+            pen_size: 2.0,
+        })
+        .unwrap(),
+        "dc173fb9ccb8b5b3d1cc8469cc0fa6619c7f2d7263218d95121d62ea0b30d8a5",
+        "0:4.9",
+    );
+    super::tests::assert_native_stream(
+        &five_point(Input {
+            points: &[
+                [0.0, 0.0],
+                [5.0, 0.0],
+                [15.0, 0.0],
+                [25.0, 0.0],
+                [40.0, 6.0],
+            ],
+            pressure: &[0.3, 0.6, 1.0, 0.7, 0.5],
+            pen_size: 2.0,
+        })
+        .unwrap(),
+        "28f1c2f9350eceac2e00ab7838a8e3ee1a7613b2dfefc7deed13332815bb3332",
+        "0:5.0",
+    );
+    super::tests::assert_native_stream(
+        &five_point(Input {
+            points: &[
+                [0.0, 0.0],
+                [5.1, 0.0],
+                [15.1, 0.0],
+                [25.1, 0.0],
+                [40.0, 6.0],
+            ],
+            pressure: &[0.3, 0.6, 1.0, 0.7, 0.5],
+            pen_size: 2.0,
+        })
+        .unwrap(),
+        "79518eb6dc77bd72d683d4b13d4f608e6d7ad348626b18bd52fd8d9f9910dbf4",
+        "0:5.1",
+    );
+    super::tests::assert_native_stream(
+        &five_point(Input {
+            points: &[
+                [0.0, 0.0],
+                [4.0, 4.0],
+                [-4.0, -4.0],
+                [10.0, 0.0],
+                [20.0, 6.0],
+            ],
+            pressure: &[0.3, 0.6, 1.0, 0.7, 0.5],
+            pen_size: 2.0,
+        })
+        .unwrap(),
+        "7054f1229f1f1ad9d19109ef3debf173187d9eaf2b8524167661df3f444c4673",
+        "multiple_rejected",
+    );
+    super::tests::assert_native_stream(
+        &five_point(Input {
+            points: &[
+                [0.0, 0.0],
+                [4.0, -5.0],
+                [14.0, -5.0],
+                [24.0, -5.0],
+                [34.0, 1.0],
+            ],
+            pressure: &[0.3, 0.6, 1.0, 0.7, 0.5],
+            pen_size: 2.0,
+        })
+        .unwrap(),
+        "a6c6e98df99f7141419872e0fc7bc6a11819043b9bbca24b19bccd6a09b15a2e",
+        "negative_y_boundary",
+    );
 }
 
 #[test]

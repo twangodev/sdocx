@@ -456,21 +456,13 @@ fn all_text_contexts_preserve_mixed_unicode_styles_and_hyperlinks() {
 
 #[test]
 fn hyperlink_actions_match_native_hypertext_flags_in_every_context() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../conformance/table-text-span-identity.json"
-    ))
-    .unwrap();
-    let mut checked = 0;
-    for case in fixture["cases"].as_array().unwrap() {
-        if !case["name"]
-            .as_str()
-            .unwrap()
-            .starts_with("hyperlink-type-")
-        {
-            continue;
-        }
-        let kind = case["right_inputs"][0]["type"].as_u64().unwrap() as u32;
-        let enabled = case["right"]["flags"].as_u64().unwrap() & 1 != 0;
+    for (kind, enabled) in [
+        (0u32, false),
+        (1, true),
+        (9, true),
+        (10, false),
+        (u32::MAX, false),
+    ] {
         for &context in CONTEXTS {
             let mut content = text("Link");
             let mut link = hyperlink(0, 4);
@@ -488,9 +480,7 @@ fn hyperlink_actions_match_native_hypertext_flags_in_every_context() {
                 assert!(!xml.descendants().any(|node| node.has_tag_name("a")));
             }
         }
-        checked += 1;
     }
-    assert_eq!(checked, 5);
 }
 
 #[cfg(feature = "pdf")]
@@ -2444,27 +2434,12 @@ fn font_name_spans_apply_locally_in_each_text_context() {
 
 #[test]
 fn native_cesu8_font_names_reach_font_resolution_in_every_context() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../conformance/table-text-span-binary.json"
-    ))
-    .unwrap();
-    let case = fixture["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["name"] == "font-cesu8-v8")
-        .unwrap();
-    let output = case["output"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|byte| byte.as_u64().unwrap() as u8)
-        .collect::<Vec<_>>();
-    let family = case["decoded"]["name"].as_str().unwrap();
+    let payload = b"\0\0\0\0\0\0\0\0\x0d\0\xe5\xad\x97\xe4\xbd\x93\xed\xa0\xb4\xed\xb4\x9e\0";
+    let family = "字体𝄞";
     let mut content = text("ABC");
     content
         .spans
-        .push(span(RichTextSpanType::FontName, 0, 1, &output[16..]));
+        .push(span(RichTextSpanType::FontName, 0, 1, payload));
     for &context in CONTEXTS {
         let document = document(context, content.clone());
         let page = sdocx::render_page_svg(&document, 0, &Default::default()).unwrap();
@@ -2477,7 +2452,7 @@ fn native_cesu8_font_names_reach_font_resolution_in_every_context() {
             "{context:?}: {:?}",
             page.text_diagnostics
         );
-        assert_eq!(content.spans[0].payload, output[16..]);
+        assert_eq!(content.spans[0].payload, payload.as_slice());
     }
 }
 

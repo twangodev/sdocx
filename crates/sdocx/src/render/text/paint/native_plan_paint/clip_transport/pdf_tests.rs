@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
+use crate::render::text::native_cell_clip::clip_controls::CONTROLS;
 use lopdf::{Object, content::Content};
 use rustybuzz::ttf_parser::{Face, GlyphId};
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use svgtypes::Transform;
 
 use super::*;
@@ -15,23 +14,6 @@ use crate::render::text::native_cell_clip::NativeCellTextClipContext;
 use crate::render::vector::{FinishedRetainedScene, FontFamily, Svg, TSpan, Text};
 use crate::text_index::TextIndex;
 use crate::{Color, RenderedPage};
-
-#[derive(Deserialize)]
-struct Capture {
-    page_height: f32,
-    cases: Vec<Case>,
-}
-
-#[derive(Deserialize)]
-struct Case {
-    name: String,
-    source_bbox: [f32; 4],
-    run_bbox: [f32; 4],
-    cell_origin: [f32; 2],
-    pdf_scale: f32,
-    world_clip: Option<[f32; 4]>,
-    backend_clip: bool,
-}
 
 fn carrier(
     scene: &mut Scene,
@@ -211,30 +193,13 @@ fn bounds(points: &[[f64; 2]]) -> [f64; 4] {
 
 #[test]
 fn scoped_native_svg_clips_reach_retained_pdf_glyphs_and_restore_neighbors() {
-    let bytes = include_bytes!("../../../../../../../../conformance/table-text-clip-paths.json");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
-        "e5f6d442e39aedf995d807a276d86ab7ff877c31d044a5597b620adb4eaa6bdc"
-    );
-    let capture: Capture = serde_json::from_slice(bytes).unwrap();
     let fonts = FontBook::default();
     let faces = [
         fonts.resolve("Roboto", false, false).unwrap(),
         fonts.resolve("Roboto Mono", false, false).unwrap(),
     ];
     let offset = [11.125, 23.375];
-    let controls = capture
-        .cases
-        .iter()
-        .filter(|case| {
-            case.cell_origin == [0.0, 0.0]
-                && ["inside-", "overflow-", "outside-horizontal-", "zero-width-"]
-                    .iter()
-                    .any(|prefix| case.name.starts_with(prefix))
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(controls.len(), 12);
-    for case in controls {
+    for case in CONTROLS {
         let decision = NativeCellTextClipContext::new(case.source_bbox, case.cell_origin)
             .unwrap()
             .decide(case.run_bbox)
@@ -244,7 +209,7 @@ fn scoped_native_svg_clips_reach_retained_pdf_glyphs_and_restore_neighbors() {
             NativeCellRunClip::Clipped { world_rect, .. } => Some(world_rect),
         };
         assert_eq!(world, case.world_clip, "{}", case.name);
-        let mut scene = Scene::new(Svg::new().width(300).height(capture.page_height));
+        let mut scene = Scene::new(Svg::new().width(300).height(800.0_f32));
         scene.retain_native_paint();
         let mut first = None;
         NativeRunClip::new(decision, offset)
@@ -263,7 +228,7 @@ fn scoped_native_svg_clips_reach_retained_pdf_glyphs_and_restore_neighbors() {
             page: RenderedPage {
                 source_page_index: 0,
                 width: 300,
-                height: capture.page_height as u32,
+                height: 800,
                 svg,
                 text_diagnostics: Vec::new(),
                 object_diagnostics: Vec::new(),
@@ -288,8 +253,7 @@ fn scoped_native_svg_clips_reach_retained_pdf_glyphs_and_restore_neighbors() {
         );
         let scale = 72.0 / f64::from(options.dpi);
         let page_bounds = [0.0, 0.0, 300.0 * scale, page_height];
-        let tolerance =
-            f64::from(f32::from_bits(capture.page_height.to_bits() + 4) - capture.page_height);
+        let tolerance = f64::from(f32::from_bits(800.0_f32.to_bits() + 4) - 800.0_f32);
         let mut state = State {
             matrix: Transform::default(),
             clipped: false,
@@ -372,7 +336,7 @@ fn scoped_native_svg_clips_reach_retained_pdf_glyphs_and_restore_neighbors() {
         assert_eq!(glyphs.len(), 2, "{}", case.name);
         assert_eq!(
             glyphs.iter().map(|glyph| glyph.2).collect::<Vec<_>>(),
-            [case.backend_clip, false],
+            [case.pdf_bounds.is_some(), false],
             "{}",
             case.name
         );
@@ -387,8 +351,13 @@ fn scoped_native_svg_clips_reach_retained_pdf_glyphs_and_restore_neighbors() {
             "{}",
             case.name
         );
-        assert_eq!(clips.len(), usize::from(case.backend_clip), "{}", case.name);
-        if case.backend_clip {
+        assert_eq!(
+            clips.len(),
+            usize::from(case.pdf_bounds.is_some()),
+            "{}",
+            case.name
+        );
+        if case.pdf_bounds.is_some() {
             let expected = case.world_clip.unwrap().map(f64::from);
             let [left, bottom, right, top] = clips[0];
             let actual = [

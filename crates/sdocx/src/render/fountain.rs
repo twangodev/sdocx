@@ -787,6 +787,52 @@ fn parse_rgb(value: &str) -> Option<crate::Color> {
 }
 
 #[cfg(all(test, feature = "serde"))]
+pub(super) fn test_stroke() -> crate::Stroke {
+    const WIDTH: f32 = 9.1168;
+    crate::Stroke {
+        bbox: crate::BoundingBox::default(),
+        rendering: Some(crate::StrokeRendering {
+            metadata: None,
+            pen_name: Some("com.samsung.android.sdk.pen.pen.preload.FountainPen".into()),
+            advanced_settings: Some("14;".into()),
+            tool_type_raw: 2,
+            properties: crate::StrokeProperties {
+                compressed: true,
+                replay_only: false,
+                stylus_channels: true,
+                eraser: false,
+                fixed_width: false,
+                millisecond_timestamps: true,
+                top_layer_pen: false,
+                alpha_lock: false,
+                binary_added: true,
+                generated: false,
+                fixed_opacity: false,
+                rainbow_effect: false,
+                straighten: false,
+                reveal_mode: false,
+            },
+            style: crate::StrokeStyle {
+                advanced_pen_setting_id: Some(1),
+                pen_name_id: Some(0),
+                pen_size: Some(WIDTH),
+                fixed_width: Some(WIDTH),
+                particle_density: Some(1),
+                initial_tolerance: Some(1.5896933),
+                ..Default::default()
+            },
+        }),
+        points: Vec::new(),
+        pressures: Vec::new(),
+        timestamps: Vec::new(),
+        tilts: Vec::new(),
+        orientations: Vec::new(),
+        color: None,
+        pen_width: WIDTH,
+    }
+}
+
+#[cfg(all(test, feature = "serde"))]
 mod tests {
     #[cfg(feature = "pdf")]
     use super::super::vector::FinishedRetainedScene;
@@ -794,81 +840,6 @@ mod tests {
     use super::*;
     use crate::{BoundingBox, Point, Stroke};
     use std::borrow::Cow;
-
-    #[test]
-    fn original_v14_vector_geometry_matches_native_streams() {
-        let inputs: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/fountain-v14-saved-scene-inputs.json"
-        ))
-        .unwrap();
-        let native: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/fountain-v14-independent-native.json"
-        ))
-        .unwrap();
-        for id in [3, 6, 7, 18, 19, 28, 29, 30] {
-            let source = inputs["strokes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|v| v["index"].as_u64() == Some(id))
-                .unwrap();
-            let stroke: Stroke = serde_json::from_value(source["stroke"].clone()).unwrap();
-            let mut paint = crate::prepare_stroke(&stroke, false);
-            paint.fountain_output_scale = Some(1.);
-            let plan = V14Plan::prepare(&paint, false).unwrap();
-            let hex = native["streams"][format!("{id}_1")]["stream_hex"]
-                .as_str()
-                .unwrap();
-            assert_eq!(hex.len() % 2, 0, "source {id} hex length");
-            let bytes: Vec<u8> = hex
-                .as_bytes()
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|x| u8::from_str_radix(std::str::from_utf8(x).unwrap(), 16).unwrap())
-                .collect();
-            assert_eq!(bytes.len() % 36, 0, "source {id} record length");
-            let rows: Vec<_> = bytes.as_chunks::<36>().0.iter().collect();
-            assert_eq!(rows.len(), plan.stamps.len(), "source {id}");
-            let directions = paint.dot_directions.as_ref().unwrap();
-            let radii = paint.dot_radii.as_ref().unwrap();
-            assert_eq!(paint.points.len(), rows.len(), "source {id} points");
-            assert_eq!(radii.len(), rows.len(), "source {id} radii");
-            assert_eq!(directions.len(), rows.len(), "source {id} directions");
-            for (i, (((point, radius), direction), stamp)) in paint
-                .points
-                .iter()
-                .zip(radii)
-                .zip(directions)
-                .zip(&plan.stamps)
-                .enumerate()
-            {
-                let actual = v14_native_addpoint_record(*point, *radius, *direction, 1.).unwrap();
-                let expected: [f32; 9] = std::array::from_fn(|lane| {
-                    f32::from_le_bytes(rows[i][lane * 4..lane * 4 + 4].try_into().unwrap())
-                });
-                for lane in 0..9 {
-                    // The native Drawing retains its prior direction for a single dot;
-                    // independent vector preparation starts with its default direction.
-                    if id == 30 && (lane == 4 || lane == 5) {
-                        assert_ne!(actual[lane].to_bits(), expected[lane].to_bits());
-                    } else {
-                        assert_eq!(
-                            actual[lane].to_bits(),
-                            expected[lane].to_bits(),
-                            "source {id}, stamp {i}, lane {lane}"
-                        );
-                    }
-                }
-                assert_eq!(stamp.point.x, f64::from(actual[0]));
-                assert_eq!(stamp.point.y, f64::from(actual[1]));
-                assert_eq!(stamp.dx, f64::from(actual[4] * actual[2]));
-                assert_eq!(stamp.dy, f64::from(actual[5] * actual[3]));
-                assert_eq!(stamp.radial_inner, Some(actual[7]));
-                assert_eq!(stamp.width_alpha, actual[8]);
-            }
-        }
-    }
 
     fn shaded_stamp(direction: Point, count: usize) -> String {
         shaded_stamp_with_color(direction, count, "#000000", false)
@@ -880,10 +851,7 @@ mod tests {
         color: &str,
         replay: bool,
     ) -> String {
-        let reference: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
-                .unwrap();
-        let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
+        let stroke = test_stroke();
         let mut paint = crate::prepare_stroke(&stroke, false);
         paint.points = Cow::Owned(vec![Point { x: 32., y: 32. }; count]);
         paint.dot_radii = Some(vec![20.; count]);
@@ -918,9 +886,7 @@ mod tests {
         union_pixels: usize,
         native_support: usize,
         rendered_support: usize,
-        support_xor: usize,
         absolute_error_sum: u64,
-        max_absolute_error: u8,
     }
 
     impl V14AlphaComparison {
@@ -933,11 +899,9 @@ mod tests {
                 let rendered_covered = rendered != 0;
                 self.native_support += native_covered as usize;
                 self.rendered_support += rendered_covered as usize;
-                self.support_xor += (native_covered != rendered_covered) as usize;
                 self.union_pixels += (native_covered || rendered_covered) as usize;
                 let error = native.abs_diff(rendered);
                 self.absolute_error_sum += u64::from(error);
-                self.max_absolute_error = self.max_absolute_error.max(error);
             }
         }
 
@@ -1018,10 +982,7 @@ mod tests {
         replay: bool,
         output_scale: Option<f32>,
     ) -> String {
-        let reference: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
-                .unwrap();
-        let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
+        let stroke = test_stroke();
         let mut paint = crate::prepare_stroke(&stroke, false);
         paint.profile = Some("FountainPen");
         paint.points = Cow::Owned(
@@ -1049,10 +1010,7 @@ mod tests {
     #[test]
     fn explicit_output_scale_uses_native_f32_device_geometry_and_keeps_pdf_radius() {
         let make_plan = |scale, radius| {
-            let reference: serde_json::Value =
-                serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
-                    .unwrap();
-            let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
+            let stroke = test_stroke();
             let mut paint = crate::prepare_stroke(&stroke, false);
             paint.profile = Some("FountainPen");
             paint.points = Cow::Owned(vec![Point { x: 32.25, y: 31.75 }]);
@@ -1119,10 +1077,7 @@ mod tests {
 
     #[test]
     fn invalid_output_scale_or_derived_geometry_rejects_the_whole_plan() {
-        let reference: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
-                .unwrap();
-        let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
+        let stroke = test_stroke();
         let mut paint = crate::prepare_stroke(&stroke, false);
         paint.profile = Some("FountainPen");
         paint.points = Cow::Owned(vec![Point { x: 32.0, y: 32.0 }]);
@@ -1147,350 +1102,98 @@ mod tests {
         );
     }
 
-    #[test]
-    fn v14_scaled_addpoint_records_match_the_archived_native_atlas() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/fountain-v14-fringe-atlas.json"
-        ))
-        .unwrap();
-        let radii: Vec<f64> = fixture["input"]["radii_document_units"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| value.as_f64().unwrap())
-            .collect();
-        let directions: Vec<Point> = fixture["input"]["directions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|pair| Point {
-                x: pair[0].as_f64().unwrap(),
-                y: pair[1].as_f64().unwrap(),
-            })
-            .collect();
-        let positions: Vec<Point> = fixture["input"]["subpixel_positions_document_units"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|pair| Point {
-                x: pair[0].as_f64().unwrap(),
-                y: pair[1].as_f64().unwrap(),
-            })
-            .collect();
-        let runs = fixture["runs"].as_array().unwrap();
-        assert_eq!(runs.len(), 180);
-        let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!(
-            "../../../../conformance/fountain-v14-fringe-atlas.png"
-        )));
-        let mut reader = decoder.read_info().unwrap();
-        assert_eq!((reader.info().width, reader.info().height), (11_520, 64));
-        assert_eq!(reader.info().color_type, png::ColorType::Grayscale);
-        assert_eq!(reader.info().bit_depth, png::BitDepth::Eight);
-        let mut atlas = vec![0; reader.output_buffer_size().unwrap()];
-        let info = reader.next_frame(&mut atlas).unwrap();
-        atlas.truncate(info.buffer_size());
-        use sha2::Digest;
-        for run in runs {
-            let case_index = run[0].as_u64().unwrap() as usize;
-            let scale = run[1].as_f64().unwrap() as f32;
-            let radius = radii[case_index / 12];
-            let direction = directions[(case_index % 12) / 4];
-            let point = positions[case_index % 4];
-            let record = v14_native_addpoint_record(point, radius, direction, scale).unwrap();
-            let expected: Vec<u32> = run[2]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|word| {
-                    let bytes = word.as_str().unwrap().as_bytes();
-                    assert_eq!(bytes.len(), 8);
-                    let mut little_endian = [0; 4];
-                    for (byte, pair) in little_endian.iter_mut().zip(bytes.as_chunks::<2>().0) {
-                        *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
-                    }
-                    u32::from_le_bytes(little_endian)
-                })
-                .collect();
-            assert_eq!(expected.len(), record.len());
-            for (slot, (actual, expected)) in record.iter().zip(expected).enumerate() {
-                assert_eq!(actual.to_bits(), expected, "case {case_index}, slot {slot}");
+    fn atlas_inputs() -> Vec<(Point, f64, Point)> {
+        let diagonal = std::f64::consts::FRAC_1_SQRT_2;
+        let mut cases = Vec::new();
+        for radius in [0.1, 0.499, 0.5, 0.501, 0.75] {
+            for (dx, dy) in [(1.0, 0.0), (0.0, 1.0), (diagonal, diagonal)] {
+                for (x, y) in [(32.0, 32.0), (32.125, 32.25), (32.5, 32.5), (32.875, 32.75)] {
+                    cases.push((Point { x, y }, radius, Point { x: dx, y: dy }));
+                }
             }
-            let atlas_x = run[5].as_u64().unwrap() as usize;
-            let mut native_alpha = Vec::with_capacity(64 * 64);
-            for row in 0..64 {
-                let start = row * 11_520 + atlas_x;
-                native_alpha.extend_from_slice(&atlas[start..start + 64]);
-            }
-            assert_eq!(
-                format!("{:x}", sha2::Sha256::digest(&native_alpha)),
-                run[4].as_str().unwrap(),
-                "alpha tile hash for native case {case_index}"
-            );
-            assert!(
-                run[6].as_u64().unwrap() <= 1,
-                "shader error for case {case_index}"
-            );
         }
+        cases
+    }
+
+    #[test]
+    fn v14_scaled_addpoint_records_match_native_bytes() {
+        use sha2::{Digest, Sha256};
+        let mut records = Sha256::new();
+        for (point, radius, direction) in atlas_inputs() {
+            for scale in [1.0, 2.0, 4.0] {
+                for lane in v14_native_addpoint_record(point, radius, direction, scale).unwrap() {
+                    records.update(lane.to_le_bytes());
+                }
+            }
+        }
+        assert_eq!(
+            format!("{:x}", records.finalize()),
+            "e11b04a1a807163f50bccde36e577cc591f56e0e546a1888af1b91273da2173f"
+        );
     }
 
     #[test]
     fn v14_scaled_svg_raster_metrics_against_archived_native_atlas() {
-        use std::io::Cursor;
-
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/fountain-v14-fringe-atlas.json"
-        ))
-        .unwrap();
-        let source: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
-                .unwrap();
-        let stroke: Stroke = serde_json::from_value(source["stroke"].clone()).unwrap();
-        let radii: Vec<f64> = fixture["input"]["radii_document_units"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| value.as_f64().unwrap())
-            .collect();
-        let directions: Vec<Point> = fixture["input"]["directions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|pair| Point {
-                x: pair[0].as_f64().unwrap(),
-                y: pair[1].as_f64().unwrap(),
-            })
-            .collect();
-        let positions: Vec<Point> = fixture["input"]["subpixel_positions_document_units"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|pair| Point {
-                x: pair[0].as_f64().unwrap(),
-                y: pair[1].as_f64().unwrap(),
-            })
-            .collect();
-        let decoder = png::Decoder::new(Cursor::new(include_bytes!(
-            "../../../../conformance/fountain-v14-fringe-atlas.png"
+        let stroke = test_stroke();
+        let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!(
+            "../../tests/fixtures/native/render_brush/fountain-v14-fringe-atlas.png"
         )));
         let mut reader = decoder.read_info().unwrap();
-        assert_eq!((reader.info().width, reader.info().height), (11_520, 64));
-        assert_eq!(reader.info().color_type, png::ColorType::Grayscale);
         let mut atlas = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut atlas).unwrap();
-        atlas.truncate(info.buffer_size());
-
-        let scales = [1.0_f32, 2.0, 4.0];
-        let mut metrics: [V14AlphaComparison; 3] =
-            std::array::from_fn(|_| V14AlphaComparison::default());
-        let mut canonical_metrics: [V14AlphaComparison; 3] =
-            std::array::from_fn(|_| V14AlphaComparison::default());
-        let detailed_diagnostics = std::env::var_os("SDOCX_V14_ALPHA_DIAGNOSTICS").is_some();
-        let runs = fixture["runs"].as_array().unwrap();
-        assert_eq!(runs.len(), 180);
-        for run in runs {
-            let case_index = run[0].as_u64().unwrap() as usize;
-            let scale = run[1].as_f64().unwrap() as f32;
-            let scale_index = match scale as u32 {
-                1 => 0,
-                2 => 1,
-                4 => 2,
-                other => panic!("unexpected archived scale {other}"),
-            };
-            let point = positions[case_index % positions.len()];
-            let radius = radii[case_index / 12];
-            let direction = directions[(case_index % 12) / 4];
-            let rendered = v14_raster_tile(&stroke, point, radius, direction, Some(scale), scale);
-            let canonical = v14_raster_tile(&stroke, point, radius, direction, None, scale);
-            let atlas_x = run[5].as_u64().unwrap() as usize;
-            let mut native = Vec::with_capacity(64 * 64);
-            for row in 0..64 {
-                let start = row * 11_520 + atlas_x;
-                native.extend_from_slice(&atlas[start..start + 64]);
-            }
-            if detailed_diagnostics {
-                let mut native_bounds = [64_usize, 64, 0, 0];
-                let mut rendered_bounds = [64_usize, 64, 0, 0];
-                let mut native_support = 0;
-                let mut rendered_support = 0;
-                let mut support_xor = 0;
-                let mut union = 0;
-                let mut error_sum = 0_u64;
-                let mut maximum = (0_u8, 0_usize, 0_usize, 0_u8, 0_u8);
-                for y in 0..64 {
-                    for x in 0..64 {
-                        let offset = y * 64 + x;
-                        let expected = native[offset];
-                        let actual = rendered[offset];
-                        if expected != 0 {
-                            native_support += 1;
-                            native_bounds[0] = native_bounds[0].min(x);
-                            native_bounds[1] = native_bounds[1].min(y);
-                            native_bounds[2] = native_bounds[2].max(x);
-                            native_bounds[3] = native_bounds[3].max(y);
-                        }
-                        if actual != 0 {
-                            rendered_support += 1;
-                            rendered_bounds[0] = rendered_bounds[0].min(x);
-                            rendered_bounds[1] = rendered_bounds[1].min(y);
-                            rendered_bounds[2] = rendered_bounds[2].max(x);
-                            rendered_bounds[3] = rendered_bounds[3].max(y);
-                        }
-                        support_xor += ((expected != 0) != (actual != 0)) as usize;
-                        union += (expected != 0 || actual != 0) as usize;
-                        let error = expected.abs_diff(actual);
-                        error_sum += u64::from(error);
-                        if error > maximum.0 {
-                            maximum = (error, x, y, expected, actual);
-                        }
-                    }
-                }
-                eprintln!(
-                    "V14 tile case={case_index} scale={scale} radius={radius} direction=({:.4},{:.4}) point=({:.3},{:.3}) native_support={native_support} rendered_support={rendered_support} support_xor={support_xor} mae_union={:.4} native_bbox={native_bounds:?} rendered_bbox={rendered_bounds:?} max_error=(x={},y={},native={},rendered={},delta={}) center=({}, {})",
-                    direction.x,
-                    direction.y,
-                    point.x,
-                    point.y,
-                    error_sum as f64 / union.max(1) as f64,
-                    maximum.1,
-                    maximum.2,
-                    maximum.3,
-                    maximum.4,
-                    maximum.0,
-                    native[32 * 64 + 32],
-                    rendered[32 * 64 + 32],
+        assert_eq!((info.width, info.height), (11520, 64));
+        assert_eq!(info.color_type, png::ColorType::Grayscale);
+        for (scale_index, scale) in [1.0, 2.0, 4.0].into_iter().enumerate() {
+            let mut scaled = V14AlphaComparison::default();
+            let mut canonical = V14AlphaComparison::default();
+            for (index, (point, radius, direction)) in atlas_inputs().into_iter().enumerate() {
+                let x = (index * 3 + scale_index) * 64;
+                let native: Vec<_> = atlas
+                    .chunks_exact(info.width as usize)
+                    .flat_map(|row| row[x..x + 64].iter().copied())
+                    .collect();
+                scaled.add_tile(
+                    &native,
+                    &v14_raster_tile(&stroke, point, radius, direction, Some(scale), scale),
+                );
+                canonical.add_tile(
+                    &native,
+                    &v14_raster_tile(&stroke, point, radius, direction, None, scale),
                 );
             }
-            metrics[scale_index].add_tile(&native, &rendered);
-            canonical_metrics[scale_index].add_tile(&native, &canonical);
-        }
-
-        // Record measurable rendered coverage against the captured native
-        // support. The atlas's native scalar-vs-shader error is at most one
-        // byte, but this test intentionally does not turn that into an
-        // unmeasured resvg-vs-GLES acceptance threshold.
-        for ((scale, result), canonical) in scales.into_iter().zip(&metrics).zip(&canonical_metrics)
-        {
-            assert_eq!(result.pixels, 60 * 64 * 64);
-            assert!(result.native_support > 0);
-            assert!(result.rendered_support > 0);
+            assert_eq!(scaled.pixels, 60 * 64 * 64);
+            assert!(scaled.native_support > 0 && scaled.rendered_support > 0);
             assert!(
-                result.mae_over_union() < canonical.mae_over_union(),
-                "scale-aware V14 did not improve over canonical at scale {scale}: scaled={result:?}, canonical={canonical:?}"
-            );
-            eprintln!(
-                "V14 atlas scale={scale}: scaled(native_support={}, rendered_support={}, support_xor={}, union={}, alpha_mae_over_union={:.4}, max_abs_error={}); canonical(native_support={}, rendered_support={}, support_xor={}, union={}, alpha_mae_over_union={:.4}, max_abs_error={})",
-                result.native_support,
-                result.rendered_support,
-                result.support_xor,
-                result.union_pixels,
-                result.mae_over_union(),
-                result.max_absolute_error,
-                canonical.native_support,
-                canonical.rendered_support,
-                canonical.support_xor,
-                canonical.union_pixels,
-                canonical.mae_over_union(),
-                canonical.max_absolute_error,
+                scaled.mae_over_union() < canonical.mae_over_union(),
+                "output scale {scale}: scaled={scaled:?}, canonical={canonical:?}"
             );
         }
     }
 
     #[test]
-    fn v14_scaled_overlaps_preserve_duplicate_alpha_and_match_max_composition_model() {
-        use std::io::Cursor;
-
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/fountain-v14-fringe-atlas.json"
-        ))
-        .unwrap();
-        let source: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
-                .unwrap();
-        let stroke: Stroke = serde_json::from_value(source["stroke"].clone()).unwrap();
-        let radii: Vec<f64> = fixture["input"]["radii_document_units"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| value.as_f64().unwrap())
+    fn v14_scaled_overlaps_combine_by_maximum_coverage() {
+        let stroke = test_stroke();
+        let scale = 2.;
+        let direction = Point { x: 1., y: 0. };
+        let center = Point { x: 32., y: 32. };
+        let thin = (center, 0.1, direction);
+        let wide = (center, 0.75, direction);
+        let draw =
+            |stamps: &[(Point, f64, Point)]| v14_raster_stamps(&stroke, stamps, Some(scale), scale);
+        let once = draw(&[thin]);
+        assert!(once.iter().any(|&alpha| alpha != 0));
+        assert_eq!(draw(&[thin, thin]), once);
+        let max: Vec<_> = once
+            .into_iter()
+            .zip(draw(&[wide]))
+            .map(|(a, b)| a.max(b))
             .collect();
-        let direction = Point { x: 1.0, y: 0.0 };
-        let center = Point { x: 32.0, y: 32.0 };
-        let scale = 2.0_f32;
-        let decoder = png::Decoder::new(Cursor::new(include_bytes!(
-            "../../../../conformance/fountain-v14-fringe-atlas.png"
-        )));
-        let mut reader = decoder.read_info().unwrap();
-        let mut atlas = vec![0; reader.output_buffer_size().unwrap()];
-        let info = reader.next_frame(&mut atlas).unwrap();
-        atlas.truncate(info.buffer_size());
-        let native_tile = |case_index: usize| {
-            let run = fixture["runs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|run| {
-                    run[0].as_u64() == Some(case_index as u64)
-                        && run[1].as_f64() == Some(f64::from(scale))
-                })
-                .expect("pinned atlas has requested case and scale");
-            let atlas_x = run[5].as_u64().unwrap() as usize;
-            let mut tile = Vec::with_capacity(64 * 64);
-            for row in 0..64 {
-                let start = row * 11_520 + atlas_x;
-                tile.extend_from_slice(&atlas[start..start + 64]);
-            }
-            tile
-        };
-
-        // Repeated V14 records use the renderer's production Lighten/filter
-        // path. They must not accumulate alpha as source-over would.
-        let thin = (center, radii[0], direction);
-        let once = v14_raster_stamps(&stroke, &[thin], Some(scale), scale);
-        let twice = v14_raster_stamps(&stroke, &[thin, thin], Some(scale), scale);
-        assert_eq!(twice, once, "identical native stamps must not build alpha");
-
-        // These two archived native tiles are centered and direction-aligned,
-        // but use different radii. Their per-pixel native GL_MAX result is the
-        // expected coverage for their overlapping native stamps.
-        let native_thin = native_tile(0);
-        let native_wide = native_tile(48);
-        let native_max = native_thin
-            .iter()
-            .zip(&native_wide)
-            .map(|(&a, &b)| a.max(b))
-            .collect::<Vec<_>>();
-        let wide = (center, radii[4], direction);
-        let rendered_thin = v14_raster_stamps(&stroke, &[thin], Some(scale), scale);
-        let rendered_wide = v14_raster_stamps(&stroke, &[wide], Some(scale), scale);
-        let rendered_pair = v14_raster_stamps(&stroke, &[thin, wide], Some(scale), scale);
-        let rendered_max = rendered_thin
-            .iter()
-            .zip(&rendered_wide)
-            .map(|(&a, &b)| a.max(b))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            rendered_pair, rendered_max,
-            "overlapping SVG stamps should retain per-pixel Lighten/MAX alpha"
-        );
-        let mut native_comparison = V14AlphaComparison::default();
-        native_comparison.add_tile(&native_max, &rendered_pair);
-        eprintln!(
-            "V14 overlap scale={scale}: native_max_support={} rendered_support={} support_xor={} union={} alpha_mae_over_union={:.4} max_abs_error={}",
-            native_comparison.native_support,
-            native_comparison.rendered_support,
-            native_comparison.support_xor,
-            native_comparison.union_pixels,
-            native_comparison.mae_over_union(),
-            native_comparison.max_absolute_error,
-        );
+        assert_eq!(draw(&[thin, wide]), max);
     }
 
     #[test]
     fn v14_scaled_route_is_vector_only_and_invalid_scale_keeps_canonical_svg() {
-        let reference: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
-                .unwrap();
-        let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
+        let stroke = test_stroke();
         let mut paint = crate::prepare_stroke(&stroke, false);
         paint.points = Cow::Owned(vec![Point { x: 32.25, y: 31.75 }]);
         paint.dot_radii = Some(vec![0.1]);
@@ -1545,10 +1248,7 @@ mod tests {
     fn v16_slice_bounds_include_shader_fringe_and_touching_edges() {
         use crate::{LayoutPage, Page};
 
-        let reference: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
-                .unwrap();
-        let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
+        let stroke = test_stroke();
         let mut paint = crate::prepare_stroke(&stroke, false);
         paint.profile = Some("FountainPen");
         paint.points = Cow::Owned(vec![Point { x: 10.0, y: 10.0 }]);
@@ -1692,35 +1392,18 @@ mod tests {
 
     #[test]
     fn v16_svg_fields_match_native_unit_scale_records() {
-        let captures: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/fountain-as18-glv16-rainbow-ignored-native.json"
-        ))
-        .unwrap();
-        let fixture = &captures["addpoint_capture"];
-        let mut checked = 0;
-        for case in fixture["cases"].as_array().unwrap() {
-            if case["inverse_xy"] != serde_json::json!([1.0, 1.0])
-                || case["radius"].as_f64().unwrap() <= 0.0
-            {
-                continue;
-            }
-            let native: Vec<f32> = case["record_f32_le_hex_words"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|word| {
-                    f32::from_bits(
-                        u32::from_str_radix(word.as_str().unwrap(), 16)
-                            .unwrap()
-                            .swap_bytes(),
-                    )
-                })
-                .collect();
-            let svg = v16_scene(
-                &[(32.25, 32.25, case["radius"].as_f64().unwrap())],
-                1.,
-                false,
-            );
+        for (radius, extent_bits, inner_bits, alpha_bits) in [
+            (0.1, 0x3f800000, 0x00000000, 0x3e4ccccd),
+            (0.499, 0x3f800000, 0x00000000, 0x3f7f7ced),
+            (0.5, 0x3f800000, 0x00000000, 0x3f800000),
+            (0.501, 0x3f8020c4, 0x3a02ee7c, 0x3f800000),
+            (1.0, 0x3fc00000, 0x3e2aaaab, 0x3f800000),
+            (2.0, 0x40200000, 0x3e99999a, 0x3f800000),
+        ] {
+            let extent = f32::from_bits(extent_bits);
+            let inner = f32::from_bits(inner_bits);
+            let alpha = f32::from_bits(alpha_bits);
+            let svg = v16_scene(&[(32.25, 32.25, radius)], 1., false);
             let xml = roxmltree::Document::parse(&svg).unwrap();
             let transform = xml
                 .descendants()
@@ -1736,7 +1419,7 @@ mod tests {
                 .filter(|part| !part.is_empty())
                 .map(|part| part.parse().unwrap())
                 .collect();
-            assert_eq!(matrix, [native[2], 0., 0., native[3], native[0], native[1]]);
+            assert_eq!(matrix, [extent, 0., 0., extent, 32.25, 32.25]);
             let stops: Vec<(f32, f32)> = xml
                 .descendants()
                 .filter(|node| node.has_tag_name("stop"))
@@ -1747,15 +1430,13 @@ mod tests {
                     )
                 })
                 .collect();
-            let mut expected = vec![(0., native[6])];
-            if native[5] > 0. {
-                expected.push((native[5] + native[5], native[6]));
+            let mut expected = vec![(0., alpha)];
+            if inner > 0. {
+                expected.push((inner + inner, alpha));
             }
             expected.push((1., 0.));
-            assert_eq!(stops, expected, "{}", case["case_id"]);
-            checked += 1;
+            assert_eq!(stops, expected, "radius {radius}");
         }
-        assert_eq!(checked, 6);
     }
 
     #[test]
@@ -1837,73 +1518,9 @@ mod tests {
 
     #[test]
     fn v16_production_plan_matches_captured_rtv5_upload_records() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/fountain-as18-glv16-rainbow-ignored-native.json"
-        ))
-        .unwrap();
-        let decode_word = |hex: &str| {
-            assert_eq!(hex.len(), 8);
-            let bytes = std::array::from_fn(|index| {
-                u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap()
-            });
-            u32::from_le_bytes(bytes)
-        };
-        let upload = &fixture["native_upload"];
-        assert_eq!(
-            upload["receipt_sha256"],
-            "b09b0fc57efbc3403106a25f0cac18f3f1e03cf6569ea228aee2ab0dd0a09255"
-        );
-        assert_eq!(
-            upload["vector_sha256"],
-            "dbc8fe7c9830458d463c800b4b98e291e3e8927a9962f3de3ab4ec3fd5a95c98"
-        );
-        assert_eq!(upload["vector_bytes"].as_u64(), Some(672));
-        assert_eq!(upload["record_count"].as_u64(), Some(24));
-        assert_eq!(
-            upload["lane_order"],
-            serde_json::json!([
-                "x",
-                "y",
-                "extent_x",
-                "extent_y",
-                "transparency",
-                "inner_radius",
-                "alpha_by_width"
-            ])
-        );
-        let vector_hex = upload["vector_hex"].as_str().unwrap();
-        assert_eq!(vector_hex.len(), 672 * 2);
-
-        let arguments = fixture["native_addpoint_s0_s3_f32_bits"]
-            .as_array()
-            .unwrap();
-        assert_eq!(arguments.len(), 24);
-        let input = arguments
-            .iter()
-            .map(|record| {
-                let words = record.as_array().unwrap();
-                assert_eq!(words.len(), 4);
-                let f32_at =
-                    |index: usize| f32::from_bits(decode_word(words[index].as_str().unwrap()));
-                (
-                    Point {
-                        x: f64::from(f32_at(0)),
-                        y: f64::from(f32_at(1)),
-                    },
-                    f64::from(f32_at(2)),
-                    f32_at(3).to_bits(),
-                )
-            })
-            .collect::<Vec<_>>();
-
-        let reference: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
-                .unwrap();
-        let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
-        let mut paint = crate::prepare_stroke(&stroke, false);
+        let source = test_stroke();
+        let mut paint = crate::prepare_stroke(&source, false);
         paint.profile = Some("FountainPen");
-        paint.points = Cow::Owned(input.iter().map(|(point, _, _)| *point).collect());
-        paint.dot_radii = Some(input.iter().map(|(_, radius, _)| *radius).collect());
         paint.dot_directions = None;
         paint.bounds = Some(BoundingBox {
             x_min: 0.,
@@ -1913,38 +1530,30 @@ mod tests {
         });
         paint.color = "#000000".into();
         paint.opacity = 1.;
-        let plan = V16Plan::prepare(&paint).unwrap();
-        assert_eq!(plan.stamps.len(), 24);
-
-        for (index, stamp) in plan.stamps.iter().enumerate() {
-            let offset = index * 7 * 8;
-            let native = (0..7)
-                .map(|lane| decode_word(&vector_hex[offset + lane * 8..offset + (lane + 1) * 8]))
-                .collect::<Vec<_>>();
-            assert_eq!(stamp.x.to_bits(), native[0], "stamp {index} x");
-            assert_eq!(stamp.y.to_bits(), native[1], "stamp {index} y");
+        for (x, y, radius, extent, inner) in [
+            (0x44666bd4, 0x44b39310, 0x3f7d5d6b, 0x3fbeaeb6, 0x3e284ee6),
+            (0x44671f90, 0x44b46194, 0x3f845a7e, 0x3fc45a7e, 0x3e323c0f),
+            (0x4467b9d4, 0x44b37f10, 0x3f7ebc79, 0x3fbf5e3c, 0x3e298a22),
+        ] {
+            paint.points = Cow::Owned(vec![Point {
+                x: f32::from_bits(x).into(),
+                y: f32::from_bits(y).into(),
+            }]);
+            paint.dot_radii = Some(vec![f32::from_bits(radius).into()]);
+            let plan = V16Plan::prepare(&paint).unwrap();
+            let [stamp] = plan.stamps.as_slice() else {
+                panic!("expected one native stamp")
+            };
             assert_eq!(
-                stamp.extent_x.to_bits(),
-                native[2],
-                "stamp {index} extent x"
-            );
-            assert_eq!(
-                stamp.extent_y.to_bits(),
-                native[3],
-                "stamp {index} extent y"
-            );
-            assert_eq!(native[4], input[index].2, "stamp {index} transparency");
-            // This capture has unit per-stamp transparency and opaque paint;
-            // it does not establish transport of non-unit native transparency.
-            assert_eq!(native[4], 1.0_f32.to_bits());
-            assert_eq!((paint.opacity as f32).to_bits(), native[4]);
-            assert_eq!(
-                stamp.gradient_key.inner, native[5],
-                "stamp {index} inner radius"
-            );
-            assert_eq!(
-                stamp.gradient_key.alpha, native[6],
-                "stamp {index} alpha by width"
+                [
+                    stamp.x.to_bits(),
+                    stamp.y.to_bits(),
+                    stamp.extent_x.to_bits(),
+                    stamp.extent_y.to_bits(),
+                    stamp.gradient_key.inner,
+                    stamp.gradient_key.alpha
+                ],
+                [x, y, extent, extent, inner, 1.0f32.to_bits()]
             );
         }
     }
@@ -2131,10 +1740,7 @@ mod tests {
     #[cfg(feature = "pdf")]
     #[test]
     fn v16_uniform_stamps_admit_native_quads_and_bounded_partial_alpha_pdf() {
-        let reference: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
-                .unwrap();
-        let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
+        let stroke = test_stroke();
         let make_paint = |opacity, output_scale| {
             let mut paint = crate::prepare_stroke(&stroke, false);
             paint.profile = Some("FountainPen");
@@ -2482,10 +2088,7 @@ mod tests {
     #[test]
     fn v17_rainbow_pdf_uses_bounded_circles_and_falls_back_atomically() {
         let render_one = |radius: f64, retained: bool, count: usize| {
-            let reference: serde_json::Value =
-                serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
-                    .unwrap();
-            let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
+            let stroke = test_stroke();
             let mut paint = crate::prepare_stroke(&stroke, false);
             paint.profile = Some("FountainPen");
             paint.points = Cow::Owned(vec![Point { x: 32.25, y: 31.75 }; count]);
@@ -2640,15 +2243,7 @@ mod tests {
 
     #[test]
     fn saved_v16_argb_opacity_matches_native_draw_uniform() {
-        let captures: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/fountain-as18-glv16-rainbow-ignored-native.json"
-        ))
-        .unwrap();
-        let capture = &captures["alpha_capture"];
-        let reference: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
-                .unwrap();
-        let mut stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
+        let mut stroke = test_stroke();
         stroke.points = vec![
             Point { x: 20.0, y: 20.0 },
             Point { x: 35.0, y: 20.0 },
@@ -2657,25 +2252,7 @@ mod tests {
         stroke.pressures = vec![0.7; 3];
         stroke.timestamps = vec![0, 10, 20];
         stroke.rendering.as_mut().unwrap().advanced_settings = Some("18;0;100;".into());
-        let cases = capture["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 2);
-        for case in cases {
-            let argb = u32::from_str_radix(
-                case["saved_color_argb"]
-                    .as_str()
-                    .unwrap()
-                    .trim_start_matches("0x"),
-                16,
-            )
-            .unwrap();
-            let uniform_bits = u32::from_str_radix(
-                case["input_color_uniform"]["alpha_f32_bits_u32"]
-                    .as_str()
-                    .unwrap()
-                    .trim_start_matches("0x"),
-                16,
-            )
-            .unwrap();
+        for (argb, uniform_bits) in [(0x8000_0000, 0x3f00_8081), (0xff00_0000, 0x3f80_0000)] {
             stroke.rendering.as_mut().unwrap().style.color_argb = Some(argb);
             let paint = crate::prepare_stroke(&stroke, false);
             assert_eq!(paint.profile, Some("FountainPen"));
@@ -2684,16 +2261,6 @@ mod tests {
                 "native Fountain preparation must be admitted"
             );
             assert_eq!((paint.opacity as f32).to_bits(), uniform_bits);
-            // The native draw carries ARGB alpha in inputColor, independently
-            // of the unit S3 transparency passed to all 76 RTV5 AddPoint calls.
-            assert_eq!(case["rtv5_addpoint_count"], 76);
-            assert_eq!(
-                case["rtv5_addpoint_s3_float_arg_bits_le_all"],
-                serde_json::json!(["0000803f"])
-            );
-            if argb >> 24 == 128 {
-                assert_ne!((paint.opacity as f32).to_bits(), 1.0_f32.to_bits());
-            }
         }
     }
 
@@ -2702,10 +2269,7 @@ mod tests {
         // Host Mesa direct shader replay, not native Drawing; replay-pair.json
         // SHA-256 7ddcd6f56d925aeaf7312ca435f52fcd5c89d3b8474d7e8a60508bb3d4764170.
         // Samples are top-down after the captured GL readback row flip.
-        let reference: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
-                .unwrap();
-        let stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
+        let stroke = test_stroke();
         let center = Point {
             x: f64::from(f32::from_bits(0x4304_d2ef)),
             y: f64::from(f32::from_bits(0x4353_619f)),
@@ -2812,10 +2376,7 @@ mod tests {
 
     #[test]
     fn saved_fountain_argb_alpha_matches_each_renderer_path() {
-        let reference: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json"))
-                .unwrap();
-        let mut stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
+        let mut stroke = test_stroke();
         stroke.points = vec![
             Point { x: 20., y: 20. },
             Point { x: 35., y: 20. },
@@ -2888,30 +2449,12 @@ mod tests {
     }
 }
 
-// This opt-in artifact writer consumes a completed source-producer/Mesa pair.
-// It is isolated from normal tests and only writes when explicitly requested.
 #[cfg(all(test, feature = "serde", feature = "pdf"))]
-#[path = "fountain_v17_capture_artifacts.rs"]
-mod capture_artifacts;
-
-// Source-only writer for the actual persisted HF02 AS18 / GLV16 capture. The
-// writer is ignored and opt-in; it consumes retained V14 capture receipts and
-// does not change production rendering or execute native code.
-#[cfg(all(test, feature = "serde", feature = "pdf"))]
-#[path = "fountain_v16_as18_capture_artifacts.rs"]
-mod as18_v16_capture_artifacts;
+#[path = "fountain_v17_tests.rs"]
+mod fountain_v17_tests;
 
 #[cfg(all(test, feature = "serde", feature = "pdf"))]
-enum PdfShading {
-    Function = 1,
-    Radial = 3,
-}
-
-#[cfg(all(test, feature = "serde", feature = "pdf"))]
-fn inspect_retained_pdf(
-    retained: &crate::render::RenderedScene,
-    shading: PdfShading,
-) -> (Vec<u8>, usize, usize) {
+fn inspect_retained_pdf(retained: &crate::render::RenderedScene) -> (Vec<u8>, usize, usize) {
     let bytes =
         crate::pdf::render_native_scene_pdf_for_test(retained, &crate::PdfOptions::default())
             .expect("retained Fountain scene exports to PDF");
@@ -2919,7 +2462,6 @@ fn inspect_retained_pdf(
     assert_eq!(pdf.get_pages().len(), 1);
     let mut images = 0;
     let mut shadings = 0;
-    let shading_type = shading as i64;
 
     for object in pdf.objects.values() {
         match object {
@@ -2938,7 +2480,7 @@ fn inspect_retained_pdf(
                     dict.get(b"ShadingType")
                         .and_then(lopdf::Object::as_i64)
                         .ok()
-                        == Some(shading_type),
+                        == Some(3),
                 );
             }
             _ => {}

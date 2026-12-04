@@ -221,6 +221,68 @@ pub(crate) fn addpoint_record(
     ])
 }
 
-#[cfg(all(test, feature = "render", feature = "serde"))]
+#[cfg(test)]
+pub(crate) fn test_stroke_v14() -> Stroke {
+    Stroke {
+        rendering: Some(crate::StrokeRendering {
+            metadata: None,
+            pen_name: Some("com.samsung.android.sdk.pen.pen.preload.FountainPen".into()),
+            advanced_settings: Some("14;".into()),
+            tool_type_raw: 2,
+            properties: crate::StrokeProperties {
+                compressed: true,
+                binary_added: true,
+                stylus_channels: true,
+                millisecond_timestamps: true,
+                alpha_lock: false,
+                eraser: false,
+                fixed_width: false,
+                fixed_opacity: false,
+                generated: false,
+                rainbow_effect: false,
+                replay_only: false,
+                reveal_mode: false,
+                straighten: false,
+                top_layer_pen: false,
+            },
+            style: crate::StrokeStyle {
+                pen_size: Some(9.1168),
+                initial_tolerance: Some(1.5),
+                ..Default::default()
+            },
+        }),
+        bbox: Default::default(),
+        color: None,
+        pen_width: 9.1168,
+        points: [(0., 0.), (10., 0.), (20., 0.), (20., 10.), (20., 20.)]
+            .map(|(x, y)| Point { x, y })
+            .to_vec(),
+        timestamps: vec![0, 8, 16, 24, 32],
+        pressures: vec![0.5; 5],
+        tilts: vec![0.; 5],
+        orientations: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+pub(super) enum SavedFountainStroke {
+    SceneStart = 0,
+    SceneMutation = 1,
+    SingleStamp = 2,
+    LongCurve = 3,
+}
+
+#[cfg(test)]
+impl SavedFountainStroke {
+    pub(super) fn load(self) -> Stroke {
+        let doc = crate::parse_bytes(include_bytes!(
+            "../../tests/fixtures/native/itest_pens/fountain-v14.sdocx"
+        ))
+        .unwrap();
+        doc.pages[0].strokes().nth(self as usize).unwrap().clone()
+    }
+}
+
+#[cfg(all(test, feature = "render"))]
 #[path = "fountain_v14/scene_tests.rs"]
 mod scene_tests;

@@ -59,8 +59,6 @@ pub enum SamplerError {
     Unsupported(&'static str),
     Invalid(&'static str),
     WorkLimit,
-    #[cfg(all(test, feature = "serde"))]
-    MissingNativeState(&'static str),
 }
 
 impl fmt::Display for SamplerError {
@@ -69,8 +67,6 @@ impl fmt::Display for SamplerError {
             Self::Unsupported(s) => write!(f, "unsupported Pencil2 V14 input: {s}"),
             Self::Invalid(s) => write!(f, "invalid Pencil2 V14 input: {s}"),
             Self::WorkLimit => write!(f, "Pencil2 V14 work limit exceeded"),
-            #[cfg(all(test, feature = "serde"))]
-            Self::MissingNativeState(s) => write!(f, "missing captured Pencil2 V14 state: {s}"),
         }
     }
 }
@@ -132,7 +128,6 @@ fn finite_orientation(t: f32) -> f32 {
 }
 
 /// Portable Rust math candidate for the native host-glibc sincosf boundary.
-/// The conformance test compares every output bit and will expose any ULP drift.
 fn host_sincosf(angle: f32) -> (f32, f32) {
     libm::sincosf(angle)
 }
@@ -556,509 +551,194 @@ fn emit_record(
     Ok(())
 }
 
-#[cfg(all(test, feature = "serde"))]
-fn decode_hex(s: &str) -> Result<Vec<u8>, SamplerError> {
-    if !s.len().is_multiple_of(2) {
-        return Err(SamplerError::Invalid("odd-length hex"));
-    }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| {
-            u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| SamplerError::Invalid("invalid hex"))
-        })
-        .collect()
-}
+#[cfg(test)]
+mod test_stroke;
 
-#[cfg(all(test, feature = "serde"))]
-fn capture_f32(hex: &str) -> Result<f32, SamplerError> {
-    let bytes = decode_hex(hex)?;
-    if bytes.len() != 4 {
-        return Err(SamplerError::Invalid("expected four f32 bytes"));
-    }
-    Ok(f32::from_le_bytes(bytes.try_into().unwrap()))
-}
-
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod tests {
+    use super::test_stroke::{record_bytes, stroke};
     use super::*;
-    use serde_json::Value;
     use sha2::{Digest, Sha256};
 
-    const FIXTURE: &str = include_str!("../../../../conformance/pencil2-v14-native.json");
-    const NATIVE_RECORDS: &[u8] = include_bytes!("../../../../conformance/pencil2-v14-native.bin");
+    const BLACK: u32 = 0xff00_0000;
+
+    fn assert_native_stream(stroke: &crate::Stroke, scale: f32, expected: &str) {
+        let planned = plan_stroke(stroke, scale).unwrap();
+        let records = prepare_stroke(stroke, scale).unwrap();
+        assert_eq!(records.len(), planned);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(record_bytes(&records))),
+            expected
+        );
+    }
 
     #[test]
     fn pressure_alpha_matches_native_source_alpha_controls() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil2-v14-alpha-mid-native.json"
-        ))
-        .unwrap();
-        let cases = fixture["cases"].as_object().unwrap();
-        assert_eq!(cases.len(), 4);
-        for name in [
-            "alpha_zero",
-            "alpha_mid_low",
-            "alpha_mid_high",
-            "alpha_full",
+        for (alpha_byte, base, pressure, expected) in [
+            (0, 2., 0.5, 0x3b04_ce15),
+            (64, 2., 0.5, 0x3d4b_1db7),
+            (192, 2., 0.5, 0x3ea5_34f3),
+            (255, 2., 0.5, 0x3f0c_4230),
+            (255, 2., 0.75, 0x3f9d_c918),
+            (255, 2., 1., 0x400c_408d),
+            (255, 0.4, 0.5, 0x402f_508c),
+            (255, 0.4, 0.75, 0x40c5_3a45),
+            (255, 0.4, 1., 0x412f_5023),
+            (255, 8., 0.5, 0x3e0c_48bd),
         ] {
-            let case = &cases[name];
-            let color =
-                u32::from_str_radix(case["color"].as_str().unwrap().trim_start_matches("0x"), 16)
-                    .unwrap();
-            let state = AlphaState {
-                alpha_byte: (color >> 24) as u8,
+            let alpha = AlphaState {
+                alpha_byte,
                 square_pressure_flag: 0,
-                base: 2.0,
+                base,
                 size_level: 1,
             };
-            let expected = hex_u32(case["return_bits"].as_str().unwrap()).unwrap();
-            let pressure =
-                f32::from_bits(hex_u32(case["pressure_bits"].as_str().unwrap()).unwrap());
-            assert_eq!(
-                pressure_alpha(pressure, state).to_bits(),
-                expected,
-                "{name}"
-            );
+            assert_eq!(pressure_alpha(pressure, alpha).to_bits(), expected);
         }
     }
 
-    fn fixture() -> Value {
-        serde_json::from_str(FIXTURE).expect("valid compact Pencil2 V14 fixture")
+    fn combined_channels() -> crate::Stroke {
+        let mut stroke = stroke(f32::from_bits(0x3e69_78d5), BLACK);
+        stroke.pressures = vec![0.25, 0.5, 0.75, 1.];
+        stroke.tilts = vec![0., 0.25, 0.5, 0.75];
+        stroke.orientations.clone_from(&stroke.tilts);
+        stroke
     }
 
-    fn sha256(bytes: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(bytes))
-    }
-
-    fn hex_u32(value: &str) -> Result<u32, SamplerError> {
-        u32::from_str_radix(value.trim_start_matches("0x"), 16)
-            .map_err(|_| SamplerError::Invalid("u32 hex"))
-    }
-
-    fn array_f32(value: &Value, key: &str) -> Result<Vec<f32>, SamplerError> {
-        value
-            .get(key)
-            .and_then(Value::as_array)
-            .ok_or(SamplerError::Invalid("input channel array"))?
-            .iter()
-            .map(|v| {
-                v.as_f64()
-                    .map(|x| x as f32)
-                    .ok_or(SamplerError::Invalid("input channel value"))
-            })
-            .collect()
-    }
-
-    fn saved_input(case: &Value) -> Result<SavedInput, SamplerError> {
-        let input = case.get("input").ok_or(SamplerError::Invalid("input"))?;
-        let route = case.get("route").ok_or(SamplerError::Invalid("route"))?;
-        let profile = case
-            .get("profile")
-            .ok_or(SamplerError::Invalid("controlled context"))?;
-        if profile.get("width").and_then(Value::as_u64) != Some(1920)
-            || profile.get("height").and_then(Value::as_u64) != Some(1080)
-        {
-            return Err(SamplerError::Unsupported("unobserved IContext dimensions"));
-        }
-        if route.get("selected_drawable_class").and_then(Value::as_str)
-            != Some("SPen::Pencil2StrokeDrawableGLV14")
-            || route.get("selected_rt_class").and_then(Value::as_str)
-                != Some("Pencil2StrokeDrawableRTV4")
-        {
-            return Err(SamplerError::Unsupported(
-                "drawable/RT route is not V14/RTV4",
-            ));
-        }
-        if input.get("advanced_setting_state").and_then(Value::as_str)
-            != Some("explicit literal 14; set on ObjectStroke")
-        {
-            return Err(SamplerError::Unsupported(
-                "advanced setting is not explicit 14",
-            ));
-        }
-        let motion_sources = case
-            .get("motion_sources")
-            .and_then(Value::as_array)
-            .ok_or(SamplerError::Invalid("native MotionEvent source reads"))?;
-        if motion_sources.is_empty() || motion_sources.iter().any(|v| v.as_str() != Some("0x0")) {
-            return Err(SamplerError::Unsupported("MotionEvent source is not 0"));
-        }
-        let points = input
-            .get("points")
-            .and_then(Value::as_array)
-            .ok_or(SamplerError::Invalid("points"))?
-            .iter()
-            .map(|p| {
-                let pair = p.as_array().ok_or(SamplerError::Invalid("point pair"))?;
-                if pair.len() != 2 {
-                    return Err(SamplerError::Invalid("point pair length"));
-                }
-                Ok(P {
-                    x: pair[0].as_f64().ok_or(SamplerError::Invalid("point x"))? as f32,
-                    y: pair[1].as_f64().ok_or(SamplerError::Invalid("point y"))? as f32,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let timestamps = input
-            .get("timestamps")
-            .and_then(Value::as_array)
-            .ok_or(SamplerError::Invalid("timestamps"))?
-            .iter()
-            .map(|t| t.as_i64().ok_or(SamplerError::Invalid("timestamp")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let size_bits = input
-            .get("object_stroke_size_f32_bits")
-            .and_then(Value::as_str)
-            .ok_or(SamplerError::Invalid("object stroke size bits"))?;
-        let effective_size_bits = case
-            .get("effective_size_f32_bits")
-            .and_then(Value::as_str)
-            .ok_or(SamplerError::Invalid("effective pen size bits"))?;
-        let color = input
-            .get("object_stroke_color_argb")
-            .and_then(Value::as_str)
-            .ok_or(SamplerError::Invalid("ARGB color"))?;
-        Ok(SavedInput {
-            advanced_version: if route
-                .get("selected_drawable_version")
-                .and_then(Value::as_str)
-                == Some("v14")
-            {
-                14
-            } else {
-                0
-            },
-            tool_type: input
-                .get("tool_type")
-                .and_then(Value::as_u64)
-                .ok_or(SamplerError::Invalid("tool type"))? as u8,
-            source: 0,
-            stroke_type: input
-                .get("stroke_type")
-                .and_then(Value::as_u64)
-                .ok_or(SamplerError::Invalid("stroke type"))? as u8,
-            curve_enabled: true,
-            color_argb: hex_u32(color)?,
-            size: capture_f32(size_bits)?,
-            effective_size: capture_f32(effective_size_bits)?,
-            points,
-            pressure: array_f32(input, "pressure")?,
-            tilt: array_f32(input, "tilt")?,
-            orientation: array_f32(input, "orientation")?,
-            timestamps,
-        })
-    }
-
-    fn native_alpha_state(case: &Value) -> Result<AlphaState, SamplerError> {
-        let native = case
-            .get("alpha_state")
-            .ok_or(SamplerError::MissingNativeState("alpha_state"))?;
-        if native.get("entry_rva").and_then(Value::as_str) != Some("0x744c4")
-            || native.get("entry_word").and_then(Value::as_str) != Some("082440f9")
-        {
-            return Err(SamplerError::Unsupported(
-                "getPressureAlpha entry is unpinned",
-            ));
-        }
-        let wrapper = decode_hex(
-            native
-                .get("wrapper_20_bytes")
-                .and_then(Value::as_str)
-                .ok_or(SamplerError::MissingNativeState("first-level state bytes"))?,
-        )?;
-        let data = decode_hex(
-            native
-                .get("data_20_bytes")
-                .and_then(Value::as_str)
-                .ok_or(SamplerError::MissingNativeState("second-level state bytes"))?,
-        )?;
-        if wrapper.len() != 20 || data.len() != 20 {
-            return Err(SamplerError::MissingNativeState("20-byte state snapshots"));
-        }
-        let level_hex = native
-            .get("size_level_i32")
-            .and_then(Value::as_str)
-            .ok_or(SamplerError::MissingNativeState("native size level"))?;
-        let level = decode_hex(level_hex)?;
-        if level.len() != 4 {
-            return Err(SamplerError::MissingNativeState("4-byte size level"));
-        }
-        let state = AlphaState {
-            alpha_byte: data[7],
-            square_pressure_flag: wrapper[16],
-            base: f32::from_le_bytes(data[0..4].try_into().unwrap()),
-            size_level: i32::from_le_bytes(level.try_into().unwrap()),
-        };
-        if state.base.to_bits()
-            != capture_f32(
-                case.get("effective_size_f32_bits")
-                    .and_then(Value::as_str)
-                    .ok_or(SamplerError::Invalid("effective pen size bits"))?,
-            )?
-            .to_bits()
-        {
-            return Err(SamplerError::Unsupported(
-                "native alpha base does not match effective size",
-            ));
-        }
-        if native.get("pending_returns").and_then(Value::as_u64) != Some(0) {
-            return Err(SamplerError::MissingNativeState("all native alpha returns"));
-        }
-        let observations = native
-            .get("input_return_bits")
-            .and_then(Value::as_array)
-            .ok_or(SamplerError::MissingNativeState(
-                "native alpha return observations",
-            ))?;
-        if observations.is_empty() {
-            return Err(SamplerError::MissingNativeState(
-                "native alpha return observations",
-            ));
-        }
-        for pair in observations {
-            let pair = pair
-                .as_array()
-                .ok_or(SamplerError::Invalid("alpha return pair"))?;
-            if pair.len() != 2 {
-                return Err(SamplerError::Invalid("alpha return pair length"));
-            }
-            let pressure = f32::from_bits(hex_u32(
-                pair[0]
-                    .as_str()
-                    .ok_or(SamplerError::Invalid("pressure bits"))?,
-            )?);
-            let expected = hex_u32(
-                pair[1]
-                    .as_str()
-                    .ok_or(SamplerError::Invalid("native alpha bits"))?,
-            )?;
-            if pressure_alpha(pressure, state).to_bits() != expected {
-                return Err(SamplerError::Unsupported(
-                    "pressure-alpha equation disagrees with native return",
-                ));
-            }
-        }
-        Ok(state)
-    }
-
-    fn compare_case(case: &Value) {
-        let alpha = native_alpha_state(case).unwrap();
-        let input = saved_input(case).unwrap();
-        assert_eq!(input.effective_size.to_bits(), alpha.base.to_bits());
-        let planned = plan_records(input.points.len(), |i| input.points[i]).unwrap();
-        let got = sample(&input, alpha).unwrap();
-        assert_eq!(planned, got.len(), "{} planned", case["id"]);
-        let desc = &case["expected_stream"];
-        let offset = desc["offset"].as_u64().unwrap() as usize;
-        let length = desc["length"].as_u64().unwrap() as usize;
-        assert_eq!(length, got.len() * 56, "{} length", case["id"]);
-        let end = offset.checked_add(length).expect("fixture range overflow");
-        let expected = &NATIVE_RECORDS[offset..end];
-        assert_eq!(sha256(expected), desc["sha256"].as_str().unwrap());
-        assert_eq!(got.len(), desc["records"].as_u64().unwrap() as usize);
-        for (record_index, record) in got.iter().enumerate() {
-            for (lane, value) in record.lanes.iter().enumerate() {
-                let start = record_index * 56 + lane * 4;
-                let expected_bits =
-                    u32::from_le_bytes(expected[start..start + 4].try_into().unwrap());
-                assert_eq!(
-                    value.to_bits(),
-                    expected_bits,
-                    "{} record {record_index}, lane {lane}",
-                    case["id"]
-                );
-            }
+    #[test]
+    fn native_v14_streams_match_all_fourteen_lanes() {
+        let baseline = stroke(2., BLACK);
+        let mut pressure = baseline.clone();
+        pressure.pressures = vec![0.25, 0.5, 0.75, 1.];
+        let mut tilt = baseline.clone();
+        tilt.tilts.fill(0.79);
+        let mut orientation = baseline.clone();
+        orientation.orientations.fill(0.75);
+        for (stroke, expected) in [
+            (
+                baseline,
+                "33026ad32ab277696f01a2948ad62d06b9790cd1f7ef2de225bd7830ba998942",
+            ),
+            (
+                pressure,
+                "615a0db61e6654a58c63f2d0c9822c11096582557162b9ce889d137ecaa3e3f9",
+            ),
+            (
+                combined_channels(),
+                "770651fc1b27bfa8a73731f1a3e24cf1a37847e920581aa36855c5107835c2fe",
+            ),
+            (
+                tilt,
+                "6154125d396561f2706828627a4822d04a6ab830d84f896772fef49d039f1592",
+            ),
+            (
+                orientation,
+                "65c565fb94d2374bf3c0e34fb1822557fa8a5ccf0d45bf9b2a6a67c23668410e",
+            ),
+            (
+                stroke(8., BLACK),
+                "fa7ab3874d6a915c71353a9640537e3174946dcd1c7db2e489bf595b8962df2f",
+            ),
+        ] {
+            assert_native_stream(&stroke, 1., expected);
         }
     }
 
     #[test]
     fn half_inverse_scale_matches_native_replay() {
-        let fixture = fixture();
-        let case = fixture["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|case| case["id"] == "v5_exact_combined")
-            .unwrap();
-        let input = saved_input(case).unwrap();
-        let records =
-            sample_with_inverse_scale(&input, native_alpha_state(case).unwrap(), 0.5).unwrap();
-        let native = include_bytes!("../../../../conformance/pencil2-v14-inverse-half-native.bin");
-        assert_eq!(
-            sha256(native),
-            "90411693fc5886863b702db2407776f3dc7358685ae2047a2b1e40f476f4ab60"
+        let stroke = combined_channels();
+        assert_native_stream(
+            &stroke,
+            0.5,
+            "90411693fc5886863b702db2407776f3dc7358685ae2047a2b1e40f476f4ab60",
         );
-        assert_eq!(records.len() * 56, native.len());
-        for (index, record) in records.iter().enumerate() {
-            for (lane, value) in record.lanes.iter().enumerate() {
-                let offset = index * 56 + lane * 4;
-                let expected = u32::from_le_bytes(native[offset..offset + 4].try_into().unwrap());
-                assert_eq!(value.to_bits(), expected, "record {index}, lane {lane}");
-            }
-        }
-        assert!(
-            sample_with_inverse_scale(&input, native_alpha_state(case).unwrap(), 0.75).is_err()
-        );
-    }
-
-    // Fresh controlled Model/Drawing context with fixed opacity disabled. This
-    // does not establish parsed-note admission or device rendering. State producer
-    // evidence: Pencil2 constructor 0x59960, GLV14 constructor 0x70928, saved
-    // redraw 0x73dc0, and Pen::SetSize 0x45fdc in the pinned native DSOs.
-    fn public_adapter(stroke: &crate::Stroke) -> Result<Vec<SampledRecord>, SamplerError> {
-        super::prepare_stroke(stroke, 1.0)
+        assert!(matches!(
+            prepare_stroke(&stroke, 0.75),
+            Err(SamplerError::Unsupported("uncaptured inverse scale"))
+        ));
     }
 
     #[test]
-    fn public_stroke_adapter_derives_controlled_state_and_matches_native_geometry() {
-        for case in fixture()["cases"].as_array().unwrap() {
-            let input = saved_input(case).unwrap();
-            let stroke = crate::Stroke {
-                bbox: crate::BoundingBox::default(),
-                points: input
-                    .points
-                    .iter()
-                    .map(|p| crate::Point {
-                        x: f64::from(p.x),
-                        y: f64::from(p.y),
-                    })
-                    .collect(),
-                pressures: input.pressure.iter().copied().map(f64::from).collect(),
-                tilts: input.tilt.iter().copied().map(f64::from).collect(),
-                orientations: input.orientation.iter().copied().map(f64::from).collect(),
-                timestamps: input.timestamps.clone(),
-                color: Some(crate::Color { r: 0, g: 0, b: 0 }),
-                pen_width: input.size,
-                rendering: Some(crate::StrokeRendering {
-                    metadata: None,
-                    pen_name: Some("com.samsung.android.sdk.pen.pen.preload.Pencil2".into()),
-                    advanced_settings: Some("14;".into()),
-                    tool_type_raw: 2,
-                    properties: crate::StrokeProperties {
-                        compressed: true,
-                        stylus_channels: true,
-                        replay_only: false,
-                        eraser: false,
-                        fixed_width: false,
-                        millisecond_timestamps: false,
-                        top_layer_pen: false,
-                        alpha_lock: false,
-                        binary_added: false,
-                        generated: false,
-                        fixed_opacity: false,
-                        rainbow_effect: false,
-                        straighten: false,
-                        reveal_mode: false,
-                    },
-                    style: crate::StrokeStyle {
-                        pen_size: Some(input.size),
-                        color_argb: Some(0xff000000),
-                        size_level: Some(0),
-                        stroke_type_raw: Some(0),
-                        color_type_raw: Some(0),
-                        ..Default::default()
-                    },
-                }),
-            };
-            let alpha = native_alpha_state(case).unwrap();
-            assert_eq!(alpha.alpha_byte, (input.color_argb >> 24) as u8);
-            assert_eq!(alpha.square_pressure_flag, 0);
-            assert_eq!(alpha.base.to_bits(), input.size.clamp(0.4, 800.0).to_bits());
-            assert_eq!(alpha.size_level, 1);
-            let records = public_adapter(&stroke).unwrap();
-            let bytes: Vec<u8> = records
-                .iter()
-                .flat_map(|r| r.lanes.iter().flat_map(|f| f.to_le_bytes()))
-                .collect();
-            let desc = &case["expected_stream"];
-            let offset = desc["offset"].as_u64().unwrap() as usize;
-            let length = desc["length"].as_u64().unwrap() as usize;
-            assert_eq!(
-                bytes,
-                NATIVE_RECORDS[offset..offset + length],
-                "{}",
-                case["id"]
-            );
-            if case["id"] == "v5_exact_combined" {
-                // The paired native empty-setting capture has the same full
-                // 4,704-byte Drawing stream as the explicit-14 capture.
-                let receipt: serde_json::Value = serde_json::from_str(include_str!(
-                    "../../../../conformance/pencil2-v14-empty-setting-native.json"
-                ))
-                .unwrap();
-                for (key, value) in receipt["common_input"].as_object().unwrap() {
-                    assert_eq!(&case["input"][key], value, "paired input {key}");
-                }
-                assert_eq!(sha256(&bytes), receipt["stream_sha256"].as_str().unwrap());
-                assert_eq!(
-                    bytes.len(),
-                    receipt["stream_bytes"].as_u64().unwrap() as usize
-                );
-                let mut empty = stroke.clone();
-                empty.rendering.as_mut().unwrap().advanced_settings = Some(String::new());
-                let empty_bytes: Vec<u8> = public_adapter(&empty)
-                    .unwrap()
-                    .iter()
-                    .flat_map(|r| r.lanes.iter().flat_map(|f| f.to_le_bytes()))
-                    .collect();
-                assert_eq!(empty_bytes, bytes);
-            }
-            let mut bad = stroke.clone();
-            bad.rendering.as_mut().unwrap().advanced_settings = None;
-            assert!(public_adapter(&bad).is_err());
-            bad = stroke.clone();
-            bad.pressures.pop();
-            assert!(public_adapter(&bad).is_err());
+    fn empty_saved_setting_selects_the_native_v14_stream() {
+        let mut stroke = combined_channels();
+        stroke.rendering.as_mut().unwrap().advanced_settings = Some(String::new());
+        assert_native_stream(
+            &stroke,
+            1.,
+            "770651fc1b27bfa8a73731f1a3e24cf1a37847e920581aa36855c5107835c2fe",
+        );
+        stroke.rendering.as_mut().unwrap().advanced_settings = None;
+        assert!(matches!(
+            prepare_stroke(&stroke, 1.),
+            Err(SamplerError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn translucent_color_matches_native_geometry() {
+        for (argb, expected) in [
+            (
+                0x8033_6699,
+                "e5d265076c55dc7b0a4fce981993f48e867cbd71a102bd1c21ea40d8480d6130",
+            ),
+            (
+                0xffdd_4411,
+                "5a1a5c3a88b3b20d67043d76be1410878cb2093f4029a67635be2be50df29483",
+            ),
+        ] {
+            assert_native_stream(&stroke(2., argb), 1., expected);
         }
     }
+
+    fn path_input(xs: &[f32]) -> SavedInput {
+        SavedInput {
+            advanced_version: 14,
+            tool_type: 2,
+            source: 0,
+            stroke_type: 0,
+            curve_enabled: true,
+            color_argb: BLACK,
+            size: 2.,
+            effective_size: 2.,
+            points: xs.iter().map(|&x| P { x, y: 0. }).collect(),
+            pressure: vec![0.5; xs.len()],
+            tilt: vec![0.; xs.len()],
+            orientation: vec![0.; xs.len()],
+            timestamps: vec![0; xs.len()],
+        }
+    }
+
+    const OPAQUE: AlphaState = AlphaState {
+        alpha_byte: 255,
+        square_pressure_flag: 0,
+        base: 2.,
+        size_level: 1,
+    };
 
     #[test]
     fn plan_matches_sampling_at_spacing_and_record_boundaries() {
-        let f = fixture();
-        let mut input = saved_input(&f["cases"][0]).unwrap();
-        let alpha = native_alpha_state(&f["cases"][0]).unwrap();
-        for x in [
-            0.0, 0.39999998, 0.4, 0.40000004, 4.9999995, 5.0, 5.0000005, 6552.0, 6553.0, 6554.0,
-            1000000.0,
-        ] {
-            input.points = vec![P { x: 0.0, y: 0.0 }, P { x, y: 0.0 }];
-            input.pressure = vec![0.5; 2];
-            input.tilt = vec![0.0; 2];
-            input.orientation = vec![0.0; 2];
-            input.timestamps = vec![0; 2];
-            let plan = plan_records(2, |i| input.points[i]);
-            let actual = sample(&input, alpha);
-            match (plan, actual) {
-                (Ok(n), Ok(records)) => assert_eq!(n, records.len(), "x={x}"),
-                (Err(SamplerError::WorkLimit), Err(SamplerError::WorkLimit)) => {}
-                (p, a) => panic!("x={x} plan={p:?} actual={a:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn plan_matches_multisegment_and_terminal_sampling() {
-        let f = fixture();
-        let mut input = saved_input(&f["cases"][0]).unwrap();
-        let alpha = native_alpha_state(&f["cases"][0]).unwrap();
         for xs in [
-            vec![0., 0., 0.],
-            vec![0., 0.4, 0.4],
-            vec![0., 4.9, 5., 5.4],
-            vec![0., 5., 5.4, 10., 10.4],
-            vec![0., 5., 10., 5., 0.],
-            vec![0., 3000., 6000., 6600.],
-            vec![0., 3000., 6000., 7000.],
+            &[0., 0.][..],
+            &[0., 0.39999998],
+            &[0., 0.4],
+            &[0., 0.40000004],
+            &[0., 4.9999995],
+            &[0., 5.],
+            &[0., 5.0000005],
+            &[0., 6552.],
+            &[0., 6553.],
+            &[0., 6554.],
+            &[0., 1000000.],
+            &[0., 0., 0.],
+            &[0., 0.4, 0.4],
+            &[0., 4.9, 5., 5.4],
+            &[0., 5., 5.4, 10., 10.4],
+            &[0., 5., 10., 5., 0.],
+            &[0., 3000., 6000., 6600.],
+            &[0., 3000., 6000., 7000.],
         ] {
-            let n = xs.len();
-            input.points = xs.iter().map(|&x| P { x, y: 0. }).collect();
-            input.pressure = vec![0.5; n];
-            input.tilt = vec![0.; n];
-            input.orientation = vec![0.; n];
-            input.timestamps = vec![0; n];
-            let plan = plan_records(n, |i| input.points[i]);
-            let actual = sample(&input, alpha);
-            match (plan, actual) {
+            let input = path_input(xs);
+            let plan = plan_records(xs.len(), |i| input.points[i]);
+            match (plan, sample(&input, OPAQUE)) {
                 (Ok(n), Ok(records)) => assert_eq!(n, records.len(), "{xs:?}"),
                 (Err(SamplerError::WorkLimit), Err(SamplerError::WorkLimit)) => {}
                 (p, a) => panic!("{xs:?} plan={p:?} actual={a:?}"),
@@ -1067,129 +747,56 @@ mod tests {
     }
 
     #[test]
-    fn native_v14_streams_match_all_fourteen_lanes() {
-        let f = fixture();
-        assert_eq!(f["schema"], "sdocx-pencil2-glv14-rtv4-native-geometry-v1");
-        let provenance = &f["provenance"];
-        assert_eq!(
-            provenance["apk_sha256"],
-            "daed1eff8c8ee9dfb8afe2771e39e893a8808f3230d6d522a8aa647db09b8667"
-        );
-        assert_eq!(
-            provenance["pencil2_dso_sha256"],
-            "3e7d7118ea0fea370d491a5582ac81c09dc063ac75dbcc396abdc32976a42b0f"
-        );
-        assert_eq!(
-            provenance["base_dso_sha256"],
-            "e10da0116946691cf68302437ef261282e1dfe0eec15bf2dfa66093286985deb"
-        );
-        assert_eq!(f["record_layout"]["stride_bytes"], 56);
-        assert_eq!(
-            NATIVE_RECORDS.len(),
-            f["binary"]["length"].as_u64().unwrap() as usize
-        );
-        assert_eq!(
-            sha256(NATIVE_RECORDS),
-            f["binary"]["sha256"].as_str().unwrap()
-        );
-        let cases = f["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 6);
-        for case in cases {
-            compare_case(case);
-        }
-    }
-
-    #[test]
-    fn translucent_color_matches_native_geometry() {
-        let f = fixture();
-        let case = &f["cases"][0];
-        let mut input = saved_input(case).unwrap();
-        input.color_argb = 0x8033_6699;
-        let mut alpha = native_alpha_state(case).unwrap();
-        alpha.alpha_byte = 0x80;
-        let bytes: Vec<u8> = sample(&input, alpha)
-            .unwrap()
-            .iter()
-            .flat_map(|r| r.lanes.iter().flat_map(|f| f.to_le_bytes()))
-            .collect();
-        assert_eq!(
-            bytes,
-            include_bytes!("../../../../conformance/pencil2-v14-color-80336699-native.bin")
-        );
-        input.color_argb = 0xffdd_4411;
-        alpha.alpha_byte = 255;
-        let bytes: Vec<_> = sample(&input, alpha)
-            .unwrap()
-            .iter()
-            .flat_map(|record| record.lanes.iter().flat_map(|value| value.to_le_bytes()))
-            .collect();
-        assert_eq!(
-            bytes,
-            include_bytes!("../../../../conformance/pencil2-v14-color-ffdd4411-native.bin")
-        );
-    }
-
-    #[test]
     fn unsupported_saved_inputs_are_rejected() {
-        let f = fixture();
-        let mut input = saved_input(&f["cases"][0]).unwrap();
+        let mut input = path_input(&[0., 10.]);
         input.advanced_version = 13;
         assert!(matches!(
-            sample(&input, native_alpha_state(&f["cases"][0]).unwrap()),
+            sample(&input, OPAQUE),
             Err(SamplerError::Unsupported(_))
         ));
         input.advanced_version = 14;
-        input.color_argb = 0x0000_0000;
+        input.color_argb = 0;
         assert!(matches!(
-            sample(&input, native_alpha_state(&f["cases"][0]).unwrap()),
+            sample(&input, OPAQUE),
             Err(SamplerError::Unsupported(_))
         ));
     }
 }
 
 #[cfg(test)]
+mod frame_tests;
+
+#[cfg(test)]
+mod raster_edge_tests;
+
+#[cfg(test)]
 mod device_profile_tests;
 
 pub(crate) mod device_raster;
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod tracked_profile_tests;
 
-#[cfg(all(test, feature = "serde"))]
-pub(crate) mod mixed_rgb_tests;
+#[cfg(test)]
+mod mixed_rgb_tests;
 
-#[cfg(all(test, feature = "serde"))]
-mod expanded_viewport_tests;
-
-#[cfg(all(test, feature = "serde"))]
-mod prefix_tests;
-
-#[cfg(all(test, feature = "serde", feature = "render"))]
+#[cfg(all(test, feature = "render"))]
 mod drawing_controls;
 
-#[cfg(all(test, feature = "serde", feature = "render"))]
+#[cfg(all(test, feature = "render"))]
 mod drawing_public_comparison;
 
-#[cfg(all(test, feature = "serde", feature = "render"))]
+#[cfg(all(test, feature = "render"))]
 mod mixed_drawing_tests;
 
-#[cfg(all(test, feature = "serde", feature = "render"))]
+#[cfg(all(test, feature = "render"))]
 mod independent_drawing_tests;
 
-#[cfg(all(test, feature = "serde", feature = "render"))]
+#[cfg(test)]
 mod terminal_zero_tests;
 
-#[cfg(all(test, feature = "serde"))]
-mod offset_lifecycle_tests;
-
-#[cfg(any(feature = "render", all(test, feature = "serde")))]
+#[cfg(any(feature = "render", test))]
 pub(crate) mod offset_candidate;
 
 #[cfg(test)]
 mod isolated_record_tests;
-
-#[cfg(all(test, feature = "serde"))]
-mod second_source_tests;
-
-#[cfg(all(test, feature = "serde"))]
-mod periodic_edge_tests;

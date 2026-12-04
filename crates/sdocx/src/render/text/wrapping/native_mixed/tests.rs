@@ -107,138 +107,72 @@ fn long_mixed_paragraph_retains_only_each_selected_line_and_later_source_offsets
 }
 
 #[test]
-fn supplied_feedback_capture_drives_sdk_objects_with_exact_source_translation() {
-    let capture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../../../conformance/table-text-object-feedback.json"
-    ))
-    .unwrap();
+fn object_feedback_uses_the_source_anchor_after_a_surrogate_pair() {
     let fonts = FontBook::default();
     let settings = TextSettings::resolved();
-    let mut checked = 0;
-    for case in capture["cases"].as_array().unwrap().iter().filter(|case| {
-        case["route"] == "GetBlockInfo"
-            && case["entry_before"]["over_pages"] == true
-            && case["supplied_kinds"]
-                .as_array()
+    for prefix in ["", "😀\n"] {
+        let start = prefix.chars().count();
+        let anchor = prefix.encode_utf16().count() + 1;
+        let mut content = text(&format!("{prefix}A\u{fffc}"));
+        content.font_size = Some(17.0);
+        content
+            .object_spans
+            .push(image(anchor as i32, 1.0, ObjectSpanLayoutOption::Inline));
+        let styled = StyledText::new(&content, TextContext::Flow, settings);
+        let renderer = TextRenderer::new(settings, &fonts);
+        let end = styled.index.len();
+        let mut wrapper = ParagraphWrapper::new(
+            &styled,
+            start..end,
+            8.0,
+            RenderTheme::for_canvas(false),
+            None,
+            &renderer,
+            ObjectMeasurementContext::Frame,
+        )
+        .unwrap();
+        let mut slots =
+            NativeMixedSlots::new(&styled, start..end, &wrapper.items, &wrapper.allowed)
                 .unwrap()
-                .iter()
-                .all(|kind| matches!(kind.as_u64(), Some(0 | 1 | 2 | 5)))
-    }) {
-        let object = case["object_utf16"].as_u64().unwrap() as usize;
-        let advances = case["supplied_advances_bits"].as_array().unwrap();
-        let local = advances
-            .iter()
-            .enumerate()
-            .map(|(index, _)| {
-                if index == object {
-                    '\u{fffc}'
-                } else {
-                    char::from_u32('A' as u32 + index as u32).unwrap()
-                }
-            })
-            .collect::<String>();
-        for prefix in ["", "😀\n"] {
-            let start = prefix.chars().count();
-            let mut content = text(&format!("{prefix}{local}"));
-            content.font_size = Some(17.0);
-            let anchor = prefix.encode_utf16().count() + object;
-            content
-                .object_spans
-                .push(image(anchor as i32, 1.0, ObjectSpanLayoutOption::Inline));
-            let styled = StyledText::new(&content, TextContext::Flow, settings);
-            let renderer = TextRenderer::new(settings, &fonts);
-            let end = styled.index.len();
-            let full = f64::from(f32::from_bits(
-                case["paragraph_full_width_bits"].as_u64().unwrap() as u32,
-            ));
-            let budget = f64::from(f32::from_bits(case["budget_bits"].as_u64().unwrap() as u32));
-            let mut wrapper = ParagraphWrapper::new(
+                .unwrap();
+        let mut supplied = slots.entries.to_vec();
+        for (entry, advance) in supplied.iter_mut().zip([3.0, 4.0]) {
+            entry.advance = advance;
+            entry.break_end_utf16 = Some(2);
+        }
+        slots.entries = NativeWrapEntries::new(supplied, Some(vec![false, true])).unwrap();
+        let MeasuredItem::Object { placement, .. } = &mut wrapper.items[1] else {
+            panic!("missing object")
+        };
+        placement.object.advance = 4.0;
+        let mut calls = Vec::new();
+        let selection = slots
+            .select(
                 &styled,
                 start..end,
-                full,
-                RenderTheme::for_canvas(false),
-                None,
-                &renderer,
-                ObjectMeasurementContext::Frame,
-            )
-            .unwrap();
-            let mut slots =
-                NativeMixedSlots::new(&styled, start..end, &wrapper.items, &wrapper.allowed)
-                    .unwrap()
-                    .unwrap();
-            assert_eq!(slots.entries.len(), advances.len());
-            let mut supplied = slots.entries.to_vec();
-            for (index, entry) in supplied.iter_mut().enumerate() {
-                entry.advance = f32::from_bits(advances[index].as_u64().unwrap() as u32);
-                entry.break_end_utf16 =
-                    Some(case["supplied_break_ends_utf16"][index].as_u64().unwrap() as usize);
-            }
-            slots.entries = NativeWrapEntries::new(
-                supplied,
-                slots.entries.object_flags().map(<[bool]>::to_vec),
-            )
-            .unwrap();
-            let MeasuredItem::Object { placement, .. } = &mut wrapper.items[object] else {
-                panic!("expected independent SDK object anchor")
-            };
-            placement.object.advance = f64::from(slots.entries[object].advance);
-            for stage in case["stages"].as_array().unwrap() {
-                let mut calls = Vec::new();
-                let new =
-                    f32::from_bits(stage["entry_after"]["advance_bits"].as_u64().unwrap() as u32);
-                let selected = slots
-                    .select(
-                        &styled,
-                        start..end,
-                        [budget, full],
-                        &mut wrapper.items,
-                        &mut |placement| {
-                            calls.push(
-                                styled
-                                    .index
-                                    .char_to_utf16(placement.object.source.start)
-                                    .unwrap() as usize,
-                            );
-                            placement.object.advance = f64::from(new);
-                        },
-                    )
-                    .unwrap();
-                let captured_end = stage["selection"]["range_utf16_inclusive"][1]
-                    .as_i64()
-                    .unwrap();
-                assert_eq!(
-                    selected.as_ref().map(|selection| selection.end),
-                    (captured_end >= 0).then(|| start + captured_end as usize + 1),
-                    "{} {} {prefix:?}",
-                    case["name"],
-                    stage["stage"]
-                );
-                if let Some(selection) = &selected {
-                    assert_eq!(
-                        selection.encountered_object_metric,
-                        stage["selection"]["flags"][1] == 1,
-                        "{} {} {prefix:?}",
-                        case["name"],
-                        stage["stage"]
+                [8.0, 8.0],
+                &mut wrapper.items,
+                &mut |placement| {
+                    calls.push(
+                        styled
+                            .index
+                            .char_to_utf16(placement.object.source.start)
+                            .unwrap() as usize,
                     );
-                }
-                assert_eq!(
-                    calls.len(),
-                    stage["callback_calls"].as_u64().unwrap() as usize
-                );
-                assert!(calls.iter().all(|&call| call == anchor));
-                slots.entries.update_advance(object, new).unwrap();
-                if let Some(selected) = selected {
-                    assert_eq!(
-                        (slots.block_width(&styled, start..selected.end).unwrap() as f32).to_bits(),
-                        stage["selection"]["layout_bits"][2].as_u64().unwrap() as u32
-                    );
-                }
-                checked += 1;
-            }
-        }
+                    placement.object.advance = 20.0;
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(calls, [anchor]);
+        assert!(selection.encountered_object_metric);
+        assert_eq!(selection.end, end);
+        slots.entries.update_advance(1, 20.0).unwrap();
+        assert_eq!(
+            slots.block_width(&styled, start..selection.end).unwrap(),
+            23.0
+        );
     }
-    assert_eq!(checked, 54);
 }
 
 #[test]

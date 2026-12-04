@@ -152,26 +152,87 @@ fn render(doc: &Document, replay: bool) -> sdocx::RenderedPage {
 
 #[test]
 fn translated_public_cell_exports_keep_the_captured_native_plan() {
-    use sha2::{Digest, Sha256};
-
-    let bytes = include_bytes!("../../../conformance/table-text-cell-emission.json");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
-        "0098cfcd93274b210892fd0653677fd4cef3a35ebc4f0419b4b661857cbfa4ce"
-    );
-    let capture: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-    let native_float =
-        |value: &serde_json::Value| f64::from(f32::from_bits(value.as_u64().unwrap() as u32));
-    for name in ["default-narrow", "fractional-width", "consecutive-newlines"] {
-        let case = capture["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|case| case["name"] == name)
-            .unwrap();
-        let source = case["text_utf8"].as_str().unwrap();
-        let width = case["measure_widths"][0].as_f64().unwrap();
-        let expected = case["emitted_runs"]["runs"].as_array().unwrap();
+    struct Run {
+        source: &'static str,
+        x: &'static [f64],
+        y: f64,
+    }
+    for (name, source, width, font_size, expected) in [
+        (
+            "default-narrow",
+            "AV abc",
+            40.0,
+            50.0,
+            &[
+                Run {
+                    source: "A",
+                    x: &[4.75341796875],
+                    y: 50.0,
+                },
+                Run {
+                    source: "V",
+                    x: &[4.09423828125],
+                    y: 117.5,
+                },
+                Run {
+                    source: " ",
+                    x: &[13.81103515625],
+                    y: 185.0,
+                },
+                Run {
+                    source: "a",
+                    x: &[6.4013671875],
+                    y: 252.5,
+                },
+                Run {
+                    source: "b",
+                    x: &[5.97412109375],
+                    y: 320.0,
+                },
+                Run {
+                    source: "c",
+                    x: &[6.9140625],
+                    y: 387.5,
+                },
+            ][..],
+        ),
+        (
+            "fractional-width",
+            "AV abc",
+            80.0,
+            17.0,
+            &[Run {
+                source: "AV abc",
+                x: &[
+                    13.456092834472656,
+                    23.82390594482422,
+                    34.64390563964844,
+                    38.853904724121094,
+                    48.103904724121094,
+                    57.64390563964844,
+                ],
+                y: 17.0,
+            }][..],
+        ),
+        (
+            "consecutive-newlines",
+            "AV\n\nTo",
+            80.0,
+            17.0,
+            &[
+                Run {
+                    source: "AV",
+                    x: &[29.40609359741211, 39.77390670776367],
+                    y: 17.0,
+                },
+                Run {
+                    source: "To",
+                    x: &[0.0, 9.31820297241211],
+                    y: 62.90000534057617,
+                },
+            ][..],
+        ),
+    ] {
         let mut original: Option<Vec<(Vec<f64>, f64)>> = None;
         for offset in [0.0, 1.0] {
             let mut table = table(&[&[source]]);
@@ -181,11 +242,7 @@ fn translated_public_cell_exports_keep_the_captured_native_plan() {
             let cell = &mut table.rows[0].cells[0];
             cell.bbox = table.bbox;
             cell.content = text(source);
-            cell.content.font_size = Some(
-                case["requested_font_size_bits"]
-                    .as_u64()
-                    .map_or(50.0, |bits| f32::from_bits(bits as u32)),
-            );
+            cell.content.font_size = Some(font_size);
             cell.content.paragraphs = vec![RichTextParagraph {
                 kind: RichTextParagraphType::Alignment,
                 start_paragraph: 0,
@@ -221,6 +278,14 @@ fn translated_public_cell_exports_keep_the_captured_native_plan() {
                 .filter(|node| node.has_tag_name("text"))
                 .collect::<Vec<_>>();
             assert_eq!(groups.len(), expected.len(), "{name}");
+            for (group, run) in groups.iter().zip(expected) {
+                let text: String = group
+                    .descendants()
+                    .filter(|n| n.has_tag_name("tspan"))
+                    .filter_map(|n| n.text())
+                    .collect();
+                assert_eq!(text, run.source, "{name}");
+            }
             let coordinates = groups
                 .iter()
                 .map(|group| {
@@ -238,22 +303,17 @@ fn translated_public_cell_exports_keep_the_captured_native_plan() {
                 })
                 .collect::<Vec<_>>();
             let translation = [
-                coordinates[0].0[0] - native_float(&expected[0]["position_bits"][0]),
-                coordinates[0].1 - native_float(&expected[0]["origin_bits"][1]),
+                coordinates[0].0[0] - expected[0].x[0],
+                coordinates[0].1 - expected[0].y,
             ];
             for ((positions, baseline), captured) in coordinates.iter().zip(expected) {
-                let expected_positions = captured["position_bits"]
-                    .as_array()
-                    .unwrap()
+                let expected_positions = captured
+                    .x
                     .iter()
-                    .map(|value| native_float(value) + translation[0])
+                    .map(|value| value + translation[0])
                     .collect::<Vec<_>>();
                 assert_eq!(positions, &expected_positions, "{name}");
-                assert_eq!(
-                    *baseline,
-                    native_float(&captured["origin_bits"][1]) + translation[1],
-                    "{name}"
-                );
+                assert_eq!(*baseline, captured.y + translation[1], "{name}");
             }
             if let Some(original) = &original {
                 for ((positions, baseline), (previous, previous_baseline)) in
@@ -275,19 +335,7 @@ fn translated_public_cell_exports_keep_the_captured_native_plan() {
                     sdocx::render_document_pdf(&doc, &Default::default(), &Default::default())
                         .unwrap();
                 let geometry = pdf_geometry::read(&pdf, 96.0);
-                let expected_source = expected
-                    .iter()
-                    .map(|run| {
-                        let range = run["range_inclusive"].as_array().unwrap();
-                        let start = range[0].as_u64().unwrap() as usize;
-                        let end = range[1].as_u64().unwrap() as usize;
-                        source
-                            .chars()
-                            .skip(start)
-                            .take(end + 1 - start)
-                            .collect::<String>()
-                    })
-                    .collect::<Vec<_>>();
+                let expected_source = expected.iter().map(|run| run.source).collect::<Vec<_>>();
                 assert_eq!(geometry.actual_text, expected_source, "{name}");
                 assert_eq!(geometry.source, source.replace('\n', ""), "{name}");
                 assert_eq!(

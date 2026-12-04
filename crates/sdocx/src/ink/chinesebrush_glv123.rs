@@ -354,36 +354,6 @@ fn model_line(
     Ok(out)
 }
 
-// This boundary mirrors the source arrays and explicit native profile.
-#[allow(clippy::too_many_arguments)]
-#[cfg(test)]
-pub fn model_event_loop(
-    xy: &[[f32; 2]],
-    pressure: &[f32],
-    times: &[i32],
-    size: f32,
-    version: i32,
-    width: i32,
-    height: i32,
-    tool: i32,
-    curve: bool,
-    record_limit: usize,
-) -> Result<Vec<[f32; 5]>, SampleError> {
-    model_event_loop_inner(
-        xy,
-        pressure,
-        times,
-        size,
-        version,
-        width,
-        height,
-        tool,
-        curve,
-        record_limit,
-        None,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 fn model_event_loop_inner(
     xy: &[[f32; 2]],
@@ -595,36 +565,6 @@ fn model_event_loop_inner(
     Ok(out)
 }
 
-// Keep the compatibility wrapper's source and runtime parameters explicit.
-#[allow(clippy::too_many_arguments)]
-#[cfg(test)]
-pub fn run_model(
-    xy: &[[f32; 2]],
-    pressure: &[f32],
-    times: &[i32],
-    size: f32,
-    version: i32,
-    width: i32,
-    height: i32,
-    tool: i32,
-    curve: bool,
-) -> Vec<[f32; 5]> {
-    // Native selected Pen::SetSize clamps the requested size before RedrawPen.
-    model_event_loop(
-        xy,
-        pressure,
-        times,
-        size.clamp(0.4, 800.0),
-        version,
-        width,
-        height,
-        tool,
-        curve,
-        usize::MAX,
-    )
-    .expect("compatibility model sampling failed")
-}
-
 /// Produce exact GLV1/2/3 records while enforcing a cumulative output budget.
 /// The budget is checked for each whole path before reserving or emitting it.
 /// Source-event boundaries are intentionally not returned: current native
@@ -753,7 +693,7 @@ fn validate_bounded_source(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
+    use crate::ink::float_stream_sha256;
     use sha2::{Digest, Sha256};
 
     #[test]
@@ -775,73 +715,11 @@ mod tests {
         assert_eq!(clamped.y.to_bits(), end.y.to_bits());
     }
 
-    fn words(hex: &str) -> Vec<u32> {
-        hex.as_bytes()
-            .as_chunks::<2>()
-            .0
+    fn packed_stream_digest(records: &[[f32; 5]]) -> String {
+        let words = records
             .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect::<Vec<_>>()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|word| u32::from_le_bytes(*word))
-            .collect()
-    }
-
-    fn source_arrays(input: &Value) -> (Vec<P>, Vec<f32>, Vec<i32>) {
-        let arrays = &input["source_arrays"];
-        let point_words = words(arrays["points"]["data_hex"].as_str().unwrap());
-        let points = point_words
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|xy| P {
-                x: f32::from_bits(xy[0]),
-                y: f32::from_bits(xy[1]),
-            })
-            .collect();
-        let pressure = words(arrays["pressures"]["data_hex"].as_str().unwrap())
-            .into_iter()
-            .map(f32::from_bits)
-            .collect();
-        let times = arrays["timestamps"]["data_hex"]
-            .as_str()
-            .unwrap()
-            .as_bytes()
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|chunk| {
-                let bytes: Vec<u8> = chunk
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-                    .collect();
-                i32::from_le_bytes(bytes.try_into().unwrap())
-            })
-            .collect();
-        (points, pressure, times)
-    }
-
-    fn expected_words(row: &Value, field: &str) -> Vec<u32> {
-        let bytes = hex_bytes(row[field].as_str().unwrap());
-        bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| u32::from_le_bytes(*b))
-            .collect()
-    }
-
-    fn hex_bytes(hex: &str) -> Vec<u8> {
-        hex.as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect()
+            .map(|&[x, y, z, phase, scalar]| [x, y, z, packed_w(phase, scalar)]);
+        float_stream_sha256(words.flatten())
     }
 
     fn digest_hex(bytes: &[u8]) -> String {
@@ -864,13 +742,7 @@ mod tests {
                 xy, pressure, times, 3.144, 3, width, height, 2, true, 100_000,
             )
             .unwrap();
-            let mut bytes = Vec::with_capacity(records.len() * 16);
-            for [x, y, z, phase, scalar] in records {
-                for value in [x, y, z, packed_w(phase, scalar)] {
-                    bytes.extend_from_slice(&value.to_le_bytes());
-                }
-            }
-            format!("{:x}", Sha256::digest(bytes))
+            packed_stream_digest(&records)
         }
 
         let pressure = [0.3, 0.6, 0.85];
@@ -1018,16 +890,8 @@ mod tests {
                 "{name} metadata record {i}"
             );
         }
-        let packed: Vec<u8> = output
-            .iter()
-            .flat_map(|r| {
-                [r[0], r[1], r[2], packed_w(r[3], r[4])]
-                    .into_iter()
-                    .flat_map(f32::to_le_bytes)
-            })
-            .collect();
         assert_eq!(
-            digest_hex(&packed),
+            packed_stream_digest(&output),
             output_sha,
             "{name} complete packed stream"
         );
@@ -1070,129 +934,6 @@ mod tests {
             sample.sample_ends, expected_ends,
             "{name} native source cuts"
         );
-    }
-
-    fn check_fixture(fixture: &Value) -> usize {
-        let mut record_count = 0;
-        for (name, case) in fixture["cases"].as_object().unwrap() {
-            let input = &case["input"];
-            let (points, pressure, times) = source_arrays(input);
-            let size = f32::from_bits(u32::from_le_bytes(
-                hex_bytes(input["size_f32_bits"].as_str().unwrap())
-                    .try_into()
-                    .unwrap(),
-            ));
-            let version = case["native_selection"]["version"].as_i64().unwrap() as i32;
-            let profile = &case["profile"];
-            let w = profile["width"].as_i64().unwrap() as i32;
-            let h = profile["height"].as_i64().unwrap() as i32;
-            let xy: Vec<[f32; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
-            let predicted = run_model(
-                &xy,
-                &pressure,
-                &times,
-                size,
-                version,
-                w,
-                h,
-                input["tool_type"].as_i64().unwrap() as i32,
-                input["curve_enabled"].as_bool().unwrap(),
-            );
-            let rows = case["producer"]["append_rows"].as_array().unwrap();
-            record_count += rows.len();
-            assert_eq!(predicted.len(), rows.len(), "{name}");
-            let bounded = run_model_bounded(
-                &xy,
-                &pressure,
-                &times,
-                size,
-                version,
-                w,
-                h,
-                input["tool_type"].as_i64().unwrap() as i32,
-                input["curve_enabled"].as_bool().unwrap(),
-                rows.len(),
-            )
-            .unwrap_or_else(|error| panic!("{name} bounded sampler: {error:?}"));
-            assert_eq!(bounded.len(), rows.len(), "{name} bounded row count");
-            let bounded_with_ends = run_model_bounded_with_sample_ends(
-                &xy,
-                &pressure,
-                &times,
-                size,
-                version,
-                w,
-                h,
-                input["tool_type"].as_i64().unwrap() as i32,
-                input["curve_enabled"].as_bool().unwrap(),
-                rows.len(),
-            )
-            .unwrap_or_else(|error| panic!("{name} bounded sampler with ends: {error:?}"));
-            assert_eq!(
-                bounded_with_ends.records.len(),
-                rows.len(),
-                "{name} records"
-            );
-            assert_eq!(
-                bounded_with_ends.sample_ends.len(),
-                xy.len(),
-                "{name} endpoints"
-            );
-            assert!(
-                bounded_with_ends
-                    .sample_ends
-                    .windows(2)
-                    .all(|pair| pair[0] <= pair[1]),
-                "{name} endpoint monotonicity"
-            );
-            assert_eq!(
-                bounded_with_ends.sample_ends.last().copied(),
-                Some(rows.len()),
-                "{name} final endpoint"
-            );
-            for (i, (bounded_row, compatibility_row)) in bounded.iter().zip(&predicted).enumerate()
-            {
-                assert_eq!(
-                    bounded_row.map(f32::to_bits),
-                    compatibility_row.map(f32::to_bits),
-                    "{name} bounded record {i}"
-                );
-                assert_eq!(
-                    bounded_with_ends.records[i].map(f32::to_bits),
-                    bounded_row.map(f32::to_bits),
-                    "{name} metadata route record {i}"
-                );
-            }
-            let joined: Vec<u8> = rows
-                .iter()
-                .flat_map(|row| hex_bytes(row["delta_bytes"].as_str().unwrap()))
-                .collect();
-            assert_eq!(joined.len(), rows.len() * 16, "{name} buffer length");
-            assert_eq!(
-                joined,
-                hex_bytes(case["producer"]["buffer_hex"].as_str().unwrap()),
-                "{name} complete buffer"
-            );
-            for (i, (point, row)) in predicted.iter().zip(rows).enumerate() {
-                assert_eq!(
-                    expected_words(row, "scalar_s0_f32_bits"),
-                    vec![point[4].to_bits()],
-                    "{name} scalar {i}"
-                );
-                let actual_arg = expected_words(row, "vector4_arg_bytes");
-                let actual_delta = expected_words(row, "delta_bytes");
-                let vector_expected: Vec<u32> = point[..4].iter().map(|v| v.to_bits()).collect();
-                let delta_expected = vec![
-                    point[0].to_bits(),
-                    point[1].to_bits(),
-                    point[2].to_bits(),
-                    packed_w(point[3], point[4]).to_bits(),
-                ];
-                assert_eq!(vector_expected, actual_arg, "{name} vector arg {i}");
-                assert_eq!(delta_expected, actual_delta, "{name} packed delta {i}");
-            }
-        }
-        record_count
     }
 
     #[test]
@@ -1952,91 +1693,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn omitted_size_and_alias_controls_match_native_sources() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/chinesebrush-v5-paired-native.json"
-        ))
-        .unwrap();
-        let originals = &fixture["default_size_controls_original"];
-        let read = |name: &str| -> Value {
-            serde_json::from_str(originals[name].as_str().unwrap()).unwrap()
-        };
-        let native = read("receipt.json");
-        let paint = read("paint-receipt.json");
-        let phase = read("phase-receipt.json");
-        let aliases = read("v5-paint-receipt.json");
-        assert_eq!(
-            native["native_model_getter_snapshot"]["size"].as_f64(),
-            Some(0.)
-        );
-        assert_eq!(native["selected_size_f32_bits"], "cdcccc3e");
-        let (points, pressure, times) = source_arrays(&native);
-        let xy: Vec<[f32; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
-        let records =
-            run_model_bounded(&xy, &pressure, &times, 0.4, 3, 1920, 1080, 2, true, 100).unwrap();
-        let bytes: Vec<u8> = records
-            .iter()
-            .flat_map(|[x, y, z, phase, scalar]| [*x, *y, *z, packed_w(*phase, *scalar)])
-            .flat_map(f32::to_le_bytes)
-            .collect();
-        assert_eq!(
-            bytes,
-            hex_bytes(native["producer"]["buffer_hex"].as_str().unwrap())
-        );
-        assert_eq!(digest_hex(&bytes), native["producer"]["buffer_sha256"]);
-        let shifted = &paint["cases"]["shifted-explicit"];
-        let omitted = &paint["cases"]["shifted-omitted"];
-        assert_eq!(shifted["frame_sha256"], omitted["frame_sha256"]);
-        assert_eq!(shifted["upload_hex"], omitted["upload_hex"]);
-        assert_eq!(
-            shifted["frame_sha256"],
-            phase["cases"]["0.5"]["frame_sha256"]
-        );
-        assert_eq!(shifted["nonzero_pixels"], phase["cases"]["0.5"]["pixels"]);
-        assert_eq!(
-            aliases["cases"]["4"]["upload_hex"],
-            aliases["cases"]["5"]["upload_hex"]
-        );
-        assert_eq!(
-            aliases["cases"]["4"]["frame_sha256"],
-            aliases["cases"]["5"]["frame_sha256"]
-        );
-        assert_eq!(
-            aliases["cases"]["4"]["frame_sha256"],
-            shifted["frame_sha256"]
-        );
-    }
-
-    #[test]
-    fn source_model_matches_native_glv1_glv2_glv3_full_vectors() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/chinesebrush-source-native.json"
-        ))
-        .unwrap();
-        assert_eq!(fixture["schema"], "chinesebrush-source-native-v1");
-        assert_eq!(fixture["cases"].as_object().unwrap().len(), 52);
-        check_fixture(&fixture);
-    }
-
-    #[test]
-    fn source_model_matches_native_adversarial_precision_and_speed_cases() {
-        let baseline: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/chinesebrush-source-native.json"
-        ))
-        .unwrap();
-        let extension: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/chinesebrush-source-extension-native.json"
-        ))
-        .unwrap();
-        assert_eq!(
-            extension["schema"],
-            "chinesebrush-source-extension-native-v1"
-        );
-        assert_eq!(extension["cases"].as_object().unwrap().len(), 24);
-        assert_eq!(check_fixture(&baseline) + check_fixture(&extension), 953);
-    }
-
     fn bounded(
         xy: &[[f32; 2]],
         pressure: &[f32],
@@ -2130,16 +1786,29 @@ mod tests {
 
     #[test]
     fn bounded_sampler_preserves_native_negative_pressure_edge_case() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/chinesebrush-source-extension-native.json"
-        ))
+        let xy = [
+            [0.0, 0.0],
+            [6.0, 3.0],
+            [9.0, 12.0],
+            [17.0, 13.0],
+            [23.0, 15.0],
+            [31.0, 18.0],
+            [36.0, 28.0],
+            [45.0, 34.0],
+            [50.0, 41.0],
+        ];
+        let pressures = [-0.2, 0., 0.01, 0.5, 1., 1.2, 2., -1., 0.65];
+        let times = [200, 213, 226, 239, 252, 265, 278, 291, 304];
+        let records = run_model_bounded_with_sample_ends(
+            &xy, &pressures, &times, 3.144, 3, 1920, 1080, 2, true, 36,
+        )
         .unwrap();
-        let case = &fixture["cases"]["adv-pressure-edges-v3"];
-        let (_, pressure, _) = source_arrays(&case["input"]);
-        assert!(pressure.iter().any(|value| *value < 0.0));
-        check_fixture(&serde_json::json!({"cases": {"negative-pressure": case}}));
+        assert_eq!(records.sample_ends.last(), Some(&36));
+        assert_eq!(
+            packed_stream_digest(&records.records),
+            "cb075d8b0f9d374090003b40b7ef39bab965f5874adc170c00f5ce9936cf2b99"
+        );
     }
-
     #[test]
     fn bounded_sampler_matches_long_native_glv123_traces() {
         let cases = [

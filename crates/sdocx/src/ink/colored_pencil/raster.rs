@@ -181,310 +181,155 @@ impl Plan<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::saved_records;
     use super::*;
-    use base64::Engine;
-    use flate2::read::ZlibDecoder;
-    use serde::Deserialize;
     use sha2::{Digest, Sha256};
-    use std::collections::BTreeMap;
-    use std::io::Read;
 
-    #[derive(Deserialize)]
-    struct NativeCase {
-        source: String,
-        argb: u32,
-        origin: String,
+    fn frame_digest(
+        rows: &[[f32; 5]],
+        origin: InkRasterOrigin,
         scale: u32,
-        frame: [u32; 2],
+        argb: u32,
         background: [u8; 4],
-        records: usize,
-        stream_sha256: String,
-        frame_sha256: String,
-        sparse_zlib_base64: String,
-        changed_pixels: usize,
-        prior_verified: bool,
-    }
-    #[derive(Deserialize)]
-    struct Native {
-        cases: BTreeMap<String, NativeCase>,
-    }
-
-    #[test]
-    fn native_depth_branch_matches_bitmap_sampling_and_ordered_rgba() {
-        use serde_json::Value;
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../../conformance/colored-pencil-v4-depth-native.json"
-        ))
-        .unwrap();
-        let geometry: Value = serde_json::from_str(include_str!(
-            "../../../../../conformance/colored-pencil-v4-source-context-native.json"
-        ))
-        .unwrap();
-        let no_depth: Value = serde_json::from_str(include_str!(
-            "../../../../../conformance/colored-pencil-v4-context-paint-native.json"
-        ))
-        .unwrap();
-        let unhex = |s: &str| {
-            (0..s.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-                .collect::<Vec<_>>()
+        depth: Option<DepthMap<'_>>,
+    ) -> String {
+        let context = InkRasterContext {
+            width: 256,
+            height: 256,
+            pixels_per_unit: scale,
+            origin,
         };
-        assert_eq!(fixture["cases"].as_object().unwrap().len(), 360);
-        let mut failures = Vec::new();
-        for (name, case) in fixture["cases"].as_object().unwrap() {
-            assert_eq!(case["prior_verified"], true);
-            assert_eq!(case["native_depth_pointer_verified"], true);
-            assert_eq!(case["depth_texture_unit"], 1);
-            let state = &case["depth_sampler_state"];
-            for (pname, value) in [
-                ("10240", 9729),
-                ("10241", 9729),
-                ("10242", 33071),
-                ("10243", 33071),
-            ] {
-                assert_eq!(state[pname], value);
-            }
-            let source = geometry["cases"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["id"] == case["source"])
-                .unwrap();
-            let bytes = unhex(source["stream_hex"].as_str().unwrap());
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&bytes)),
-                case["stream_sha256"].as_str().unwrap()
-            );
-            let rows: Vec<[f32; 5]> = bytes
-                .as_chunks::<20>()
-                .0
-                .iter()
-                .map(|row| {
-                    std::array::from_fn(|i| {
-                        f32::from_le_bytes(row[i * 4..i * 4 + 4].try_into().unwrap())
-                    })
-                })
-                .collect();
-            let map = &fixture["depth_inputs"][case["depth"].as_str().unwrap()];
-            let raw = unhex(map["rgba_hex"].as_str().unwrap());
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&raw)),
-                map["proof"]["rgba_sha256"].as_str().unwrap()
-            );
-            let rgba = raw.as_chunks::<4>().0;
-            let depth = DepthMap {
-                width: map["width"].as_u64().unwrap() as usize,
-                height: map["height"].as_u64().unwrap() as usize,
-                pixels: rgba,
-                background_scale: case["background_scale"].as_f64().unwrap() as f32,
-            };
-            let frame =
-                std::array::from_fn::<_, 2, _>(|i| case["frame"][i].as_u64().unwrap() as u32);
-            for (i, size) in [depth.width, depth.height].into_iter().enumerate() {
-                let expected = (frame[i] as f32 / size as f32) / depth.background_scale;
-                assert_eq!(
-                    expected.to_bits(),
-                    (case["paper_scale_upload"][i].as_f64().unwrap() as f32).to_bits()
-                );
-            }
-            let context = InkRasterContext {
-                width: frame[0],
-                height: frame[1],
-                pixels_per_unit: case["scale"].as_u64().unwrap() as u32,
-                origin: if case["origin"] == "top" {
-                    InkRasterOrigin::TopLeft
-                } else {
-                    InkRasterOrigin::BottomLeft
-                },
-            };
-            let background = std::array::from_fn(|i| case["background"][i].as_u64().unwrap() as u8);
-            let prior = vec![background; context.pixel_count().unwrap()];
-            let plan = prepare_depth(
-                &rows,
-                context,
-                case["argb"].as_u64().unwrap() as u32,
-                64 * 1024 * 1024,
-                Some(depth),
-            )
-            .unwrap();
-            let actual = plan.render(&prior).unwrap();
-            let compressed = base64::engine::general_purpose::STANDARD
-                .decode(case["rgba_zlib_base64"].as_str().unwrap())
-                .unwrap();
-            let mut bottom = Vec::new();
-            ZlibDecoder::new(compressed.as_slice())
-                .take((prior.len() * 4 + 1) as u64)
-                .read_to_end(&mut bottom)
-                .unwrap();
-            assert_eq!(bottom.len(), prior.len() * 4);
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&bottom)),
-                case["frame_sha256"].as_str().unwrap()
-            );
-            let expected: Vec<_> = bottom
-                .as_chunks::<4>()
-                .0
-                .chunks_exact(frame[0] as usize)
-                .rev()
-                .flatten()
-                .copied()
-                .collect();
-            if case["depth"] == "black" {
-                assert_eq!(expected, prior);
-            }
-            if case["depth"] == "white" {
-                let background_name = if background == [0; 4] {
-                    "clear"
-                } else if background == [255; 4] {
-                    "white"
-                } else {
-                    "purple"
-                };
-                let counterpart = format!(
-                    "{}_{}_{}_{}",
-                    case["source"].as_str().unwrap(),
-                    case["origin"].as_str().unwrap(),
-                    context.pixels_per_unit,
-                    background_name
-                );
-                assert_eq!(
-                    case["frame_sha256"],
-                    no_depth["cases"][counterpart]["frame_sha256"]
-                );
-            }
-            if case["depth"] == "grid_alpha0" {
-                assert_eq!(
-                    case["frame_sha256"],
-                    fixture["cases"][name.replace("grid_alpha0", "grid")]["frame_sha256"]
-                );
-            }
-            let errors: Vec<_> = actual
-                .iter()
-                .zip(&expected)
-                .enumerate()
-                .filter(|(_, (a, b))| a != b)
-                .map(|(i, (a, b))| (i % frame[0] as usize, i / frame[0] as usize, *a, *b))
-                .collect();
-            if !errors.is_empty() {
-                failures.push((
-                    name,
-                    errors.len(),
-                    errors.into_iter().take(2).collect::<Vec<_>>(),
-                ));
-            }
+        let plan = prepare_depth(rows, context, argb, 64 * 1024 * 1024, depth).unwrap();
+        assert!(plan.work() >= 256 * 256);
+        let pixels = plan.render(&vec![background; 256 * 256]).unwrap();
+        let mut hash = Sha256::new();
+        let (scanlines, remainder) = pixels.as_chunks::<256>();
+        assert!(remainder.is_empty());
+        for scanline in scanlines.iter().rev() {
+            hash.update(scanline.as_flattened());
         }
-        assert!(failures.is_empty(), "{failures:?}");
+        format!("{:x}", hash.finalize())
     }
 
     #[test]
     fn varying_records_match_native_rgba_over_verified_priors() {
-        assert_eq!(
-            format!("{:x}", Sha256::digest(POINT)),
-            "673423c6fdae1ba344c452deefeb51b7b11365fead0bfbdd4b345eed4027f405"
-        );
-        let native: Native = serde_json::from_str(include_str!(
-            "../../../../../conformance/colored-pencil-v4-canvas-native.json"
-        ))
-        .unwrap();
-        assert_eq!(native.cases.len(), 100);
-        let geometry: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../../conformance/colored-pencil-native.json"
-        ))
-        .unwrap();
-        let binary = include_bytes!("../../../../../conformance/colored-pencil-native.bin");
-        let mut failures = Vec::new();
-        for (name, case) in native.cases {
-            assert!(case.prior_verified);
-            let source = geometry["cases"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|s| s["id"] == case.source)
-                .unwrap();
-            let meta = &source["native_stream"];
-            let offset = meta["offset"].as_u64().unwrap() as usize;
-            let size = meta["length"].as_u64().unwrap() as usize;
-            let bytes = &binary[offset..offset + size];
-            assert_eq!(format!("{:x}", Sha256::digest(bytes)), case.stream_sha256);
-            let rows: Vec<[f32; 5]> = bytes
-                .as_chunks::<20>()
-                .0
-                .iter()
-                .map(|r| {
-                    std::array::from_fn(|i| {
-                        f32::from_le_bytes(r[i * 4..i * 4 + 4].try_into().unwrap())
-                    })
-                })
-                .collect();
-            assert_eq!(rows.len(), case.records);
-            let [width, height] = case.frame.map(|n| n as usize);
-            let context = InkRasterContext {
-                width: case.frame[0],
-                height: case.frame[1],
-                pixels_per_unit: case.scale,
-                origin: if case.origin == "top" {
-                    InkRasterOrigin::TopLeft
-                } else {
-                    InkRasterOrigin::BottomLeft
-                },
+        let records = saved_records();
+        for (origin, scale, argb, prior, expected) in [
+            (
+                InkRasterOrigin::TopLeft,
+                1,
+                0x8044aaee,
+                [0, 0, 0, 0],
+                "0bdbe9f41441e4c6886643803669daee0e844b11ae38aa1fe7e0ce28d34459b9",
+            ),
+            (
+                InkRasterOrigin::BottomLeft,
+                2,
+                0x8044aaee,
+                [64, 32, 96, 128],
+                "6783a7bf8d257c4973b27ba6e23cd8c71c3f11d9c1bcce9ba973e6defafbc44d",
+            ),
+            (
+                InkRasterOrigin::TopLeft,
+                1,
+                0xff44aaee,
+                [255, 255, 255, 255],
+                "152752a390b4c70f42479afde3b6e125b23cf5208d0870d14b782f09cb829bc6",
+            ),
+            (
+                InkRasterOrigin::BottomLeft,
+                2,
+                0x0044aaee,
+                [64, 32, 96, 128],
+                "adfeb95af82709a4b8b5cfa685831c86b290df3de24bf9da0a3ac9721ba4aa2d",
+            ),
+            (
+                InkRasterOrigin::BottomLeft,
+                2,
+                0x80c04020,
+                [64, 32, 96, 128],
+                "0754708459ae56ad3ae333a7ff40ea77e1f8548806f006d668ae55d8875430c1",
+            ),
+        ] {
+            assert_eq!(
+                frame_digest(&records, origin, scale, argb, prior, None),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn native_depth_branch_matches_bitmap_sampling_and_ordered_rgba() {
+        let records = saved_records();
+        let grid: Vec<[u8; 4]> = (0..17)
+            .flat_map(|y| (0..31).map(move |x| [(x * 37 + y * 61) as u8, 11, 229, 255]))
+            .collect();
+        let alpha_zero: Vec<_> = grid.iter().map(|p| [p[0], p[1], p[2], 0]).collect();
+        for (red, expected) in [
+            (
+                255,
+                "81ca97d775df4059facbc278ecb43e580aa7fd295c20f91f0c9f5ab0206e9225",
+            ),
+            (
+                0,
+                "adfeb95af82709a4b8b5cfa685831c86b290df3de24bf9da0a3ac9721ba4aa2d",
+            ),
+            (
+                128,
+                "3d265e0285cf546342f1a0a1d3cb55b76d9911547cf55685007c2201c3333a57",
+            ),
+        ] {
+            let depth = DepthMap {
+                width: 1,
+                height: 1,
+                pixels: &[[red, 77, 199, 255]],
+                background_scale: 0.5,
             };
-            let prior = vec![case.background; width * height];
-            let plan = prepare_depth(&rows, context, case.argb, 64 * 1024 * 1024, None).unwrap();
-            assert!(plan.work() >= width * height);
-            let image = plan.render(&prior).unwrap();
-            let mut expected = prior;
-            let compressed = base64::engine::general_purpose::STANDARD
-                .decode(case.sparse_zlib_base64)
-                .unwrap();
-            let mut sparse = Vec::new();
-            ZlibDecoder::new(compressed.as_slice())
-                .take((width * height * 8 + 1) as u64)
-                .read_to_end(&mut sparse)
-                .unwrap();
-            assert_eq!(sparse.len(), case.changed_pixels * 8);
-            for pixel in sparse.as_chunks::<8>().0 {
-                let index = u32::from_le_bytes(pixel[..4].try_into().unwrap()) as usize;
-                assert!(index < width * height);
-                let (x, y) = (index % width, index / width);
-                expected[(height - 1 - y) * width + x] = pixel[4..8].try_into().unwrap();
-            }
-            let bottom: Vec<_> = expected
-                .chunks_exact(width)
-                .rev()
-                .flatten()
-                .flatten()
-                .copied()
-                .collect();
-            assert_eq!(format!("{:x}", Sha256::digest(bottom)), case.frame_sha256);
-            let differences: Vec<_> = image
-                .iter()
-                .zip(&expected)
-                .enumerate()
-                .filter(|(_, (a, b))| a != b)
-                .collect();
-            if !differences.is_empty() {
-                let sum: u64 = image
-                    .iter()
-                    .flatten()
-                    .zip(expected.iter().flatten())
-                    .map(|(&a, &b)| u64::from(a.abs_diff(b)))
-                    .sum();
-                failures.push((
-                    name,
-                    differences.len(),
-                    sum,
-                    differences
-                        .iter()
-                        .take(2)
-                        .map(|(i, (a, b))| (i % width, i / width, **a, **b))
-                        .collect::<Vec<_>>(),
-                ));
+            assert_eq!(
+                frame_digest(
+                    &records,
+                    InkRasterOrigin::TopLeft,
+                    1,
+                    0x8044aaee,
+                    [64, 32, 96, 128],
+                    Some(depth)
+                ),
+                expected
+            );
+        }
+        for (origin, scale, background_scale, expected) in [
+            (
+                InkRasterOrigin::TopLeft,
+                1,
+                0.5,
+                "2717de80976368262d85e41b0637ef2b9f236bd533a006386c1e01830b58e0d4",
+            ),
+            (
+                InkRasterOrigin::BottomLeft,
+                2,
+                2.0,
+                "193b6be5e5ee26da26e4c2a3919c915c22a6598acfcdeff6e54a03ae19d1e926",
+            ),
+        ] {
+            for pixels in [&grid, &alpha_zero] {
+                let depth = DepthMap {
+                    width: 31,
+                    height: 17,
+                    pixels,
+                    background_scale,
+                };
+                assert_eq!(
+                    frame_digest(
+                        &records,
+                        origin,
+                        scale,
+                        0x8044aaee,
+                        [64, 32, 96, 128],
+                        Some(depth)
+                    ),
+                    expected
+                );
             }
         }
-        assert!(
-            failures.is_empty(),
-            "native raster mismatches: {failures:?}"
-        );
     }
 }

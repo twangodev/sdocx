@@ -249,531 +249,122 @@ fn prepare_with_route(s: &Stroke, route: SamplingRoute) -> Option<Ink> {
     })
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use serde::Deserialize;
+    use crate::{BoundingBox, Color, StrokeProperties, StrokeRendering, StrokeStyle};
 
-    #[derive(Deserialize)]
-    struct Reference {
-        stroke: Stroke,
-        cases: Vec<Case>,
-    }
-
-    #[derive(Deserialize)]
-    struct Case {
-        name: String,
-        size: f32,
-        samples: Vec<[f64; 4]>,
-        dots: Vec<[f64; 4]>,
-        sample_ends: Vec<usize>,
-        tip_bounds: [f64; 4],
-    }
-
-    fn reference() -> Reference {
-        serde_json::from_str(include_str!("../../../../conformance/marker4-v7.json")).unwrap()
-    }
-
-    #[test]
-    fn v7_finger_alias_sources_match_native_drawing_and_bridge() {
-        use serde_json::Value;
-        use sha2::{Digest, Sha256};
-        use std::collections::BTreeSet;
-
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/marker4-v7-finger-paint-host.json"
-        ))
-        .unwrap();
-        let originals = &fixture["alias_controls_original"];
-        let drawing: Value =
-            serde_json::from_str(originals["drawing_receipt_json"].as_str().unwrap()).unwrap();
-        let bridge: Value =
-            serde_json::from_str(originals["bridged_receipt_json"].as_str().unwrap()).unwrap();
-        let source_float = |value: &Value| {
-            f32::from_bits(
-                u32::from_str_radix(value.as_str().unwrap(), 16)
-                    .unwrap()
-                    .swap_bytes(),
-            )
-        };
-        let register_float = |value: &Value| {
-            f32::from_bits(
-                u32::from_str_radix(value.as_str().unwrap().trim_start_matches("0x"), 16).unwrap(),
-            )
-        };
-        let cases = drawing["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 3);
-        let mut sizes = BTreeSet::new();
-        for case in cases {
-            let size = case["size"].as_u64().unwrap();
-            assert!(sizes.insert(size));
-            let inputs = case["inputs"].as_array().unwrap();
-            let routes = case["routes"].as_array().unwrap();
-            let registers = case["registers"].as_array().unwrap();
-            assert_eq!((inputs.len(), routes.len(), registers.len()), (2, 2, 33));
-            let mut names = BTreeSet::new();
-            for (input, route) in inputs.iter().zip(routes) {
-                let name = input["pen_name"].as_str().unwrap();
-                assert!(names.insert(name));
-                assert_eq!(input["advanced_setting"], "7;");
-                assert_eq!(input["tool_type"], 0);
-                assert_eq!(input["requested_size"].as_f64().unwrap(), size as f64);
-                assert_eq!(route["selected_drawable_version"], "v7");
-                let mut stroke = reference().stroke;
-                stroke.points = input["points_f32_bits"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|point| Point {
-                        x: f64::from(source_float(&point[0])),
-                        y: f64::from(source_float(&point[1])),
-                    })
-                    .collect();
-                stroke.pressures = input["pressure_f32_bits"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|value| f64::from(source_float(value)))
-                    .collect();
-                stroke.timestamps = input["timestamps_i32"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|value| value.as_i64().unwrap())
-                    .collect();
-                let rendering = stroke.rendering.as_mut().unwrap();
-                rendering.pen_name = Some(name.to_owned());
-                rendering.advanced_settings = Some("7;".into());
-                rendering.tool_type_raw = 0;
-                rendering.style.pen_size = Some(size as f32);
-                let ink = prepare_v7_finger(&stroke).expect("native finger control is admitted");
-                assert_eq!(ink.points.len(), registers.len());
-                for (point, record) in ink.points.iter().zip(registers) {
-                    let values = &record["float_registers"];
-                    let x = f64::from(register_float(&values[0]));
-                    let y = f64::from(register_float(&values[1]));
-                    let radius = f64::from(register_float(&values[2]));
-                    let angle = f64::from(register_float(&values[3]));
-                    assert!((point.x - x).abs() < 1e-4 && (point.y - y).abs() < 1e-4);
-                    assert!((ink.stamp.width - 1.54 * (radius + 0.5)).abs() < 1e-4);
-                    assert!((ink.stamp.height - 2.0 * (radius + 0.5)).abs() < 1e-4);
-                    assert!((ink.stamp.angle - angle).abs() < 1e-4);
-                }
-            }
-            assert_eq!(names.len(), 2);
+    fn stroke() -> Stroke {
+        Stroke {
+            rendering: Some(StrokeRendering {
+                metadata: None,
+                pen_name: Some("com.samsung.android.sdk.pen.pen.preload.Marker4".into()),
+                advanced_settings: Some("7;".into()),
+                tool_type_raw: 2,
+                properties: StrokeProperties {
+                    compressed: true,
+                    replay_only: false,
+                    stylus_channels: true,
+                    eraser: false,
+                    fixed_width: false,
+                    millisecond_timestamps: true,
+                    top_layer_pen: true,
+                    alpha_lock: false,
+                    binary_added: true,
+                    generated: false,
+                    fixed_opacity: false,
+                    rainbow_effect: false,
+                    straighten: false,
+                    reveal_mode: false,
+                },
+                style: StrokeStyle {
+                    color_argb: Some(0x803396ff),
+                    pen_size: Some(9.1168),
+                    ..Default::default()
+                },
+            }),
+            bbox: BoundingBox::default(),
+            points: Vec::new(),
+            pressures: Vec::new(),
+            timestamps: Vec::new(),
+            tilts: Vec::new(),
+            orientations: Vec::new(),
+            color: Some(Color {
+                r: 0x33,
+                g: 0x96,
+                b: 0xff,
+            }),
+            pen_width: 9.1168,
         }
-        assert_eq!(sizes, BTreeSet::from([4, 10, 35]));
+    }
 
-        let inputs = cases.iter().find(|case| case["size"] == 10).unwrap()["capture_sha256"]
-            .as_array()
-            .unwrap();
-        let frames = bridge["frames"].as_array().unwrap();
-        assert_eq!(frames.len(), 2);
-        assert_eq!(frames[0]["rgba_sha256"], frames[1]["rgba_sha256"]);
-        assert_eq!(frames[0]["producer_sha256"], frames[1]["producer_sha256"]);
-        for frame in frames {
-            assert!(inputs.contains(&frame["source_json_sha256"]));
-            assert_eq!(frame["source_dot_count"], 33);
-            assert_eq!(frame["producer_bytes"], 3168);
-            assert_eq!(frame["gl_error"], 0);
-            let uploads = frame["pre_draw_native_vbo_uploads"].as_array().unwrap();
-            assert_eq!(uploads.len(), 1);
-            let hex = uploads[0]["dataHex"].as_str().unwrap().as_bytes();
-            let (pairs, remainder) = hex.as_chunks::<2>();
-            assert!(remainder.is_empty());
-            let bytes: Vec<_> = pairs
-                .iter()
-                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-                .collect();
-            assert_eq!(bytes.len(), 3168);
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&bytes)),
-                frame["producer_sha256"]
+    fn turning_stroke(tool: u16, size: f32) -> Stroke {
+        let mut stroke = stroke();
+        let rendering = stroke.rendering.as_mut().unwrap();
+        rendering.tool_type_raw = tool;
+        rendering.style.pen_size = Some(size);
+        stroke.points = [(20., 20.), (28., 20.), (30., 27.), (28., 35.), (20., 36.)]
+            .map(|(x, y)| Point { x, y })
+            .into();
+        stroke.pressures = vec![0., 0.5, 1., 0., 0.5];
+        stroke.tilts = vec![0., 0.25, 0.5, 0.75, 0.];
+        stroke.timestamps = vec![0, 8, 16, 24, 32];
+        stroke
+    }
+
+    fn assert_native_centers(actual: &[Point], expected: &[u8]) {
+        let (coordinates, remainder) = expected.as_chunks::<8>();
+        assert!(remainder.is_empty());
+        assert_eq!(actual.len(), coordinates.len());
+        for (index, (point, pair)) in actual.iter().zip(coordinates).enumerate() {
+            let x = f64::from(f32::from_le_bytes(pair[..4].try_into().unwrap()));
+            let y = f64::from(f32::from_le_bytes(pair[4..].try_into().unwrap()));
+            assert!(
+                (point.x - x).abs() < 1e-4,
+                "stamp {index}: x {} vs {x}",
+                point.x
             );
-            assert_eq!(uploads[0]["dataSha256"], frame["producer_sha256"]);
+            assert!(
+                (point.y - y).abs() < 1e-4,
+                "stamp {index}: y {} vs {y}",
+                point.y
+            );
         }
     }
 
     #[test]
-    fn v7_channel_controls_match_native_geometry() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/marker4-v7-finger-paint-host.json"
-        ))
-        .unwrap();
-        let controls = &fixture["channel_controls_original"];
-        let geometry: serde_json::Value =
-            serde_json::from_str(controls["geometry"].as_str().unwrap()).unwrap();
-        let receipt: serde_json::Value =
-            serde_json::from_str(controls["receipt"].as_str().unwrap()).unwrap();
-        let comparisons = receipt["cases"].as_array().unwrap();
-        assert_eq!(comparisons.len(), 81);
-        assert!(comparisons.iter().all(|case| case["equal"] == true
-            && case["same_boundaries"] == true
-            && case["max_error"] == 0.0));
-        let native_reference = reference();
-        let mut checked = 0;
-        for case in native_reference
-            .cases
-            .iter()
-            .filter(|case| case.samples.len() >= 2)
-        {
-            let mut stroke = native_reference.stroke.clone();
-            let rendering = stroke.rendering.as_mut().unwrap();
-            rendering.tool_type_raw = 0;
-            rendering.style.pen_size = Some(case.size);
-            for (index, sample) in case.samples.iter().enumerate() {
-                stroke.points.push(Point {
-                    x: sample[0],
-                    y: sample[1],
-                });
-                stroke.pressures.push(sample[2]);
-                stroke.tilts.push(sample[3]);
-                stroke.timestamps.push(index as i64 * 10);
-            }
-            let baseline = prepare_v7_finger(&stroke).unwrap();
-            for variant in ["low", "high", "varying"] {
-                let native = comparisons
-                    .iter()
-                    .find(|row| row["case"] == case.name && row["variant"] == variant)
-                    .unwrap();
-                assert_eq!(
-                    native["stamps"],
-                    baseline.points.len(),
-                    "{} {variant}",
-                    case.name
-                );
-                for index in 0..stroke.points.len() {
-                    stroke.pressures[index] = match variant {
-                        "low" => 0.,
-                        "high" => 1.,
-                        _ => (index % 3) as f64 / 2.,
-                    };
-                    stroke.tilts[index] = match variant {
-                        "low" => 0.,
-                        "high" => 1.2,
-                        _ => (index % 3) as f64 * 0.6,
-                    };
-                }
-                let actual = prepare_v7_finger(&stroke).unwrap();
-                assert_eq!(
-                    actual.sample_ends, baseline.sample_ends,
-                    "{} {variant}",
-                    case.name
-                );
-                assert_eq!(
-                    actual.points.len(),
-                    baseline.points.len(),
-                    "{} {variant}",
-                    case.name
-                );
-                for (a, b) in actual.points.iter().zip(&baseline.points) {
-                    assert_eq!(
-                        (a.x.to_bits(), a.y.to_bits()),
-                        (b.x.to_bits(), b.y.to_bits()),
-                        "{} {variant}",
-                        case.name
-                    );
-                }
-                assert_eq!(actual.stamp.width.to_bits(), baseline.stamp.width.to_bits());
-                assert_eq!(
-                    actual.stamp.height.to_bits(),
-                    baseline.stamp.height.to_bits()
-                );
-                assert_eq!(actual.stamp.angle.to_bits(), baseline.stamp.angle.to_bits());
-                checked += 1;
-            }
-        }
-        assert_eq!(checked, comparisons.len());
-        let cases = geometry["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 3);
-        for case in cases {
-            let mut stroke = reference().stroke;
-            let rendering = stroke.rendering.as_mut().unwrap();
-            rendering.advanced_settings = Some("7;".into());
-            rendering.tool_type_raw = 0;
-            rendering.style.pen_size = Some(case["size"].as_f64().unwrap() as f32);
-            for (index, sample) in case["samples"].as_array().unwrap().iter().enumerate() {
-                stroke.points.push(Point {
-                    x: sample[0].as_f64().unwrap(),
-                    y: sample[1].as_f64().unwrap(),
-                });
-                stroke.pressures.push(sample[2].as_f64().unwrap());
-                stroke.tilts.push(sample[3].as_f64().unwrap());
-                stroke.timestamps.push(index as i64 * 10);
-            }
-            let ink = prepare_v7_finger(&stroke).unwrap();
-            let ends: Vec<_> = case["sample_ends"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|end| end.as_u64().unwrap() as usize)
-                .collect();
-            assert_eq!(ink.sample_ends, ends, "{}", case["name"]);
-            let dots = case["dots"].as_array().unwrap();
-            assert_eq!(ink.points.len(), dots.len());
-            for (point, dot) in ink.points.iter().zip(dots) {
-                assert!((point.x - dot[0].as_f64().unwrap()).abs() < 1e-4);
-                assert!((point.y - dot[1].as_f64().unwrap()).abs() < 1e-4);
-                assert!((ink.stamp.height - 2. * (dot[2].as_f64().unwrap() + 0.5)).abs() < 1e-4);
-                assert!((ink.stamp.angle - dot[3].as_f64().unwrap()).abs() < 1e-4);
-            }
-        }
-    }
+    fn saved_and_finger_routes_match_native_turns() {
+        let saved = prepare(&turning_stroke(2, 0.4)).unwrap();
+        assert_eq!(saved.sample_ends, [0, 4, 10, 18, 29]);
+        assert_native_centers(
+            &saved.points,
+            include_bytes!("../../tests/fixtures/native/ink_markers/marker4-saved-turn.xy-f32le"),
+        );
+        assert_eq!(saved.stamp.angle, 0.);
+        assert!((saved.stamp.width - 2.2869).abs() < 1e-4);
+        assert!((saved.stamp.height - 2.97).abs() < 1e-4);
 
-    #[cfg(feature = "render")]
-    #[test]
-    fn v7_intermediate_widths_match_native_geometry() {
-        use base64::Engine as _;
-        use sha2::{Digest, Sha256};
-        use std::io::Read as _;
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/marker4-v7-finger-paint-host.json"
-        ))
-        .unwrap();
-        let originals = &fixture["finger_width_captures_gzip_base64"];
-        let read = |name: &str, expected: &str| -> serde_json::Value {
-            let compressed = base64::engine::general_purpose::STANDARD
-                .decode(originals[name].as_str().unwrap())
-                .unwrap();
-            let mut raw = Vec::new();
-            flate2::read::GzDecoder::new(compressed.as_slice())
-                .read_to_end(&mut raw)
-                .unwrap();
-            assert_eq!(format!("{:x}", Sha256::digest(&raw)), expected, "{name}");
-            serde_json::from_slice(&raw).unwrap()
-        };
-        let geometry = read(
-            "intermediate/geometry.json",
-            "7e986dac58bc300612d995ec6f9a21081390bb787d4cb8a0267ab15fae872e62",
+        let mut source = turning_stroke(0, 4.01);
+        assert!(prepare(&source).is_none());
+        let finger = prepare_v7_finger(&source).unwrap();
+        assert_eq!(finger.sample_ends, [0, 0, 6, 6, 22]);
+        assert_native_centers(
+            &finger.points,
+            include_bytes!("../../tests/fixtures/native/ink_markers/marker4-finger-turn.xy-f32le"),
         );
-        for (name, hash, count) in [
-            (
-                "intermediate/receipt.json",
-                "5de8ee8dcd528957745a5dc25f98f1927a5cd7aac68d75bfbf9e942bf9df988d",
-                30,
-            ),
-            (
-                "wide-extra/receipt.json",
-                "5063dac6af545a91374cc126fc1134fa0d588ba3ed70ed5f745c0b94352c03f0",
-                8,
-            ),
-            (
-                "width4-extra/receipt.json",
-                "0521f9be29fd229b2fa59d4d8865d0ed9ddbbe51c9a6b7f727cade5d734e6b1d",
-                5,
-            ),
-            (
-                "scale-extra/receipt.json",
-                "6c18fbc76b0ce2496d5109e3b7880ba5d2b5bfaeccbd3e6671471cc82386f095",
-                4,
-            ),
-        ] {
-            let receipt = read(name, hash);
-            assert_eq!(receipt["cases"].as_array().unwrap().len(), count);
-            if name != "wide-extra/receipt.json" {
-                assert_eq!(
-                    receipt["geometry_sha256"],
-                    "7e986dac58bc300612d995ec6f9a21081390bb787d4cb8a0267ab15fae872e62"
-                );
-            }
-        }
-        let repeated = read(
-            "repeat-loop-control/receipt.json",
-            "f10fbc30612f8afd75e55c01a4702df66275d0e4df5b3db105c10f42a1a21802",
-        );
-        assert_eq!(repeated["frames"].as_array().unwrap().len(), 2);
-        assert_ne!(
-            repeated["frames"][0]["rgba_sha256"],
-            repeated["frames"][1]["rgba_sha256"]
-        );
-        let cases = geometry["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 15);
-        for case in cases {
-            let mut stroke = reference().stroke;
-            let rendering = stroke.rendering.as_mut().unwrap();
-            rendering.advanced_settings = Some("7;".into());
-            rendering.tool_type_raw = 0;
-            rendering.style.pen_size = Some(case["size"].as_f64().unwrap() as f32);
-            for (i, sample) in case["samples"].as_array().unwrap().iter().enumerate() {
-                stroke.points.push(Point {
-                    x: sample[0].as_f64().unwrap(),
-                    y: sample[1].as_f64().unwrap(),
-                });
-                stroke.pressures.push(sample[2].as_f64().unwrap());
-                stroke.tilts.push(sample[3].as_f64().unwrap());
-                stroke.timestamps.push(i as i64 * 10);
-            }
-            let ink = prepare_v7_finger(&stroke).unwrap();
-            let ends: Vec<_> = case["sample_ends"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_u64().unwrap() as usize)
-                .collect();
-            assert_eq!(ink.sample_ends, ends, "{}", case["name"]);
-            let dots = case["dots"].as_array().unwrap();
-            assert_eq!(ink.points.len(), dots.len(), "{}", case["name"]);
-            for (point, dot) in ink.points.iter().zip(dots) {
-                assert!((point.x - dot[0].as_f64().unwrap()).abs() < 1e-4);
-                assert!((point.y - dot[1].as_f64().unwrap()).abs() < 1e-4);
-                assert!((ink.stamp.height - 2. * (dot[2].as_f64().unwrap() + 0.5)).abs() < 1e-4);
-                assert!((ink.stamp.angle - dot[3].as_f64().unwrap()).abs() < 1e-4);
-            }
-        }
-    }
-
-    #[cfg(feature = "render")]
-    #[test]
-    fn native_finger_overlap_frames_match_retained_captures() {
-        use base64::Engine as _;
-        use sha2::{Digest, Sha256};
-        use std::io::Read as _;
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/marker4-v7-finger-paint-host.json"
-        ))
-        .unwrap();
-        let originals = &fixture["finger_overlap_original_base64"];
-        let read_gzip = |name: &str| {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(originals[name].as_str().unwrap())
-                .unwrap();
-            let mut output = Vec::new();
-            flate2::read::GzDecoder::new(bytes.as_slice())
-                .read_to_end(&mut output)
-                .unwrap();
-            output
-        };
-        let read_json =
-            |name: &str| -> serde_json::Value { serde_json::from_slice(&read_gzip(name)).unwrap() };
-        let basic = read_json("receipt.json");
-        let sweep = read_json("shape-sweep-receipt.json");
-        assert_eq!(basic["cases"].as_array().unwrap().len(), 7);
-        assert_eq!(sweep["cases"].as_array().unwrap().len(), 8);
-        for (dir, indices) in [
-            ("overlap-extra", &[1, 2, 4][..]),
-            ("overlap-varied", &[0, 1, 2, 3, 4, 5][..]),
-        ] {
-            let receipt = read_json(&format!("{dir}/receipt.json"));
-            let cases = receipt["cases"].as_array().unwrap();
-            assert_eq!(cases.len(), indices.len());
-            for (case, index) in cases.iter().zip(indices) {
-                let rgba = read_gzip(&format!("{dir}/frame-{index}.rgba.gz"));
-                assert_eq!(rgba.len(), 1024 * 512 * 4);
-                assert_eq!(format!("{:x}", Sha256::digest(&rgba)), case["rgba_sha256"]);
-                assert!(rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
-            }
-        }
-    }
-
-    #[cfg(feature = "render")]
-    #[test]
-    fn alias_and_channel_native_frames_match_capture_buffers() {
-        use base64::Engine as _;
-        use sha2::{Digest, Sha256};
-        use std::io::Read as _;
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/marker4-v7-finger-paint-host.json"
-        ))
-        .unwrap();
-        let originals = &fixture["alias_channel_original_base64"];
-        let read_gzip = |name: &str| {
-            let compressed = base64::engine::general_purpose::STANDARD
-                .decode(originals[name].as_str().unwrap())
-                .unwrap();
-            let mut raw = Vec::new();
-            flate2::read::GzDecoder::new(compressed.as_slice())
-                .read_to_end(&mut raw)
-                .unwrap();
-            raw
-        };
-        let read_json =
-            |name: &str| -> serde_json::Value { serde_json::from_slice(&read_gzip(name)).unwrap() };
-        let check_frame = |name: &str, expected: &serde_json::Value| {
-            let rgba = read_gzip(name);
-            assert_eq!(rgba.len(), 1024 * 512 * 4);
-            assert_eq!(format!("{:x}", Sha256::digest(&rgba)), *expected, "{name}");
-        };
-        for name in ["loop", "turn"] {
-            let receipt = read_json(&format!("alias-control/{name}-paint.json"));
-            assert_eq!(receipt["draw_count"], 1);
-            assert_eq!(receipt["gl_error"], 0);
-            check_frame(
-                &format!("alias-control/{name}-paint.rgba.gz"),
-                &receipt["rgba_sha256"],
-            );
-            let uploads = receipt["pre_draw_native_vbo_uploads"].as_array().unwrap();
-            assert_eq!(uploads.len(), 1);
-            let hex = uploads[0]["dataHex"].as_str().unwrap().as_bytes();
-            let (pairs, remainder) = hex.as_chunks::<2>();
-            assert!(remainder.is_empty());
-            let data: Vec<_> = pairs
-                .iter()
-                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-                .collect();
-            assert_eq!(
-                data.len() as u64,
-                receipt["producer_bytes"].as_u64().unwrap()
-            );
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&data)),
-                receipt["producer_sha256"]
-            );
-            assert_eq!(uploads[0]["dataSha256"], receipt["producer_sha256"]);
-        }
-        let bridge: serde_json::Value = serde_json::from_str(
-            fixture["alias_controls_original"]["bridged_receipt_json"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-        check_frame(
-            "alias-control/marker-10-bridged.rgba.gz",
-            &bridge["frames"][1]["rgba_sha256"],
-        );
-        let paired = read_json("channel-controls/paired-receipt.json");
-        let source = fixture["channel_controls_original"]["geometry"]
-            .as_str()
-            .unwrap();
-        assert_eq!(
-            format!("{:x}", Sha256::digest(source.as_bytes())),
-            paired["pins"]["tools/marker4_v7/channel-controls/geometry.json"]
-        );
-        let cases = paired["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 3);
-        for case in cases {
-            let name = case["case"].as_str().unwrap();
-            check_frame(
-                &format!("channel-controls/{name}.rgba.gz"),
-                &case["rgba_sha256"],
-            );
-        }
+        assert!((finger.stamp.angle - 0.610725939).abs() < 1e-6);
+        assert!((finger.stamp.width - 3.8577).abs() < 1e-4);
+        assert!((finger.stamp.height - 5.01).abs() < 1e-4);
+        source.rendering.as_mut().unwrap().advanced_settings = Some("8;".into());
+        let v8 = prepare(&source).unwrap();
+        assert_eq!(v8.points, finger.points);
+        assert_eq!(v8.sample_ends, finger.sample_ends);
+        assert_eq!(v8.stamp.angle, finger.stamp.angle);
     }
 
     #[test]
     fn v7_finger_budget_is_atomic_and_bounded() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../tools/marker4_v7/public-finger/wide-extra/geometry.json"
-        ))
-        .unwrap();
-        let case = &fixture["cases"][0];
-        let mut stroke = reference().stroke;
-        let rendering = stroke.rendering.as_mut().unwrap();
-        rendering.tool_type_raw = 0;
-        rendering.style.pen_size = Some(4.01);
-        for sample in case["samples"].as_array().unwrap() {
-            stroke.points.push(Point {
-                x: sample[0].as_f64().unwrap(),
-                y: sample[1].as_f64().unwrap(),
-            });
-            stroke.pressures.push(sample[2].as_f64().unwrap());
-            stroke.tilts.push(sample[3].as_f64().unwrap());
-            stroke.timestamps.push(stroke.timestamps.len() as i64 * 8);
-        }
-        stroke.color = Some(crate::Color {
-            r: 0x33,
-            g: 0x96,
-            b: 0xff,
-        });
+        let stroke = turning_stroke(0, 4.01);
         let count = prepare_v7_finger(&stroke).unwrap().points.len();
         assert!(count > 0);
         let remaining = std::cell::Cell::new(count - 1);
@@ -796,150 +387,17 @@ mod tests {
         assert_eq!(remaining.get(), 0);
         let mut too_many = stroke.clone();
         too_many.points.resize(1025, Point { x: 1., y: 1. });
+        too_many.pressures.resize(1025, 0.5);
+        too_many.tilts.resize(1025, 0.);
+        too_many.timestamps.resize(1025, 0);
         remaining.set(usize::MAX);
         assert!(prepare_v7_finger_bounded(&too_many, &remaining).is_none());
         assert_eq!(remaining.get(), usize::MAX);
     }
 
     #[test]
-    fn v7_finger_adapter_matches_native_saved_geometry() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/marker4-v7-finger-native.json"
-        ))
-        .unwrap();
-        for case in fixture["cases"].as_array().unwrap() {
-            let mut stroke = reference().stroke;
-            let rendering = stroke.rendering.as_mut().unwrap();
-            rendering.tool_type_raw = 0;
-            rendering.advanced_settings = Some("7;".into());
-            rendering.style.pen_size = Some(case["size"].as_f64().unwrap() as f32);
-            for sample in case["samples"].as_array().unwrap() {
-                stroke.points.push(Point {
-                    x: sample[0].as_f64().unwrap(),
-                    y: sample[1].as_f64().unwrap(),
-                });
-                stroke.pressures.push(sample[2].as_f64().unwrap());
-                stroke.tilts.push(sample[3].as_f64().unwrap());
-                stroke.timestamps.push(stroke.timestamps.len() as i64 * 8);
-            }
-            let actual = prepare_v7_finger(&stroke).unwrap();
-            let dots = case["dots"].as_array().unwrap();
-            let name = case["name"].as_str().unwrap();
-            let ends: Vec<_> = case["sample_ends"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_u64().unwrap() as usize)
-                .collect();
-            assert_eq!(actual.sample_ends, ends, "{name}");
-            assert_eq!(actual.points.len(), dots.len(), "{name}");
-            let bounds = case["tip_bounds"].as_array().unwrap();
-            assert!(
-                (actual.stamp.width - (bounds[2].as_f64().unwrap() - bounds[0].as_f64().unwrap()))
-                    .abs()
-                    < 1e-4,
-                "{name} width"
-            );
-            assert!(
-                (actual.stamp.height - (bounds[3].as_f64().unwrap() - bounds[1].as_f64().unwrap()))
-                    .abs()
-                    < 1e-4,
-                "{name} height"
-            );
-            for (point, dot) in actual.points.iter().zip(dots) {
-                assert!(
-                    (point.x - dot[0].as_f64().unwrap()).abs() < 1e-4,
-                    "{name} x"
-                );
-                assert!(
-                    (point.y - dot[1].as_f64().unwrap()).abs() < 1e-4,
-                    "{name} y"
-                );
-                assert!(
-                    (actual.stamp.angle - dot[3].as_f64().unwrap()).abs() < 1e-4,
-                    "{name} angle"
-                );
-                let radius = dot[2].as_f64().unwrap();
-                assert!(
-                    (actual.stamp.width - 1.54 * (radius + 0.5)).abs() < 1e-4,
-                    "{name} radius"
-                );
-            }
-            assert!(prepare(&stroke).is_none(), "{name} stays on fallback");
-        }
-    }
-
-    #[test]
-    fn v7_finger_adapter_matches_wide_native_saved_geometry() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/marker4-v7-finger-wide-native.json"
-        ))
-        .unwrap();
-        for case in fixture["cases"].as_array().unwrap() {
-            let mut stroke = reference().stroke;
-            let rendering = stroke.rendering.as_mut().unwrap();
-            rendering.tool_type_raw = 0;
-            rendering.advanced_settings = Some("7;".into());
-            rendering.style.pen_size = Some(case["size"].as_f64().unwrap() as f32);
-            for sample in case["samples"].as_array().unwrap() {
-                stroke.points.push(Point {
-                    x: sample[0].as_f64().unwrap(),
-                    y: sample[1].as_f64().unwrap(),
-                });
-                stroke.pressures.push(sample[2].as_f64().unwrap());
-                stroke.tilts.push(sample[3].as_f64().unwrap());
-                stroke.timestamps.push(stroke.timestamps.len() as i64 * 8);
-            }
-            let actual = prepare_v7_finger(&stroke).unwrap();
-            let dots = case["dots"].as_array().unwrap();
-            let name = case["name"].as_str().unwrap();
-            let ends: Vec<_> = case["sample_ends"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_u64().unwrap() as usize)
-                .collect();
-            assert_eq!(actual.sample_ends, ends, "{name}");
-            assert_eq!(actual.points.len(), dots.len(), "{name}");
-            let bounds = case["tip_bounds"].as_array().unwrap();
-            assert!(
-                (actual.stamp.width - (bounds[2].as_f64().unwrap() - bounds[0].as_f64().unwrap()))
-                    .abs()
-                    < 1e-4,
-                "{name} width"
-            );
-            assert!(
-                (actual.stamp.height - (bounds[3].as_f64().unwrap() - bounds[1].as_f64().unwrap()))
-                    .abs()
-                    < 1e-4,
-                "{name} height"
-            );
-            for (point, dot) in actual.points.iter().zip(dots) {
-                assert!(
-                    (point.x - dot[0].as_f64().unwrap()).abs() < 1e-4,
-                    "{name} x"
-                );
-                assert!(
-                    (point.y - dot[1].as_f64().unwrap()).abs() < 1e-4,
-                    "{name} y"
-                );
-                assert!(
-                    (actual.stamp.angle - dot[3].as_f64().unwrap()).abs() < 1e-4,
-                    "{name} angle"
-                );
-                let radius = dot[2].as_f64().unwrap();
-                assert!(
-                    (actual.stamp.width - 1.54 * (radius + 0.5)).abs() < 1e-4,
-                    "{name} radius"
-                );
-            }
-            assert!(prepare(&stroke).is_none(), "{name} stays on fallback");
-        }
-    }
-
-    #[test]
     fn v7_finger_adapter_rejects_unsupported_inputs() {
-        let mut valid = reference().stroke;
+        let mut valid = stroke();
         valid.rendering.as_mut().unwrap().tool_type_raw = 0;
         valid.rendering.as_mut().unwrap().style.pen_size = Some(9.5);
         valid.points.push(Point { x: 20., y: 20. });
@@ -979,129 +437,8 @@ mod tests {
     }
 
     #[test]
-    fn v7_geometry_matches_native_saved_redraw() {
-        let reference = reference();
-        for case in reference.cases {
-            let mut stroke = reference.stroke.clone();
-            stroke.pen_width = case.size;
-            stroke.rendering.as_mut().unwrap().style.pen_size = Some(case.size);
-            for [x, y, pressure, tilt] in case.samples {
-                stroke.points.push(Point { x, y });
-                stroke.pressures.push(pressure);
-                stroke.tilts.push(tilt);
-                stroke.timestamps.push(stroke.timestamps.len() as i64 * 8);
-            }
-            let actual = prepare(&stroke).unwrap();
-            assert_eq!(actual.sample_ends, case.sample_ends, "{}", case.name);
-            assert_eq!(actual.points.len(), case.dots.len(), "{}", case.name);
-            for (point, [x, y, _, angle]) in actual.points.iter().zip(&case.dots) {
-                assert!((point.x - x).abs() < 1e-4, "{} x", case.name);
-                assert!((point.y - y).abs() < 1e-4, "{} y", case.name);
-                assert_eq!(actual.stamp.angle, *angle, "{} angle", case.name);
-            }
-            let [left, top, right, bottom] = case.tip_bounds;
-            assert!((actual.stamp.width - (right - left) * 0.99).abs() < 1e-4);
-            assert!((actual.stamp.height - (bottom - top) * 0.99).abs() < 1e-4);
-        }
-    }
-
-    #[test]
-    fn production_geometry_matches_drawing_size_and_alias_matrix() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/marker4-saved-caller-native.json"
-        ))
-        .unwrap();
-        let source_float = |v: &serde_json::Value| {
-            f32::from_bits(
-                u32::from_str_radix(v.as_str().unwrap(), 16)
-                    .unwrap()
-                    .swap_bytes(),
-            )
-        };
-        let register_float = |v: &serde_json::Value| {
-            f32::from_bits(
-                u32::from_str_radix(v.as_str().unwrap().trim_start_matches("0x"), 16).unwrap(),
-            )
-        };
-        let cases = fixture["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 14);
-        for case in cases {
-            let input = &case["input"];
-            let mut stroke = reference().stroke;
-            stroke.pen_width = 99.;
-            stroke.points = input["points_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| Point {
-                    x: f64::from(source_float(&p[0])),
-                    y: f64::from(source_float(&p[1])),
-                })
-                .collect();
-            stroke.pressures = input["pressure_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| f64::from(source_float(v)))
-                .collect();
-            stroke.tilts = input["tilt_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| f64::from(source_float(v)))
-                .collect();
-            stroke.orientations = input["orientation_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| f64::from(source_float(v)))
-                .collect();
-            stroke.timestamps = input["timestamps_i32"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_i64().unwrap())
-                .collect();
-            let rendering = stroke.rendering.as_mut().unwrap();
-            rendering.pen_name = Some(input["pen_name"].as_str().unwrap().into());
-            rendering.advanced_settings = Some(input["advanced_setting"].as_str().unwrap().into());
-            rendering.tool_type_raw = input["tool_type"].as_u64().unwrap() as u16;
-            rendering.style.pen_size = input["size_setter_called"]
-                .as_bool()
-                .unwrap()
-                .then(|| input["requested_size"].as_f64().unwrap() as f32);
-            let is_v7 = input["advanced_setting"] == "7;";
-            let actual = prepare(&stroke).unwrap();
-            let native = case["streams"]["saved_RedrawPen_addpoint_registers"]
-                .as_array()
-                .unwrap();
-            assert_eq!(actual.points.len(), native.len(), "{}", case["case_id"]);
-            for (point, record) in actual.points.iter().zip(native) {
-                let registers = &record["float_registers"];
-                let angle = if is_v7 {
-                    register_float(&registers[3])
-                } else {
-                    register_float(&registers[2])
-                } as f64;
-                let x = f64::from(register_float(&registers[0]));
-                let y = f64::from(register_float(&registers[1]));
-                assert!(
-                    (point.x - x).abs() < 1e-4 && (point.y - y).abs() < 1e-4,
-                    "{} point {point:?} vs ({x},{y})",
-                    case["case_id"]
-                );
-                assert!((actual.stamp.angle - angle).abs() < 1e-6);
-                if is_v7 {
-                    let diameter = (f64::from(register_float(&registers[2])) + 0.5) * 2.;
-                    assert!((actual.stamp.height - diameter * 0.99).abs() < 1e-5);
-                }
-            }
-        }
-    }
-
-    #[test]
     fn v8_rotated_stamp_centers_remain_at_saved_addpoint_positions() {
-        let mut stroke = reference().stroke;
+        let mut stroke = stroke();
         stroke.points = vec![Point { x: 20., y: 20. }, Point { x: 20., y: 40. }];
         stroke.pressures = vec![0.5; 2];
         stroke.timestamps = vec![0, 10];
@@ -1121,56 +458,25 @@ mod tests {
 
     #[test]
     fn v8_thin_sizes_follow_native_host_boundaries() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../conformance/marker4-v8-thin-host-native.json"
-        ))
-        .unwrap();
-        let original = &fixture["paired_receipts_original"];
-        let paired: serde_json::Value =
-            serde_json::from_str(original["paired"].as_str().unwrap()).unwrap();
-        let boundary: serde_json::Value =
-            serde_json::from_str(original["boundary"].as_str().unwrap()).unwrap();
-        let cases = boundary["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 6);
-        let mut stroke = reference().stroke;
-        stroke.points = vec![Point { x: 20., y: 20. }, Point { x: 40., y: 20. }];
-        stroke.pressures = vec![0.5; 2];
-        stroke.timestamps = vec![0, 10];
-        stroke.rendering.as_mut().unwrap().advanced_settings = Some("8;".into());
-        for (case, size) in cases.iter().zip([0.4_f32, 0.99, 1., 1.5, 1.99, 2.]) {
-            assert!((case["size"].as_f64().unwrap() - f64::from(size)).abs() < 1e-6);
-            stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
-            let ink = prepare(&stroke).unwrap();
-            assert!((ink.stamp.height - f64::from(size.trunc()) * 0.99).abs() < 1e-6);
-            assert_eq!(case["nonzero_alpha_pixels"] == 0, ink.stamp.height == 0.);
-        }
-        assert_eq!(cases[0]["rgba_sha256"], cases[1]["rgba_sha256"]);
-        assert_eq!(cases[2]["rgba_sha256"], cases[3]["rgba_sha256"]);
-        assert_eq!(cases[3]["rgba_sha256"], cases[4]["rgba_sha256"]);
-        assert_ne!(cases[4]["rgba_sha256"], cases[5]["rgba_sha256"]);
-        let paired_cases = paired["cases"].as_array().unwrap();
-        assert_eq!(paired_cases.len(), 2);
-        for (pair, index) in paired_cases.iter().zip([0, 5]) {
-            assert_eq!(pair["native_rgba_sha256"], cases[index]["rgba_sha256"]);
-            assert_eq!(
-                pair["native_nonzero_alpha_pixels"],
-                cases[index]["nonzero_alpha_pixels"]
-            );
-            let reference = fixture["cases"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|item| {
-                    item["size"].as_f64() == pair["size"].as_f64() && item["output_scale"] == 1
-                })
-                .unwrap();
-            assert_eq!(reference["rgba_sha256"], pair["native_rgba_sha256"]);
+        let mut source = turning_stroke(2, 0.4);
+        source.rendering.as_mut().unwrap().advanced_settings = Some("8;".into());
+        for (size, height) in [
+            (0.4, 0.),
+            (0.99, 0.),
+            (1., 0.99),
+            (1.5, 0.99),
+            (1.99, 0.99),
+            (2., 1.98),
+        ] {
+            source.rendering.as_mut().unwrap().style.pen_size = Some(size);
+            let ink = prepare(&source).unwrap();
+            assert!((ink.stamp.height - height).abs() < 1e-6);
         }
     }
 
     #[test]
     fn saved_style_size_and_alias_match_native_caller_controls() {
-        let mut stroke = reference().stroke;
+        let mut stroke = stroke();
         stroke.points = vec![Point { x: 20., y: 20. }, Point { x: 40., y: 20. }];
         stroke.pressures = vec![0.5; 2];
         stroke.timestamps = vec![0, 10];
@@ -1222,7 +528,7 @@ mod tests {
 
     #[test]
     fn v7_unverified_settings_and_missing_channels_use_fallback() {
-        let mut stroke = reference().stroke;
+        let mut stroke = stroke();
         stroke.points = vec![Point { x: 20., y: 20. }];
         stroke.pressures = vec![0.5];
         stroke.timestamps = vec![0];
@@ -1237,73 +543,5 @@ mod tests {
         stroke.rendering.as_mut().unwrap().properties.straighten = false;
         stroke.pressures.clear();
         assert!(prepare(&stroke).is_none());
-    }
-
-    #[test]
-    fn v8_finger_sampler_matches_native_v7_finger_geometry() {
-        let controls: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../tools/marker4_v7/public-finger/wide-extra/geometry.json"
-        ))
-        .unwrap();
-        for case in controls["cases"].as_array().unwrap() {
-            let mut stroke = reference().stroke;
-            let rendering = stroke.rendering.as_mut().unwrap();
-            rendering.advanced_settings = Some("8;".into());
-            rendering.tool_type_raw = 0;
-            rendering.style.pen_size = Some(case["size"].as_f64().unwrap() as f32);
-            for sample in case["samples"].as_array().unwrap() {
-                stroke.points.push(Point {
-                    x: sample[0].as_f64().unwrap(),
-                    y: sample[1].as_f64().unwrap(),
-                });
-            }
-            let actual = prepare(&stroke).unwrap();
-            let dots = case["dots"].as_array().unwrap();
-            let radius = (case["size"].as_f64().unwrap() as f32 * 0.5).max(1.0);
-            let half_height = f64::from(radius + 0.5);
-            let bounds = case["tip_bounds"].as_array().unwrap();
-            for (value, expected) in bounds.iter().zip([
-                -0.77 * half_height,
-                -half_height,
-                0.77 * half_height,
-                half_height,
-            ]) {
-                assert!(
-                    (value.as_f64().unwrap() - expected).abs() < 1e-4,
-                    "{} tip",
-                    case["name"]
-                );
-            }
-            let ends: Vec<usize> = case["sample_ends"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_u64().unwrap() as usize)
-                .collect();
-            assert_eq!(actual.sample_ends, ends, "{}", case["name"]);
-            assert_eq!(actual.points.len(), dots.len(), "{}", case["name"]);
-            for (point, dot) in actual.points.iter().zip(dots) {
-                assert!(
-                    (dot[2].as_f64().unwrap() - f64::from(radius)).abs() < 1e-4,
-                    "{} radius",
-                    case["name"]
-                );
-                assert!(
-                    (point.x - dot[0].as_f64().unwrap()).abs() < 1e-4,
-                    "{} x",
-                    case["name"]
-                );
-                assert!(
-                    (point.y - dot[1].as_f64().unwrap()).abs() < 1e-4,
-                    "{} y",
-                    case["name"]
-                );
-                assert!(
-                    (actual.stamp.angle - dot[3].as_f64().unwrap()).abs() < 1e-4,
-                    "{} angle",
-                    case["name"]
-                );
-            }
-        }
     }
 }

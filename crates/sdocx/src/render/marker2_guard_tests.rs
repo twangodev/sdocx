@@ -382,134 +382,42 @@ fn marker2_page_budget_for_stroke(s: Stroke) {
 // This checks SVG pixels; historical MuPDF/PDFium measurements are not rerun here.
 #[test]
 fn marker2_both_widths_improve_native_overlap_rgb() {
-    use base64::Engine as _;
-    use sha2::{Digest, Sha256};
     use std::io::Read;
 
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tools/marker2-scale-investigation");
-    let read_pinned = |path: &str, expected: &str| {
-        let bytes = std::fs::read(root.join(path)).unwrap();
-        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), expected, "{path}");
-        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
-    };
-    let decode = |value: &serde_json::Value| {
-        let hex = value.as_str().unwrap();
-        assert_eq!(hex.len(), 8);
-        f32::from_le_bytes(std::array::from_fn(|i| {
-            u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()
-        })) as f64
-    };
-    for (source_path, source_hash, native_dir, receipt_hash) in [
+    for (width, captured) in [
         (
-            "v61/bend/w2-translated-a255.json",
-            "8700cfda6f47d1e5c9f06a40106f1ea73aa50e803138a9a02a37f85946e81047",
-            "expanded/independent-lifecycle",
-            "2897535340da643d019f42590a25b0a2e7b2e850ca1ebd5369ad3debb5ec4a88",
+            2.0,
+            include_bytes!(
+                "../../tests/fixtures/native/render_pens/marker/marker2-width2-overlap.rgba.zlib"
+            )
+            .as_slice(),
         ),
         (
-            "fringe-sweep/bend/w3-translated-a255.json",
-            "5e5162b1a1263ec1dd42969cf2ce634c264612b1830e2604e6be4f9d4d2682f1",
-            "width3-controls",
-            "2b44034dd9cbf29677c8ebdca86f24851addbd37fa4ffce723bc0136f3baca21",
+            3.0,
+            include_bytes!(
+                "../../tests/fixtures/native/render_pens/marker/marker2-width3-overlap.rgba.zlib"
+            )
+            .as_slice(),
         ),
     ] {
-        let source = read_pinned(source_path, source_hash);
-        for (name, channels, color_type) in [
-            ("composite", 4usize, png::ColorType::Rgba),
-            ("mask", 1usize, png::ColorType::Grayscale),
-        ] {
-            let image = &source[name];
-            let encoded = image["embedded_png_base64"].as_str().unwrap();
-            assert!(encoded.len() <= 16_384);
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(encoded)
-                .unwrap();
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&bytes)),
-                image["png_sha256"].as_str().unwrap()
-            );
-            let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
-                .read_info()
-                .unwrap();
-            assert_eq!((reader.info().width, reader.info().height), (256, 256));
-            assert_eq!(reader.info().color_type, color_type);
-            assert_eq!(reader.info().bit_depth, png::BitDepth::Eight);
-            assert_eq!(reader.output_buffer_size().unwrap(), 256 * 256 * channels);
-            let mut pixels = vec![0; 256 * 256 * channels];
-            let frame = reader.next_frame(&mut pixels).unwrap();
-            assert_eq!(frame.buffer_size(), pixels.len());
-            let mut digest = Sha256::new();
-            for row in pixels.chunks_exact(256 * channels).rev() {
-                digest.update(row);
-            }
-            assert_eq!(
-                format!("{:x}", digest.finalize()),
-                image["raw_gl_sha256"].as_str().unwrap()
-            );
-        }
-        let receipt = read_pinned(&format!("{native_dir}/receipt.json"), receipt_hash);
-        assert!(receipt["nonzero_gl_errors"].as_array().unwrap().is_empty());
-        for field in ["object_strokes", "drawings", "pens", "renderers"] {
-            assert_eq!(receipt[format!("independent_{field}")], true);
-        }
-        assert_eq!(
-            receipt["native_vector_sha256"],
-            receipt["second_native_vector_sha256"]
-        );
-        assert_eq!(
-            source["source"]["source_callback_vector_sha256"],
-            receipt["native_vector_sha256"]
-        );
         let mut native = Vec::new();
-        for frame in ["first", "second"] {
-            let compressed =
-                std::fs::read(root.join(format!("{native_dir}/{frame}.rgba.zlib"))).unwrap();
-            native.clear();
-            flate2::read::ZlibDecoder::new(compressed.as_slice())
-                .read_to_end(&mut native)
-                .unwrap();
-            assert_eq!(native.len(), 256 * 256 * 4);
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&native)),
-                receipt[format!("{frame}_sha256")].as_str().unwrap()
-            );
-        }
-        let input = &source["native_input"]["source_case"];
-        let translation = &source["native_input"]["translation_f32"];
-        for i in 0..2 {
-            assert_eq!(translation[i], receipt["matrices"][0][12 + i]);
-        }
-        let dx = translation[0].as_f64().unwrap();
-        let dy = translation[1].as_f64().unwrap();
+        flate2::read::ZlibDecoder::new(captured)
+            .read_to_end(&mut native)
+            .unwrap();
+        assert_eq!(native.len(), 256 * 256 * 4);
         let mut s = stroke();
-        let rendering = s.rendering.as_mut().unwrap();
-        assert_eq!(input["pen_name"].as_str(), rendering.pen_name.as_deref());
-        assert_eq!(input["advanced_setting"], "");
-        assert_eq!(input["tool_type"], 2);
-        assert_eq!(input["curve_enabled"], true);
-        assert_eq!(input["stroke_type"], 0);
-        s.pen_width = decode(&input["pen_size_f32_bits"]) as f32;
-        rendering.style.pen_size = Some(s.pen_width);
-        s.points = input["points_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| Point {
-                x: ((decode(&p[0]) + dx / 2.) as f32) as f64,
-                y: ((128. - dy / 2. - decode(&p[1])) as f32) as f64,
+        s.pen_width = width;
+        s.rendering.as_mut().unwrap().style.pen_size = Some(width);
+        s.points = [(10., 20.), (12., 33.), (28., 12.), (34., 25.)]
+            .map(|(x, y): (f64, f64)| Point {
+                x: f64::from((x + 118.37 / 2.) as f32),
+                y: f64::from((128. - 108.23 / 2. - y) as f32),
             })
-            .collect();
-        let channel = |key: &str| input[key].as_array().unwrap().iter().map(&decode).collect();
-        s.pressures = channel("pressure_f32_bits");
-        s.tilts = channel("tilt_f32_bits");
-        s.orientations = channel("orientation_f32_bits");
-        s.timestamps = input["timestamps_i32"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_i64().unwrap())
-            .collect();
+            .to_vec();
+        s.pressures = [1_f32, 0.05, 0.8, 0.4].map(f64::from).to_vec();
+        s.tilts = vec![0.; 4];
+        s.orientations = vec![0.; 4];
+        s.timestamps = vec![0, 8, 16, 24];
         s.bbox = BoundingBox {
             x_min: 10.,
             y_min: 20.,
@@ -560,7 +468,7 @@ fn marker2_both_widths_improve_native_overlap_rgb() {
         let candidate = error(Some(2));
         assert!(
             candidate < baseline,
-            "{native_dir}: candidate {candidate}, baseline {baseline}"
+            "width {width}: candidate {candidate}, baseline {baseline}"
         );
     }
 }

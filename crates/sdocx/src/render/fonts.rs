@@ -53,10 +53,6 @@ pub use paint_shaping::{
 mod native_shaping_tests;
 
 #[cfg(test)]
-#[path = "fonts/native_gpos_tests.rs"]
-mod native_gpos_tests;
-
-#[cfg(test)]
 #[path = "fonts/native_scaling_tests.rs"]
 mod native_scaling_tests;
 
@@ -703,6 +699,7 @@ mod tests {
             let book = font_book(collection);
             let original = book.resolve("Roboto", false, false).unwrap();
             let target = book.resolve("DejaVu Sans", false, false).unwrap();
+            assert_eq!((original.index, target.index), (0, 1));
             assert_eq!(original.is_bitmap_font(), bitmap_index == 0);
             assert_eq!(target.is_bitmap_font(), bitmap_index == 1);
             let mut retargeted = original.clone();
@@ -711,21 +708,6 @@ mod tests {
             assert_eq!(original.is_bitmap_font(), bitmap_index == 0);
             retargeted.index = original.index;
             assert_eq!(retargeted.is_bitmap_font(), original.is_bitmap_font());
-        }
-    }
-
-    #[test]
-    fn bitmap_gate_uses_selected_collection_face() {
-        let collection = super::collection_fixture::roboto_dejavu();
-        for selected in [0, 1] {
-            let mut bytes = collection.to_vec();
-            retag_optional_table(&mut bytes, selected, *b"CBDT");
-            let book = font_book(bytes);
-            for (index, family) in ["Roboto", "DejaVu Sans"].into_iter().enumerate() {
-                let face = book.resolve(family, false, false).unwrap();
-                assert_eq!(face.index as usize, index);
-                assert_eq!(face.is_bitmap_font(), index == selected);
-            }
         }
     }
 

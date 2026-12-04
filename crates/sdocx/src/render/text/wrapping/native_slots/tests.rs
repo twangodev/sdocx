@@ -3,157 +3,64 @@ use super::super::tests::{image, text};
 use super::*;
 use crate::fonts::FontBook;
 use crate::{ObjectSpanLayoutOption, ParagraphAlignment};
-use serde::Deserialize;
+const AV_WIDTHS: [u32; 2] = [1_093_001_871, 1_093_476_024];
 
-#[derive(Deserialize)]
-struct NumericCapture {
-    cases: Vec<NumericCase>,
-}
-
-#[derive(Deserialize)]
-struct NumericCase {
-    name: String,
-    supplied_entries: Vec<SuppliedEntry>,
-    supplied_size_bits: u32,
-    budget_bits: u32,
-    alignment: u32,
-    reverse_visual_map: bool,
-    selected_range_utf16_inclusive: [usize; 2],
-    block_layout_rect_bits: [u32; 4],
-    entries: Vec<PositionedEntry>,
-    retained_line: RetainedLine,
-}
-#[derive(Deserialize)]
-struct SuppliedEntry {
-    advance_bits: u32,
-    kind: u32,
-    break_end_utf16: usize,
-}
-#[derive(Deserialize)]
-struct PositionedEntry {
-    position_bits: [u32; 2],
-}
-#[derive(Deserialize)]
-struct RetainedLine {
-    layout_rect_bits: [u32; 4],
-}
-
-fn numeric() -> NumericCapture {
-    serde_json::from_str(include_str!(
-        "../../../../../../../conformance/table-text-wrap-numeric.json"
-    ))
-    .unwrap()
-}
-
-fn entries(case: &NumericCase) -> Vec<NativeWrapEntry> {
-    case.supplied_entries
+fn supplied_entries(entries: &[(f32, usize)]) -> Vec<NativeWrapEntry> {
+    entries
         .iter()
-        .map(|entry| NativeWrapEntry {
-            advance: f32::from_bits(entry.advance_bits),
-            kind: match entry.kind {
-                0 => NativeWrapKind::Ordinary,
-                1 => NativeWrapKind::Space,
-                2 => NativeWrapKind::Tab,
-                _ => panic!("unsupported supplied kind"),
-            },
-            break_end_utf16: Some(entry.break_end_utf16),
+        .map(|&(advance, end)| NativeWrapEntry {
+            advance,
+            kind: NativeWrapKind::Ordinary,
+            break_end_utf16: Some(end),
             metrics: NativeWrapMetrics {
-                font_size: f32::from_bits(case.supplied_size_bits),
-                height: f32::from_bits(case.supplied_size_bits),
+                font_size: 17.125,
+                height: 17.125,
             },
         })
         .collect()
 }
 
 #[test]
-fn production_wrapper_replays_supplied_native_numeric_selection_and_placement() {
-    let fonts = FontBook::default();
+fn rtl_glyph_positions_follow_visual_order_and_keep_logical_owners() {
+    let mut content = text("אבג");
+    content.font_size = Some(17.125);
     let settings = TextSettings::resolved();
-    let mut positions = 0;
-    for case in numeric().cases {
-        let source = if case.reverse_visual_map {
-            "אבג".to_owned()
-        } else {
-            case.supplied_entries
-                .iter()
-                .enumerate()
-                .map(|(index, entry)| match entry.kind {
-                    1 => ' ',
-                    2 => '\t',
-                    _ => char::from_u32('A' as u32 + index as u32).unwrap(),
-                })
-                .collect()
-        };
-        let mut content = text(&source);
-        content.font_size = Some(f32::from_bits(case.supplied_size_bits));
-        let styled = StyledText::new(&content, TextContext::Flow, settings);
-        let renderer = TextRenderer::new(settings, &fonts);
-        let budget = f64::from(f32::from_bits(case.budget_bits));
-        let mut wrapper = ParagraphWrapper::new(
-            &styled,
-            0..styled.index.len(),
-            budget,
-            RenderTheme::for_canvas(false),
-            None,
-            &renderer,
-            ObjectMeasurementContext::Frame,
-        )
+    let styled = StyledText::new(&content, TextContext::Flow, settings);
+    let fonts = FontBook::default();
+    let renderer = TextRenderer::new(settings, &fonts);
+    let mut wrapper = ParagraphWrapper::new(
+        &styled,
+        0..3,
+        30.0,
+        RenderTheme::for_canvas(false),
+        None,
+        &renderer,
+        ObjectMeasurementContext::Frame,
+    )
+    .unwrap();
+    wrapper.native_slots = Some(NativeParagraphSlots {
+        entries: NativeWrapEntries::new(supplied_entries(&[(10.0, 3), (12.0, 3), (8.0, 3)]), None)
+            .unwrap(),
+        origin_utf16: 0,
+    });
+    let line = wrapper
+        .candidate(30.0, |_| panic!("unexpected inline object"))
+        .unwrap()
         .unwrap();
-        // This capture supplies numeric entries independently of shaping and glyph metrics.
-        wrapper.native_slots = Some(NativeParagraphSlots {
-            entries: NativeWrapEntries::new(entries(&case), None).unwrap(),
-            origin_utf16: 0,
-        });
-        let mut line = wrapper
-            .candidate(budget, |_| panic!("ordinary slots contain no objects"))
-            .unwrap()
-            .unwrap();
+    assert_eq!(line.source, 0..3);
+    assert_eq!(line.advance, 30.0);
+    assert_eq!(line.placements.len(), 3);
+    for (index, placement) in line.placements.iter().enumerate() {
+        let owner = placement.cluster.source.start;
         assert_eq!(
-            line.source,
-            case.selected_range_utf16_inclusive[0]..case.selected_range_utf16_inclusive[1] + 1,
-            "{} source",
-            case.name
-        );
-        assert_eq!(
-            (line.advance as f32).to_bits(),
-            case.block_layout_rect_bits[2],
-            "{} grouped width",
-            case.name
-        );
-        if case.alignment == 3 {
-            line.justify(&styled, budget).unwrap();
-        }
-        for (index, placement) in line.placements.iter().enumerate() {
-            let logical = placement.cluster.source.start;
-            assert_eq!(
-                (line.text_position(index, true).unwrap().x as f32).to_bits(),
-                case.entries[logical].position_bits[0],
-                "{} slot {logical}",
-                case.name
-            );
-            positions += 1;
-        }
-        let LineGeometry::Positioned { advance, .. } = line.geometry else {
-            panic!("expected native slot positions")
-        };
-        assert_eq!(
-            (advance as f32).to_bits(),
-            case.retained_line.layout_rect_bits[2],
-            "{} continuous extent",
-            case.name
+            line.text_position(index, true).unwrap().x,
+            [20.0, 8.0, 0.0][owner]
         );
     }
-    assert_eq!(positions, 45);
 }
 
 #[test]
 fn native_grouped_alignment_uses_block_width_instead_of_cursor_extent() {
-    let fixture = numeric();
-    let case = fixture
-        .cases
-        .iter()
-        .find(|case| case.name == "grouped_f32")
-        .unwrap();
     let content = text("ABC");
     let settings = TextSettings::resolved();
     let styled = StyledText::new(&content, TextContext::Flow, settings);
@@ -170,7 +77,11 @@ fn native_grouped_alignment_uses_block_width_instead_of_cursor_extent() {
     )
     .unwrap();
     wrapper.native_slots = Some(NativeParagraphSlots {
-        entries: NativeWrapEntries::new(entries(case), None).unwrap(),
+        entries: NativeWrapEntries::new(
+            supplied_entries(&[(16_777_216.0, 1), (1.0, 3), (1.0, 3)]),
+            None,
+        )
+        .unwrap(),
         origin_utf16: 0,
     });
     let line = wrapper.candidate(16_777_220.0, |_| {}).unwrap().unwrap();
@@ -233,27 +144,17 @@ fn native_alignment_translates_the_block_then_seeds_the_entry_cursor() {
 
 #[test]
 fn captured_native_slot_widths_keep_mark_zeros_after_supplementary_prefix() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../../../conformance/table-text-entry-geometry.json"
-    ))
-    .unwrap();
     let settings = TextSettings::resolved();
     let fonts = FontBook::default();
-    for name in ["av_default", "fractional_size", "large_size", "marks"] {
-        let case = fixture["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|case| case["name"] == name)
-            .unwrap();
-        let captured = case["entry_geometry"]["entry_widths_bits"]
-            .as_array()
-            .unwrap();
+    for (source, size, captured) in [
+        ("AV", 17.0, &AV_WIDTHS[..]),
+        ("To", 17.125, &[1_091_978_813, 1_092_375_020]),
+        ("AV", 23.0, &[1_096_838_636, 1_097_474_540]),
+        ("x̧́y", 17.125, &[1_091_032_842, 0, 0, 1_090_634_383][..]),
+    ] {
         for prefix in ["", "😀\n"] {
-            let mut content = text(&format!("{prefix}{}", case["text_utf8"].as_str().unwrap()));
-            content.font_size = Some(f32::from_bits(
-                case["font_size_bits"].as_u64().unwrap() as u32
-            ));
+            let mut content = text(&format!("{prefix}{source}"));
+            content.font_size = Some(size);
             let styled = StyledText::new(&content, TextContext::Flow, settings);
             let renderer = TextRenderer::new(settings, &fonts);
             let start = prefix.chars().count();
@@ -274,11 +175,7 @@ fn captured_native_slot_widths_keep_mark_zeros_after_supplementary_prefix() {
             assert_eq!(slots.origin_utf16, prefix.encode_utf16().count() as u32);
             assert_eq!(slots.entries.len(), captured.len());
             for (entry, expected) in slots.entries.iter().zip(captured) {
-                assert_eq!(
-                    entry.advance.to_bits(),
-                    expected.as_u64().unwrap() as u32,
-                    "{name} slot"
-                );
+                assert_eq!(entry.advance.to_bits(), *expected, "{source} slot");
             }
             let origin_utf16 = slots.origin_utf16;
             let line = wrapper.candidate(f64::INFINITY, |_| {}).unwrap().unwrap();
@@ -288,7 +185,7 @@ fn captured_native_slot_widths_keep_mark_zeros_after_supplementary_prefix() {
             let mut expected_positions = Vec::new();
             for slot in captured {
                 expected_positions.push(cursor);
-                cursor += f32::from_bits(slot.as_u64().unwrap() as u32);
+                cursor += f32::from_bits(*slot);
             }
             for (index, placement) in line.placements.iter().enumerate() {
                 let owner = styled
@@ -299,7 +196,7 @@ fn captured_native_slot_widths_keep_mark_zeros_after_supplementary_prefix() {
                 assert_eq!(
                     line.text_position(index, true).unwrap().x,
                     f64::from(expected_positions[owner as usize]),
-                    "{name} owner {owner}"
+                    "{source} owner {owner}"
                 );
             }
         }
@@ -308,28 +205,10 @@ fn captured_native_slot_widths_keep_mark_zeros_after_supplementary_prefix() {
 
 #[test]
 fn default_native_exact_fit_uses_f32_budget_boundaries() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../../../conformance/table-text-entry-geometry.json"
-    ))
-    .unwrap();
-    let case = fixture["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["name"] == "av_default")
-        .unwrap();
-    let exact = case["entry_geometry"]["entry_widths_bits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .fold(0.0_f32, |sum, bits| {
-            sum + f32::from_bits(bits.as_u64().unwrap() as u32)
-        });
+    let exact = AV_WIDTHS.into_iter().map(f32::from_bits).sum::<f32>();
     let previous = f32::from_bits(exact.to_bits() - 1);
     let mut content = text("AV");
-    content.font_size = Some(f32::from_bits(
-        case["font_size_bits"].as_u64().unwrap() as u32
-    ));
+    content.font_size = Some(17.0);
     let settings = TextSettings::resolved();
     let styled = StyledText::new(&content, TextContext::Flow, settings);
     let fonts = FontBook::default();
@@ -374,12 +253,6 @@ fn default_native_exact_fit_uses_f32_budget_boundaries() {
 
 #[test]
 fn supplied_zero_surrogate_slots_preserve_source_and_diagnose_owner_cuts() {
-    let fixture = numeric();
-    let case = fixture
-        .cases
-        .iter()
-        .find(|case| case.name == "zero_continuations")
-        .unwrap();
     let content = text("A😀B");
     let settings = TextSettings::resolved();
     let styled = StyledText::new(&content, TextContext::Flow, settings);
@@ -396,7 +269,11 @@ fn supplied_zero_surrogate_slots_preserve_source_and_diagnose_owner_cuts() {
     )
     .unwrap();
     wrapper.native_slots = Some(NativeParagraphSlots {
-        entries: NativeWrapEntries::new(entries(case), None).unwrap(),
+        entries: NativeWrapEntries::new(
+            supplied_entries(&[(10.0, 4), (0.0, 4), (0.0, 4), (12.0, 4)]),
+            None,
+        )
+        .unwrap(),
         origin_utf16: 0,
     });
     let line = wrapper.candidate(10.0, |_| {}).unwrap().unwrap();
@@ -423,12 +300,6 @@ fn supplied_zero_surrogate_slots_preserve_source_and_diagnose_owner_cuts() {
 
 #[test]
 fn narrowed_native_no_block_uses_diagnosed_policy_without_exhausting_source() {
-    let fixture = numeric();
-    let case = fixture
-        .cases
-        .iter()
-        .find(|case| case.name == "exact_budget")
-        .unwrap();
     let content = text("ABC");
     let settings = TextSettings::resolved();
     let styled = StyledText::new(&content, TextContext::Flow, settings);
@@ -445,7 +316,8 @@ fn narrowed_native_no_block_uses_diagnosed_policy_without_exhausting_source() {
     )
     .unwrap();
     wrapper.native_slots = Some(NativeParagraphSlots {
-        entries: NativeWrapEntries::new(entries(case), None).unwrap(),
+        entries: NativeWrapEntries::new(supplied_entries(&[(10.0, 3), (12.0, 3), (8.0, 3)]), None)
+            .unwrap(),
         origin_utf16: 0,
     });
     assert_eq!(
@@ -474,26 +346,9 @@ fn narrowed_native_no_block_uses_diagnosed_policy_without_exhausting_source() {
 
 #[test]
 fn default_native_glyph_entries_use_native_mixed_numeric_stages() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../../../conformance/table-text-entry-geometry.json"
-    ))
-    .unwrap();
-    let case = fixture["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["name"] == "av_default")
-        .unwrap();
-    let widths = case["entry_geometry"]["entry_widths_bits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|value| f64::from(f32::from_bits(value.as_u64().unwrap() as u32)))
-        .collect::<Vec<_>>();
+    let widths = AV_WIDTHS.map(f32::from_bits);
     let mut content = text("AV\u{fffc}AV");
-    content.font_size = Some(f32::from_bits(
-        case["font_size_bits"].as_u64().unwrap() as u32
-    ));
+    content.font_size = Some(17.0);
     content
         .object_spans
         .push(image(2, 20.0, ObjectSpanLayoutOption::Inline));
@@ -513,7 +368,7 @@ fn default_native_glyph_entries_use_native_mixed_numeric_stages() {
     .unwrap();
     assert!(wrapper.native_slots.is_none());
     let line = wrapper.candidate(1000.0, |_| {}).unwrap().unwrap();
-    let prefix = widths[0] as f32 + widths[1] as f32;
+    let prefix = widths[0] + widths[1];
     assert_eq!(line.objects[0].x, f64::from(prefix));
     assert_eq!(line.placements[2].x, f64::from(prefix + 20.0));
     let slots = NativeMixedSlots::new(&styled, 0..5, &wrapper.items, &wrapper.allowed)

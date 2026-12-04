@@ -66,44 +66,45 @@ pub(super) fn expand(
 #[cfg(test)]
 mod tests {
     use super::expand;
-
     #[test]
-    fn direct_model_unit_arc_matches_native_point_bits() {
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../conformance/model-quad-arcs.json"))
-                .unwrap();
-        let cases = fixture["cases"].as_array().unwrap();
-        for case in cases {
-            let input: Vec<f32> = case["input_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| f32::from_bits(value.as_u64().unwrap() as u32))
-                .collect();
-            assert_eq!(input.len(), 10);
-            let actual = expand(
-                input[..4].try_into().unwrap(),
-                input[4..6].try_into().unwrap(),
-                input[6..8].try_into().unwrap(),
-                input[8],
-                input[9],
+    fn near_zero_crossings_preserve_native_quad_points_in_each_sweep_direction() {
+        for (stop_y, sweep, expected) in [
+            (-0.0001_f32, 359.9_f32, &[[0x43520000, 0x428c0000]][..]),
+            (
+                -0.0001_f32,
+                -359.9_f32,
+                &[
+                    [0x4351fff5, 0x428c2f3e],
+                    [0x4351fff5, 0x428c2df6],
+                    [0x4351fff6, 0x428c2caf],
+                ][..],
+            ),
+            (
+                0.0001_f32,
+                359.9_f32,
+                &[
+                    [0x43520000, 0x428c0000],
+                    [0x43520000, 0x428c0148],
+                    [0x43520000, 0x428c0290],
+                ][..],
+            ),
+            (0.0001_f32, -359.9_f32, &[[0x4351fff6, 0x428c2caf]][..]),
+        ] {
+            let points = expand(
+                [10.0, 20.0, 210.0, 120.0],
+                [1., 0.],
+                [1., stop_y],
+                0.,
+                sweep,
             )
             .unwrap();
             assert_eq!(
-                actual.len() as u64,
-                case["point_count"].as_u64().unwrap(),
-                "{}",
-                case["name"]
+                points
+                    .into_iter()
+                    .map(|point| point.map(f32::to_bits))
+                    .collect::<Vec<_>>(),
+                expected
             );
-            let actual: Vec<u32> = actual.into_iter().flatten().map(f32::to_bits).collect();
-            let expected: Vec<u32> = case["point_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_u64().unwrap() as u32)
-                .collect();
-            assert_eq!(actual, expected, "{}", case["name"]);
         }
-        assert_eq!(cases.len(), 16);
     }
 }

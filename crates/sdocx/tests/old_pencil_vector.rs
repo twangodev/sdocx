@@ -3,11 +3,124 @@ use sdocx::{
     BoundingBox, Color, Document, ObjectType, Page, ParseLimits, RenderOptions, StoredObject,
     render_document_svg,
 };
+
+const BLUE: [u8; 4] = [51, 102, 153, 255];
+const BROWN: [u8; 4] = [76, 51, 26, 255];
+const SLATE: [u8; 4] = [38, 64, 89, 255];
+const TRANSPARENT: [u8; 4] = [0; 4];
+
+#[derive(Clone, Copy)]
+struct NativeFrame {
+    background: [u8; 4],
+    crop: Option<([usize; 2], &'static [u8])>,
+}
+
+impl NativeFrame {
+    fn backdrop(background: [u8; 4]) -> Self {
+        Self {
+            background,
+            crop: None,
+        }
+    }
+
+    fn crop(background: [u8; 4], origin: [usize; 2], png: &'static [u8]) -> Self {
+        Self {
+            background,
+            crop: Some((origin, png)),
+        }
+    }
+
+    fn pixels(self) -> Vec<u8> {
+        let mut scanline = [204u8, 38, 89, 255].repeat(16);
+        scanline.extend(self.background.repeat(1904));
+        let mut pixels = scanline.repeat(1080);
+        if let Some(([x, y], png)) = self.crop {
+            let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+                .read_info()
+                .unwrap();
+            let mut crop = vec![0; reader.output_buffer_size().unwrap()];
+            let info = reader.next_frame(&mut crop).unwrap();
+            assert_eq!(info.color_type, png::ColorType::Rgba);
+            assert_eq!(info.bit_depth, png::BitDepth::Eight);
+            let width = info.width as usize;
+            assert!(x + width <= 1920 && y + info.height as usize <= 1080);
+            for (row, source) in crop[..info.buffer_size()]
+                .chunks_exact(width * 4)
+                .enumerate()
+            {
+                let start = ((y + row) * 1920 + x) * 4;
+                pixels[start..start + source.len()].copy_from_slice(source);
+            }
+        }
+        pixels
+    }
+}
+
+struct FrameDifference {
+    painted_pixels: usize,
+    differing_pixels: usize,
+    total: [u64; 4],
+    maximum: [u8; 4],
+}
+
+impl FrameDifference {
+    fn rgb_error(&self) -> u64 {
+        self.total[..3].iter().sum()
+    }
+
+    fn max_rgb_error(&self) -> u8 {
+        *self.maximum[..3].iter().max().unwrap()
+    }
+}
+
+fn compare_native(
+    source: &str,
+    start: &str,
+    scale: usize,
+    prior: &[u8],
+    native: &[u8],
+) -> FrameDifference {
+    let body = &source[source.find(start).unwrap()..source.rfind("</svg>").unwrap()];
+    let transported = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><g transform="translate(0 1080) scale(1 -1) scale({scale})">{body}</g></svg>"#
+    );
+    let tree = resvg::usvg::Tree::from_str(&transported, &Default::default()).unwrap();
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(1920, 1080).unwrap();
+    pixmap.data_mut().copy_from_slice(prior);
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
+    assert_eq!(pixmap.data().len(), native.len());
+    let mut difference = FrameDifference {
+        painted_pixels: 0,
+        differing_pixels: 0,
+        total: [0; 4],
+        maximum: [0; 4],
+    };
+    for ((actual, expected), background) in pixmap
+        .data()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(native.as_chunks::<4>().0)
+        .zip(prior.as_chunks::<4>().0)
+    {
+        difference.painted_pixels += usize::from(actual != background || expected != background);
+        difference.differing_pixels += usize::from(actual != expected);
+        for i in 0..4 {
+            let delta = actual[i].abs_diff(expected[i]);
+            difference.total[i] += u64::from(delta);
+            difference.maximum[i] = difference.maximum[i].max(delta);
+        }
+    }
+    difference
+}
+
 fn stroke(argb: u32) -> sdocx::Stroke {
-    let mut b = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
+    let mut b =
+        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
     b[2627..2631].copy_from_slice(&argb.to_le_bytes());
     let o = StoredObject {
         object_type: ObjectType::Stroke,
@@ -175,106 +288,78 @@ fn atlas_matches_retained_native_upload() {
 
 #[test]
 fn synthetic_serialized_controls_track_retained_native_frames() {
-    use std::io::Read;
-    fn decompress(data: &[u8]) -> Vec<u8> {
-        let mut output = Vec::new();
-        flate2::read::ZlibDecoder::new(data)
-            .read_to_end(&mut output)
-            .unwrap();
-        output
-    }
-    let pre = decompress(include_bytes!(
-        "../../../conformance/old-pencil-color/varied-pre.rgba.zlib"
-    ));
+    let pre = NativeFrame::backdrop(BLUE).pixels();
     assert_eq!(pre.len(), 1920 * 1080 * 4);
     assert!(pre.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
     let cases = [
-        (0x8024a0d8, include_bytes!("../../../conformance/old-pencil-counterexample/serialized-pencil-color-post.rgba.zlib").as_slice(), 469u64, 420usize),
-        (0x40f130a0, include_bytes!("../../../conformance/old-pencil-counterexample/serialized-pencil-color-alt-post.rgba.zlib").as_slice(), 598u64, 417usize),
+        (
+            0x8024a0d8,
+            NativeFrame::crop(
+                BLUE,
+                [113, 848],
+                include_bytes!(
+                    "fixtures/native/itest_pens/old_pencil/serialized-pencil-color-post.png"
+                ),
+            ),
+            469u64,
+            420usize,
+        ),
+        (
+            0x40f130a0,
+            NativeFrame::crop(
+                BLUE,
+                [113, 848],
+                include_bytes!(
+                    "fixtures/native/itest_pens/old_pencil/serialized-pencil-color-alt-post.png"
+                ),
+            ),
+            598u64,
+            417usize,
+        ),
     ];
     let mut opt = RenderOptions::default();
     opt.old_pencil_svg_profile = true;
     for (color, expected, expected_error, expected_union) in cases {
         let source = svg(&doc(stroke(color)), &opt);
-        let body = &source[source.find("<defs").unwrap()..source.rfind("</svg>").unwrap()];
-        let transported = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1920\" height=\"1080\"><g transform=\"translate(0 1080) scale(1 -1)\">{body}</g></svg>"
-        );
-        let tree = resvg::usvg::Tree::from_str(&transported, &Default::default()).unwrap();
-        let mut pixmap = resvg::tiny_skia::Pixmap::new(1920, 1080).unwrap();
-        pixmap.data_mut().copy_from_slice(&pre);
-        resvg::render(
-            &tree,
-            resvg::tiny_skia::Transform::identity(),
-            &mut pixmap.as_mut(),
-        );
-        let native = decompress(expected);
-        assert_eq!(native.len(), 1920 * 1080 * 4);
-        assert_eq!(pixmap.data().len(), 1920 * 1080 * 4);
-        let mut union = 0;
-        let mut error = 0u64;
-        let mut max_error = 0u8;
-        for ((actual, expected), prior) in pixmap
-            .data()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(native.as_chunks::<4>().0.iter())
-            .zip(pre.as_chunks::<4>().0.iter())
-        {
-            if actual != prior || expected != prior {
-                union += 1;
-            }
-            for i in 0..3 {
-                let difference = actual[i].abs_diff(expected[i]);
-                error += u64::from(difference);
-                max_error = max_error.max(difference);
-            }
-        }
+        let difference = compare_native(&source, "<defs", 1, &pre, &expected.pixels());
         assert_eq!(
-            (union, error, max_error),
-            (expected_union, expected_error, 2)
+            (difference.painted_pixels, difference.rgb_error()),
+            (expected_union, expected_error)
         );
+        assert_eq!(difference.max_rgb_error(), 2);
     }
 }
 
 #[test]
 fn synthetic_serialized_size8_svg_tracks_native() {
-    use std::io::Read;
-    let decode = |bytes: &[u8]| {
-        let mut out = Vec::new();
-        flate2::read::ZlibDecoder::new(bytes)
-            .read_to_end(&mut out)
-            .unwrap();
-        out
-    };
-    let pre = decode(include_bytes!(
-        "../../../conformance/old-pencil-color/varied-pre.rgba.zlib"
-    ));
+    let pre = NativeFrame::backdrop(BLUE).pixels();
     assert_eq!(pre.len(), 1920 * 1080 * 4);
-    let cases: [(bool, &[u8], usize, u64); 2] = [
+    let cases: [(bool, NativeFrame, usize, u64); 2] = [
         (
             false,
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/serialized8-post.rgba.zlib"
+            NativeFrame::crop(
+                BLUE,
+                [113, 848],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/serialized8-post.png"),
             ),
             367,
             384,
         ),
         (
             true,
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/serialized8-reflect-1.rgba.zlib"
+            NativeFrame::crop(
+                BLUE,
+                [130, 848],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/serialized8-reflect-1.png"),
             ),
             355,
             411,
         ),
     ];
     for (reflected, post, expected_union, expected_error) in cases {
-        let mut payload = include_bytes!(
-            "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-        )
-        .to_vec();
+        let mut payload =
+            include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload")
+                .to_vec();
         for offset in [2631, 2639] {
             assert_eq!(&payload[offset..offset + 4], &9.1168_f32.to_le_bytes());
             payload[offset..offset + 4].copy_from_slice(&8.0_f32.to_le_bytes());
@@ -300,39 +385,11 @@ fn synthetic_serialized_size8_svg_tracks_native() {
         opt.old_pencil_svg_profile = true;
         let source = svg(&doc(stroke), &opt);
         assert!(source.contains("crispEdges"));
-        let body = &source[source.find("<defs").unwrap()..source.rfind("</svg>").unwrap()];
-        let transported = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1920\" height=\"1080\"><g transform=\"translate(0 1080) scale(1 -1)\">{body}</g></svg>"
+        let difference = compare_native(&source, "<defs", 1, &pre, &post.pixels());
+        assert_eq!(
+            (difference.painted_pixels, difference.rgb_error()),
+            (expected_union, expected_error)
         );
-        let tree = resvg::usvg::Tree::from_str(&transported, &Default::default()).unwrap();
-        let mut pixmap = resvg::tiny_skia::Pixmap::new(1920, 1080).unwrap();
-        pixmap.data_mut().copy_from_slice(&pre);
-        resvg::render(
-            &tree,
-            resvg::tiny_skia::Transform::identity(),
-            &mut pixmap.as_mut(),
-        );
-        let native = decode(post);
-        assert_eq!(native.len(), pre.len());
-        assert_eq!(pixmap.data().len(), pre.len());
-        let mut union = 0;
-        let mut error = 0u64;
-        for ((actual, expected), prior) in pixmap
-            .data()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(native.as_chunks::<4>().0.iter())
-            .zip(pre.as_chunks::<4>().0.iter())
-        {
-            if actual != prior || expected != prior {
-                union += 1;
-            }
-            for i in 0..3 {
-                error += u64::from(actual[i].abs_diff(expected[i]));
-            }
-        }
-        assert_eq!((union, error), (expected_union, expected_error));
     }
 }
 
@@ -359,43 +416,38 @@ fn synthetic_serialized_unobserved_size_uses_fallback() {
 
 #[test]
 fn synthetic_serialized_size5_svg_tracks_native() {
-    use std::io::Read;
-    let decode = |bytes: &[u8]| {
-        let mut out = Vec::new();
-        flate2::read::ZlibDecoder::new(bytes)
-            .read_to_end(&mut out)
-            .unwrap();
-        out
-    };
-    let cases: [(bool, &[u8], usize, u64); 2] = [
+    let cases: [(bool, NativeFrame, usize, u64); 2] = [
         (
             false,
-            include_bytes!("../../../conformance/old-pencil-counterexample/serialized5-plain-1.z"),
+            NativeFrame::crop(
+                BROWN,
+                [114, 849],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/serialized5-plain-1.png"),
+            ),
             224,
             357,
         ),
         (
             true,
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/serialized5-reflect-1.z"
+            NativeFrame::crop(
+                SLATE,
+                [131, 849],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/serialized5-reflect-1.png"),
             ),
             228,
             295,
         ),
     ];
     for (reflected, post, expected_union, expected_error) in cases {
-        let pre = decode(if reflected {
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/serialized5-reflect-pre.z"
-            )
+        let pre = NativeFrame::pixels(if reflected {
+            NativeFrame::backdrop(SLATE)
         } else {
-            include_bytes!("../../../conformance/old-pencil-counterexample/serialized5-plain-pre.z")
+            NativeFrame::backdrop(BROWN)
         });
         assert_eq!(pre.len(), 1920 * 1080 * 4);
-        let mut payload = include_bytes!(
-            "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-        )
-        .to_vec();
+        let mut payload =
+            include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload")
+                .to_vec();
         for offset in [2631, 2639] {
             assert_eq!(&payload[offset..offset + 4], &9.1168_f32.to_le_bytes());
             payload[offset..offset + 4].copy_from_slice(&5.0_f32.to_le_bytes());
@@ -424,39 +476,11 @@ fn synthetic_serialized_size5_svg_tracks_native() {
         opt.old_pencil_svg_profile = true;
         let source = svg(&doc(stroke), &opt);
         assert!(source.contains("crispEdges"));
-        let body = &source[source.find("<defs").unwrap()..source.rfind("</svg>").unwrap()];
-        let transported = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1920\" height=\"1080\"><g transform=\"translate(0 1080) scale(1 -1)\">{body}</g></svg>"
+        let difference = compare_native(&source, "<defs", 1, &pre, &post.pixels());
+        assert_eq!(
+            (difference.painted_pixels, difference.rgb_error()),
+            (expected_union, expected_error)
         );
-        let tree = resvg::usvg::Tree::from_str(&transported, &Default::default()).unwrap();
-        let mut pixmap = resvg::tiny_skia::Pixmap::new(1920, 1080).unwrap();
-        pixmap.data_mut().copy_from_slice(&pre);
-        resvg::render(
-            &tree,
-            resvg::tiny_skia::Transform::identity(),
-            &mut pixmap.as_mut(),
-        );
-        let native = decode(post);
-        assert_eq!(native.len(), pre.len());
-        assert_eq!(pixmap.data().len(), pre.len());
-        let mut union = 0;
-        let mut error = 0u64;
-        for ((actual, expected), prior) in pixmap
-            .data()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(native.as_chunks::<4>().0.iter())
-            .zip(pre.as_chunks::<4>().0.iter())
-        {
-            if actual != prior || expected != prior {
-                union += 1;
-            }
-            for i in 0..3 {
-                error += u64::from(actual[i].abs_diff(expected[i]));
-            }
-        }
-        assert_eq!((union, error), (expected_union, expected_error));
     }
 }
 
@@ -489,56 +513,76 @@ fn synthetic_serialized_size5_pdf_uses_fallback() {
 
 #[test]
 fn serialized_interval_svg_tracks_native() {
-    use std::io::Read;
-    let decode = |bytes: &[u8]| {
-        let mut out = Vec::new();
-        flate2::read::ZlibDecoder::new(bytes)
-            .read_to_end(&mut out)
-            .unwrap();
-        out
-    };
-    type Case<'a> = (
+    type Case = (
         f32,
         bool,
         bool,
-        &'a [u8],
-        &'a [u8],
+        NativeFrame,
+        NativeFrame,
         [(usize, u64, u8, u64, u8); 2],
     );
-    let cases: [Case<'_>; 7] = [
+    let cases: [Case; 7] = [
         (
             3.0,
             false,
             false,
-            include_bytes!("../../../conformance/old-pencil-counterexample/interval-3_plain-1.z"),
-            include_bytes!("../../../conformance/old-pencil-counterexample/interval-3_plain-2.z"),
+            NativeFrame::crop(
+                BROWN,
+                [115, 850],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/interval-3_plain-1.png"),
+            ),
+            NativeFrame::crop(
+                BROWN,
+                [230, 620],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/interval-3_plain-2.png"),
+            ),
             [(131, 209, 2, 12528, 152), (533, 829, 2, 66555, 190)],
         ),
         (
             3.0,
             true,
             false,
-            include_bytes!("../../../conformance/old-pencil-counterexample/interval-3_reflect-1.z"),
-            include_bytes!("../../../conformance/old-pencil-counterexample/interval-3_reflect-2.z"),
+            NativeFrame::crop(
+                SLATE,
+                [132, 850],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/interval-3_reflect-1.png"),
+            ),
+            NativeFrame::crop(
+                SLATE,
+                [264, 620],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/interval-3_reflect-2.png"),
+            ),
             [(132, 171, 2, 15164, 197), (523, 679, 2, 59019, 196)],
         ),
         (
             12.0,
             false,
             false,
-            include_bytes!("../../../conformance/old-pencil-counterexample/interval-12_plain-1.z"),
-            include_bytes!("../../../conformance/old-pencil-counterexample/interval-12_plain-2.z"),
+            NativeFrame::crop(
+                BROWN,
+                [112, 847],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/interval-12_plain-1.png"),
+            ),
+            NativeFrame::crop(
+                BROWN,
+                [224, 614],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/interval-12_plain-2.png"),
+            ),
             [(545, 845, 2, 74342, 183), (2165, 3334, 2, 321060, 190)],
         ),
         (
             12.0,
             true,
             false,
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/interval-12_reflect-1.z"
+            NativeFrame::crop(
+                SLATE,
+                [128, 847],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/interval-12_reflect-1.png"),
             ),
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/interval-12_reflect-2.z"
+            NativeFrame::crop(
+                SLATE,
+                [257, 614],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/interval-12_reflect-2.png"),
             ),
             [(549, 771, 3, 64350, 203), (2171, 3116, 3, 253887, 203)],
         ),
@@ -546,11 +590,15 @@ fn serialized_interval_svg_tracks_native() {
             4.25,
             false,
             false,
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/interval-4_25_plain-1.z"
+            NativeFrame::crop(
+                BROWN,
+                [115, 850],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/interval-4_25_plain-1.png"),
             ),
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/interval-4_25_plain-2.z"
+            NativeFrame::crop(
+                BROWN,
+                [229, 619],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/interval-4_25_plain-2.png"),
             ),
             [(195, 315, 10, 23624, 177), (765, 1221, 2, 107378, 189)],
         ),
@@ -558,32 +606,45 @@ fn serialized_interval_svg_tracks_native() {
             7.25,
             false,
             true,
-            include_bytes!("../../../conformance/old-pencil-counterexample/interval-7_25_flat-1.z"),
-            include_bytes!("../../../conformance/old-pencil-counterexample/interval-7_25_flat-2.z"),
+            NativeFrame::crop(
+                BROWN,
+                [114, 848],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/interval-7_25_flat-1.png"),
+            ),
+            NativeFrame::crop(
+                BROWN,
+                [227, 617],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/interval-7_25_flat-2.png"),
+            ),
             [(333, 513, 2, 47185, 182), (1340, 2055, 3, 193584, 190)],
         ),
         (
             4.25,
             true,
             true,
-            include_bytes!("../../../conformance/old-pencil-counterexample/stretched-1.z"),
-            include_bytes!("../../../conformance/old-pencil-counterexample/stretched-2.z"),
+            NativeFrame::crop(
+                SLATE,
+                [97, 850],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/stretched-1.png"),
+            ),
+            NativeFrame::crop(
+                SLATE,
+                [195, 619],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/stretched-2.png"),
+            ),
             [(321, 420, 2, 34048, 202), (1292, 1672, 3, 142437, 203)],
         ),
     ];
     for (size, reflected, flat, post1, post2, metrics) in cases {
-        let pre = decode(if reflected {
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/serialized5-reflect-pre.z"
-            )
+        let pre = NativeFrame::pixels(if reflected {
+            NativeFrame::backdrop(SLATE)
         } else {
-            include_bytes!("../../../conformance/old-pencil-counterexample/serialized5-plain-pre.z")
+            NativeFrame::backdrop(BROWN)
         });
         assert_eq!(pre.len(), 1920 * 1080 * 4);
-        let mut payload = include_bytes!(
-            "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-        )
-        .to_vec();
+        let mut payload =
+            include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload")
+                .to_vec();
         for offset in [2631, 2639] {
             payload[offset..offset + 4].copy_from_slice(&size.to_le_bytes());
         }
@@ -626,42 +687,15 @@ fn serialized_interval_svg_tracks_native() {
         assert!(profile_svg.contains("crispEdges"));
         assert!(!fallback_svg.contains("crispEdges"));
         for (index, post) in [post1, post2].into_iter().enumerate() {
-            let native = decode(post);
+            let native = post.pixels();
             assert_eq!(native.len(), pre.len());
             let evaluate = |source: &str, start: &str| {
-                let body = &source[source.find(start).unwrap()..source.rfind("</svg>").unwrap()];
-                let scale = index + 1;
-                let transported = format!(
-                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1920\" height=\"1080\"><g transform=\"translate(0 1080) scale(1 -1) scale({scale})\">{body}</g></svg>"
-                );
-                let tree = resvg::usvg::Tree::from_str(&transported, &Default::default()).unwrap();
-                let mut pixmap = resvg::tiny_skia::Pixmap::new(1920, 1080).unwrap();
-                pixmap.data_mut().copy_from_slice(&pre);
-                resvg::render(
-                    &tree,
-                    resvg::tiny_skia::Transform::identity(),
-                    &mut pixmap.as_mut(),
-                );
-                assert_eq!(pixmap.data().len(), pre.len());
-                let (mut union, mut error, mut maximum) = (0, 0u64, 0u8);
-                for ((a, b), prior) in pixmap
-                    .data()
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(native.as_chunks::<4>().0.iter())
-                    .zip(pre.as_chunks::<4>().0.iter())
-                {
-                    if a != prior || b != prior {
-                        union += 1;
-                    }
-                    for i in 0..3 {
-                        let d = a[i].abs_diff(b[i]);
-                        error += u64::from(d);
-                        maximum = maximum.max(d);
-                    }
-                }
-                (union, error, maximum)
+                let difference = compare_native(source, start, index + 1, &pre, &native);
+                (
+                    difference.painted_pixels,
+                    difference.rgb_error(),
+                    difference.max_rgb_error(),
+                )
             };
             let profile = evaluate(&profile_svg, "<defs");
             let fallback = evaluate(&fallback_svg, "<line");
@@ -692,22 +726,10 @@ fn serialized_interval_inward_neighbors_are_admitted() {
 
 #[test]
 fn stretched_transparent_native_rgba_comparison() {
-    use std::io::Read;
-    let decode = |bytes: &[u8]| {
-        let mut out = Vec::new();
-        flate2::read::ZlibDecoder::new(bytes)
-            .read_to_end(&mut out)
-            .unwrap();
-        out
-    };
-    let pre = decode(include_bytes!(
-        "../../../conformance/old-pencil-counterexample/stretched-transparent-pre.z"
-    ));
+    let pre = NativeFrame::backdrop(TRANSPARENT).pixels();
     assert_eq!(pre.len(), 1920 * 1080 * 4);
-    let mut payload = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
+    let mut payload =
+        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
     for offset in [2631, 2639] {
         payload[offset..offset + 4].copy_from_slice(&4.25_f32.to_le_bytes());
     }
@@ -739,11 +761,13 @@ fn stretched_transparent_native_rgba_comparison() {
     let fallback_svg = svg(&doc, &plain);
     assert!(profile_svg.contains("crispEdges"));
     assert!(!fallback_svg.contains("crispEdges"));
-    type Case<'a> = (&'a [u8], usize, [u64; 4], [u8; 4], [u64; 4], [u8; 4]);
-    let cases: [Case<'_>; 2] = [
+    type Case = (NativeFrame, usize, [u64; 4], [u8; 4], [u64; 4], [u8; 4]);
+    let cases: [Case; 2] = [
         (
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/stretched-transparent-1.z"
+            NativeFrame::crop(
+                TRANSPARENT,
+                [97, 850],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/stretched-transparent-1.png"),
             ),
             163,
             [71, 95, 99, 46],
@@ -752,8 +776,10 @@ fn stretched_transparent_native_rgba_comparison() {
             [240, 48, 160, 254],
         ),
         (
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/stretched-transparent-2.z"
+            NativeFrame::crop(
+                TRANSPARENT,
+                [195, 619],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/stretched-transparent-2.png"),
             ),
             630,
             [306, 384, 382, 233],
@@ -765,41 +791,15 @@ fn stretched_transparent_native_rgba_comparison() {
     for (index, (post, expected_diff, expected_sum, expected_max, baseline_sum, baseline_max)) in
         cases.into_iter().enumerate()
     {
-        let native = decode(post);
+        let native = post.pixels();
         assert_eq!(native.len(), pre.len());
         let evaluate = |source: &str, start: &str| {
-            let body = &source[source.find(start).unwrap()..source.rfind("</svg>").unwrap()];
-            let scale = index + 1;
-            let transported = format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1920\" height=\"1080\"><g transform=\"translate(0 1080) scale(1 -1) scale({scale})\">{body}</g></svg>"
-            );
-            let tree = resvg::usvg::Tree::from_str(&transported, &Default::default()).unwrap();
-            let mut pixmap = resvg::tiny_skia::Pixmap::new(1920, 1080).unwrap();
-            pixmap.data_mut().copy_from_slice(&pre);
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut pixmap.as_mut(),
-            );
-            assert_eq!(pixmap.data().len(), pre.len());
-            let (mut diff, mut sums, mut max) = (0, [0u64; 4], [0u8; 4]);
-            for (a, b) in pixmap
-                .data()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(native.as_chunks::<4>().0.iter())
-            {
-                if a != b {
-                    diff += 1;
-                }
-                for i in 0..4 {
-                    let d = a[i].abs_diff(b[i]);
-                    sums[i] += u64::from(d);
-                    max[i] = max[i].max(d);
-                }
-            }
-            (diff, sums, max)
+            let difference = compare_native(source, start, index + 1, &pre, &native);
+            (
+                difference.differing_pixels,
+                difference.total,
+                difference.maximum,
+            )
         };
         assert_eq!(
             evaluate(&profile_svg, "<defs"),
@@ -812,13 +812,7 @@ fn stretched_transparent_native_rgba_comparison() {
 
 #[test]
 fn zero_alpha_svg_profile_leaves_native_prior_unchanged() {
-    use std::io::Read;
-    let mut pre = Vec::new();
-    flate2::read::ZlibDecoder::new(
-        include_bytes!("../../../conformance/old-pencil-color/varied-pre.rgba.zlib").as_slice(),
-    )
-    .read_to_end(&mut pre)
-    .unwrap();
+    let pre = NativeFrame::backdrop(BLUE).pixels();
     assert_eq!(pre.len(), 1920 * 1080 * 4);
     let d = doc(stroke(0x0024a0d8));
     let mut opt = RenderOptions::default();
@@ -842,32 +836,28 @@ fn zero_alpha_svg_profile_leaves_native_prior_unchanged() {
 
 #[test]
 fn serialized_dots_and_threshold_svg_track_native() {
-    use std::io::Read;
-    let decode = |bytes: &[u8]| {
-        let mut out = Vec::new();
-        flate2::read::ZlibDecoder::new(bytes)
-            .read_to_end(&mut out)
-            .unwrap();
-        out
-    };
-    type Case<'a> = (
+    type Case = (
         f32,
         u32,
         Option<f32>,
         u16,
         bool,
-        &'a [u8],
+        NativeFrame,
         (usize, u64, u8),
         u64,
     );
-    let cases: [Case<'_>; 8] = [
+    let cases: [Case; 8] = [
         (
             12.0,
             0x8024a0d8,
             Some(0.0),
             2,
             false,
-            include_bytes!("../../../conformance/old-pencil-counterexample/dot-12-visible-1.z"),
+            NativeFrame::crop(
+                BROWN,
+                [130, 866],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/dot-12-visible-1.png"),
+            ),
             (22, 27, 1),
             4012,
         ),
@@ -877,7 +867,11 @@ fn serialized_dots_and_threshold_svg_track_native() {
             Some(0.5),
             2,
             false,
-            include_bytes!("../../../conformance/old-pencil-counterexample/dot-5-post.z"),
+            NativeFrame::crop(
+                BROWN,
+                [131, 867],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/dot-5-post.png"),
+            ),
             (6, 10, 1),
             1151,
         ),
@@ -887,7 +881,11 @@ fn serialized_dots_and_threshold_svg_track_native() {
             None,
             0,
             false,
-            include_bytes!("../../../conformance/old-pencil-counterexample/dot-425-post.z"),
+            NativeFrame::crop(
+                BROWN,
+                [132, 868],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/dot-425-post.png"),
+            ),
             (4, 5, 1),
             761,
         ),
@@ -897,7 +895,11 @@ fn serialized_dots_and_threshold_svg_track_native() {
             Some(0.5),
             2,
             false,
-            include_bytes!("../../../conformance/old-pencil-counterexample/dot-8-post.z"),
+            NativeFrame::crop(
+                BROWN,
+                [130, 866],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/dot-8-post.png"),
+            ),
             (22, 32, 1),
             2695,
         ),
@@ -907,7 +909,11 @@ fn serialized_dots_and_threshold_svg_track_native() {
             Some(1.0),
             2,
             false,
-            include_bytes!("../../../conformance/old-pencil-counterexample/dot-3_full-post.z"),
+            NativeFrame::crop(
+                BROWN,
+                [132, 867],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/dot-3_full-post.png"),
+            ),
             (4, 2, 1),
             1417,
         ),
@@ -917,9 +923,7 @@ fn serialized_dots_and_threshold_svg_track_native() {
             Some(0.0),
             2,
             false,
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/serialized5-plain-pre.z"
-            ),
+            NativeFrame::backdrop(BROWN),
             (0, 0, 0),
             6212,
         ),
@@ -929,8 +933,12 @@ fn serialized_dots_and_threshold_svg_track_native() {
             Some(0.5),
             51,
             true,
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/dot-threshold_below-post.z"
+            NativeFrame::crop(
+                BROWN,
+                [97, 977],
+                include_bytes!(
+                    "fixtures/native/itest_pens/old_pencil/dot-threshold_below-post.png"
+                ),
             ),
             (27, 42, 1),
             3103,
@@ -941,22 +949,23 @@ fn serialized_dots_and_threshold_svg_track_native() {
             Some(0.5),
             52,
             true,
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/dot-threshold_exact-post.z"
+            NativeFrame::crop(
+                BROWN,
+                [97, 977],
+                include_bytes!(
+                    "fixtures/native/itest_pens/old_pencil/dot-threshold_exact-post.png"
+                ),
             ),
             (35, 68, 2),
             3554,
         ),
     ];
-    let pre = decode(include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized5-plain-pre.z"
-    ));
+    let pre = NativeFrame::backdrop(BROWN).pixels();
     assert_eq!(pre.len(), 1920 * 1080 * 4);
     for (size, argb, pressure, delta, origin100, post, expected, baseline) in cases {
-        let mut payload = include_bytes!(
-            "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-        )
-        .to_vec();
+        let mut payload =
+            include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload")
+                .to_vec();
         for offset in [2631, 2639] {
             payload[offset..offset + 4].copy_from_slice(&size.to_le_bytes());
         }
@@ -990,41 +999,15 @@ fn serialized_dots_and_threshold_svg_track_native() {
         let fallback = svg(&d, &plain);
         assert!(profile.contains("crispEdges"));
         assert!(!fallback.contains("crispEdges"));
-        let native = decode(post);
+        let native = post.pixels();
         assert_eq!(native.len(), pre.len());
         let evaluate = |source: &str, start: &str| {
-            let body = &source[source.find(start).unwrap()..source.rfind("</svg>").unwrap()];
-            let transported = format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1920\" height=\"1080\"><g transform=\"translate(0 1080) scale(1 -1)\">{body}</g></svg>"
-            );
-            let tree = resvg::usvg::Tree::from_str(&transported, &Default::default()).unwrap();
-            let mut pixmap = resvg::tiny_skia::Pixmap::new(1920, 1080).unwrap();
-            pixmap.data_mut().copy_from_slice(&pre);
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut pixmap.as_mut(),
-            );
-            assert_eq!(pixmap.data().len(), pre.len());
-            let (mut union, mut error, mut max) = (0, 0u64, 0u8);
-            for ((a, b), p) in pixmap
-                .data()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(native.as_chunks::<4>().0.iter())
-                .zip(pre.as_chunks::<4>().0.iter())
-            {
-                if a != p || b != p {
-                    union += 1;
-                }
-                for i in 0..3 {
-                    let d = a[i].abs_diff(b[i]);
-                    error += u64::from(d);
-                    max = max.max(d);
-                }
-            }
-            (union, error, max)
+            let difference = compare_native(source, start, 1, &pre, &native);
+            (
+                difference.painted_pixels,
+                difference.rgb_error(),
+                difference.max_rgb_error(),
+            )
         };
         assert_eq!(evaluate(&profile, "<defs"), expected);
         let fallback_start = if fallback.contains("<line") {
@@ -1053,10 +1036,8 @@ fn one_point_saved_stroke_keeps_svg_fallback() {
 
 #[test]
 fn serialized_two_point_dot_svg_matches_204_point_native_control() {
-    let mut payload = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
+    let mut payload =
+        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
     for off in [2631, 2639] {
         payload[off..off + 4].copy_from_slice(&8.0_f32.to_le_bytes());
     }
@@ -1109,22 +1090,10 @@ fn serialized_two_point_dot_svg_matches_204_point_native_control() {
 
 #[test]
 fn serialized_rapid_bend_svg_tracks_native() {
-    use std::io::Read;
-    let decode = |bytes: &[u8]| {
-        let mut out = Vec::new();
-        flate2::read::ZlibDecoder::new(bytes)
-            .read_to_end(&mut out)
-            .unwrap();
-        out
-    };
-    let pre = decode(include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized5-plain-pre.z"
-    ));
+    let pre = NativeFrame::backdrop(BROWN).pixels();
     assert_eq!(pre.len(), 1920 * 1080 * 4);
-    let mut payload = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
+    let mut payload =
+        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
     for off in [2631, 2639] {
         payload[off..off + 4].copy_from_slice(&12.0_f32.to_le_bytes());
     }
@@ -1248,10 +1217,14 @@ fn serialized_rapid_bend_svg_tracks_native() {
     let explicit = doc(explicit);
     assert_eq!(svg(&explicit, &opt), profile_svg);
     assert_eq!(svg(&explicit, &plain), fallback_svg);
-    type Case<'a> = (&'a [u8], usize, u64, u8, u64, u8);
-    let cases: [Case<'_>; 2] = [
+    type Case = (NativeFrame, usize, u64, u8, u64, u8);
+    let cases: [Case; 2] = [
         (
-            include_bytes!("../../../conformance/old-pencil-counterexample/rapid-bend-1.z"),
+            NativeFrame::crop(
+                BROWN,
+                [94, 859],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/rapid-bend-1.png"),
+            ),
             751,
             1188,
             3,
@@ -1259,7 +1232,11 @@ fn serialized_rapid_bend_svg_tracks_native() {
             162,
         ),
         (
-            include_bytes!("../../../conformance/old-pencil-counterexample/rapid-bend-2.z"),
+            NativeFrame::crop(
+                BROWN,
+                [188, 639],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/rapid-bend-2.png"),
+            ),
             3088,
             4738,
             3,
@@ -1272,42 +1249,15 @@ fn serialized_rapid_bend_svg_tracks_native() {
         (post, expected_union, expected_error, expected_max, baseline_error, baseline_max),
     ) in cases.into_iter().enumerate()
     {
-        let native = decode(post);
+        let native = post.pixels();
         assert_eq!(native.len(), pre.len());
         let evaluate = |source: &str, start: &str| {
-            let body = &source[source.find(start).unwrap()..source.rfind("</svg>").unwrap()];
-            let scale = index + 1;
-            let transported = format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1920\" height=\"1080\"><g transform=\"translate(0 1080) scale(1 -1) scale({scale})\">{body}</g></svg>"
-            );
-            let tree = resvg::usvg::Tree::from_str(&transported, &Default::default()).unwrap();
-            let mut pixmap = resvg::tiny_skia::Pixmap::new(1920, 1080).unwrap();
-            pixmap.data_mut().copy_from_slice(&pre);
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut pixmap.as_mut(),
-            );
-            assert_eq!(pixmap.data().len(), pre.len());
-            let (mut union, mut error, mut max) = (0, 0u64, 0u8);
-            for ((a, b), p) in pixmap
-                .data()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(native.as_chunks::<4>().0.iter())
-                .zip(pre.as_chunks::<4>().0.iter())
-            {
-                if a != p || b != p {
-                    union += 1;
-                }
-                for i in 0..3 {
-                    let d = a[i].abs_diff(b[i]);
-                    error += u64::from(d);
-                    max = max.max(d);
-                }
-            }
-            (union, error, max)
+            let difference = compare_native(source, start, index + 1, &pre, &native);
+            (
+                difference.painted_pixels,
+                difference.rgb_error(),
+                difference.max_rgb_error(),
+            )
         };
         assert_eq!(
             evaluate(&profile_svg, "<defs"),
@@ -1320,20 +1270,8 @@ fn serialized_rapid_bend_svg_tracks_native() {
 
 #[test]
 fn resolved_synthetic_archive_svg_tracks_native() {
-    use std::io::Read;
-    let decode = |bytes: &[u8]| {
-        let mut out = Vec::new();
-        flate2::read::ZlibDecoder::new(bytes)
-            .read_to_end(&mut out)
-            .unwrap();
-        out
-    };
-    let pre = decode(include_bytes!(
-        "../../../conformance/old-pencil-color/varied-pre.rgba.zlib"
-    ));
-    assert_eq!(pre.len(), 1920 * 1080 * 4);
     let archive = sdocx::parse_bytes(include_bytes!(
-        "../../../conformance/old-pencil-counterexample/resolved-synthetic.sdocx"
+        "fixtures/native/itest_pens/old_pencil/resolved-synthetic.sdocx"
     ))
     .unwrap();
     let strokes: Vec<_> = archive
@@ -1361,80 +1299,59 @@ fn resolved_synthetic_archive_svg_tracks_native() {
     let fallback = svg(&document, &plain);
     assert!(profile.contains("crispEdges"));
     assert!(!fallback.contains("crispEdges"));
-    type Case<'a> = (&'a [u8], usize, u64, u8, u64, u8);
-    let cases: [Case<'_>; 2] = [
+
+    let prior = NativeFrame::backdrop(BLUE).pixels();
+    for (scale, frame, painted, error, fallback_error, fallback_max) in [
         (
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/serialized-pencil-color-post.rgba.zlib"
+            1,
+            NativeFrame::crop(
+                BLUE,
+                [113, 848],
+                include_bytes!(
+                    "fixtures/native/itest_pens/old_pencil/serialized-pencil-color-post.png"
+                ),
             ),
             420,
             469,
-            2,
             23166,
             60,
         ),
         (
-            include_bytes!(
-                "../../../conformance/old-pencil-counterexample/serialized_color_scale2-top.rgba.zlib"
+            2,
+            NativeFrame::crop(
+                BLUE,
+                [226, 616],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/resolved-2x.png"),
             ),
             1654,
             1856,
-            2,
             96750,
             63,
         ),
-    ];
-    for (index, (post, union, error, max, base_error, base_max)) in cases.into_iter().enumerate() {
-        let native = decode(post);
-        assert_eq!(native.len(), pre.len());
-        let evaluate = |source: &str, start: &str| {
-            let body = &source[source.find(start).unwrap()..source.rfind("</svg>").unwrap()];
-            let scale = index + 1;
-            let transported = format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1920\" height=\"1080\"><g transform=\"translate(0 1080) scale(1 -1) scale({scale})\">{body}</g></svg>"
-            );
-            let tree = resvg::usvg::Tree::from_str(&transported, &Default::default()).unwrap();
-            let mut pixmap = resvg::tiny_skia::Pixmap::new(1920, 1080).unwrap();
-            pixmap.data_mut().copy_from_slice(&pre);
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut pixmap.as_mut(),
-            );
-            assert_eq!(pixmap.data().len(), pre.len());
-            let (mut n, mut sum, mut maximum) = (0, 0u64, 0u8);
-            for ((a, b), p) in pixmap
-                .data()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(native.as_chunks::<4>().0.iter())
-                .zip(pre.as_chunks::<4>().0.iter())
-            {
-                if a != p || b != p {
-                    n += 1;
-                }
-                for i in 0..3 {
-                    let d = a[i].abs_diff(b[i]);
-                    sum += u64::from(d);
-                    maximum = maximum.max(d);
-                }
-            }
-            (n, sum, maximum)
-        };
-        assert_eq!(evaluate(&profile, "<defs"), (union, error, max));
-        let actual = evaluate(&fallback, "<line");
-        assert_eq!((actual.1, actual.2), (base_error, base_max));
+    ] {
+        let expected = frame.pixels();
+        let pencil = compare_native(&profile, "<defs", scale, &prior, &expected);
+        assert_eq!(
+            (
+                pencil.painted_pixels,
+                pencil.rgb_error(),
+                pencil.max_rgb_error()
+            ),
+            (painted, error, 2)
+        );
+        let ordinary = compare_native(&fallback, "<line", scale, &prior, &expected);
+        assert_eq!(
+            (ordinary.rgb_error(), ordinary.max_rgb_error()),
+            (fallback_error, fallback_max)
+        );
     }
 }
 
 #[test]
 fn serialized_positive_zero_rotation_is_admitted() {
-    use std::io::Read;
-    let mut b = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
+    use sha2::Digest;
+    let mut b =
+        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
     b[14] |= 1;
     b.splice(105..105, 0.0f32.to_le_bytes());
     b[..4].copy_from_slice(&141u32.to_le_bytes());
@@ -1488,10 +1405,8 @@ fn serialized_positive_zero_rotation_is_admitted() {
         channels.extend_from_slice(&(*value as f32).to_le_bytes());
     }
     assert_eq!(
-        channels,
-        include_bytes!(
-            "../../../conformance/old-pencil-counterexample/rotation-pointshift.channels"
-        )
+        format!("{:x}", sha2::Sha256::digest(&channels)),
+        "e9ec59bc4f60a7f969e46a3f7837df66358d167bfe6369fee00989ba87678655"
     );
     let d = doc(s.clone());
     let plain = RenderOptions::default();
@@ -1501,52 +1416,21 @@ fn serialized_positive_zero_rotation_is_admitted() {
     let fallback = svg(&d, &plain);
     assert!(profile.contains("crispEdges"));
     assert!(!fallback.contains("crispEdges"));
-    let decode = |bytes: &[u8]| {
-        let mut out = Vec::new();
-        flate2::read::ZlibDecoder::new(bytes)
-            .read_to_end(&mut out)
-            .unwrap();
-        out
-    };
-    let pre = decode(include_bytes!(
-        "../../../conformance/old-pencil-color/varied-pre.rgba.zlib"
-    ));
-    let native = decode(include_bytes!(
-        "../../../conformance/old-pencil-counterexample/rotation-pointshift-top.z"
+    let pre = NativeFrame::backdrop(BLUE).pixels();
+    let native = NativeFrame::pixels(NativeFrame::crop(
+        BLUE,
+        [213, 748],
+        include_bytes!("fixtures/native/itest_pens/old_pencil/rotation-pointshift-top.png"),
     ));
     assert_eq!(native.len(), 1920 * 1080 * 4);
     assert_eq!(pre.len(), native.len());
     let evaluate = |source: &str, start: &str| {
-        let body = &source[source.find(start).unwrap()..source.rfind("</svg>").unwrap()];
-        let transport = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1920\" height=\"1080\"><g transform=\"translate(0 1080) scale(1 -1)\">{body}</g></svg>"
-        );
-        let tree = resvg::usvg::Tree::from_str(&transport, &Default::default()).unwrap();
-        let mut pix = resvg::tiny_skia::Pixmap::new(1920, 1080).unwrap();
-        pix.data_mut().copy_from_slice(&pre);
-        resvg::render(
-            &tree,
-            resvg::tiny_skia::Transform::identity(),
-            &mut pix.as_mut(),
-        );
-        let (mut diff, mut sum, mut max) = (0, 0u64, 0u8);
-        for (a, b) in pix
-            .data()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(native.as_chunks::<4>().0.iter())
-        {
-            if a != b {
-                diff += 1
-            }
-            for i in 0..3 {
-                let d = a[i].abs_diff(b[i]);
-                sum += u64::from(d);
-                max = max.max(d);
-            }
-        }
-        (diff, sum, max)
+        let difference = compare_native(source, start, 1, &pre, &native);
+        (
+            difference.differing_pixels,
+            difference.rgb_error(),
+            difference.max_rgb_error(),
+        )
     };
     assert_eq!(evaluate(&profile, "<defs"), (350, 469, 2));
     assert_eq!(evaluate(&fallback, "<line"), (421, 23166, 60));
@@ -1600,10 +1484,8 @@ fn serialized_positive_zero_rotation_is_admitted() {
 
 #[test]
 fn synthetic_serialized_pencil_tolerance_variants_preserve_vector_output() {
-    let payload = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
+    let payload =
+        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
     let decode = |b: &[u8]| {
         let o = StoredObject {
             object_type: ObjectType::Stroke,
@@ -1687,10 +1569,8 @@ fn synthetic_serialized_pencil_tolerance_variants_preserve_vector_output() {
 
 #[test]
 fn synthetic_serialized_pencil_density_variants_preserve_vector_output() {
-    let payload = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
+    let payload =
+        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
     let decode = |b: &[u8]| {
         let o = StoredObject {
             object_type: ObjectType::Stroke,
@@ -1789,10 +1669,8 @@ fn synthetic_serialized_pencil_density_variants_preserve_vector_output() {
 
 #[test]
 fn synthetic_serialized_pencil_fixed_width_variants_preserve_vector_output() {
-    let payload = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
+    let payload =
+        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
     let decode = |b: &[u8]| {
         let o = StoredObject {
             object_type: ObjectType::Stroke,
@@ -1901,10 +1779,8 @@ fn synthetic_serialized_pencil_fixed_width_variants_preserve_vector_output() {
 
 #[test]
 fn explicit_serialized_pencil_stroke_type_zero_matches_implicit() {
-    let mut payload = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
+    let mut payload =
+        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
     let decode = |b: &[u8]| {
         let o = StoredObject {
             object_type: ObjectType::Stroke,

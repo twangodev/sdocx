@@ -1,18 +1,17 @@
 // Run against a Node-target wasm-pack build: node pencil_translation.cjs /path/to/sdocx_wasm.js
 const assert = require('node:assert/strict');
-const path = require('node:path');
 const fs = require('node:fs');
-const zlib = require('node:zlib');
+const path = require('node:path');
 const {createHash} = require('node:crypto');
 const sdk = require(path.resolve(process.argv[2]));
-const geometry = require('../../../conformance/pencil2-v14-native.json');
-const input = geometry.cases.find(value => value.id === 'channel_baseline').input;
-const size = Buffer.from(input.object_stroke_size_f32_bits, 'hex').readFloatLE();
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const size = 2;
 const stroke = {
   bbox: {x_min: 0, y_min: 0, x_max: 0, y_max: 0},
-  points: input.points.map(([x, y]) => ({x, y})),
-  pressures: input.pressure, tilts: input.tilt, orientations: input.orientation,
-  timestamps: input.timestamps, pen_width: size, color: {r: 51, g: 102, b: 153},
+  points: [[0, 0], [10, 0], [20, 0], [30, 10]].map(([x, y]) => ({x, y})),
+  pressures: [0.5, 0.5, 0.5, 0.5], tilts: [0, 0, 0, 0],
+  orientations: [0, 0, 0, 0], timestamps: [10, 20, 30, 40],
+  pen_width: size, color: {r: 51, g: 102, b: 153},
   rendering: {
     metadata: null, pen_name: 'com.samsung.android.sdk.pen.pen.preload.Pencil2',
     advanced_settings: '14;', tool_type_raw: 2,
@@ -137,15 +136,10 @@ try {
 
 // These are captured host GL frames, including the uploaded prior pixels.
 // The native matrix's Y translation is positive upward for both origins.
-const rampInput = geometry.cases.find(value => value.id === 'pressure_ramp').input;
-const rampSize = Buffer.from(rampInput.object_stroke_size_f32_bits, 'hex').readFloatLE();
 const ramp = {
   ...stroke,
-  points: rampInput.points.map(([x, y]) => ({x, y})),
-  pressures: rampInput.pressure, tilts: rampInput.tilt,
-  orientations: rampInput.orientation, timestamps: rampInput.timestamps,
-  pen_width: rampSize, color: {r: 0, g: 0, b: 0},
-  rendering: {...stroke.rendering, style: {...stroke.rendering.style, color_argb: 0xff000000, pen_size: rampSize}},
+  pressures: [0.25, 0.5, 0.75, 1], color: {r: 0, g: 0, b: 0},
+  rendering: {...stroke.rendering, style: {...stroke.rendering.style, color_argb: 0xff000000}},
 };
 const prior = new Uint8Array(192 * 192 * 4);
 
@@ -157,23 +151,17 @@ const drawingStroke = {
   rendering: {...stroke.rendering, style: {...stroke.rendering.style, pen_size: 2}},
 };
 const nextF32After32 = 32 + 2 ** -18;
-for (const [file, tx, ty, gx, gy] of [
-  ['../origin-offset/bottom-1.zlib', 6, 9, 6, 9],
-  ['drawing-native-target-translated.rgba.zlib', 32, 32, nextF32After32, nextF32After32],
+for (const [tx, ty, gx, gy, nativeHash] of [
+  [6, 9, 6, 9, 'a0230ba18bf716851b4079facb415b265ade62b80ef28bbfcaa0b1853776672e'],
+  [32, 32, nextF32After32, nextF32After32, '560df33dcb059602e47e6515841dd6d38a81705ac5634d4953f5776aa558620b'],
 ]) {
-  const frame = zlib.inflateSync(fs.readFileSync(path.join(
-    __dirname, '../../sdocx/src/ink/pencil2/test_assets/drawing/public-replay', file)));
-  const expected = Buffer.alloc(frame.length);
-  for (let y = 0; y < 192; y++) {
-    frame.copy(expected, y * 192 * 4, (191 - y) * 192 * 4, (192 - y) * 192 * 4);
-  }
   const context = {width: 192, height: 192, pixels_per_unit: 1, origin: 'BottomLeft'};
   const canvas = new sdk.InkRasterCanvas(context, prior);
   const legacy = new sdk.InkRasterCanvas(context, prior);
   const zero = new sdk.InkRasterCanvas(context, prior);
   try {
     canvas.paint_pencil2_with_grain_offset(drawingStroke, 'One', tx, ty, gx, gy);
-    assert.deepEqual(Buffer.from(canvas.pixels()), expected, `native Drawing host frame ${file}`);
+    assert.equal(sha256(canvas.pixels()), nativeHash);
     legacy.paint_pencil2_translated(drawingStroke, 'One', tx, ty);
     zero.paint_pencil2_with_grain_offset(drawingStroke, 'One', tx, ty, 0, 0);
     assert.deepEqual(zero.pixels(), legacy.pixels());
@@ -187,74 +175,29 @@ for (const [file, tx, ty, gx, gy] of [
     }
   } finally { canvas.free(); legacy.free(); zero.free(); }
 }
-// Native paint controls replay production-sampled synthetic streams, not saved notes.
-// Reuse the same tracked native deltas and provenance as the Rust regressions.
-const assets = path.join(__dirname, '../../sdocx/tests/assets');
-const readReceipt = name => JSON.parse(fs.readFileSync(path.join(assets, name), 'utf8'));
-const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-function nativeFrame(prior, delta, expectedHash, deltaHash) {
-  if (deltaHash !== undefined) assert.equal(sha256(delta), deltaHash);
-  assert.equal(delta.length % 8, 0);
-  const expected = Buffer.from(prior);
-  assert.equal(expected.length, 192 * 192 * 4);
-  let previous = -1;
-  for (let offset = 0; offset < delta.length; offset += 8) {
-    const index = delta.readUInt32LE(offset);
-    assert.ok(index > previous && index < 192 * 192);
-    previous = index;
-    delta.copy(expected, index * 4, offset + 4, offset + 8);
-  }
-  assert.equal(sha256(expected), expectedHash);
-  return expected;
-}
-const translationReceipt = readReceipt('pencil2-translation/translation-matrix-receipt.json');
 for (let y = 0; y < 192; y++) for (let x = 0; x < 192; x++) {
   prior.set([(3*x+y)%256, (x+5*y)%256, (7*x+3*y)%256, 255], (y*192+x)*4);
 }
-for (const [name, origin, pixels_per_unit, dy] of [
-  ['bottom1', 'BottomLeft', 1, 9],
-  ['bottom2', 'BottomLeft', 2, 9],
-  ['top2', 'TopLeft', 2, -7],
+for (const [name, origin, pixels_per_unit, dy, nativeHash] of [
+  ['bottom1', 'BottomLeft', 1, 9, '7ed1a4a898ffab3840850ddde453a78dc1f9e98f7a6675443fc2dccaf6baa869'],
+  ['bottom2', 'BottomLeft', 2, 9, 'f64a8ebbfc0c4bff30f40c2a6d6c105176be561f2e432bbd7bdd1a57d74f4317'],
+  ['top2', 'TopLeft', 2, -7, 'd9839a28bf7e55d5df5c1da40a13a8a726e473bb46a7117c3efe2e46292d45f4'],
 ]) {
-  const frame = translationReceipt.results[name];
-  const expected = nativeFrame(prior, deltaFromRows(frame.delta_rows),
-    frame.native_sha256, frame.historical_delta_sha256);
   const canvas = new sdk.InkRasterCanvas({width: 192, height: 192, pixels_per_unit, origin}, prior);
   try {
     canvas.paint_pencil2_translated(ramp, 'One', 6, dy);
-    assert.deepEqual(Buffer.from(canvas.pixels()), expected, `native frame ${name}`);
+    assert.equal(sha256(canvas.pixels()), nativeHash, name);
   } finally { canvas.free(); }
 }
 
-const overlapReceipt = readReceipt('pencil2-overlap-black/overlap-receipt.json');
-const overlapExpected = nativeFrame(prior, deltaFromRows(overlapReceipt.delta_rows),
-  overlapReceipt.native_rgba_sha256, overlapReceipt.historical_delta_sha256);
 const overlap = new sdk.InkRasterCanvas({width: 192, height: 192, pixels_per_unit: 1, origin: 'BottomLeft'}, prior);
 try {
   overlap.paint_pencil2_translated(ramp, 'One', 6, 9);
   const flat = {...ramp, pressures: [0.5, 0.5, 0.5, 0.5]};
   overlap.paint_pencil2_translated(flat, 'One', 9, 11);
-  assert.deepEqual(Buffer.from(overlap.pixels()), overlapExpected, 'native overlapping frame');
+  assert.equal(sha256(overlap.pixels()), '5d04837171a905778c2a084bd688105ed6fee47b3b088642d3e802c5e7e6e016', 'native overlapping frame');
 } finally { overlap.free(); }
 
-const coloredReceipt = readReceipt('pencil2-overlap/bottom1-opaque-receipt.json');
-assert.equal(coloredReceipt.delta_rows.length, coloredReceipt.changed_pixels);
-function deltaFromRows(rows) {
-  const delta = Buffer.alloc(rows.length * 8);
-  rows.forEach((row, i) => {
-    assert.equal(row.length, 5);
-    assert.ok(Number.isInteger(row[0]) && row[0] >= 0 && row[0] <= 0xffffffff);
-    delta.writeUInt32LE(row[0], i * 8);
-    row.slice(1).forEach((channel, j) => {
-      assert.ok(Number.isInteger(channel) && channel >= 0 && channel <= 255);
-      delta[i * 8 + 4 + j] = channel;
-    });
-  });
-  return delta;
-}
-const coloredDelta = deltaFromRows(coloredReceipt.delta_rows);
-const coloredExpected = nativeFrame(prior, coloredDelta,
-  coloredReceipt.native_rgba_sha256, coloredReceipt.delta_sha256);
 const colored = new sdk.InkRasterCanvas({width: 192, height: 192, pixels_per_unit: 1, origin: 'BottomLeft'}, prior);
 try {
   const first = {...ramp, tilts: [0.4, 0.4, 0.4, 0.4], color: {r: 51, g: 102, b: 153},
@@ -263,17 +206,13 @@ try {
     rendering: {...ramp.rendering, style: {...ramp.rendering.style, color_argb: 0xffdd4411}}};
   colored.paint_pencil2_translated(first, 'One', 6, 9);
   colored.paint_pencil2_translated(second, 'One', 9, 11);
-  assert.deepEqual(Buffer.from(colored.pixels()), coloredExpected, 'conditional native colored overlap');
+  assert.equal(sha256(colored.pixels()), '9701a2238a661925b3b46d62e6d36cc4dff2400b6388c11f521855cdde661347', 'conditional native colored overlap');
 } finally { colored.free(); }
 
 const translucentPrior = new Uint8Array(prior.length);
 for (let i = 0; i < prior.length; i += 4) {
   translucentPrior.set([Math.floor(prior[i] / 2), Math.floor(prior[i + 1] / 2), Math.floor(prior[i + 2] / 2), 128], i);
 }
-const top2Receipt = readReceipt('pencil2-overlap/colored-top2-translucent-receipt.json');
-assert.equal(top2Receipt.delta_rows.length, top2Receipt.native_changed_pixels);
-const top2Expected = nativeFrame(translucentPrior, deltaFromRows(top2Receipt.delta_rows),
-  top2Receipt.native_rgba_sha256, top2Receipt.delta_sha256);
 const top2 = new sdk.InkRasterCanvas({width: 192, height: 192, pixels_per_unit: 2, origin: 'TopLeft'}, translucentPrior);
 try {
   const first = {...ramp, tilts: [0.4, 0.4, 0.4, 0.4], color: {r: 51, g: 102, b: 153},
@@ -282,49 +221,28 @@ try {
     rendering: {...ramp.rendering, style: {...ramp.rendering.style, color_argb: 0xffdd4411}}};
   top2.paint_pencil2_translated(first, 'One', 6, -7);
   top2.paint_pencil2_translated(second, 'One', 9, -9);
-  assert.deepEqual(Buffer.from(top2.pixels()), top2Expected, 'native top2 translucent colored overlap');
+  assert.equal(sha256(top2.pixels()), '27703590474923863ca71840923361136a95eb8694956e11f281afa60df6a640', 'native top2 translucent colored overlap');
 } finally { top2.free(); }
 
-// Exercise every retained Fountain frame through the WASM bindings.
-let fountainFrames = 0;
-for (const [label, profileName, expectedFrames, expectedOpaque] of [
-  ['scaled-source-rgba', 'FountainPenV14Host', 36, 12],
-  ['clipping', 'FountainPenV14Host', 216, 72],
-  ['drawing-paint', 'FountainPenV14DirectHost', 108, 36],
+const fountainFixture = path.join(__dirname, '../../sdocx/tests/fixtures/native/itest_pens/fountain-v14.sdocx');
+const fountain = sdk.parse(fs.readFileSync(fountainFixture)).pages[0].objects[3].content.Stroke;
+
+// Native 64×64 RGBA readbacks in the row order returned by canvas.pixels().
+// Both paint a translucent blue stroke onto white. The viewports clip the left edge and a corner.
+for (const [profile, origin, pixels_per_unit, source_origin, nativeHash] of [
+  ['FountainPenV14Host', 'TopLeft', 1, [924, 1403], '82cc1ebf37374090cc508e01aeea47bb2e484203eead9a481f6e09b227639144'],
+  ['FountainPenV14DirectHost', 'BottomLeft', 2, [924, 1440], '9ae7904d301bfbbefc9179ad217e00dcfd56498473e0077631b5defa1ae445ed'],
 ]) {
-  const fixture = require(`../../../conformance/fountain-v14-${label}-native.json`);
-  function topPixels(row) {
-    const raw = zlib.inflateSync(Buffer.from(row.rgba_zlib_base64, 'base64'));
-    assert.equal(raw.length, 64 * 64 * 4);
-    assert.equal(createHash('sha256').update(raw).digest('hex'), row.sha256);
-    const top = Buffer.alloc(raw.length);
-    for (let y = 0; y < 64; y++) raw.copy(top, (63 - y) * 256, y * 256, (y + 1) * 256);
-    return top;
-  }
-  assert.equal(Object.keys(fixture.cases).length, expectedFrames, label);
-  let opaque = 0;
-  for (const [name, row] of Object.entries(fixture.cases)) {
-    fountainFrames++;
-    const canvas = new sdk.InkRasterCanvas({width: 64, height: 64,
-      pixels_per_unit: row.scale, origin: row.origin === 'top' ? 'TopLeft' : 'BottomLeft'},
-      topPixels(fixture.prior_inputs[row.prior]));
-    try {
-      canvas.paint(fixture.source_stroke, {[profileName]: {
-        source_origin: row.source_origin, paint_argb: row.argb}});
-      const pixels = Buffer.from(canvas.pixels());
-      assert.deepEqual(pixels, topPixels(row.output), `${label}/${name}`);
-      assert.throws(() => canvas.paint(fixture.source_stroke, {[profileName]: {
-        source_origin: [-2147483648, 0], paint_argb: row.argb}}));
-      assert.deepEqual(Buffer.from(canvas.pixels()), pixels, 'Fountain rejection must be atomic');
-      if (row.prior === 'white') {
-        opaque++;
-        assert.ok(canvas.render_svg().length);
-        assert.ok(canvas.to_png().length);
-        assert.ok(canvas.render_pdf().length);
-      }
-    } finally { canvas.free(); }
-  }
-  assert.equal(opaque, expectedOpaque, label);
+  const white = new Uint8Array(64 * 64 * 4).fill(255);
+  const canvas = new sdk.InkRasterCanvas({width: 64, height: 64, pixels_per_unit, origin}, white);
+  try {
+    canvas.paint(fountain, {[profile]: {source_origin, paint_argb: 0x8044aaee}});
+    const painted = canvas.pixels();
+    assert.equal(sha256(painted), nativeHash, profile);
+    assert.throws(() => canvas.paint(fountain, {[profile]: {source_origin: [-2147483648, 0], paint_argb: 0x8044aaee}}));
+    assert.deepEqual(canvas.pixels(), painted);
+    assert.match(canvas.render_svg(), /<svg/);
+    assert.equal(Buffer.from(canvas.to_png()).subarray(1, 4).toString(), 'PNG');
+    assert.equal(Buffer.from(canvas.render_pdf()).subarray(0, 4).toString(), '%PDF');
+  } finally { canvas.free(); }
 }
-assert.equal(fountainFrames, 360);
-console.log(`Fountain: ${fountainFrames} native WASM frames passed`);

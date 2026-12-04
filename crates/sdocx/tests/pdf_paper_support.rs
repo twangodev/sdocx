@@ -8,16 +8,11 @@ use lopdf::{
 };
 use sdocx::{
     ArchiveResource, ArchiveResourceContent, BoundingBox, Document, ObjectSpanLayoutConstraint,
-    ObjectSpanLayoutOption, PageElement, PdfError, PdfOptions, PdfPaperRectangle, RichTextBox,
-    RichTextObjectSpan, RichTextParagraph, RichTextParagraphType, RichTextSpan, RichTextSpanType,
-    SpanIntervalType, fonts::FontBook, parse_media_manifest_bytes,
-    render_layout_pages_pdf_detailed_with_fonts,
+    ObjectSpanLayoutOption, PageElement, PdfError, PdfOptions, RichTextBox, RichTextObjectSpan,
+    RichTextParagraph, RichTextParagraphType, RichTextSpan, RichTextSpanType, SpanIntervalType,
+    fonts::FontBook, parse_media_manifest_bytes, render_layout_pages_pdf_detailed_with_fonts,
 };
-use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, HashSet},
-    env, fs,
-};
+use std::collections::HashSet;
 
 use support::binary_records;
 
@@ -786,206 +781,6 @@ fn page_box(pdf: &PdfDocument, page_number: u32) -> [f64; 4] {
         .collect::<Vec<_>>()
         .try_into()
         .unwrap()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PdfStreamBytes {
-    encoded: Vec<u8>,
-    decoded: Vec<u8>,
-}
-
-fn page_content_streams(
-    pdf: &PdfDocument,
-    page_id: ObjectId,
-) -> Result<Vec<PdfStreamBytes>, String> {
-    fn append(
-        pdf: &PdfDocument,
-        object: &Object,
-        out: &mut Vec<PdfStreamBytes>,
-        depth: usize,
-    ) -> Result<(), String> {
-        if depth > 64 {
-            return Err("PDF Contents nesting exceeds 64".into());
-        }
-        match object {
-            Object::Reference(id) => append(
-                pdf,
-                pdf.get_object(*id).map_err(|error| error.to_string())?,
-                out,
-                depth + 1,
-            ),
-            Object::Array(items) => {
-                for item in items {
-                    append(pdf, item, out, depth + 1)?;
-                }
-                Ok(())
-            }
-            Object::Stream(stream) => {
-                out.push(PdfStreamBytes {
-                    encoded: stream.content.clone(),
-                    decoded: stream
-                        .decompressed_content()
-                        .map_err(|error| error.to_string())?,
-                });
-                Ok(())
-            }
-            other => Err(format!("unsupported PDF Contents object: {other:?}")),
-        }
-    }
-
-    let page = pdf
-        .get_dictionary(page_id)
-        .map_err(|error| error.to_string())?;
-    let contents = page.get(b"Contents").map_err(|error| error.to_string())?;
-    let mut out = Vec::new();
-    append(pdf, contents, &mut out, 0)?;
-    Ok(out)
-}
-
-type PdfResourceSignatures = BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, String>>;
-
-fn pdf_object_signature(
-    pdf: &PdfDocument,
-    object: &Object,
-    active: &mut HashSet<ObjectId>,
-) -> Result<String, String> {
-    match object {
-        Object::Reference(id) => {
-            if !active.insert(*id) {
-                return Ok("cycle".into());
-            }
-            let result = pdf_object_signature(
-                pdf,
-                pdf.get_object(*id).map_err(|error| error.to_string())?,
-                active,
-            );
-            active.remove(id);
-            result
-        }
-        Object::Null => Ok("null".into()),
-        Object::Boolean(value) => Ok(format!("bool:{value}")),
-        Object::Integer(value) => Ok(format!("int:{value}")),
-        Object::Real(value) => Ok(format!("real:{:08x}", value.to_bits())),
-        Object::Name(value) => Ok(format!("name:{value:?}")),
-        Object::String(value, format) => Ok(format!("string:{format:?}:{value:?}")),
-        Object::Array(items) => Ok(format!(
-            "array:[{}]",
-            items
-                .iter()
-                .map(|item| pdf_object_signature(pdf, item, active))
-                .collect::<Result<Vec<_>, _>>()?
-                .join(",")
-        )),
-        Object::Dictionary(dict) => {
-            let mut entries = dict.iter().collect::<Vec<_>>();
-            entries.sort_by(|left, right| left.0.cmp(right.0));
-            let mut values = Vec::with_capacity(entries.len());
-            for (key, value) in entries {
-                values.push(format!(
-                    "{key:?}={}",
-                    pdf_object_signature(pdf, value, active)?
-                ));
-            }
-            Ok(format!("dict:{{{}}}", values.join(",")))
-        }
-        Object::Stream(stream) => {
-            let mut dictionary = stream.dict.clone();
-            dictionary.remove(b"Length");
-            let dictionary = pdf_object_signature(pdf, &Object::Dictionary(dictionary), active)?;
-            let encoded_hash = Sha256::digest(&stream.content);
-            // Preserve encoded bytes and the complete filter dictionary;
-            // some real image filters are intentionally not decodable here.
-            Ok(format!("stream:{dictionary}:encoded={encoded_hash:x}"))
-        }
-    }
-}
-
-fn pdf_page_group_signature(
-    pdf: &PdfDocument,
-    page_id: ObjectId,
-) -> Result<Option<String>, String> {
-    let page = pdf
-        .get_dictionary(page_id)
-        .map_err(|error| error.to_string())?;
-    page.get(b"Group")
-        .ok()
-        .map(|group| pdf_object_signature(pdf, group, &mut HashSet::new()))
-        .transpose()
-}
-
-fn pdf_resource_signatures(
-    pdf: &PdfDocument,
-    page_id: ObjectId,
-) -> Result<PdfResourceSignatures, String> {
-    fn dereference<'a>(pdf: &'a PdfDocument, mut object: &'a Object) -> Result<&'a Object, String> {
-        let mut seen = HashSet::new();
-        loop {
-            match object {
-                Object::Reference(id) => {
-                    if !seen.insert(*id) {
-                        return Err("cyclic PDF resource reference".into());
-                    }
-                    object = pdf.get_object(*id).map_err(|error| error.to_string())?;
-                }
-                _ => return Ok(object),
-            }
-        }
-    }
-
-    fn inherited_resource(pdf: &PdfDocument, page_id: ObjectId) -> Result<Option<&Object>, String> {
-        let mut current_id = page_id;
-        let mut seen = HashSet::new();
-        loop {
-            if !seen.insert(current_id) {
-                return Err("cyclic PDF page Parent chain".into());
-            }
-            let page = pdf
-                .get_dictionary(current_id)
-                .map_err(|error| error.to_string())?;
-            if let Ok(resources) = page.get(b"Resources") {
-                return Ok(Some(resources));
-            }
-            let Ok(parent) = page.get(b"Parent") else {
-                return Ok(None);
-            };
-            current_id = parent.as_reference().map_err(|error| error.to_string())?;
-        }
-    }
-
-    let Some(resource_object) = inherited_resource(pdf, page_id)? else {
-        return Ok(BTreeMap::new());
-    };
-    let resources = dereference(pdf, resource_object)?
-        .as_dict()
-        .map_err(|error| error.to_string())?;
-    let mut out = BTreeMap::new();
-    for (category, category_object) in resources.iter() {
-        let mut entries = BTreeMap::new();
-        match dereference(pdf, category_object)? {
-            Object::Dictionary(category_dict) => {
-                for (name, value) in category_dict.iter() {
-                    entries.insert(
-                        name.clone(),
-                        pdf_object_signature(pdf, value, &mut HashSet::new())?,
-                    );
-                }
-            }
-            // ProcSet and other non-dictionary resource values are compared as
-            // whole values using the empty key, which cannot be a valid name.
-            _ => {
-                entries.insert(
-                    Vec::new(),
-                    pdf_object_signature(pdf, category_object, &mut HashSet::new())?,
-                );
-            }
-        }
-        out.insert(category.clone(), entries);
-    }
-    Ok(out)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 fn resolve_dictionary_entry<'a>(
@@ -2697,340 +2492,94 @@ fn public_pdf_paper_uses_native_crop_and_quarter_turn_placement() {
 }
 
 #[test]
-#[ignore = "opt-in real-corpus structural transport check; set both SDOCX_REAL_*_SDOCX paths"]
-fn production_real_pdf_paper_transport_preserves_source_graph() {
-    struct CorpusCase {
-        label: &'static str,
-        env_var: &'static str,
-        archive_sha256: &'static str,
-        resource_name: &'static str,
-        source_pdf_sha256: &'static str,
-        source_page_count: usize,
-        output_page_count: usize,
-        grouped_source_page_count: usize,
-        fixed_axis_size: Option<u32>,
-    }
+fn synthetic_pdf_paper_transports_page_graph() {
+    let mut note = document(true, None, 0, 1);
+    let ArchiveResourceContent::Opaque { data } = &mut note.metadata.archive_resources[0].content
+    else {
+        panic!("expected embedded PDF paper");
+    };
+    let mut source = PdfDocument::load_mem(data).unwrap();
+    let page_id = source.get_pages()[&1];
+    let first_stream = source.get_page_contents(page_id)[0];
+    let first_bytes = source
+        .get_object(first_stream)
+        .unwrap()
+        .as_stream()
+        .unwrap()
+        .content
+        .clone();
+    let encoded_path = b"302030206D20312031206C20530A>";
+    let second_stream = source.add_object(Stream::new(
+        dictionary! { "Filter" => "ASCIIHexDecode" },
+        encoded_path.to_vec(),
+    ));
+    let group = source.add_object(dictionary! {
+        "Type" => "Group", "S" => "Transparency", "CS" => "DeviceRGB", "I" => true,
+    });
+    let page = source.get_dictionary_mut(page_id).unwrap();
+    page.set(
+        "Contents",
+        vec![
+            Object::Reference(first_stream),
+            Object::Reference(second_stream),
+        ],
+    );
+    page.set("Group", group);
+    data.clear();
+    source.save_to(data).unwrap();
 
-    let cases = [
-        CorpusCase {
-            label: "quiz",
-            env_var: "SDOCX_REAL_QUIZ_SDOCX",
-            archive_sha256: "38fd0ef0729d3a113e1c14bcc10557dcc263e5a3582fd80a3cf99c8c2c4ad40a",
-            resource_name: "media/0@pdf_1692322553368.pdf",
-            source_pdf_sha256: "f01243e2d712d47ad08735ec4e47da2a94974818f2cd7c28da2db3ee326c4279",
-            source_page_count: 1,
-            output_page_count: 7,
-            grouped_source_page_count: 0,
-            fixed_axis_size: Some(1080),
-        },
-        CorpusCase {
-            label: "cs61bl_su22",
-            env_var: "SDOCX_REAL_CS61BL_SDOCX",
-            archive_sha256: "fa2d3ba44023871c6a53436e810772f7b4f45b190dd28e05c172886b8f7e40a0",
-            resource_name: "media/0@pdf_1691716745867.pdf",
-            source_pdf_sha256: "1cd5ae14ddbcccc29ab7e0e8842aa2777d3c1d5c35463fcc7e6d0e7469afb689",
-            source_page_count: 20,
-            output_page_count: 20,
-            grouped_source_page_count: 10,
-            fixed_axis_size: None,
-        },
-    ];
-
-    for case in cases {
-        let path = env::var_os(case.env_var).unwrap_or_else(|| {
-            panic!(
-                "explicit real-corpus run requires {} to name the retained {}.sdocx archive",
-                case.env_var, case.label
-            )
-        });
-        let archive_bytes = fs::read(&path).unwrap_or_else(|error| {
-            panic!("{}: cannot read archive {:?}: {error}", case.label, path)
-        });
-        assert_eq!(
-            sha256_hex(&archive_bytes),
-            case.archive_sha256,
-            "{} archive identity changed: {:?}",
-            case.label,
-            path
-        );
-        let document = sdocx::parse_bytes(&archive_bytes)
-            .unwrap_or_else(|error| panic!("{} archive parse failed: {error}", case.label));
-        assert_eq!(document.pages.len(), 1, "{} stored page count", case.label);
-        let records = document.pages[0]
-            .background
-            .pdf_paper
-            .as_deref()
-            .unwrap_or_else(|| panic!("{} has no retained PDF-paper records", case.label));
-        assert_eq!(
-            records.len(),
-            case.source_page_count,
-            "{} records",
-            case.label
-        );
-        for (index, record) in records.iter().enumerate() {
-            assert_eq!(
-                record.media_id, 0,
-                "{} record {index} media binding",
-                case.label
-            );
-            assert_eq!(
-                record.page_index, index as i32,
-                "{} record {index} source-page mapping",
-                case.label
-            );
-        }
-        if case.label == "quiz" {
-            assert_eq!(
-                records[0].rectangle,
-                PdfPaperRectangle::Integer([0, 0, 1812, 1485]),
-                "quiz source placement record"
-            );
-        } else {
-            let mut expected_top = 0_i32;
-            for (index, record) in records.iter().enumerate() {
-                let PdfPaperRectangle::Integer([left, top, right, bottom]) = record.rectangle
-                else {
-                    panic!("cs61bl_su22 record {index} is not an integer rectangle");
-                };
-                assert_eq!(left, 0, "cs61bl_su22 record {index} left");
-                assert_eq!(top, expected_top, "cs61bl_su22 record {index} top/order");
-                assert_eq!(right, 1080, "cs61bl_su22 record {index} width");
-                assert!(
-                    matches!(bottom - top, 1397 | 1398),
-                    "cs61bl_su22 record {index} height: {}",
-                    bottom - top
-                );
-                expected_top = bottom;
-            }
-            assert_eq!(expected_top, 27_952, "cs61bl_su22 final placement edge");
-        }
-
-        let resolved = document
-            .metadata
-            .resolve_archive_resource(0)
-            .unwrap_or_else(|error| {
-                panic!("{} PDF binding resolution failed: {error}", case.label)
-            });
-        assert!(
-            !resolved.inferred,
-            "{} PDF binding must be authoritative",
-            case.label
-        );
-        assert_eq!(
-            resolved.resource.name, case.resource_name,
-            "{} PDF resource name",
-            case.label
-        );
-        assert_eq!(
-            sha256_hex(resolved.data),
-            case.source_pdf_sha256,
-            "{} embedded source PDF identity",
-            case.label
-        );
-        let source = PdfDocument::load_mem(resolved.data)
-            .unwrap_or_else(|error| panic!("{} source PDF parse failed: {error}", case.label));
-        let source_pages = source.get_pages();
-        assert_eq!(
-            source_pages.len(),
-            case.source_page_count,
-            "{} PDF page count",
-            case.label
-        );
-
-        // This is the public production route: it performs PDF-paper planning,
-        // scene export and source-page assembly. Checks below are structural;
-        // they make no pixel or Samsung-placement parity claim.
-        let layout = sdocx::layout_document(&document);
-        if case.label == "quiz" {
-            let default_profile = render_layout_pages_pdf_detailed_with_fonts(
-                &document,
-                &layout,
-                &[0],
-                &Default::default(),
-                &PdfOptions::default(),
-                &FontBook::default(),
-            );
-            assert!(
-                matches!(
-                    &default_profile,
-                    Err(PdfError::UnsupportedPdfPaper {
-                        output_page_index: 0,
-                        source_page_index: 0,
-                        record_count: 1,
-                    })
-                ),
-                "quiz stored 1812-wide default profile must retain its exact bounded admission error; got {default_profile:?}"
-            );
-        }
-        let mut options = PdfOptions::default();
-        options.dpi = 96.0;
-        options.pdf_paper_fixed_axis_size = case.fixed_axis_size;
-        let output = render_layout_pages_pdf_detailed_with_fonts(
-            &document,
-            &layout,
-            &[0],
-            &Default::default(),
-            &options,
-            &FontBook::default(),
-        )
-        .unwrap_or_else(|error| panic!("{} production PDF export failed: {error}", case.label));
-        let output_pdf = PdfDocument::load_mem(&output.bytes).unwrap_or_else(|error| {
-            panic!("{} production output parse failed: {error}", case.label)
-        });
-        let output_pages = output_pdf.get_pages();
-        assert_eq!(
-            output_pages.len(),
-            case.output_page_count,
-            "{} output page count for {} source pages",
-            case.label,
-            case.source_page_count
-        );
-        assert_eq!(layout.pages.len(), 1, "{} visible layout pages", case.label);
-        let output_page_structures = output_pages
-            .iter()
-            .map(|(number, id)| {
-                (
-                    *number,
-                    page_content_streams(&output_pdf, *id).unwrap_or_else(|error| {
-                        panic!("{} output page {number} Contents: {error}", case.label)
-                    }),
-                    pdf_resource_signatures(&output_pdf, *id).unwrap_or_else(|error| {
-                        panic!("{} output page {number} resources: {error}", case.label)
-                    }),
-                )
-            })
-            .collect::<Vec<_>>();
-
-        let mut previous_output_page = 0_u32;
-        let mut grouped_source_page_count = 0_usize;
-        for source_index in 0..case.source_page_count {
-            let source_number = u32::try_from(source_index + 1).unwrap();
-            let source_id = source_pages[&source_number];
-            let source_streams = page_content_streams(&source, source_id).unwrap_or_else(|error| {
-                panic!(
-                    "{} source page {source_index} Contents: {error}",
-                    case.label
-                )
-            });
-            assert!(
-                !source_streams.is_empty(),
-                "{} source page {source_index} has no content streams",
-                case.label
-            );
-            let source_resources =
-                pdf_resource_signatures(&source, source_id).unwrap_or_else(|error| {
-                    panic!(
-                        "{} source page {source_index} resources: {error}",
-                        case.label
-                    )
-                });
-
-            let mut matches = Vec::new();
-            let mut candidate_diagnostics = Vec::new();
-            for (output_number, output_streams, output_resources) in &output_page_structures {
-                let decoded_content_is_preserved =
-                    output_streams.windows(source_streams.len()).any(|window| {
-                        window
-                            .iter()
-                            .zip(&source_streams)
-                            .all(|(actual, expected)| actual.decoded == expected.decoded)
-                    });
-                if !decoded_content_is_preserved {
-                    continue;
-                }
-                let encoded_content_is_preserved = output_streams
-                    .windows(source_streams.len())
-                    .any(|window| window == source_streams);
-                let resource_difference =
-                    source_resources
-                        .iter()
-                        .find_map(|(category, source_entries)| {
-                            match output_resources.get(category) {
-                                None => Some(format!("missing category {category:?}")),
-                                Some(output_entries) => {
-                                    source_entries.iter().find_map(|(name, expected)| {
-                                        (output_entries.get(name) != Some(expected)).then(|| {
-                                            format!("category {category:?}, resource {name:?}")
-                                        })
-                                    })
-                                }
-                            }
-                        });
-                candidate_diagnostics.push(format!(
-                    "output_page={output_number}, exact_encoded_streams={encoded_content_is_preserved}, first_resource_difference={:?}",
-                    resource_difference
-                ));
-                if encoded_content_is_preserved && resource_difference.is_none() {
-                    matches.push((*output_number, *output_pages.get(output_number).unwrap()));
-                }
-            }
-            assert_eq!(
-                matches.len(),
-                1,
-                "{} source page {source_index} should map to exactly one output page with its exact ordered content streams and source resource graph; matches={:?}, decoded-content candidates={candidate_diagnostics:?}",
-                case.label,
-                matches.iter().map(|(number, _)| number).collect::<Vec<_>>()
-            );
-            let (output_number, _) = matches[0];
-            assert!(
-                output_number > previous_output_page,
-                "{} source page {source_index} mapped out of order: output page {output_number} follows {previous_output_page}",
-                case.label
-            );
-            previous_output_page = output_number;
-            assert_eq!(
-                page_box(&output_pdf, output_number),
-                page_box(&source, source_number),
-                "{} source page {source_index} MediaBox changed",
-                case.label
-            );
-            let source_group =
-                pdf_page_group_signature(&source, source_id).unwrap_or_else(|error| {
-                    panic!("{} source page {source_index} Group: {error}", case.label)
-                });
-            let output_id = output_pages[&output_number];
-            let output_group =
-                pdf_page_group_signature(&output_pdf, output_id).unwrap_or_else(|error| {
-                    panic!("{} output page {output_number} Group: {error}", case.label)
-                });
-            assert_eq!(
-                output_group, source_group,
-                "{} source page {source_index} page-level Group changed",
-                case.label
-            );
-            grouped_source_page_count += usize::from(source_group.is_some());
-        }
-        assert_eq!(
-            grouped_source_page_count, case.grouped_source_page_count,
-            "{} source grouped-page count in pinned corpus",
-            case.label
-        );
-    }
+    let output = export(&note, &[0], 96.0).unwrap();
+    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+    let imported = pdf.get_pages()[&1];
+    let streams: Vec<_> = pdf
+        .get_page_contents(imported)
+        .into_iter()
+        .map(|id| pdf.get_object(id).unwrap().as_stream().unwrap())
+        .collect();
+    assert!(streams.windows(2).any(|pair| {
+        pair[0].content == first_bytes
+            && pair[1].content == encoded_path
+            && pair[1]
+                .dict
+                .get(b"Filter")
+                .and_then(Object::as_name)
+                .is_ok_and(|name| name == b"ASCIIHexDecode")
+    }));
+    let group =
+        resolve_dictionary_entry(&pdf, pdf.get_dictionary(imported).unwrap(), b"Group").unwrap();
+    assert_eq!(group.get(b"S").unwrap().as_name().unwrap(), b"Transparency");
+    assert_eq!(group.get(b"CS").unwrap().as_name().unwrap(), b"DeviceRGB");
+    assert!(group.get(b"I").unwrap().as_bool().unwrap());
+    assert!(page_invokes_xobject(&pdf, 1, b"Image", |stream, _| stream
+        .content
+        == [0x31, 0x62, 0x93]));
 }
 
-#[cfg(feature = "serde")]
-fn add_captured_ink_and_airbrush(document: &mut Document) {
-    let evidence: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/fountain-v16-scale-native.json")).unwrap();
-    let mut fountain: sdocx::Stroke = serde_json::from_value(evidence["stroke"].clone()).unwrap();
-    fountain.bbox = bbox(115.0, 205.0, 134.0, 230.0);
-    fountain.rendering.as_mut().unwrap().metadata = document.pages[0]
-        .strokes()
-        .next()
-        .unwrap()
-        .rendering
-        .as_ref()
-        .unwrap()
-        .metadata
-        .clone();
-    fountain
-        .rendering
-        .as_mut()
-        .unwrap()
-        .metadata
-        .as_mut()
-        .unwrap()
-        .bbox = fountain.bbox;
+fn add_mixed_pen_strokes(document: &mut Document) {
+    let mut fountain = document.pages[0].strokes().next().unwrap().clone();
+    fountain.points = vec![
+        sdocx::Point { x: 132.0, y: 211.0 },
+        sdocx::Point { x: 128.0, y: 212.0 },
+        sdocx::Point { x: 124.0, y: 220.0 },
+    ];
+    fountain.bbox = bbox(124.0, 211.0, 132.0, 220.0);
+    fountain.pen_width = 1.0;
+    fountain.pressures = vec![0.1, 0.5, 0.75];
+    fountain.timestamps = vec![0, 2, 4];
+    fountain.tilts = vec![0.52; 3];
+    fountain.orientations = vec![-1.32; 3];
+    let rendering = fountain.rendering.as_mut().unwrap();
+    rendering.metadata.as_mut().unwrap().bbox = fountain.bbox;
+    rendering.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.FountainPen".into());
+    rendering.advanced_settings = Some("18;0;100;".into());
+    rendering.tool_type_raw = 2;
+    rendering.properties.compressed = true;
+    rendering.properties.stylus_channels = true;
+    rendering.properties.binary_added = true;
+    rendering.properties.millisecond_timestamps = true;
+    rendering.style = Default::default();
+    rendering.style.color_argb = Some(0x80000000);
+    rendering.style.pen_size = Some(1.0);
     document.pages[0].objects.push(fountain.into());
     let mut airbrush = document.pages[0].strokes().next().unwrap().clone();
     airbrush.points = (0..5)
@@ -3087,11 +2636,10 @@ fn add_captured_ink_and_airbrush(document: &mut Document) {
     document.pages[0].objects.push(ink.into());
 }
 
-#[cfg(feature = "serde")]
 #[test]
 fn airbrush_pdf_paper_keeps_source_and_native_ink() {
     let mut document = document(true, None, 0, 1);
-    add_captured_ink_and_airbrush(&mut document);
+    add_mixed_pen_strokes(&mut document);
     let layout = sdocx::layout_document(&document);
     let mut options = sdocx::RenderOptions::default();
     options.airbrush_profile = Some(sdocx::AirBrushRenderProfile::SavedV2);
@@ -3177,14 +2725,13 @@ fn airbrush_pdf_paper_keeps_source_and_native_ink() {
     );
 }
 
-#[cfg(feature = "serde")]
 #[test]
 fn retained_text_airbrush_and_native_ink_export_together() {
     let mut document = document(false, None, 0, 1);
     document.metadata.page_mode = Some(0);
     document.pages[0].width = 600;
     document.pages[0].height = 600;
-    add_captured_ink_and_airbrush(&mut document);
+    add_mixed_pen_strokes(&mut document);
     let ink = document.pages[0]
         .strokes_mut()
         .last()

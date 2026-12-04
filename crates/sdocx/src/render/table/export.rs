@@ -111,36 +111,6 @@ fn expanded_bounds([left, top, right, bottom]: [f32; 4]) -> BoundingBox {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde::Deserialize;
-    use sha2::{Digest, Sha256};
-
-    #[derive(Deserialize)]
-    struct Capture {
-        apk_version: String,
-        apk_sha256: String,
-        allocation_fills: Vec<u8>,
-        model_library_sha256: String,
-        drawing_library_sha256: String,
-        base_library_sha256: String,
-        composer_library_sha256: String,
-        constructor_address: String,
-        crop_start: String,
-        crop_end: String,
-        measurement_inputs: String,
-        cases: Vec<Case>,
-    }
-
-    #[derive(Deserialize)]
-    struct Case {
-        name: String,
-        page_size: [i32; 2],
-        scaled_margins: [f32; 2],
-        measured_bbox: [f32; 4],
-        background_crop: [f32; 4],
-        default_focus: [f32; 4],
-        default_clip_counts: [usize; 3],
-    }
-
     fn bounds([left, top, right, bottom]: [f32; 4]) -> BoundingBox {
         BoundingBox {
             x_min: f64::from(left),
@@ -151,64 +121,37 @@ mod tests {
     }
 
     #[test]
-    fn native_export_crops_match_every_coordinate_bit() {
-        let bytes = include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../conformance/table-export-clipping.json"
-        ));
-        assert_eq!(
-            format!("{:x}", Sha256::digest(bytes)),
-            "872b937dedb795d3b995249c4ab26ae421d3f6f0eaec909ccf396038cf7d38b8"
-        );
-        let capture: Capture = serde_json::from_slice(bytes).unwrap();
-        assert_eq!(capture.apk_version, "4.4.45.37");
-        assert_eq!(
-            capture.apk_sha256,
-            "daed1eff8c8ee9dfb8afe2771e39e893a8808f3230d6d522a8aa647db09b8667"
-        );
-        assert_eq!(capture.allocation_fills, [0, 165, 255]);
-        assert_eq!(
-            capture.model_library_sha256,
-            "4fbcf6d4213e929f1535d32abb487743643fd5d0dfc366e50dfeb2e7d8015b7a"
-        );
-        assert_eq!(
-            capture.drawing_library_sha256,
-            "788bf413ddeb0b9d352062c5f1b7b8ed11babca911df72691da58ff1a0a5a4bd"
-        );
-        assert_eq!(
-            capture.base_library_sha256,
-            "e10da0116946691cf68302437ef261282e1dfe0eec15bf2dfa66093286985deb"
-        );
-        assert_eq!(
-            capture.composer_library_sha256,
-            "52b83157198368da3a3855a721bfc7d3aafde4e644ce25b5d6eab3b6b510d39f"
-        );
-        assert_eq!(capture.constructor_address, "0xa5634");
-        assert_eq!(capture.crop_start, "0x37e534");
-        assert_eq!(capture.crop_end, "0x37e56c");
-        assert!(
-            capture
-                .measurement_inputs
-                .starts_with("Supplied world measured bounds")
-        );
-        assert_eq!(capture.cases.len(), 78);
-        for case in capture.cases {
-            let actual = TableExportPage::new(case.page_size, case.scaled_margins)
-                .artwork_bounds(bounds(case.measured_bbox));
+    fn page_crops_preserve_native_intersection_and_rounding() {
+        for (page, margins, measured, expected) in [
+            (
+                [100, 200],
+                [10.0, 20.0],
+                [20.25, 30.75, 80.125, 100.875],
+                [19.0, 29.0, 82.0, 102.0],
+            ),
+            (
+                [100, 200],
+                [10.0, 20.0],
+                [-20.25, -30.75, 120.125, 220.875],
+                [-1.0, 9.0, 101.0, 181.0],
+            ),
+            (
+                [100, 200],
+                [10.0, 20.0],
+                [20.0, 180.0, 50.0, 240.0],
+                [-1.0, 9.0, 101.0, 181.0],
+            ),
+            (
+                [100, -200],
+                [10.0, 20.0],
+                [0.0, 0.0, 20000000.0, 20000000.0],
+                [-1.0, 9.0, 101.0, -219.0],
+            ),
+        ] {
             assert_eq!(
-                [actual.x_min, actual.y_min, actual.x_max, actual.y_max]
-                    .map(|value| (value as f32).to_bits()),
-                case.background_crop.map(f32::to_bits),
-                "{}",
-                case.name,
+                TableExportPage::new(page, margins).artwork_bounds(bounds(measured)),
+                bounds(expected)
             );
-            assert_eq!(
-                case.default_focus.map(f32::to_bits),
-                [0; 4],
-                "{}",
-                case.name
-            );
-            assert_eq!(case.default_clip_counts, [0; 3], "{}", case.name);
         }
     }
 

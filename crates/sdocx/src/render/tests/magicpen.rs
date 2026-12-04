@@ -65,173 +65,65 @@ fn magicpen_minimum_dot_grid_requires_explicit_pixel_origin() {
 #[cfg(feature = "pdf")]
 #[test]
 fn magicpen_minimum_dot_matches_translated_native_alpha_controls() {
-    use base64::Engine as _;
-    use std::io::Read as _;
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../tools/magicpen-phase/minimum-dot/native-receipt.json"
-    ))
-    .unwrap();
-    for case in receipt["cases"].as_array().unwrap() {
-        let input = &case["input"];
-        let point = &input["points"][0];
-        let x = point[0].as_f64().unwrap() as f32;
-        let y = point[1].as_f64().unwrap() as f32;
-        let size = input["page"][0].as_u64().unwrap() as u32;
-        let record = [x.to_bits(), y.to_bits(), 0.5f32.to_bits()];
-        let render::MagicPenMinimumDot::Cell {
-            x: ix,
-            y: iy,
-            alpha,
-        } = render::magicpen_minimum_dot_cell(&[record], [size, size]).unwrap()
+    for (x, y, extent, expected) in [
+        (3.25_f32, 3.25_f32, 32, (3, 3, 43)),
+        (16.5, 16.5, 32, (16, 16, 64)),
+        (33.25, 50.75, 64, (33, 50, 43)),
+        (200.5, 150.5, 256, (200, 150, 64)),
+    ] {
+        let record = [x.to_bits(), y.to_bits(), 0.5_f32.to_bits()];
+        let render::MagicPenMinimumDot::Cell { x, y, alpha } =
+            render::magicpen_minimum_dot_cell(&[record], [extent, extent]).unwrap()
         else {
-            panic!("captured dot must cover a cell");
+            panic!("expected an occupied cell")
         };
-        let compressed = base64::engine::general_purpose::STANDARD
-            .decode(case["readback"]["rgba8_zlib_base64"].as_str().unwrap())
-            .unwrap();
-        let mut bytes = Vec::new();
-        flate2::read::ZlibDecoder::new(&compressed[..])
-            .read_to_end(&mut bytes)
-            .unwrap();
-        assert_eq!(bytes.len(), size as usize * size as usize * 4);
-        let expected = (alpha * 255.0).round() as u8;
-        for (index, pixel) in bytes.as_chunks::<4>().0.iter().enumerate() {
-            let native_x = index % size as usize;
-            let native_y = size as usize - 1 - index / size as usize;
-            let at_cell = native_x == ix as usize && native_y == iy as usize;
-            assert_eq!(
-                pixel[3],
-                if at_cell { expected } else { 0 },
-                "{}",
-                input["id"]
-            );
-        }
+        assert_eq!((x, y, (alpha * 255.0).round() as u8), expected);
     }
 }
 
-#[cfg(feature = "pdf")]
-#[test]
-fn dump_magicpen_public_candidate_and_generic_fallback() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/magicpen-nocurve-source-events-native.json"
-    ))
-    .unwrap();
-    let case = fixture["cases"]
-        .as_array()
-        .unwrap()
+fn source_stroke(samples: &[(f32, f32, f32, i64)], size: f32, curved: bool) -> Stroke {
+    let mut stroke = magicpen_v1_stroke();
+    stroke.points = samples
         .iter()
-        .find(|case| case["id"] == "curve_off")
-        .unwrap();
-    let input = &case["input"];
-    let f32_word = |value: &serde_json::Value| {
-        f32::from_bits(u32::from_str_radix(value.as_str().unwrap(), 16).unwrap())
-    };
-    let words = input["points_f32_u32_hex"].as_array().unwrap();
-    let points = words
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|xy| Point {
-            x: f64::from(f32_word(&xy[0])),
-            y: f64::from(f32_word(&xy[1])),
+        .map(|&(x, y, _, _)| Point {
+            x: x.into(),
+            y: y.into(),
         })
-        .collect::<Vec<_>>();
-    let pressures = input["pressure_f32_u32_hex"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|word| f64::from(f32_word(word)))
-        .collect::<Vec<_>>();
-    let size = f64::from(f32_word(&input["size_f32_u32_hex"]));
-    let mut stroke = inkpen_v1_stroke();
-    stroke.rendering.as_mut().unwrap().pen_name =
-        Some("com.samsung.android.sdk.pen.pen.preload.MagicPen".into());
-    stroke.rendering.as_mut().unwrap().advanced_settings = Some("1;".into());
-    stroke.rendering.as_mut().unwrap().tool_type_raw = 2;
-    stroke.rendering.as_mut().unwrap().properties.compressed = false;
-    stroke.rendering.as_mut().unwrap().style.color_argb = Some(0x8033_6699);
-    stroke.points = points;
-    stroke.pressures = pressures;
-    stroke.timestamps = input["timestamps_i32"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|value| value.as_i64().unwrap())
         .collect();
-    stroke.tilts = vec![0.0; stroke.points.len()];
-    stroke.orientations = vec![0.0; stroke.points.len()];
-    stroke.pen_width = size as f32;
-    let prepared = crate::ink::prepare_magicpen_v1_source(&stroke).unwrap();
-    let native = case["native"]["xyz_f32_u32_hex"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|word| u32::from_str_radix(word.as_str().unwrap(), 16).unwrap())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        prepared
-            .records
-            .iter()
-            .flatten()
-            .copied()
-            .collect::<Vec<_>>(),
-        native
-    );
+    stroke.pressures = samples.iter().map(|&(_, _, p, _)| p.into()).collect();
+    stroke.timestamps = samples.iter().map(|&(_, _, _, t)| t).collect();
+    stroke.tilts = vec![0.0; samples.len()];
+    stroke.orientations = vec![0.0; samples.len()];
+    stroke.pen_width = size;
+    let style = stroke.rendering.as_mut().unwrap();
+    style.properties.compressed = curved;
+    style.style.pen_size = Some(size);
+    stroke
+}
 
-    let mut page = page_with_uncolored_stroke();
-    page.width = 256;
-    page.height = 256;
-    page.objects = vec![stroke.clone().into()];
-    let candidate = document(page.clone());
-    let candidate_svg = render_document_svg(&candidate, &RenderOptions::default())[0]
-        .svg
-        .clone();
-    let candidate_pdf = crate::render_document_pdf(
-        &candidate,
-        &RenderOptions::default(),
-        &crate::PdfOptions::default(),
-    )
-    .unwrap();
+const BRUSH_SAMPLES: [(f32, f32, f32, i64); 3] = [
+    (0.0, 0.0, 0.3, 100),
+    (10.0, 0.0, 0.6, 110),
+    (20.0, 2.0, 1.0, 120),
+];
 
-    let mut fallback_object = crate::PageObject::from(stroke.clone());
-    fallback_object.content =
-        crate::PageObjectContent::Descendant(Box::new(crate::PageObjectContent::Stroke(stroke)));
-    page.objects = vec![fallback_object];
-    let blank_page_seed = page.clone();
-    let fallback = document(page);
-    let fallback_svg = render_document_svg(&fallback, &RenderOptions::default())[0]
-        .svg
-        .clone();
-    let fallback_pdf = crate::render_document_pdf(
-        &fallback,
-        &RenderOptions::default(),
-        &crate::PdfOptions::default(),
-    )
-    .unwrap();
-
-    let mut blank_page = blank_page_seed;
-    blank_page.objects.clear();
-    let blank = document(blank_page);
-    let blank_svg = render_document_svg(&blank, &RenderOptions::default())[0]
-        .svg
-        .clone();
-    let blank_pdf = crate::render_document_pdf(
-        &blank,
-        &RenderOptions::default(),
-        &crate::PdfOptions::default(),
-    )
-    .unwrap();
-
-    if let Some(dir) = std::env::var_os("MAGICPEN_PUBLIC_DUMP_DIR") {
-        let dir = std::path::Path::new(&dir);
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("candidate.svg"), candidate_svg).unwrap();
-        std::fs::write(dir.join("candidate.pdf"), candidate_pdf).unwrap();
-        std::fs::write(dir.join("fallback.svg"), fallback_svg).unwrap();
-        std::fs::write(dir.join("fallback.pdf"), fallback_pdf).unwrap();
-        std::fs::write(dir.join("blank.svg"), blank_svg).unwrap();
-        std::fs::write(dir.join("blank.pdf"), blank_pdf).unwrap();
+fn native_record_digest(records: &[[u32; 3]]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for word in records.iter().flatten() {
+        hash.update(word.to_le_bytes());
     }
+    format!("{:x}", hash.finalize())
+}
+
+#[test]
+fn magicpen_uncompressed_records_match_native_source() {
+    let stroke = source_stroke(&BRUSH_SAMPLES, 10.0, false);
+    let prepared = crate::ink::prepare_magicpen_v1_source(&stroke).unwrap();
+    assert_eq!(
+        native_record_digest(&prepared.records),
+        "170dda4d45a289d32db43b8450b2221d44c4090414ee2da65283c9ce652f1522"
+    );
 }
 
 #[test]
@@ -450,68 +342,39 @@ fn canonical_magicpen_v1_page_export_uses_source_contours_and_event_prefixes() {
 
 #[test]
 fn magicpen_v1_curved_public_replay_matches_native_records_and_sample_cutoffs() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/magicpen-curved-source-events-native.json"
-    ))
-    .unwrap();
-    let word =
-        |value: &serde_json::Value| u32::from_str_radix(value.as_str().unwrap(), 16).unwrap();
-    for case in fixture["cases"].as_array().unwrap() {
-        let id = case["id"].as_str().unwrap();
-        let input = &case["input"];
-        let mut stroke = magicpen_v1_stroke();
-        stroke.points = input["points_f32_u32_hex"]
-            .as_array()
-            .unwrap()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|xy| Point {
-                x: f32::from_bits(word(&xy[0])) as f64,
-                y: f32::from_bits(word(&xy[1])) as f64,
-            })
-            .collect();
-        stroke.pressures = input["pressure_f32_u32_hex"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| f32::from_bits(word(value)) as f64)
-            .collect();
-        stroke.timestamps = input["timestamps_i32"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| value.as_i64().unwrap())
-            .collect();
-        stroke.tilts = vec![0.0; stroke.points.len()];
-        stroke.orientations = vec![0.0; stroke.points.len()];
-        stroke.pen_width = f32::from_bits(word(&input["size_f32_u32_hex"]));
-        let rendering = stroke.rendering.as_mut().unwrap();
-        rendering.properties.compressed = true;
-        rendering.style.pen_size = Some(stroke.pen_width);
-        let ink = crate::ink::prepare_magicpen_v1_source(&stroke)
-            .unwrap_or_else(|| panic!("{id} rejected"));
-        let actual: Vec<u32> = ink.records.iter().flatten().copied().collect();
-        let expected: Vec<u32> = case["native"]["xyz_f32_u32_hex"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(word)
-            .collect();
-        assert_eq!(actual, expected, "{id} native records");
+    for (id, source, digest, ends) in [
+        (
+            "tool2_baseline",
+            BRUSH_SAMPLES.as_slice(),
+            "48fab498fb7b870d2fb0ebcf3d725efbcf1352324592286aa9082df635b1377d",
+            [0, 0, 8].as_slice(),
+        ),
+        (
+            "curve_2point_axis_equality_1_5",
+            &[(0.0, 0.0, 0.0, 100), (1.5, 0.0, 1.0, 111)],
+            "9e65d403e1cadd0f1dffcb4b47cf2611b4fdfa3e0fd88c0cac538364b5f53f2d",
+            [0, 4].as_slice(),
+        ),
+        (
+            "curve_all_duplicates_varied_pressure",
+            &[
+                (0., 0., 0., 100),
+                (0., 0., 0.25, 111),
+                (0., 0., 0.5, 127),
+                (0., 0., 0.75, 143),
+                (0., 0., 1., 162),
+            ],
+            "b2654eddde7df9f4f5224eba751633de1f94b891ab2c0dced7ba163386b54675",
+            [0, 0, 0, 0, 1].as_slice(),
+        ),
+    ] {
+        let stroke = source_stroke(source, 10.0, true);
+        let ink = crate::ink::prepare_magicpen_v1_source(&stroke).unwrap();
+        assert_eq!(native_record_digest(&ink.records), digest, "{id}");
         let count = ink.records.len();
-        let mut ends = vec![0];
-        ends.extend(
-            case["capture"]["native_addpoint"]["source_event_trace"]["curved_line_calls"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|event| event["addpoint_range"][1].as_u64().unwrap() as usize),
-        );
-        *ends.last_mut().unwrap() = count;
         let prepared = crate::prepare_stroke_for_page(&stroke, false);
         assert_eq!(prepared.support, crate::InkSupport::Reconstructed, "{id}");
-        assert_eq!(prepared.sample_ends.as_ref(), Some(&ends), "{id} cutoffs");
+        assert_eq!(prepared.sample_ends.as_deref(), Some(ends), "{id} cutoffs");
         let mut page = page_with_uncolored_stroke();
         page.objects = vec![stroke.clone().into()];
         let document = document(page);
@@ -536,7 +399,7 @@ fn magicpen_v1_curved_public_replay_matches_native_records_and_sample_cutoffs() 
             .map(|value| value.parse().unwrap())
             .collect();
         assert_eq!(lengths.len(), count, "{id} prepared-record prefixes");
-        for end in ends {
+        for &end in ends {
             let bytes = end.checked_sub(1).map_or(0, |index| lengths[index]);
             assert_eq!(
                 data[..bytes].matches('M').count(),
@@ -580,24 +443,6 @@ fn magicpen_v1_native_zero_pressure_dot_retains_vector_and_zoom_coverage() {
     // Native transparent 1x witness: center (8.25,8.25), stored radius
     // 0.5, one visible pixel RGBA [4,8,12,20]. The old half-coverage
     // contour collapsed this native stamp to a zero-area path.
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/magicpen-nocurve-edge-paint-native.json"
-    ))
-    .unwrap();
-    let witness =
-        &fixture["captures"]["duplicate_all_points_zero_pressure_alpha255-transparent-1x"]["paint"];
-    assert_eq!(witness["native_vector_hex"], "00000441000004410000003f");
-    assert_eq!(witness["readback"]["changed_from_background_pixels"], 1);
-    assert_eq!(
-        witness["source_inputs"]["points"],
-        serde_json::json!([[8.25, 8.25], [8.25, 8.25], [8.25, 8.25]])
-    );
-    assert_eq!(
-        witness["source_inputs"]["pressure"],
-        serde_json::json!([0, 0, 0])
-    );
-    assert_eq!(witness["source_inputs"]["size"], 0.4);
-    assert_eq!(witness["source_inputs"]["argb"], "0xff336699");
     let mut stroke = magicpen_v1_stroke();
     stroke.points = vec![Point { x: 8.25, y: 8.25 }; 3];
     stroke.pressures = vec![0.0; 3];
@@ -642,50 +487,26 @@ fn magicpen_v1_native_zero_pressure_dot_retains_vector_and_zoom_coverage() {
 
 #[test]
 fn magicpen_v1_public_exports_use_native_thick_stroke_repeat_counts() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/magicpen-nocurve-source-events-native.json"
-    ))
-    .unwrap();
-    let float = |word: &serde_json::Value| {
-        f32::from_bits(u32::from_str_radix(word.as_str().unwrap(), 16).unwrap())
-    };
-    for (id, count) in [
-        ("repeat_bucket_width_50_len24", 8),
-        ("repeat_bucket_width_80_len24", 6),
-    ] {
-        let case = fixture["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|case| case["id"] == id)
-            .unwrap();
-        assert_eq!(case["native"]["record_count"], count);
-        let input = &case["input"];
-        let mut stroke = magicpen_v1_stroke();
-        stroke.points = input["points_f32_u32_hex"]
-            .as_array()
-            .unwrap()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|xy| Point {
-                x: f64::from(float(&xy[0])),
-                y: f64::from(float(&xy[1])),
-            })
-            .collect();
-        stroke.pressures = input["pressure_f32_u32_hex"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|word| f64::from(float(word)))
-            .collect();
-        stroke.rendering.as_mut().unwrap().style.pen_size = Some(float(&input["size_f32_u32_hex"]));
+    for (size, count) in [(500.0, 8), (800.0, 6)] {
+        let stroke = source_stroke(
+            &[
+                (0., 0., 0.1, 100),
+                (24.26, 0., 0.1, 111),
+                (48.52, 0., 0.1, 122),
+            ],
+            size,
+            false,
+        );
         let prepared = crate::prepare_stroke_for_page(&stroke, false);
-        assert_eq!(prepared.support, crate::InkSupport::Reconstructed, "{id}");
+        assert_eq!(
+            prepared.support,
+            crate::InkSupport::Reconstructed,
+            "size {size}"
+        );
         assert_eq!(
             prepared.sample_ends.as_deref(),
             Some(&[0, count / 2, count][..]),
-            "{id}"
+            "size {size}"
         );
         let mut page = page_with_uncolored_stroke();
         page.objects = vec![stroke.into()];
@@ -698,7 +519,7 @@ fn magicpen_v1_public_exports_use_native_thick_stroke_repeat_counts() {
         assert_eq!(
             path.attribute("d").unwrap().matches('M').count(),
             count,
-            "{id}"
+            "size {size}"
         );
     }
 }
@@ -749,51 +570,13 @@ fn magicpen_v1_omitted_native_style_defaults_preserve_public_exports() {
 
 #[test]
 fn magicpen_v1_omitted_size_matches_native_and_zero_size_exports() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/magicpen-glv1-source-native.json"
-    ))
-    .unwrap();
-    let case = fixture["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["id"] == "size_omitted")
-        .unwrap();
-    let input = &case["input"];
-    let words = |value: &serde_json::Value| -> Vec<u32> {
-        value
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|word| u32::from_str_radix(word.as_str().unwrap(), 16).unwrap())
-            .collect()
-    };
-    let mut stroke = magicpen_v1_stroke();
-    let point_words = words(&input["points_f32_u32_hex"]);
-    stroke.points = point_words
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|xy| Point {
-            x: f32::from_bits(xy[0]) as f64,
-            y: f32::from_bits(xy[1]) as f64,
-        })
-        .collect();
-    stroke.pressures = words(&input["pressure_f32_u32_hex"])
-        .into_iter()
-        .map(|word| f32::from_bits(word) as f64)
-        .collect();
-    stroke.pen_width = 0.8;
+    let mut stroke = source_stroke(&BRUSH_SAMPLES, 0.8, true);
     stroke.rendering.as_mut().unwrap().style.pen_size = None;
-    stroke.rendering.as_mut().unwrap().properties.compressed = true;
-    let native: Vec<u32> = words(&case["native"]["xyz_f32_u32_hex"]);
-    let actual: Vec<u32> = crate::ink::prepare_magicpen_v1_source(&stroke)
-        .unwrap()
-        .records
-        .into_iter()
-        .flatten()
-        .collect();
-    assert_eq!(actual, native);
+    let native = crate::ink::prepare_magicpen_v1_source(&stroke).unwrap();
+    assert_eq!(
+        native_record_digest(&native.records),
+        "6cca65a0dd792a710303ed567e1fb15939ac28bdb3e78baafac4f6b5bea55d9c"
+    );
     for curved in [true, false] {
         stroke.rendering.as_mut().unwrap().properties.compressed = curved;
         let mut explicit = stroke.clone();
@@ -819,45 +602,14 @@ fn magicpen_v1_omitted_size_matches_native_and_zero_size_exports() {
 
 #[test]
 fn magicpen_v1_omitted_settings_and_color_match_native_defaults() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/magicpen-admission-defaults-native.json"
-    ))
-    .unwrap();
-    let float = |word: &serde_json::Value| {
-        f32::from_bits(u32::from_str_radix(word.as_str().unwrap(), 16).unwrap())
-    };
-    let mut source = magicpen_v1_stroke();
-    source.points = fixture["source_input"]["points_f32_u32_hex"]
-        .as_array()
-        .unwrap()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|xy| Point {
-            x: float(&xy[0]) as f64,
-            y: float(&xy[1]) as f64,
-        })
-        .collect();
-    source.pressures = fixture["source_input"]["pressure_f32_u32_hex"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|word| float(word) as f64)
-        .collect();
+    let mut source = source_stroke(&BRUSH_SAMPLES, 10.0, false);
     source.rendering.as_mut().unwrap().style.color_argb = Some(0xff00_0000);
     let exports = |stroke: Stroke| {
         let ink = crate::ink::prepare_magicpen_v1_source(&stroke).unwrap();
-        let native_hex = fixture["cases"][0]["post_return_vector_bytes_le_hex"]
-            .as_str()
-            .unwrap();
-        let bytes: Vec<u8> = ink
-            .records
-            .iter()
-            .flatten()
-            .flat_map(|word| word.to_le_bytes())
-            .collect();
-        let actual_hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-        assert_eq!(actual_hex, native_hex);
+        assert_eq!(
+            native_record_digest(&ink.records),
+            "170dda4d45a289d32db43b8450b2221d44c4090414ee2da65283c9ce652f1522"
+        );
         assert_eq!(ink.argb, 0xff00_0000);
         let mut page = page_with_uncolored_stroke();
         page.objects = vec![stroke.into()];

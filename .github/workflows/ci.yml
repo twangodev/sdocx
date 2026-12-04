@@ -11,18 +11,6 @@ permissions:
   contents: read
 
 jobs:
-  setup:
-    name: Setup
-    runs-on: ubuntu-latest
-    outputs:
-      targets: ${{ steps.targets.outputs.targets }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - id: targets
-        run: echo "targets=$(cat .github/targets.json | jq -c)" >> $GITHUB_OUTPUT
-
   fmt:
     name: Format
     runs-on: ubuntu-latest
@@ -59,12 +47,12 @@ jobs:
 
   test:
     name: Test (${{ matrix.os }})
-    needs: [setup, fmt, clippy, msrv]
+    needs: [fmt, clippy, msrv]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJson(needs.setup.outputs.targets) }}
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -161,7 +149,7 @@ jobs:
           wasm-pack build ../crates/sdocx-wasm --target nodejs --out-dir /tmp/sdocx-wasm-node
           node ../crates/sdocx-wasm/tests/pencil_translation.cjs /tmp/sdocx-wasm-node/sdocx_wasm.js
           SDOCX_WATERCOLOR_ARTIFACTS=/tmp/sdocx-watercolor-test cargo test -p sdocx --all-features --test watercolor_raster public_source_profiles_match_native_rgb_and_svg_at_both_scales
-          node ../crates/sdocx-wasm/tests/watercolor_native.cjs /tmp/sdocx-wasm-node/sdocx_wasm.js ../conformance/watercolor-public-source-native.json /tmp/sdocx-watercolor-test
+          node ../crates/sdocx-wasm/tests/watercolor_native.cjs /tmp/sdocx-wasm-node/sdocx_wasm.js /tmp/sdocx-watercolor-test
           rm -rf /tmp/sdocx-watercolor-test
       - name: Build static application
         run: bun run build:app

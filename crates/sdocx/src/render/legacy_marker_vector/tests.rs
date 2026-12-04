@@ -1,73 +1,9 @@
-use crate::{
-    BoundingBox, Color, Document, Page, Point, RenderOptions, Stroke, StrokeProperties,
-    StrokeRendering, StrokeStyle,
-};
-fn document(case: &str, tool: u16, count: usize) -> Document {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/legacy-marker-source-geometry-controls.json"
-    ))
-    .unwrap();
-    let hex = fixture["cases"][case]["input"]["source_arrays_hex"]["points"]
-        .as_str()
-        .unwrap();
-    let bytes = hex
-        .as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|v| u8::from_str_radix(std::str::from_utf8(v).unwrap(), 16).unwrap())
-        .collect::<Vec<_>>();
-    let points = bytes
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|v| Point {
-            x: f32::from_le_bytes(v[..4].try_into().unwrap()) as f64,
-            y: f32::from_le_bytes(v[4..].try_into().unwrap()) as f64,
-        })
-        .collect();
-    let stroke = Stroke {
-        rendering: Some(StrokeRendering {
-            metadata: None,
-            pen_name: Some("com.samsung.android.sdk.pen.pen.preload.Marker".into()),
-            advanced_settings: None,
-            tool_type_raw: tool,
-            properties: StrokeProperties {
-                compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: true,
-                alpha_lock: false,
-                binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
-            },
-            style: StrokeStyle {
-                color_argb: Some(0x80ffcb30),
-                pen_size: Some(12.),
-                stroke_type_raw: Some(0),
-                ..Default::default()
-            },
-        }),
-        bbox: BoundingBox::default(),
-        points,
-        pressures: vec![],
-        timestamps: vec![],
-        tilts: vec![],
-        orientations: vec![],
-        color: Some(Color {
-            r: 255,
-            g: 203,
-            b: 48,
-        }),
-        pen_width: 12.,
-    };
+use super::fixtures::{BEND, STRAIGHT, VARIED_SCREEN, marker_stroke, native_frame_png};
+use super::native_frame::native_rgba;
+use crate::{BoundingBox, Color, Document, Page, Point, RenderOptions};
+
+fn document(points: &[[f32; 2]], tool: u16, count: usize) -> Document {
+    let stroke = marker_stroke(points, tool, 12., 128);
     let page = Page {
         uuid: "marker-test".into(),
         width: 1920,
@@ -105,11 +41,7 @@ fn scaled_error(svg: &str, native: &[u8], scale: f32) -> u64 {
     );
     let data = pix.data();
     let bg = [data[0], data[1], data[2]];
-    let mut expected = vec![0u8; 1920 * 1080 * 4];
-    for row in native.as_chunks::<8>().0.iter() {
-        let i = u32::from_le_bytes(row[..4].try_into().unwrap()) as usize;
-        expected[i * 4..i * 4 + 4].copy_from_slice(&row[4..]);
-    }
+    let expected = native_rgba(native, 1920, 1080);
     let mut err = 0u64;
     for (actual, native) in data
         .as_chunks::<4>()
@@ -129,21 +61,11 @@ fn scaled_error(svg: &str, native: &[u8], scale: f32) -> u64 {
 }
 #[test]
 fn bounded_saved_host_controls_export_svg_and_pdf() {
-    for (case, native) in [
-        (
-            "straight",
-            crate::legacy_marker_sparse_fixtures::bytes(
-                "conformance/legacy-marker-source-straight-sparse-rgba8.bin",
-            ),
-        ),
-        (
-            "bend",
-            crate::legacy_marker_sparse_fixtures::bytes(
-                "conformance/legacy-marker-source-bend-sparse-rgba8.bin",
-            ),
-        ),
+    for (points, native) in [
+        (&STRAIGHT, native_frame_png!("straight")),
+        (&BEND, native_frame_png!("bend")),
     ] {
-        let doc = document(case, 2, 1);
+        let doc = document(points, 2, 1);
         let svg = crate::render_document_svg(&doc, &options()).remove(0).svg;
         assert!(svg.contains("linearGradient"));
         let l1 = error(&svg, native);
@@ -153,7 +75,7 @@ fn bounded_saved_host_controls_export_svg_and_pdf() {
         let fallback_l1 = error(&fallback, native);
         assert!(
             l1 < 5_000 && l1 < fallback_l1,
-            "{case}: vector {l1}, fallback {fallback_l1}"
+            "{points:?}: vector {l1}, fallback {fallback_l1}"
         );
         let pdf =
             crate::render_document_pdf(&doc, &options(), &crate::PdfOptions::default()).unwrap();
@@ -182,11 +104,11 @@ fn bounded_saved_host_controls_export_svg_and_pdf() {
 }
 #[test]
 fn invalid_metadata_and_page_budget_fall_back_atomically() {
-    let invalid = crate::render_document_svg(&document("bend", 3, 1), &options())
+    let invalid = crate::render_document_svg(&document(&BEND, 3, 1), &options())
         .remove(0)
         .svg;
     assert!(!invalid.contains("linearGradient"));
-    let svg = crate::render_document_svg(&document("bend", 2, 8), &options())
+    let svg = crate::render_document_svg(&document(&BEND, 2, 8), &options())
         .remove(0)
         .svg;
     let xml = roxmltree::Document::parse(&svg).unwrap();
@@ -194,7 +116,7 @@ fn invalid_metadata_and_page_budget_fall_back_atomically() {
         .descendants()
         .filter(|n| n.has_tag_name("linearGradient"))
         .count();
-    let single = crate::render_document_svg(&document("bend", 2, 1), &options())
+    let single = crate::render_document_svg(&document(&BEND, 2, 1), &options())
         .remove(0)
         .svg;
     let single = roxmltree::Document::parse(&single).unwrap();
@@ -206,7 +128,7 @@ fn invalid_metadata_and_page_budget_fall_back_atomically() {
     assert_eq!(gradients, 4 * single_gradients);
     assert!(xml.descendants().any(|n| n.has_tag_name("polyline")));
     let pdf = crate::render_document_pdf(
-        &document("bend", 2, 8),
+        &document(&BEND, 2, 8),
         &options(),
         &crate::PdfOptions::default(),
     )
@@ -232,18 +154,19 @@ fn invalid_cap_gradients_and_empty_mesh_reject_the_whole_stroke() {
     assert!(super::run(&mesh, 0x80ffcb30, 10_000., &[], [1920., 1080.]).is_some());
     mesh.caps[0][2] = mesh.caps[0][0];
     assert!(super::run(&mesh, 0x80ffcb30, 10_000., &[], [1920., 1080.]).is_none());
-    mesh.caps[0] = valid_cap;
+    mesh.caps[0] = valid_cap.clone();
     mesh.caps[1][0] = [999_999., 0., 0., 0.];
     mesh.caps[1][1] = [1_000_000., 0., 1., 0.];
     mesh.caps[1][2] = [999_999., 1., 0., 1.];
     assert!(super::run(&mesh, 0x80ffcb30, 10_000., &[], [1920., 1080.]).is_none());
+    mesh.caps[1] = valid_cap;
     mesh.body.clear();
     assert!(super::run(&mesh, 0x80ffcb30, 10_000., &[], [1920., 1080.]).is_none());
 }
 
 #[test]
 fn admitted_marker_advances_rendering_progress() {
-    let document = document("bend", 2, 1);
+    let document = document(&BEND, 2, 1);
     let layout = crate::layout_document(&document);
     let mut events = Vec::new();
     let rendered = crate::DocumentTextCache::default()
@@ -266,7 +189,7 @@ fn admitted_marker_advances_rendering_progress() {
 
 #[test]
 fn top_layer_marker_keeps_order_after_base_stroke() {
-    let mut doc = document("bend", 2, 1);
+    let mut doc = document(&BEND, 2, 1);
     let marker = doc.pages[0].objects.remove(0);
     let mut base = marker.clone();
     let crate::PageObjectContent::Stroke(stroke) = &mut base.content else {
@@ -306,21 +229,15 @@ fn top_layer_marker_keeps_order_after_base_stroke() {
 
 #[test]
 fn finer_grid_admits_varied_blue_native_control() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/legacy-marker-varied-screen-control.json"
-    ))
-    .unwrap();
-    let mut doc = document("bend", 2, 1);
+    let mut doc = document(&BEND, 2, 1);
     let crate::PageObjectContent::Stroke(stroke) = &mut doc.pages[0].objects[0].content else {
         panic!("stroke")
     };
-    stroke.points = fixture["points"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| Point {
-            x: p[0].as_f64().unwrap(),
-            y: p[1].as_f64().unwrap(),
+    stroke.points = VARIED_SCREEN
+        .into_iter()
+        .map(|[x, y]| Point {
+            x: x.into(),
+            y: y.into(),
         })
         .collect();
     stroke.pen_width = 8.;
@@ -341,8 +258,7 @@ fn finer_grid_admits_varied_blue_native_control() {
     let fallback = crate::render_document_svg(&doc, &RenderOptions::default())
         .remove(0)
         .svg;
-    let native =
-        include_bytes!("../../../../../conformance/legacy-marker-varied-screen-sparse-rgba8.bin");
+    let native = native_frame_png!("varied-screen");
     assert!(svg.contains("linearGradient"));
     let actual = error(&svg, native);
     let generic = error(&fallback, native);
@@ -365,7 +281,7 @@ fn finer_grid_admits_varied_blue_native_control() {
 
 #[test]
 fn self_overlap_native_control_uses_bounded_vector_paint() {
-    let mut doc = document("bend", 2, 1);
+    let mut doc = document(&BEND, 2, 1);
     let crate::PageObjectContent::Stroke(stroke) = &mut doc.pages[0].objects[0].content else {
         panic!("stroke")
     };
@@ -380,9 +296,7 @@ fn self_overlap_native_control_uses_bounded_vector_paint() {
     .into_iter()
     .map(|[x, y]| Point { x, y })
     .collect();
-    let native = crate::legacy_marker_sparse_fixtures::bytes(
-        "conformance/legacy-marker-self-overlap-sparse-rgba8.bin",
-    );
+    let native = native_frame_png!("self-overlap");
     let svg = crate::render_document_svg(&doc, &options()).remove(0).svg;
     let fallback = crate::render_document_svg(&doc, &RenderOptions::default())
         .remove(0)
@@ -409,7 +323,7 @@ fn self_overlap_native_control_uses_bounded_vector_paint() {
 
 #[test]
 fn measured_svg_budget_covers_real_nodes_with_large_ids() {
-    let doc = document("bend", 2, 1);
+    let doc = document(&BEND, 2, 1);
     let crate::PageObjectContent::Stroke(stroke) = &doc.pages[0].objects[0].content else {
         panic!("stroke")
     };
@@ -440,7 +354,7 @@ fn measured_svg_budget_covers_real_nodes_with_large_ids() {
 #[test]
 fn narrow_effective_widths_choose_backend_fallback() {
     for size in [2.0, 2.5, 3.0, 4.0, 5.0, 5.99, 6.0] {
-        let mut doc = document("straight", 2, 1);
+        let mut doc = document(&STRAIGHT, 2, 1);
         let crate::PageObjectContent::Stroke(stroke) = &mut doc.pages[0].objects[0].content else {
             panic!("stroke");
         };
@@ -470,7 +384,7 @@ fn narrow_effective_widths_choose_backend_fallback() {
 
 #[test]
 fn width_six_svg_improves_on_native_host_control() {
-    let mut doc = document("straight", 2, 1);
+    let mut doc = document(&STRAIGHT, 2, 1);
     let crate::PageObjectContent::Stroke(stroke) = &mut doc.pages[0].objects[0].content else {
         panic!("stroke");
     };
@@ -480,22 +394,18 @@ fn width_six_svg_improves_on_native_host_control() {
     let fallback = crate::render_document_svg(&doc, &RenderOptions::default())
         .remove(0)
         .svg;
-    let native = crate::legacy_marker_sparse_fixtures::bytes(
-        "conformance/legacy-marker-size6-sparse-rgba8.bin",
-    );
+    let native = native_frame_png!("size6");
     assert!(error(&candidate, native) < error(&fallback, native));
 }
 
 #[test]
 fn identical_top_layer_strokes_improve_against_native_two_draws() {
-    let doc = document("straight", 2, 2);
+    let doc = document(&STRAIGHT, 2, 2);
     let candidate = crate::render_document_svg(&doc, &options()).remove(0).svg;
     let fallback = crate::render_document_svg(&doc, &RenderOptions::default())
         .remove(0)
         .svg;
-    let native = crate::legacy_marker_sparse_fixtures::bytes(
-        "conformance/legacy-marker-two-drawing-sparse-rgba8.bin",
-    );
+    let native = native_frame_png!("two-drawing");
     let actual = error(&candidate, native);
     let generic = error(&fallback, native);
     assert!(
@@ -532,7 +442,7 @@ fn identical_top_layer_strokes_improve_against_native_two_draws() {
 
 #[test]
 fn distinct_top_layer_strokes_match_native_order() {
-    let mut doc = document("straight", 2, 2);
+    let mut doc = document(&STRAIGHT, 2, 2);
     let crate::PageObjectContent::Stroke(stroke) = &mut doc.pages[0].objects[1].content else {
         panic!("stroke");
     };
@@ -545,9 +455,7 @@ fn distinct_top_layer_strokes_match_native_order() {
         b: 255,
     });
     stroke.rendering.as_mut().unwrap().style.color_argb = Some(0x800060ff);
-    let native = crate::legacy_marker_sparse_fixtures::bytes(
-        "conformance/legacy-marker-two-distinct-sparse-rgba8.bin",
-    );
+    let native = native_frame_png!("two-distinct");
     let candidate = crate::render_document_svg(&doc, &options()).remove(0).svg;
     let fallback = crate::render_document_svg(&doc, &RenderOptions::default())
         .remove(0)
@@ -565,7 +473,7 @@ fn distinct_top_layer_strokes_match_native_order() {
 
 #[test]
 fn low_alpha_second_stroke_improves_against_native() {
-    let mut doc = document("straight", 2, 2);
+    let mut doc = document(&STRAIGHT, 2, 2);
     let crate::PageObjectContent::Stroke(stroke) = &mut doc.pages[0].objects[1].content else {
         panic!("stroke");
     };
@@ -578,9 +486,7 @@ fn low_alpha_second_stroke_improves_against_native() {
         b: 255,
     });
     stroke.rendering.as_mut().unwrap().style.color_argb = Some(0x200060ff);
-    let native = crate::legacy_marker_sparse_fixtures::bytes(
-        "conformance/legacy-marker-two-alpha20-sparse-rgba8.bin",
-    );
+    let native = native_frame_png!("two-alpha20");
     let candidate = crate::render_document_svg(&doc, &options()).remove(0).svg;
     let fallback = crate::render_document_svg(&doc, &RenderOptions::default())
         .remove(0)
@@ -595,7 +501,7 @@ fn low_alpha_second_stroke_improves_against_native() {
 
 #[test]
 fn zero_alpha_retains_native_caps_in_svg_and_pdf() {
-    let mut doc = document("straight", 2, 1);
+    let mut doc = document(&STRAIGHT, 2, 1);
     let crate::PageObjectContent::Stroke(stroke) = &mut doc.pages[0].objects[0].content else {
         panic!("stroke");
     };
@@ -604,9 +510,7 @@ fn zero_alpha_retains_native_caps_in_svg_and_pdf() {
     let fallback = crate::render_document_svg(&doc, &RenderOptions::default())
         .remove(0)
         .svg;
-    let native = crate::legacy_marker_sparse_fixtures::bytes(
-        "conformance/legacy-marker-alpha00-sparse-rgba8.bin",
-    );
+    let native = native_frame_png!("alpha00");
     let actual = error(&candidate, native);
     let generic = error(&fallback, native);
     assert!(
@@ -629,7 +533,7 @@ fn zero_alpha_retains_native_caps_in_svg_and_pdf() {
 
 #[test]
 fn size_three_crisp_edges_improve_curved_native_host_frames() {
-    let mut doc = document("straight", 2, 1);
+    let mut doc = document(&STRAIGHT, 2, 1);
     let crate::PageObjectContent::Stroke(stroke) = &mut doc.pages[0].objects[0].content else {
         panic!("stroke")
     };
@@ -642,20 +546,8 @@ fn size_three_crisp_edges_improve_curved_native_host_frames() {
     let svg = crate::render_document_svg(&doc, &options()).remove(0).svg;
     let plain = svg.replace(" shape-rendering=\"crispEdges\"", "");
     for (scale, native) in [
-        (
-            1.,
-            include_bytes!(
-                "../../../../../conformance/legacy-marker-size3-curve-phase-v2-sparse-rgba8.bin"
-            )
-            .as_slice(),
-        ),
-        (
-            2.,
-            include_bytes!(
-                "../../../../../conformance/legacy-marker-size3-curve-scale2-v2-sparse-rgba8.bin"
-            )
-            .as_slice(),
-        ),
+        (1., native_frame_png!("size3-curve-phase-v2")),
+        (2., native_frame_png!("size3-curve-scale2-v2")),
     ] {
         let crisp = scaled_error(&svg, native, scale);
         let regular = scaled_error(&plain, native, scale);
@@ -668,7 +560,7 @@ fn size_three_crisp_edges_improve_curved_native_host_frames() {
 
 #[test]
 fn size_three_crisp_edges_improve_half_pixel_native_host_frame() {
-    let mut doc = document("straight", 2, 1);
+    let mut doc = document(&STRAIGHT, 2, 1);
     let crate::PageObjectContent::Stroke(stroke) = &mut doc.pages[0].objects[0].content else {
         panic!("stroke")
     };
@@ -680,8 +572,6 @@ fn size_three_crisp_edges_improve_half_pixel_native_host_frame() {
     stroke.rendering.as_mut().unwrap().style.pen_size = Some(3.);
     let svg = crate::render_document_svg(&doc, &options()).remove(0).svg;
     let plain = svg.replace(" shape-rendering=\"crispEdges\"", "");
-    let native = include_bytes!(
-        "../../../../../conformance/legacy-marker-size3-half-phase-sparse-rgba8.bin"
-    );
+    let native = native_frame_png!("size3-half-phase");
     assert!(error(&svg, native) < error(&plain, native));
 }

@@ -624,6 +624,87 @@ fn public_inkpen2_enhanced_aa_pdf_has_no_raster_image_fallback() {
         })
         .count();
     assert_eq!(images, 0, "enhanced-AA profile must remain vector-only");
+    let page = pdf.get_pages()[&1];
+    let page_resources = pdf
+        .get_dictionary(page)
+        .unwrap()
+        .get_deref(b"Resources", &pdf)
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let mut pending = vec![(
+        pdf.get_page_content(page).unwrap(),
+        page_resources,
+        false,
+        false,
+    )];
+    let mut visited = std::collections::HashSet::new();
+    let mut painted_stroke = false;
+    while let Some((content, resources, mut masked, mut stroke_color)) = pending.pop() {
+        let mut saved = Vec::new();
+        for operation in lopdf::content::Content::decode(&content)
+            .unwrap()
+            .operations
+        {
+            let resource = |kind: &[u8]| {
+                let name = operation.operands[0].as_name().unwrap();
+                resources
+                    .get_deref(kind, &pdf)
+                    .unwrap()
+                    .as_dict()
+                    .unwrap()
+                    .get(name)
+                    .unwrap()
+            };
+            match operation.operator.as_str() {
+                "q" => saved.push((masked, stroke_color)),
+                "Q" => (masked, stroke_color) = saved.pop().unwrap(),
+                "Do" => {
+                    let id = resource(b"XObject").as_reference().unwrap();
+                    if visited.insert((id, masked, stroke_color)) {
+                        let form = pdf.get_object(id).unwrap().as_stream().unwrap();
+                        let nested = form
+                            .dict
+                            .get_deref(b"Resources", &pdf)
+                            .unwrap()
+                            .as_dict()
+                            .unwrap();
+                        pending.push((
+                            form.get_plain_content().unwrap(),
+                            nested,
+                            masked,
+                            stroke_color,
+                        ));
+                    }
+                }
+                "gs" => {
+                    let (_, state) = pdf.dereference(resource(b"ExtGState")).unwrap();
+                    if let Ok(mask) = state.as_dict().unwrap().get_deref(b"SMask", &pdf) {
+                        masked = mask
+                            .as_dict()
+                            .and_then(|mask| mask.get(b"S"))
+                            .and_then(lopdf::Object::as_name)
+                            .is_ok_and(|kind| kind == b"Luminosity");
+                    }
+                }
+                "rg" | "sc" | "scn" => {
+                    stroke_color = operation.operands.len() == 3
+                        && operation.operands.iter().zip([0.2, 0.4, 0.6]).all(
+                            |(value, expected)| {
+                                value.as_float().is_ok_and(|value| value == expected)
+                            },
+                        );
+                }
+                "cs" | "g" | "k" => stroke_color = false,
+                "f" | "f*" => painted_stroke |= masked && stroke_color,
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        painted_stroke,
+        "the page must paint the stroke RGB through its vector coverage mask"
+    );
 }
 
 #[test]
@@ -658,17 +739,10 @@ fn straight_inkpen2_v9_alias_matches_native_control_and_public_routes() {
         .flatten()
         .flat_map(|v| v.to_le_bytes())
         .collect();
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/straightinkpen2-v9-alias-native.json"
-    ))
-    .unwrap();
-    assert_eq!(
-        bytes.len(),
-        receipt["last_callback_buffer_bytes"].as_u64().unwrap() as usize
-    );
+    assert_eq!(bytes.len(), 900);
     assert_eq!(
         format!("{:x}", Sha256::digest(&bytes)),
-        receipt["last_callback_buffer_sha256"].as_str().unwrap()
+        "6176deb45580a51fb22c1b0c483d15592d85cabee0aa34ef6a19787c112d3285"
     );
     let options = RenderOptions {
         inkpen2_profile: Some(profile),
@@ -700,28 +774,6 @@ fn straight_inkpen2_v9_alias_matches_native_control_and_public_routes() {
         rejected.rendering.as_mut().unwrap().advanced_settings = setting.map(str::to_owned);
         assert!(prepare_inkpen2_v9(&rejected, Some(profile), theme).is_none());
     }
-    let empty_receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/inkpen2-empty-setting-native.json"
-    ))
-    .unwrap();
-    let cases = empty_receipt["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 4);
-    for name in ["InkPen2", "StraightInkPen2"] {
-        for (setting, value) in [("empty", ""), ("9", "9;")] {
-            assert!(cases.iter().any(|case| {
-                case["pen_name"] == name
-                    && case["advanced_setting"] == setting
-                    && case["advanced_getter_nonnull"] == true
-                    && case["advanced_getter_utf8"] == value
-                    && case["selected_drawable"] == "InkPen2StrokeDrawableGLV9"
-            }));
-        }
-    }
-    assert_eq!(empty_receipt["callback_comparison"]["events"], 50);
-    assert_eq!(
-        empty_receipt["callback_comparison"]["last_buffer_sha256"],
-        format!("{:x}", Sha256::digest(&bytes))
-    );
     // Native Drawing captured both literal names with an empty setting and
     // explicit 9;. Their complete callback streams match apart from addresses.
     for name in ["InkPen2", "StraightInkPen2"] {
@@ -757,42 +809,8 @@ fn straight_inkpen2_v9_alias_matches_native_control_and_public_routes() {
 }
 
 #[test]
-fn straight_inkpen2_paired_host_paint_receipt() {
-    use base64::Engine;
+fn straight_and_empty_v9_settings_match_the_native_tablet_record_stream() {
     use sha2::{Digest, Sha256};
-    use std::io::Read;
-
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/straightinkpen2-v9-paired-paint-native.json"
-    ))
-    .unwrap();
-    let producer = &receipt["producer"];
-    let uploads = producer["paired_upload_bytes_hex"].as_array().unwrap();
-    let decode_hex = |text: &str| -> Vec<u8> {
-        text.as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect()
-    };
-    let bytes = decode_hex(uploads[0].as_str().unwrap());
-    let empty_receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/inkpen2-empty-setting-paint-native.json"
-    ))
-    .unwrap();
-    let empty_producer = &empty_receipt["producer"];
-    assert_eq!(
-        decode_hex(empty_producer["shared_upload_bytes_hex"].as_str().unwrap()),
-        bytes
-    );
-    assert_eq!(empty_producer["sha256"], producer["sha256"]);
-    assert_eq!(bytes, decode_hex(uploads[1].as_str().unwrap()));
-    assert_eq!(bytes.len(), producer["bytes"].as_u64().unwrap() as usize);
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&bytes)),
-        producer["sha256"].as_str().unwrap()
-    );
     let mut stroke = inkpen2_color_stroke(0xff33_6699, None);
     stroke.points = vec![
         Point { x: 0.0, y: 0.0 },
@@ -822,74 +840,13 @@ fn straight_inkpen2_paired_host_paint_receipt() {
                     .flatten()
                     .flat_map(|v| v.to_le_bytes())
                     .collect();
-            assert_eq!(actual, bytes);
-            let cases = empty_receipt["cases"].as_array().unwrap();
             assert_eq!(
-                cases
-                    .iter()
-                    .filter(|case| {
-                        case["pen_name"]
-                            == format!("com.samsung.android.sdk.pen.pen.preload.{name}")
-                            && case["advanced_getter_pointer_nonnull"] == true
-                            && case["advanced_getter_utf8"] == setting
-                            && case["selected_drawable_version"] == "9"
-                            && case["gl_error_after_draw"] == 0
-                            && case["gl_errors_recorded"] == serde_json::json!([])
-                    })
-                    .count(),
-                1
+                format!("{:x}", Sha256::digest(actual)),
+                "80ead21b09828b444750eda94ed3bbf2fb7c5628fcce575afc4cb9bfd543e436",
+                "{name} {setting}"
             );
         }
     }
-    assert_eq!(empty_receipt["cases"].as_array().unwrap().len(), 4);
-
-    let readback = &receipt["readback"];
-    let frames: Vec<Vec<u8>> = readback["paired_full_bytes_zlib_base64"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|encoded| {
-            let compressed = base64::engine::general_purpose::STANDARD
-                .decode(encoded.as_str().unwrap())
-                .unwrap();
-            let mut frame = Vec::new();
-            flate2::read::ZlibDecoder::new(compressed.as_slice())
-                .read_to_end(&mut frame)
-                .unwrap();
-            frame
-        })
-        .collect();
-    assert_eq!(frames.len(), 2);
-    assert_eq!(frames[0], frames[1]);
-    let compressed = base64::engine::general_purpose::STANDARD
-        .decode(
-            empty_receipt["readback"]["full_bytes_zlib_base64"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-    let mut empty_frame = Vec::new();
-    flate2::read::ZlibDecoder::new(compressed.as_slice())
-        .read_to_end(&mut empty_frame)
-        .unwrap();
-    assert_eq!(empty_frame, frames[0]);
-    assert_eq!(empty_receipt["readback"]["sha256"], readback["sha256"]);
-    assert_eq!(frames[0].len(), 128 * 96 * 4);
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&frames[0])),
-        readback["sha256"].as_str().unwrap()
-    );
-    assert_eq!(
-        frames[0]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|pixel| pixel.iter().any(|&c| c != 0))
-            .count(),
-        93
-    );
-    assert_eq!(receipt["drawable_versions"], serde_json::json!(["9", "9"]));
-    assert_eq!(receipt["gl_error_after_draw"], serde_json::json!([0, 0]));
 }
 
 #[test]

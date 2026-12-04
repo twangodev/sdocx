@@ -27,8 +27,7 @@ and types without selecting or ordering the objects again.
 Native root intersection filtering is not implemented.
 Saved container rotation has already changed each child's placement and angle;
 the native drawing branch applies no inherited parent transform. Existing leaf
-placement transforms remain in their converters. See
-[native selection findings](reverse-engineering/object-selection-findings.md).
+placement transforms remain in their converters.
 Unknown root render IDs are omitted rather than interpreted as known layers.
 Declared render IDs blocked by preceding unsupported fields remain `Unresolved`
 and produce a diagnostic; they do not become Base objects. A top-layer stroke
@@ -98,9 +97,7 @@ coordinates derived from the admitted native common frame. Saved paths carry
 no extra element rotation; procedural primitives use an inverse gradient
 transform to preserve native page coordinates. Derived stops use the native
 first-ten limit, singleton duplication, copied endpoints and 16.16 offsets,
-retaining duplicate order and separate color/alpha. The
-[paint findings](reverse-engineering/shape-fill-findings.md#consequences-for-this-codebase)
-describe admission and native evidence boundaries.
+retaining duplicate order and separate color/alpha.
 
 Tests compare parsed SVG semantics, preserved text, complete replay boundaries,
 invalid-input handling, vector PDF shading, and Chromium appearance. Synthetic
@@ -184,10 +181,7 @@ density conversion, including within local spans and headings. The device-defaul
 `i32::MIN` sentinel is retained but currently resolves to zero delta; Samsung's
 device configuration is unavailable. Margins and paragraph pixel spacing use
 that same document density. Stored object coordinates remain unchanged.
-See [native text layout inputs](reverse-engineering/text-layout-findings.md)
-for scale, spacing, margins, gravity, markers and embedded-object contracts,
-and [table findings](reverse-engineering/table-code-findings.md) for captured
-preparation and painting rules.
+See [text layout and its limits](text-vector-support.md).
 
 Missing or malformed saved sections use validated full-source body reflow through
 the same engine and all physical page boundaries. Balanced slices remain useful

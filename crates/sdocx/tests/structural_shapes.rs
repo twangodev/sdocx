@@ -1025,27 +1025,27 @@ fn future_frames_masks_and_outline_settings_are_retained_or_reported() {
 #[cfg(feature = "render")]
 #[test]
 fn saved_dashes_match_native_constructor_inputs_without_changing_caps_or_source() {
-    #[derive(serde::Deserialize)]
-    struct Capture {
-        cases: Vec<Case>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Case {
-        width: f32,
-        dash: u8,
-        intervals: Vec<f32>,
-        phase: f32,
-    }
-    let capture: Capture =
-        serde_json::from_str(include_str!("../../../conformance/shape-styles.json")).unwrap();
-    for case in capture
-        .cases
-        .into_iter()
-        .filter(|case| case.width > 0.0 && case.dash <= 7)
-    {
+    for (width, dash, intervals, phase) in [
+        (0.1, 7, &[0.8, 0.3, 0.1, 0.3, 0.1, 0.3][..], 1.0),
+        (1.0, 7, &[8.0, 3.0, 1.0, 3.0, 1.0, 3.0][..], 1.0),
+        (3.5, 0, &[] as &[f32], 0.0),
+        (3.5, 1, &[0.01, 7.0][..], 0.0),
+        (3.5, 2, &[7.0, 3.5][..], 1.0),
+        (3.5, 3, &[14.0, 10.5][..], 1.0),
+        (3.5, 4, &[14.0, 10.5, 3.5, 10.5][..], 1.0),
+        (3.5, 5, &[28.0, 10.5][..], 1.0),
+        (3.5, 6, &[28.0, 10.5, 3.5, 10.5][..], 1.0),
+        (3.5, 7, &[28.0, 10.5, 3.5, 10.5, 3.5, 10.5][..], 1.0),
+        (
+            100.25,
+            7,
+            &[802.0, 300.75, 100.25, 300.75, 100.25, 300.75][..],
+            1.0,
+        ),
+    ] {
         for kind in [7, 8] {
-            let mut saved_style = style(case.width);
-            saved_style[5] = case.dash;
+            let mut saved_style = style(width);
+            saved_style[5] = dash;
             let mut effects = sized(&color(true, 0, 0x800000ff));
             effects.extend(sized(&saved_style));
             let specific = if kind == 7 {
@@ -1055,14 +1055,14 @@ fn saved_dashes_match_native_constructor_inputs_without_changing_caps_or_source(
             };
             let payload = [base(0.0), frame(6, 12, &base_fixed(), &effects), specific].concat();
             let parsed = sdocx::parse_bytes_detailed(&single(kind, &payload)).unwrap();
-            assert!(!has_shape_warning(&parsed), "{} {}", case.width, case.dash);
+            assert!(!has_shape_warning(&parsed), "{} {}", width, dash);
             let saved = match parsed.document.pages[0].elements().next().unwrap() {
                 PageElement::Shape(shape) => &shape.style,
                 PageElement::Line(line) => &line.style,
                 _ => unreachable!(),
             };
-            assert_eq!(saved.dash, case.dash);
-            assert_eq!(saved.width, case.width);
+            assert_eq!(saved.dash, dash);
+            assert_eq!(saved.width, width);
             let output = sdocx::render_document_svg(&parsed.document, &Default::default());
             assert!(output[0].paint_diagnostics.is_empty());
             let xml = roxmltree::Document::parse(&output[0].svg).unwrap();
@@ -1078,18 +1078,11 @@ fn saved_dashes_match_native_constructor_inputs_without_changing_caps_or_source(
                         .collect::<Vec<_>>();
                     assert_eq!(
                         actual,
-                        case.intervals
-                            .iter()
-                            .copied()
-                            .map(f64::from)
-                            .collect::<Vec<_>>()
+                        intervals.iter().copied().map(f64::from).collect::<Vec<_>>()
                     );
-                    assert_eq!(
-                        svg_number(outline, "stroke-dashoffset"),
-                        f64::from(case.phase)
-                    );
+                    assert_eq!(svg_number(outline, "stroke-dashoffset"), phase);
                 }
-                None => assert!(case.intervals.is_empty()),
+                None => assert!(intervals.is_empty()),
             }
         }
     }
@@ -1229,108 +1222,126 @@ mod arrow_transport_tests {
 
     #[test]
     fn arrow_geometry_matches_native_calls_and_keeps_open_arrows_undashed() {
-        let capture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../conformance/shape-arrows.json")).unwrap();
-        for case in capture["geometry"].as_array().unwrap() {
-            let width = case["width"].as_f64().unwrap() as f32;
-            let kind = case["type"].as_u64().unwrap() as u8;
-            let size = case["size"].as_u64().unwrap() as u8;
-            if width < 1.0 && kind <= 3 {
-                continue;
-            }
+        enum Arrow {
+            Path(&'static [[f32; 2]], [f64; 2]),
+            Square { left: f32, width: f32 },
+            Circle { radius: f32 },
+        }
+        for (kind, size, width, expected) in [
+            (
+                4,
+                0,
+                0.1,
+                Arrow::Square {
+                    left: -5.0,
+                    width: 10.0,
+                },
+            ),
+            (5, 2, 0.1, Arrow::Circle { radius: 7.5 }),
+            (
+                1,
+                0,
+                1.0,
+                Arrow::Path(&[[-6.5, 13.0], [0.0, 0.0], [6.5, 13.0]], [2.0, 7.0]),
+            ),
+            (
+                2,
+                1,
+                3.5,
+                Arrow::Path(&[[-6.5, 13.0], [0.0, 3.913], [6.5, 13.0]], [6.0, 7.0]),
+            ),
+            (
+                4,
+                1,
+                3.5,
+                Arrow::Square {
+                    left: -6.5,
+                    width: 13.0,
+                },
+            ),
+            (5, 1, 100.25, Arrow::Circle { radius: 127.5 }),
+            (
+                3,
+                2,
+                100.25,
+                Arrow::Path(
+                    &[
+                        [0.0, 208.0],
+                        [-208.0, 416.0],
+                        [0.0, 0.0],
+                        [208.0, 416.0],
+                        [0.0, 208.0],
+                    ],
+                    [200.0, 308.0],
+                ),
+            ),
+        ] {
             let document = document(width, kind, size);
             let rendered = sdocx::render_document_svg(&document, &Default::default());
-            assert!(rendered[0].paint_diagnostics.is_empty(), "{case}");
+            assert!(
+                rendered[0].paint_diagnostics.is_empty(),
+                "{kind}/{size}/{width}"
+            );
             let xml = roxmltree::Document::parse(&rendered[0].svg).unwrap();
             let (arrow, _) = arrow_at(&xml, [0.0, 0.0]);
-            let events = case["events"].as_array().unwrap();
-            if kind <= 3 {
-                let data = arrow
-                    .descendants()
-                    .find(|node| node.has_tag_name("path"))
-                    .unwrap();
-                let points = svgtypes::PathParser::from(data.attribute("d").unwrap())
-                    .filter_map(|command| match command.unwrap() {
-                        svgtypes::PathSegment::MoveTo { x, y, .. }
-                        | svgtypes::PathSegment::LineTo { x, y, .. } => Some([x as f32, y as f32]),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
-                let expected = events
-                    .iter()
-                    .filter(|event| matches!(event["op"].as_str(), Some("move" | "line")))
-                    .map(|event| {
-                        [
-                            event["values"][0].as_f64().unwrap() as f32,
-                            event["values"][1].as_f64().unwrap() as f32,
-                        ]
-                    })
-                    .collect::<Vec<_>>();
-                assert_eq!(points, expected, "{case}");
-                let parent = data.parent_element().unwrap();
-                assert!(parent.attribute("stroke-dasharray").is_none());
-                if kind == 2 {
-                    assert_eq!(parent.attribute("stroke-linecap"), Some("round"));
-                    assert_eq!(parent.attribute("stroke-linejoin"), Some("bevel"));
-                    assert_eq!(parent.attribute("fill"), Some("none"));
-                } else {
-                    assert_eq!(parent.attribute("fill"), Some("#0000ff"));
+            match expected {
+                Arrow::Path(expected_points, [cut_width, cut_height]) => {
+                    let data = arrow
+                        .descendants()
+                        .find(|node| node.has_tag_name("path"))
+                        .unwrap();
+                    let points = svgtypes::PathParser::from(data.attribute("d").unwrap())
+                        .filter_map(|command| match command.unwrap() {
+                            svgtypes::PathSegment::MoveTo { x, y, .. }
+                            | svgtypes::PathSegment::LineTo { x, y, .. } => {
+                                Some([x as f32, y as f32])
+                            }
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(points, expected_points, "{kind}/{size}/{width}");
+                    let parent = data.parent_element().unwrap();
+                    assert!(parent.attribute("stroke-dasharray").is_none());
+                    if kind == 2 {
+                        assert_eq!(parent.attribute("stroke-linecap"), Some("round"));
+                        assert_eq!(parent.attribute("stroke-linejoin"), Some("bevel"));
+                        assert_eq!(parent.attribute("fill"), Some("none"));
+                    } else {
+                        assert_eq!(parent.attribute("fill"), Some("#0000ff"));
+                    }
+                    let clip = xml
+                        .descendants()
+                        .find(|node| node.attribute("clip-rule") == Some("evenodd"))
+                        .unwrap();
+                    let clip_points = svgtypes::PathParser::from(clip.attribute("d").unwrap())
+                        .filter_map(|command| match command.unwrap() {
+                            svgtypes::PathSegment::MoveTo { x, y, .. }
+                            | svgtypes::PathSegment::LineTo { x, y, .. } => Some([x, y]),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert!(
+                        ((clip_points[5][1] - clip_points[4][1]).abs() - cut_width).abs() < 1e-4
+                    );
+                    assert!(
+                        ((clip_points[6][0] - clip_points[5][0]).abs() - cut_height).abs() < 1e-4
+                    );
                 }
-                let clip = xml
-                    .descendants()
-                    .find(|node| node.attribute("clip-rule") == Some("evenodd"))
-                    .unwrap();
-                let clip_points = svgtypes::PathParser::from(clip.attribute("d").unwrap())
-                    .filter_map(|command| match command.unwrap() {
-                        svgtypes::PathSegment::MoveTo { x, y, .. }
-                        | svgtypes::PathSegment::LineTo { x, y, .. } => Some([x, y]),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
-                let cut = events
-                    .iter()
-                    .find(|event| event["op"] == "cleanup_request")
-                    .unwrap();
-                assert!(
-                    ((clip_points[5][1] - clip_points[4][1]).abs()
-                        - cut["width"].as_f64().unwrap())
-                    .abs()
-                        < 1e-4
-                );
-                assert!(
-                    ((clip_points[6][0] - clip_points[5][0]).abs()
-                        - cut["height"].as_f64().unwrap())
-                    .abs()
-                        < 1e-4
-                );
-            } else if kind == 4 {
-                let expected = events
-                    .iter()
-                    .find(|event| event["op"] == "rectangle")
-                    .unwrap();
-                let rect = arrow
-                    .descendants()
-                    .find(|node| node.has_tag_name("rect"))
-                    .unwrap();
-                assert_eq!(
-                    svg_number(rect, "x") as f32,
-                    expected["values"][0].as_f64().unwrap() as f32
-                );
-                assert_eq!(
-                    svg_number(rect, "width") as f32,
-                    (expected["values"][2].as_f64().unwrap()
-                        - expected["values"][0].as_f64().unwrap()) as f32
-                );
-            } else {
-                let expected = events.iter().find(|event| event["op"] == "circle").unwrap();
-                let circle = arrow
-                    .descendants()
-                    .find(|node| node.has_tag_name("circle"))
-                    .unwrap();
-                assert_eq!(
-                    svg_number(circle, "r") as f32,
-                    expected["values"][2].as_f64().unwrap() as f32
-                );
+                Arrow::Square { left, width } => {
+                    let rect = arrow
+                        .descendants()
+                        .find(|node| node.has_tag_name("rect"))
+                        .unwrap();
+                    assert_eq!(svg_number(rect, "x") as f32, left);
+                    assert_eq!(svg_number(rect, "width") as f32, width);
+                }
+                Arrow::Circle { radius } => {
+                    let circle = arrow
+                        .descendants()
+                        .find(|node| node.has_tag_name("circle"))
+                        .unwrap();
+                    assert_eq!(svg_number(circle, "r") as f32, radius);
+                }
             }
             assert!(
                 xml.descendants()
@@ -1347,36 +1358,31 @@ mod arrow_transport_tests {
 
     #[test]
     fn arrow_angles_follow_native_straight_path_poses_and_reject_uncaptured_contexts() {
-        let capture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../conformance/shape-arrows.json")).unwrap();
-        for case in capture["poses"].as_array().unwrap().iter().take(5) {
+        for (end, start_angle, end_angle) in [
+            ([100.0, 0.0], 270.0, 90.0),
+            ([0.0, 100.0], 0.0, -180.0),
+            ([-100.0, 0.0], 90.0, -90.0),
+            ([0.0, -100.0], 180.0, 0.0),
+            ([123.25, 45.125], -69.89102, -249.89102),
+        ] {
             let mut document = document(3.5, 4, 0);
             let PageElement::Line(line) = document.pages[0].elements_mut().next().unwrap() else {
                 unreachable!()
             };
-            let end = [
-                case["end"][0].as_f64().unwrap(),
-                case["end"][1].as_f64().unwrap(),
-            ];
             line.path_data = native_path(&[(1, &[0.0, 0.0]), (2, &end)]);
             line.style.end_arrow = [4, 0];
             let rendered = sdocx::render_document_svg(&document, &Default::default());
             assert!(rendered[0].paint_diagnostics.is_empty());
             let xml = roxmltree::Document::parse(&rendered[0].svg).unwrap();
-            for event in case["events"].as_array().unwrap() {
-                let endpoint = [
-                    event["values"][0].as_f64().unwrap(),
-                    event["values"][1].as_f64().unwrap(),
-                ];
+            for (endpoint, expected) in [([0., 0.], start_angle), (end, end_angle)] {
                 let (_, actual) = arrow_at(&xml, endpoint);
-                let expected = event["values"][2].as_f64().unwrap();
                 let difference = ((actual - expected + 180.0).rem_euclid(360.0) - 180.0).abs();
                 // Budget four f32 rounding steps at a full turn for platform libm differences.
                 const ANGLE_TOLERANCE_DEGREES: f64 = 4.0 * f32::EPSILON as f64 * 360.0;
                 assert!(
                     difference <= ANGLE_TOLERANCE_DEGREES,
                     "arrow at {endpoint:?}: actual {actual}°, expected {expected}°, \
-                     difference {difference}°, tolerance {ANGLE_TOLERANCE_DEGREES}°; {case}"
+                     difference {difference}°, tolerance {ANGLE_TOLERANCE_DEGREES}°; end {end:?}"
                 );
             }
         }
@@ -1830,56 +1836,6 @@ fn shape_with_path_rotation(kind: u32, path: &[u8], rotation: f32) -> Vec<u8> {
     [base(0.0), outline(), frame(7, 32, &fixed, &shape_fields())].concat()
 }
 
-#[cfg(feature = "render")]
-fn captured_model_display_path(case_name: &str) -> String {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../conformance/shape-normalization.json"
-    ))
-    .unwrap();
-    let case = fixture["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["name"] == case_name)
-        .unwrap_or_else(|| panic!("missing native normalization case {case_name}"));
-    let mut output = String::new();
-    for (index, segment) in case["display_segments"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .enumerate()
-    {
-        let tag = segment[0].as_u64().unwrap();
-        let value = |index: usize| f32::from_bits(segment[index].as_u64().unwrap() as u32);
-        if index != 0 {
-            output.push(' ');
-        }
-        match tag {
-            1 => output.push_str(&format!("M {} {}", value(1), value(2))),
-            2 => output.push_str(&format!("L {} {}", value(1), value(2))),
-            3 => output.push_str(&format!(
-                "Q {} {} {} {}",
-                value(1),
-                value(2),
-                value(5),
-                value(6)
-            )),
-            4 => output.push_str(&format!(
-                "C {} {} {} {} {} {}",
-                value(1),
-                value(2),
-                value(3),
-                value(4),
-                value(5),
-                value(6)
-            )),
-            6 => output.push('Z'),
-            other => panic!("unexpected native display verb {other}"),
-        }
-    }
-    output
-}
-
 #[test]
 fn native_shape_paths_override_templates_and_follow_model_display_normalization() {
     let path = native_path(&[
@@ -1902,7 +1858,7 @@ fn native_shape_paths_override_templates_and_follow_model_display_normalization(
             let svg = &sdocx::render_document_svg(&parsed.document, &Default::default())[0].svg;
             assert_svg_path(
                 svg,
-                &captured_model_display_path("shape-test-path-rotated-input-frame"),
+                "M 10 20 L 90 25 Q 110 30.000002 80.00001 70 C 60 90 20.000002 60 10 20 Z",
             );
             assert!(svg.contains("fill=\"#ff0000\" fill-opacity=\"0.2510\""));
             assert!(!svg.contains("rotate("));

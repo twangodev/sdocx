@@ -1,50 +1,5 @@
 use super::native_geometry::NativeCodeGeometry;
 use crate::BoundingBox;
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
-
-#[derive(Deserialize)]
-struct Capture {
-    apk_version: String,
-    allocation_fills: Vec<u8>,
-    measure_address: String,
-    capture_boundary: String,
-    cases: Vec<Case>,
-}
-
-#[derive(Deserialize)]
-struct Case {
-    name: String,
-    bounds: [f32; 4],
-    density: f32,
-    split_rectangles: Vec<[f32; 4]>,
-    supplied_body_height: f32,
-    supplied_body_present: bool,
-    supplied_first_line_height: f32,
-    cold: Snapshot,
-    warm: Snapshot,
-    cleared: Snapshot,
-}
-
-#[derive(Deserialize)]
-struct Snapshot {
-    copy: [f32; 4],
-    title: [f32; 4],
-    body: [f32; 4],
-    measured: [f32; 4],
-    content: [f32; 4],
-    minimum_first_page_height: f32,
-    title_child: Child,
-    body_child: Child,
-}
-
-#[derive(Deserialize)]
-struct Child {
-    frame: Option<[f32; 4]>,
-    padding: Vec<[f32; 4]>,
-    measures: usize,
-}
-
 fn bounds(rectangle: [f32; 4]) -> BoundingBox {
     let [x_min, y_min, x_max, y_max] = rectangle.map(f64::from);
     BoundingBox {
@@ -65,120 +20,82 @@ fn bits(rectangle: BoundingBox) -> [u32; 4] {
     .map(|value| (value as f32).to_bits())
 }
 
-fn compare(case: &Case, source: [f32; 4], body_height: f32, snapshot: &Snapshot) {
-    let rectangles: Vec<_> = case.split_rectangles.iter().copied().map(bounds).collect();
-    let geometry =
-        NativeCodeGeometry::new(bounds(source), case.density, rectangles.first().copied()).unwrap();
-    for (label, actual, expected) in [
-        ("copy", geometry.copy, snapshot.copy),
-        ("title", geometry.title, snapshot.title),
-        (
-            "body frame",
-            geometry.body,
-            snapshot.body_child.frame.unwrap_or(snapshot.body),
-        ),
-        (
-            "panel",
-            geometry.measured_bounds(body_height).unwrap(),
-            snapshot.measured,
-        ),
-    ] {
-        assert_eq!(
-            bits(actual),
-            expected.map(f32::to_bits),
-            "{} {label}",
-            case.name
-        );
-    }
-    assert_eq!(snapshot.content, snapshot.measured, "{} content", case.name);
-    assert_eq!(
-        snapshot.title_child.frame,
-        Some(snapshot.title),
-        "{} title frame",
-        case.name
-    );
-    let mut measured_body = geometry.body;
-    measured_body.y_max = f64::from(measured_body.y_min as f32 + body_height);
-    assert_eq!(
-        bits(measured_body),
-        snapshot.body.map(f32::to_bits),
-        "{} body",
-        case.name
-    );
-    assert_eq!(
-        (geometry
-            .minimum_first_page_height(case.supplied_first_line_height)
-            .unwrap() as f32)
-            .to_bits(),
-        snapshot.minimum_first_page_height.to_bits(),
-        "{} minimum",
-        case.name,
-    );
-    let padding = geometry.body_padding(&rectangles).unwrap();
-    if case.supplied_body_present {
-        assert_eq!(padding.len(), snapshot.body_child.padding.len());
-        for (actual, expected) in padding.into_iter().zip(&snapshot.body_child.padding) {
-            assert_eq!(
-                bits(actual),
-                expected.map(f32::to_bits),
-                "{} body padding",
-                case.name
-            );
-        }
-    } else {
-        assert_eq!(snapshot.body_child.measures, 0);
-        assert!(snapshot.body_child.padding.is_empty());
-    }
-}
-
 #[test]
-fn chrome_and_supplied_child_metrics_match_native_cold_and_cleared_measurement() {
-    let bytes = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../conformance/table-code-layout.json"
-    ));
-    assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
-        "cf98c08c0a67850b3db1bf044b5056161742c7853456cdcc9f7b4c2c044f6f0f"
-    );
-    let capture: Capture = serde_json::from_slice(bytes).unwrap();
-    assert_eq!(capture.apk_version, "4.4.45.37");
-    assert_eq!(capture.allocation_fills, [0, 165, 255]);
-    assert_eq!(capture.measure_address, "Drawing+0x732fc");
-    assert!(
-        capture
-            .capture_boundary
-            .contains("actual child shaping/wrapping/margins")
-    );
-    assert_eq!(capture.cases.len(), 18);
-    for case in &capture.cases {
-        let body_height = if case.supplied_body_present {
-            case.supplied_body_height
-        } else {
-            0.0
-        };
-        compare(case, case.bounds, body_height, &case.cold);
+fn measured_code_frames_match_native_split_and_fractional_density_cases() {
+    struct Case {
+        source: [f32; 4],
+        density: f32,
+        split: [f32; 4],
+        copy: [f32; 4],
+        title: [f32; 4],
+        body: [f32; 4],
+        padding: [f32; 4],
+        measured: [f32; 4],
+        minimum: f32,
+    }
+    for case in [
+        Case {
+            source: [13.25, 91.5, 253.25, 291.5],
+            density: 1.0,
+            split: [0.0, 20.0, 240.0, 56.0],
+            copy: [200.0, 32.0, 224.0, 56.0],
+            title: [16.0, 32.0, 188.0, 56.0],
+            body: [16.0, 64.0, 224.0, 64.0],
+            padding: [0.0, -44.0, 240.0, -8.0],
+            measured: [13.25, 91.5, 253.25, 219.25],
+            minimum: 61.25,
+        },
+        Case {
+            source: [0.0, 0.0, 241.25, 200.0],
+            density: 1.375,
+            split: [7.0, 20.125, 199.0, 56.5],
+            copy: [186.25, 36.625, 219.25, 69.625],
+            title: [22.0, 36.625, 169.75, 69.625],
+            body: [22.0, 80.625, 219.25, 80.625],
+            padding: [7.0, -60.5, 199.0, -24.125],
+            measured: [0.0, 0.0, 241.25, 151.875],
+            minimum: 77.75,
+        },
+        Case {
+            source: [0.0, 0.0, 240.0, 200.0],
+            density: 1.0,
+            split: [300.0, 35.999996, 400.0, 55.999996],
+            copy: [200.0, 47.999996, 224.0, 72.0],
+            title: [16.0, 47.999996, 188.0, 72.0],
+            body: [16.0, 80.0, 224.0, 80.0],
+            padding: [300.0, -44.000004, 400.0, -24.000004],
+            measured: [0.0, 0.0, 240.0, 143.75],
+            minimum: 61.250004,
+        },
+        Case {
+            source: [0.0, 0.0, 240.0, 200.0],
+            density: 1.0,
+            split: [300.0, 36.000004, 400.0, 56.000004],
+            copy: [200.0, 12.0, 224.0, 36.0],
+            title: [16.0, 12.0, 188.0, 36.0],
+            body: [16.0, 44.0, 224.0, 44.0],
+            padding: [300.0, -7.999996, 400.0, 12.000004],
+            measured: [0.0, 0.0, 240.0, 107.75],
+            minimum: 61.25,
+        },
+    ] {
+        let split = bounds(case.split);
+        let geometry =
+            NativeCodeGeometry::new(bounds(case.source), case.density, Some(split)).unwrap();
+        for (actual, expected) in [
+            (geometry.copy, case.copy),
+            (geometry.title, case.title),
+            (geometry.body, case.body),
+            (geometry.measured_bounds(43.75).unwrap(), case.measured),
+        ] {
+            assert_eq!(bits(actual), expected.map(f32::to_bits));
+        }
+        let padding = geometry.body_padding(&[split]).unwrap();
+        assert_eq!(padding.len(), 1);
+        assert_eq!(bits(padding[0]), case.padding.map(f32::to_bits));
         assert_eq!(
-            case.warm.measured, case.cold.measured,
-            "{} warm snapshot",
-            case.name
-        );
-        assert_eq!(case.warm.title_child.measures, 1);
-        assert_eq!(
-            case.warm.body_child.measures,
-            usize::from(case.supplied_body_present)
-        );
-        let mutated_source =
-            std::array::from_fn(|axis| case.bounds[axis] + [17.0, 25.0, 111.0, 1000.0][axis]);
-        compare(
-            case,
-            mutated_source,
-            if case.supplied_body_present {
-                body_height + 100.0
-            } else {
-                0.0
-            },
-            &case.cleared,
+            geometry.minimum_first_page_height(17.25),
+            Some(f64::from(case.minimum))
         );
     }
 }

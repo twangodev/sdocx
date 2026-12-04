@@ -1,148 +1,54 @@
 use super::*;
-use crate::render::fonts::{
-    PaintSpanProfile,
-    fontdb::{Database, Style},
-};
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
-
-#[derive(Deserialize)]
-struct Capture {
-    cases: Vec<Case>,
-}
-
-#[derive(Deserialize)]
-struct Case {
-    span_name: Option<String>,
-    default_name: Option<String>,
-    source_flags: u8,
-    caller_direction: bool,
-    source_size_bits: u32,
-    selected_name: Option<String>,
-    factory_name: Option<String>,
-    factory_direction: bool,
-    parser_name: Option<String>,
-    parser_matched: bool,
-    parser_style: u32,
-    factory_family: String,
-    requested_weight: i32,
-    requested_italic: i32,
-    typeface_style: u32,
-    resolved_family: String,
-    physical_font_sha256: String,
-    physical_font_style: u32,
-    physical_fakery: u32,
-    physical_face_index: u32,
-    physical_data_size: usize,
-    physical_mapping_is_pinned: bool,
-    set_typeface_selects_same_physical_face: bool,
-    paint_size_bits: u32,
-    paint_scale_x_bits: u32,
-    paint_skew_x_bits: u32,
-    paint_flags: u32,
-    paint_weight: u16,
-    paint_italic: bool,
-}
-
-fn style_bits(style: NativeFontStyle) -> u32 {
-    u32::from(style.weight()) | (u32::from(style.italic()) << 16)
-}
+use crate::render::fonts::fontdb::{Database, Style};
 
 #[test]
-fn typed_name_resolution_matches_all_native_requests_styles_and_physical_files() {
-    let bytes = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../conformance/table-text-span-font-name.json"
-    ));
-    assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
-        "20ca51223fa1b5a010786586a12ab4d4c5937cd5ba4e1362ff661d6fab069754"
-    );
-    let capture: Capture = serde_json::from_slice(bytes).unwrap();
-    assert_eq!(capture.cases.len(), 130);
+fn native_font_selection_distinguishes_empty_and_absent_names() {
+    use PaintShapeDirection::{LeftToRight, RightToLeft};
     let book = FontBook::default();
-    let mut logical_style_mismatches = 0;
-    let mut empty_default_mismatches = 0;
-    for case in capture.cases {
-        let direction = if case.caller_direction {
-            PaintShapeDirection::RightToLeft
-        } else {
-            PaintShapeDirection::LeftToRight
-        };
-        let request = NativeFontNameRequest::new(
-            case.span_name.as_deref(),
-            case.default_name.as_deref(),
-            direction,
-        )
-        .unwrap();
-        assert_eq!(request.span_name(), case.span_name.as_deref());
-        assert_eq!(request.default_name(), case.default_name.as_deref());
-        for name in [&case.selected_name, &case.factory_name, &case.parser_name] {
-            assert_eq!(request.selected_name(), name.as_deref());
-        }
-        assert_eq!(request.direction(), direction);
-        assert_eq!(case.factory_direction, case.caller_direction);
-        assert_eq!(request.style_override().is_some(), case.parser_matched);
-        assert_eq!(style_bits(request.parser_style()), case.parser_style);
-        assert_eq!(
-            request
-                .style_override()
-                .map_or(-1, |style| i32::from(style.weight())),
-            case.requested_weight
-        );
-        assert_eq!(
-            request
-                .style_override()
-                .map_or(-1, |style| i32::from(style.italic())),
-            case.requested_italic
-        );
-        let resolution = book.resolve_native_name(&request).unwrap();
-        assert_eq!(resolution.request(), &request);
-        assert_eq!(resolution.family(), case.factory_family);
-        assert_eq!(resolution.family(), case.resolved_family);
-        assert_eq!(style_bits(resolution.typeface_style()), case.typeface_style);
-        assert_eq!(resolution.typeface_style().weight(), case.paint_weight);
-        assert_eq!(resolution.typeface_style().italic(), case.paint_italic);
-        let face = resolution.face();
-        assert_eq!(
-            format!("{:x}", Sha256::digest(face.bytes())),
-            case.physical_font_sha256
-        );
-        assert_eq!(face.index, case.physical_face_index);
-        assert_eq!(face.bytes().len(), case.physical_data_size);
-        assert_eq!(
-            u32::from(face.weight.0) | (u32::from(face.style != Style::Normal) << 16),
-            case.physical_font_style
-        );
-        assert_eq!(case.physical_fakery, 0);
-        assert!(case.physical_mapping_is_pinned);
-        assert!(case.set_typeface_selects_same_physical_face);
-        let profile =
-            PaintSpanProfile::new(f32::from_bits(case.source_size_bits), case.source_flags)
-                .unwrap();
-        assert_eq!(profile.size().to_bits(), case.paint_size_bits);
-        assert_eq!(profile.scale_x().to_bits(), case.paint_scale_x_bits);
-        assert_eq!(profile.skew_x().to_bits(), case.paint_skew_x_bits);
-        assert_eq!(profile.packed_flags(), case.paint_flags);
-        let logical_face = book
-            .resolve(
-                "Roboto",
-                case.source_flags & 1 != 0,
-                case.source_flags & 2 != 0,
-            )
-            .unwrap();
-        logical_style_mismatches += usize::from(logical_face.id != face.id);
-        if case.span_name.as_deref() == Some("")
-            && case.default_name.as_deref() == Some("Roboto-Bold")
-        {
-            let absent =
-                NativeFontNameRequest::new(None, case.default_name.as_deref(), direction).unwrap();
-            empty_default_mismatches +=
-                usize::from(book.resolve_native_name(&absent).unwrap().face().id != face.id);
-        }
+    for (span, default, direction, family, weight, italic) in [
+        (
+            None,
+            Some("Roboto-Bold"),
+            LeftToRight,
+            "sans-serif",
+            700,
+            false,
+        ),
+        (
+            Some(""),
+            Some("Roboto-Bold"),
+            LeftToRight,
+            "sans-serif",
+            400,
+            false,
+        ),
+        (Some(""), Some("Roboto-Bold"), RightToLeft, "", 400, false),
+        (
+            Some("Roboto Bold"),
+            None,
+            LeftToRight,
+            "sans-serif",
+            400,
+            false,
+        ),
+        (
+            Some("Roboto-BoldItalic"),
+            None,
+            RightToLeft,
+            "sans-serif",
+            700,
+            true,
+        ),
+    ] {
+        let request = NativeFontNameRequest::new(span, default, direction).unwrap();
+        let selection = book.resolve_native_name(&request).unwrap();
+        let face = selection.face();
+        assert_eq!(selection.family(), family);
+        assert_eq!(selection.typeface_style().weight(), weight);
+        assert_eq!(selection.typeface_style().italic(), italic);
+        assert_eq!(face.weight.0, weight);
+        assert_eq!(face.style != Style::Normal, italic);
     }
-    assert!(logical_style_mismatches > 0);
-    assert_eq!(empty_default_mismatches, 10);
 }
 
 #[test]

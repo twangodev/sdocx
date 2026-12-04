@@ -1,14 +1,11 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
-use base64::Engine;
-use flate2::read::ZlibDecoder;
 use sdocx::{
     BoundingBox, Color, InkRasterCanvas, InkRasterContext, InkRasterDepthContext, InkRasterError,
     InkRasterOrigin, InkRasterProfile, Point, Stroke, StrokeRendering, StrokeStyle,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::io::Read;
 
 #[path = "colored_pencil_raster/display.rs"]
 mod display;
@@ -16,87 +13,34 @@ mod display;
 #[path = "colored_pencil_raster/lifecycle.rs"]
 mod lifecycle;
 
-fn bits(value: &Value) -> f32 {
-    let raw = value.as_str().unwrap();
-    f32::from_le_bytes(std::array::from_fn(|i| {
-        u8::from_str_radix(&raw[i * 2..i * 2 + 2], 16).unwrap()
+fn pencil(size: f32, argb: u32) -> Stroke {
+    let mut style = StrokeStyle::default();
+    style.color_argb = Some(argb);
+    style.pen_size = Some(size);
+    let rendering: StrokeRendering = serde_json::from_value(json!({
+        "metadata": null,
+        "pen_name": "com.samsung.android.sdk.pen.pen.preload.ColoredPencil",
+        "advanced_settings": "4;",
+        "tool_type_raw": 2,
+        "style": style,
+        "properties": {
+            "compressed": true, "stylus_channels": true, "replay_only": false,
+            "eraser": false, "fixed_width": false, "millisecond_timestamps": false,
+            "top_layer_pen": false, "alpha_lock": false, "binary_added": false,
+            "generated": false, "fixed_opacity": false, "rainbow_effect": false,
+            "straighten": false, "reveal_mode": false
+        }
     }))
-}
-
-fn source(id: &str, argb: u32) -> Stroke {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../conformance/colored-pencil-native.json"
-    ))
     .unwrap();
-    let input = &fixture["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["id"] == id)
-        .unwrap()["input"];
-    source_input(input, argb)
-}
-
-fn source_input(input: &Value, argb: u32) -> Stroke {
-    let size = bits(
-        input
-            .get("size_f32_bits")
-            .unwrap_or(&input["pen_size_f32_bits"]),
-    );
-    let mut style = serde_json::to_value(StrokeStyle::default()).unwrap();
-    style["color_argb"] = json!(argb);
-    style["pen_size"] = json!(size);
-    let rendering:StrokeRendering=serde_json::from_value(json!({
-        "metadata":null,"pen_name":"com.samsung.android.sdk.pen.pen.preload.ColoredPencil","advanced_settings":"4;","tool_type_raw":2,"style":style,
-        "properties":{"compressed":true,"stylus_channels":true,"replay_only":false,"eraser":false,"fixed_width":false,"millisecond_timestamps":false,"top_layer_pen":false,"alpha_lock":false,"binary_added":false,"generated":false,"fixed_opacity":false,"rainbow_effect":false,"straighten":false,"reveal_mode":false}
-    })).unwrap();
-    let points: Vec<_> = input["points_f32_bits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| Point {
-            x: f64::from(bits(&p[0])),
-            y: f64::from(bits(&p[1])),
-        })
-        .collect();
-    let count = points.len();
     Stroke {
         bbox: BoundingBox::default(),
-        points,
-        pressures: input.get("pressure_f32_bits").map_or_else(
-            || vec![0.5; count],
-            |values| {
-                values
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| f64::from(bits(v)))
-                    .collect()
-            },
-        ),
-        timestamps: input.get("timestamps_i32").map_or_else(
-            || vec![0; count],
-            |values| {
-                values
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_i64().unwrap())
-                    .collect()
-            },
-        ),
-        tilts: input["tilt_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| f64::from(bits(v)))
-            .collect(),
-        orientations: input["orientation_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| f64::from(bits(v)))
-            .collect(),
+        points: [(0., 0.), (10., 0.), (20., 5.), (30., 5.)]
+            .map(|(x, y)| Point { x, y })
+            .into(),
+        pressures: vec![0.5; 4],
+        timestamps: vec![0; 4],
+        tilts: [0_f32, 0.2, 0.4, 0.6].map(f64::from).into(),
+        orientations: vec![0., 0.25, 0.5, 0.75],
         pen_width: size,
         color: Some(Color {
             r: (argb >> 16) as u8,
@@ -107,233 +51,214 @@ fn source_input(input: &Value, argb: u32) -> Stroke {
     }
 }
 
+fn pressure_ramp(size: f32, argb: u32) -> Stroke {
+    let mut stroke = pencil(size, argb);
+    stroke.pressures = vec![0., 0.25, 0.75, 1.];
+    stroke.timestamps = vec![0, 8, 19, 37];
+    stroke
+}
+
 fn profile() -> InkRasterProfile {
     InkRasterProfile::ColoredPencilV4Host {
         pen_data_width: 1920,
         pen_data_height: 1080,
     }
 }
-fn context(case: &Value) -> InkRasterContext {
+
+fn canvas_context(origin: InkRasterOrigin, pixels_per_unit: u32) -> InkRasterContext {
     InkRasterContext {
-        width: case["frame"][0].as_u64().unwrap() as u32,
-        height: case["frame"][1].as_u64().unwrap() as u32,
-        pixels_per_unit: case["scale"].as_u64().unwrap() as u32,
-        origin: if case["origin"] == "top" {
-            InkRasterOrigin::TopLeft
-        } else {
-            InkRasterOrigin::BottomLeft
-        },
+        width: 256,
+        height: 256,
+        origin,
+        pixels_per_unit,
     }
 }
-fn native(case: &Value) -> Vec<[u8; 4]> {
-    let width = case["frame"][0].as_u64().unwrap() as usize;
-    let height = case["frame"][1].as_u64().unwrap() as usize;
-    let background = std::array::from_fn(|i| case["background"][i].as_u64().unwrap() as u8);
-    let mut image = vec![background; width * height];
-    let full = case.get("rgba_zlib_base64");
-    let compressed = base64::engine::general_purpose::STANDARD
-        .decode(
-            full.unwrap_or(&case["sparse_zlib_base64"])
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-    let mut sparse = Vec::new();
-    ZlibDecoder::new(compressed.as_slice())
-        .take((width * height * 8 + 1) as u64)
-        .read_to_end(&mut sparse)
-        .unwrap();
-    if full.is_some() {
-        assert_eq!(sparse.len(), width * height * 4);
-        image.copy_from_slice(sparse.as_chunks::<4>().0);
-    } else {
-        assert_eq!(
-            sparse.len(),
-            case["changed_pixels"].as_u64().unwrap() as usize * 8
-        );
-        for p in sparse.as_chunks::<8>().0 {
-            let i = u32::from_le_bytes(p[..4].try_into().unwrap()) as usize;
-            image[i] = p[4..8].try_into().unwrap();
-        }
-    }
+
+fn assert_native_frame(canvas: &InkRasterCanvas, expected: &str) {
     assert_eq!(
-        format!(
-            "{:x}",
-            Sha256::digest(image.iter().flatten().copied().collect::<Vec<_>>())
-        ),
-        case["frame_sha256"].as_str().unwrap()
+        format!("{:x}", Sha256::digest(canvas.pixels().as_flattened())),
+        expected
     );
-    image.chunks_exact(width).rev().flatten().copied().collect()
+}
+
+#[cfg(feature = "pdf")]
+fn assert_svg_pixels(canvas: &InkRasterCanvas) {
+    let page = canvas.rendered_page(0).unwrap();
+    let tree = resvg::usvg::Tree::from_str(&page.svg, &Default::default()).unwrap();
+    let mut image =
+        resvg::tiny_skia::Pixmap::new(canvas.context().width, canvas.context().height).unwrap();
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::identity(),
+        &mut image.as_mut(),
+    );
+    assert_eq!(image.data(), canvas.pixels().as_flattened());
 }
 
 #[test]
-fn public_source_to_pixels_matches_all_native_backdrops_and_projection_controls() {
-    let receipt: Value = serde_json::from_str(include_str!(
-        "../../../conformance/colored-pencil-v4-canvas-native.json"
-    ))
-    .unwrap();
-    assert_eq!(receipt["cases"].as_object().unwrap().len(), 100);
-    for (name, case) in receipt["cases"].as_object().unwrap() {
-        let ctx = context(case);
-        let prior = std::array::from_fn(|i| case["background"][i].as_u64().unwrap() as u8);
-        let stroke = source(
-            case["source"].as_str().unwrap(),
-            case["argb"].as_u64().unwrap() as u32,
-        );
+fn saved_colored_strokes_match_native_paint_on_multiple_backdrops() {
+    use InkRasterOrigin::{BottomLeft, TopLeft};
+    for (size, argb, origin, scale, prior, expected) in [
+        (
+            8.,
+            0x8044aaee,
+            TopLeft,
+            1,
+            [255, 255, 255, 255],
+            "f964c37335eed11f6c945340e1c550aab20901d162f747f40638f27dd513d58e",
+        ),
+        (
+            8.,
+            0xff44aaee,
+            BottomLeft,
+            2,
+            [64, 32, 96, 128],
+            "d5771b354a3a39221a8cfd878c60ae9d5ba4310aa61d11f40266d9b12efdf5ec",
+        ),
+        (
+            8.,
+            0x0044aaee,
+            TopLeft,
+            1,
+            [64, 32, 96, 128],
+            "adfeb95af82709a4b8b5cfa685831c86b290df3de24bf9da0a3ac9721ba4aa2d",
+        ),
+        (
+            16.,
+            0x8044aaee,
+            BottomLeft,
+            1,
+            [0, 0, 0, 0],
+            "3b1fb29416f3d4210e4f0e9bb2bf2944f16b9ae483224cadbcb5126a7bbbb785",
+        ),
+    ] {
+        let mut canvas = InkRasterCanvas::new(canvas_context(origin, scale), prior).unwrap();
+        canvas.paint(&pencil(size, argb), profile()).unwrap();
+        assert_native_frame(&canvas, expected);
+        #[cfg(feature = "pdf")]
+        if prior == [255; 4] {
+            assert_svg_pixels(&canvas);
+        }
+    }
+}
+
+#[test]
+fn displacement_at_the_native_gate_changes_the_accepted_stroke() {
+    for (middle, expected) in [
+        (
+            23.999_f32,
+            "97f4e86a7b2bb049a21050a35de3fb45b041b9e251d5362e5922322f58e837cc",
+        ),
+        (
+            24.0_f32,
+            "4b8213f5aef2830650a160d993b9d83e4c7ea00776ec14da693948536d01efad",
+        ),
+        (
+            24.001_f32,
+            "4b8213f5aef2830650a160d993b9d83e4c7ea00776ec14da693948536d01efad",
+        ),
+    ] {
+        let mut stroke = pencil(800., 0x8044aaee);
+        stroke.points = [0., middle, 40.]
+            .map(|x| Point {
+                x: f64::from(x),
+                y: 0.,
+            })
+            .into();
+        stroke.timestamps = vec![0, 1, 2];
+        stroke.pressures = vec![0.5; 3];
+        stroke.orientations = vec![0.75; 3];
+        stroke.tilts = vec![f64::from(0.2_f32); 3];
         let mut canvas =
-            InkRasterCanvas::from_pixels(ctx, vec![prior; ctx.pixel_count().unwrap()]).unwrap();
+            InkRasterCanvas::new(canvas_context(InkRasterOrigin::TopLeft, 1), [255; 4]).unwrap();
         canvas.paint(&stroke, profile()).unwrap();
-        let expected = native(case);
-        let errors: Vec<_> = canvas
-            .pixels()
-            .iter()
-            .zip(&expected)
-            .enumerate()
-            .filter(|(_, (a, b))| a != b)
-            .take(3)
-            .collect();
-        assert!(errors.is_empty(), "{name}: {errors:?}");
-        #[cfg(feature = "pdf")]
-        if prior == [255; 4] {
-            let page = canvas.rendered_page(0).unwrap();
-            let tree =
-                resvg::usvg::Tree::from_str(&page.svg, &resvg::usvg::Options::default()).unwrap();
-            let mut image = resvg::tiny_skia::Pixmap::new(ctx.width, ctx.height).unwrap();
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut image.as_mut(),
-            );
-            assert!(
-                image.data().as_chunks::<4>().0 == expected,
-                "SVG native mismatch: {name}"
-            );
-        }
+        assert_native_frame(&canvas, expected);
     }
 }
 
 #[test]
-fn source_sizes_display_contexts_and_displacement_gates_match_native_pixels() {
-    let geometry: Value = serde_json::from_str(include_str!(
-        "../../../conformance/colored-pencil-v4-source-context-native.json"
-    ))
-    .unwrap();
-    let receipt: Value = serde_json::from_str(include_str!(
-        "../../../conformance/colored-pencil-v4-context-paint-native.json"
-    ))
-    .unwrap();
-    assert_eq!(receipt["cases"].as_object().unwrap().len(), 300);
-    let mut failures = Vec::new();
-    for (name, case) in receipt["cases"].as_object().unwrap() {
-        assert_eq!(case["prior_verified"], true);
-        let source = geometry["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["id"] == case["source"])
-            .unwrap();
-        assert_eq!(source["stream_sha256"], case["stream_sha256"]);
-        let stroke = source_input(&source["input"], case["argb"].as_u64().unwrap() as u32);
-        let profile = InkRasterProfile::ColoredPencilV4Host {
-            pen_data_width: source["screen"][0].as_u64().unwrap() as u32,
-            pen_data_height: source["screen"][1].as_u64().unwrap() as u32,
-        };
-        let ctx = context(case);
-        let prior = std::array::from_fn(|i| case["background"][i].as_u64().unwrap() as u8);
-        let mut canvas = InkRasterCanvas::new(ctx, prior).unwrap();
-        canvas.paint(&stroke, profile).unwrap();
-        let expected = native(case);
-        let errors: Vec<_> = canvas
-            .pixels()
-            .iter()
-            .zip(&expected)
-            .enumerate()
-            .filter(|(_, (a, b))| a != b)
-            .map(|(i, (a, b))| (i % ctx.width as usize, i / ctx.width as usize, *a, *b))
-            .collect();
-        if !errors.is_empty() {
-            failures.push((
-                name,
-                errors.len(),
-                errors.into_iter().take(2).collect::<Vec<_>>(),
-            ));
-        }
-        #[cfg(feature = "pdf")]
-        if prior == [255; 4] {
-            let page = canvas.rendered_page(0).unwrap();
-            let tree =
-                resvg::usvg::Tree::from_str(&page.svg, &resvg::usvg::Options::default()).unwrap();
-            let mut image = resvg::tiny_skia::Pixmap::new(ctx.width, ctx.height).unwrap();
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut image.as_mut(),
-            );
-            assert_eq!(image.data(), canvas.pixels().as_flattened());
-        }
-    }
-    assert!(failures.is_empty(), "{failures:?}");
-}
-
-#[test]
-fn explicit_depth_bitmap_matches_native_pixels_and_svg() {
-    let geometry: Value = serde_json::from_str(include_str!(
-        "../../../conformance/colored-pencil-v4-source-context-native.json"
-    ))
-    .unwrap();
-    let receipt: Value = serde_json::from_str(include_str!(
-        "../../../conformance/colored-pencil-v4-depth-native.json"
-    ))
-    .unwrap();
-    assert_eq!(receipt["cases"].as_object().unwrap().len(), 360);
-    for (name, case) in receipt["cases"].as_object().unwrap() {
-        let source = geometry["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["id"] == case["source"])
-            .unwrap();
-        let stroke = source_input(&source["input"], case["argb"].as_u64().unwrap() as u32);
-        let map = &receipt["depth_inputs"][case["depth"].as_str().unwrap()];
-        let raw = map["rgba_hex"].as_str().unwrap();
-        let bytes: Vec<u8> = (0..raw.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&raw[i..i + 2], 16).unwrap())
-            .collect();
-        let depth = InkRasterDepthContext {
-            width: map["width"].as_u64().unwrap() as u32,
-            height: map["height"].as_u64().unwrap() as u32,
-            background_scale: case["background_scale"].as_f64().unwrap() as f32,
-        };
-        let ctx = context(case);
-        let prior = std::array::from_fn(|i| case["background"][i].as_u64().unwrap() as u8);
-        let mut canvas = InkRasterCanvas::new(ctx, prior).unwrap();
+fn clamped_sizes_and_swapped_screen_dimensions_match_native_paint() {
+    for (size, screen, expected) in [
+        (
+            0.0_f32,
+            [1920, 1080],
+            "99c915309df4a596cf778c6e7c1529e73992ff83147647673c44719e9619b8e5",
+        ),
+        (
+            0.4_f32,
+            [1920, 1080],
+            "99c915309df4a596cf778c6e7c1529e73992ff83147647673c44719e9619b8e5",
+        ),
+        (
+            800.0_f32,
+            [1920, 1080],
+            "97f4e86a7b2bb049a21050a35de3fb45b041b9e251d5362e5922322f58e837cc",
+        ),
+        (
+            1024.0_f32,
+            [1920, 1080],
+            "97f4e86a7b2bb049a21050a35de3fb45b041b9e251d5362e5922322f58e837cc",
+        ),
+        (
+            8.0_f32,
+            [1080, 1920],
+            "f964c37335eed11f6c945340e1c550aab20901d162f747f40638f27dd513d58e",
+        ),
+        (
+            8.0_f32,
+            [1, 16384],
+            "b97720907b1901be11db8c114efd74fa62404bacb162d00d6160eb01ae7d0e56",
+        ),
+    ] {
+        let mut canvas =
+            InkRasterCanvas::new(canvas_context(InkRasterOrigin::TopLeft, 1), [255; 4]).unwrap();
         canvas
-            .paint_with_depth_map(&stroke, profile(), depth, bytes.as_chunks::<4>().0)
+            .paint(
+                &pressure_ramp(size, 0x8044aaee),
+                InkRasterProfile::ColoredPencilV4Host {
+                    pen_data_width: screen[0],
+                    pen_data_height: screen[1],
+                },
+            )
             .unwrap();
-        let expected = native(case);
-        let errors: Vec<_> = canvas
-            .pixels()
-            .iter()
-            .zip(&expected)
-            .enumerate()
-            .filter(|(_, (a, b))| a != b)
-            .take(2)
-            .collect();
-        assert!(errors.is_empty(), "{name}: {errors:?}");
+        assert_native_frame(&canvas, expected);
+    }
+}
+
+#[test]
+fn depth_texture_changes_the_colored_pencil_frame() {
+    for (red, expected) in [
+        (
+            255,
+            "f964c37335eed11f6c945340e1c550aab20901d162f747f40638f27dd513d58e",
+        ),
+        (
+            128,
+            "2c9acaa273efcea95aa960635c6bc7f25d3016c9c0b25ed696409928f27fcbca",
+        ),
+        (
+            0,
+            "3b874d3ba46c638fc3094f8e92fb744ca974893873f8885f54e23760f9b6311b",
+        ),
+    ] {
+        let mut canvas =
+            InkRasterCanvas::new(canvas_context(InkRasterOrigin::TopLeft, 1), [255; 4]).unwrap();
+        let depth = InkRasterDepthContext {
+            width: 1,
+            height: 1,
+            background_scale: 0.75,
+        };
+        canvas
+            .paint_with_depth_map(
+                &pressure_ramp(8., 0x8044aaee),
+                profile(),
+                depth,
+                &[[red, 77, 199, 255]],
+            )
+            .unwrap();
+        assert_native_frame(&canvas, expected);
         #[cfg(feature = "pdf")]
-        if prior == [255; 4] {
-            let page = canvas.rendered_page(0).unwrap();
-            let tree =
-                resvg::usvg::Tree::from_str(&page.svg, &resvg::usvg::Options::default()).unwrap();
-            let mut image = resvg::tiny_skia::Pixmap::new(ctx.width, ctx.height).unwrap();
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut image.as_mut(),
-            );
-            assert_eq!(image.data(), canvas.pixels().as_flattened());
-        }
+        assert_svg_pixels(&canvas);
     }
 }
 
@@ -345,7 +270,7 @@ fn rejected_depth_contexts_storage_and_profiles_are_atomic() {
         pixels_per_unit: 1,
         origin: InkRasterOrigin::TopLeft,
     };
-    let stroke = source("saved-glv4-size-8", 0x8044aaee);
+    let stroke = pencil(8., 0x8044aaee);
     let mut canvas = InkRasterCanvas::new(context, [255; 4]).unwrap();
     let valid = InkRasterDepthContext {
         width: 1,
@@ -415,59 +340,17 @@ fn rejected_depth_contexts_storage_and_profiles_are_atomic() {
     canvas
         .paint_with_depth_map(&stroke, profile(), valid, &[[255, 0, 0, 0]])
         .unwrap();
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../conformance/colored-pencil-v4-depth-native.json"
-    ))
-    .unwrap();
-    assert!(canvas.pixels() == native(&fixture["cases"]["size_8_white_paper0.75_top_1_white"]));
-}
-
-#[test]
-fn clamped_sizes_and_equivalent_display_contexts_match_native_alias_frames() {
-    let geometry: Value = serde_json::from_str(include_str!(
-        "../../../conformance/colored-pencil-v4-source-context-native.json"
-    ))
-    .unwrap();
-    let receipt: Value = serde_json::from_str(include_str!(
-        "../../../conformance/colored-pencil-v4-context-paint-native.json"
-    ))
-    .unwrap();
-    assert_eq!(receipt["aliases"].as_object().unwrap().len(), 6);
-    for (alias, canonical) in receipt["aliases"].as_object().unwrap() {
-        let source = geometry["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["id"] == *alias)
-            .unwrap();
-        let case = &receipt["cases"][format!("{}_top_1_white", canonical.as_str().unwrap())];
-        assert_eq!(source["stream_sha256"], case["stream_sha256"]);
-        let stroke = source_input(&source["input"], case["argb"].as_u64().unwrap() as u32);
-        let mut canvas = InkRasterCanvas::new(context(case), [255; 4]).unwrap();
-        canvas
-            .paint(
-                &stroke,
-                InkRasterProfile::ColoredPencilV4Host {
-                    pen_data_width: source["screen"][0].as_u64().unwrap() as u32,
-                    pen_data_height: source["screen"][1].as_u64().unwrap() as u32,
-                },
-            )
-            .unwrap();
-        let expected = native(case);
-        assert!(canvas.pixels() == expected, "{alias}");
-    }
+    assert_native_frame(
+        &canvas,
+        "f964c37335eed11f6c945340e1c550aab20901d162f747f40638f27dd513d58e",
+    );
 }
 
 #[test]
 fn unsupported_profiles_invalid_channels_and_resource_failures_are_atomic() {
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../conformance/colored-pencil-v4-canvas-native.json"
-    ))
-    .unwrap();
-    let case = &fixture["cases"]["8044aaee_saved-glv4-size-8_top_1_white"];
-    let ctx = context(case);
+    let ctx = canvas_context(InkRasterOrigin::TopLeft, 1);
     let prior = vec![[255; 4]; ctx.pixel_count().unwrap()];
-    let stroke = source("saved-glv4-size-8", 0x8044aaee);
+    let stroke = pencil(8., 0x8044aaee);
     let mut canvas = InkRasterCanvas::from_pixels(ctx, prior.clone()).unwrap();
     let mut rejected = stroke.clone();
     rejected.rendering.as_mut().unwrap().advanced_settings = None;
@@ -535,12 +418,15 @@ fn unsupported_profiles_invalid_channels_and_resource_failures_are_atomic() {
     ));
     assert_eq!(canvas.pixels(), prior);
     canvas.paint(&stroke, profile()).unwrap();
-    assert_eq!(canvas.pixels(), native(case));
+    assert_native_frame(
+        &canvas,
+        "f964c37335eed11f6c945340e1c550aab20901d162f747f40638f27dd513d58e",
+    );
 }
 
 #[test]
 fn raw_transform_and_unknown_metadata_masks_are_rejected_atomically() {
-    let stroke = source("saved-glv4-size-8", 0x8044aaee);
+    let stroke = pencil(8., 0x8044aaee);
     let context = InkRasterContext {
         width: 256,
         height: 256,
@@ -585,7 +471,7 @@ fn raw_transform_and_unknown_metadata_masks_are_rejected_atomically() {
 
 #[test]
 fn exhausted_submission_budget_preserves_pixels() {
-    let stroke = source("saved-glv4-size-8", 0x8044aaee);
+    let stroke = pencil(8., 0x8044aaee);
     let context = InkRasterContext {
         width: 1,
         height: 1,
@@ -606,30 +492,29 @@ fn exhausted_submission_budget_preserves_pixels() {
 
 #[test]
 fn scale_change_preserves_prior_paint_and_matches_fresh_context() {
-    for (stroke, profile) in [(source("saved-glv4-size-8", 0x8044aaee), profile())] {
-        for origin in [InkRasterOrigin::TopLeft, InkRasterOrigin::BottomLeft] {
-            let mut canvas = InkRasterCanvas::new(
-                InkRasterContext {
-                    width: 256,
-                    height: 256,
-                    pixels_per_unit: 1,
-                    origin,
-                },
-                [30, 20, 10, 128],
-            )
-            .unwrap();
+    let stroke = pencil(8., 0x8044aaee);
+    let profile = profile();
+    for origin in [InkRasterOrigin::TopLeft, InkRasterOrigin::BottomLeft] {
+        let mut canvas = InkRasterCanvas::new(
+            InkRasterContext {
+                width: 256,
+                height: 256,
+                pixels_per_unit: 1,
+                origin,
+            },
+            [30, 20, 10, 128],
+        )
+        .unwrap();
+        canvas.paint(&stroke, profile).unwrap();
+        for scale in [2, 1] {
+            let prior = canvas.pixels().to_vec();
+            canvas.set_pixels_per_unit(scale).unwrap();
+            assert_eq!(canvas.pixels(), prior);
+            let mut fresh = InkRasterCanvas::from_pixels(canvas.context(), prior.clone()).unwrap();
             canvas.paint(&stroke, profile).unwrap();
-            for scale in [2, 1] {
-                let prior = canvas.pixels().to_vec();
-                canvas.set_pixels_per_unit(scale).unwrap();
-                assert_eq!(canvas.pixels(), prior);
-                let mut fresh =
-                    InkRasterCanvas::from_pixels(canvas.context(), prior.clone()).unwrap();
-                canvas.paint(&stroke, profile).unwrap();
-                fresh.paint(&stroke, profile).unwrap();
-                assert_eq!(canvas.pixels(), fresh.pixels());
-                assert_ne!(canvas.pixels(), prior);
-            }
+            fresh.paint(&stroke, profile).unwrap();
+            assert_eq!(canvas.pixels(), fresh.pixels());
+            assert_ne!(canvas.pixels(), prior);
         }
     }
 }

@@ -525,10 +525,6 @@ impl InkRasterCanvas {
                 }
                 pencil2::SamplerError::Invalid(message) => InkRasterError::InvalidStroke(message),
                 pencil2::SamplerError::WorkLimit => InkRasterError::WorkLimit,
-                #[cfg(all(test, feature = "serde"))]
-                pencil2::SamplerError::MissingNativeState(message) => {
-                    InkRasterError::UnsupportedStroke(message)
-                }
             })?;
         let records: Vec<_> = sampled.into_iter().map(|record| record.lanes).collect();
         let context = device_raster::Context {
@@ -743,23 +739,42 @@ fn premultiplied([r, g, b, a]: [u8; 4]) -> bool {
     r <= a && g <= a && b <= a
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod pencil_budget_atomic_tests {
     use super::*;
 
     #[test]
     fn rejected_pencil_paint_preserves_pixels_and_counters() {
-        let mut style = serde_json::to_value(crate::StrokeStyle::default()).unwrap();
-        style["pen_size"] = serde_json::json!(2.);
-        style["color_argb"] = serde_json::json!(0xff000000u32);
-        style["size_level"] = serde_json::json!(0);
-        style["stroke_type_raw"] = serde_json::json!(0);
-        style["color_type_raw"] = serde_json::json!(0);
-        let rendering = serde_json::from_value(serde_json::json!({
-            "metadata": null, "pen_name": "com.samsung.android.sdk.pen.pen.preload.Pencil2",
-            "advanced_settings": "14;", "tool_type_raw": 2, "style": style,
-            "properties": {"compressed":true,"stylus_channels":true,"replay_only":false,"eraser":false,"fixed_width":false,"millisecond_timestamps":false,"top_layer_pen":false,"alpha_lock":false,"binary_added":false,"generated":false,"fixed_opacity":false,"rainbow_effect":false,"straighten":false,"reveal_mode":false}
-        })).unwrap();
+        let rendering = crate::StrokeRendering {
+            metadata: None,
+            pen_name: Some("com.samsung.android.sdk.pen.pen.preload.Pencil2".into()),
+            advanced_settings: Some("14;".into()),
+            tool_type_raw: 2,
+            style: crate::StrokeStyle {
+                pen_size: Some(2.0),
+                color_argb: Some(0xff000000),
+                size_level: Some(0),
+                stroke_type_raw: Some(0),
+                color_type_raw: Some(0),
+                ..Default::default()
+            },
+            properties: crate::StrokeProperties {
+                compressed: true,
+                stylus_channels: true,
+                replay_only: false,
+                eraser: false,
+                fixed_width: false,
+                millisecond_timestamps: false,
+                top_layer_pen: false,
+                alpha_lock: false,
+                binary_added: false,
+                generated: false,
+                fixed_opacity: false,
+                rainbow_effect: false,
+                straighten: false,
+                reveal_mode: false,
+            },
+        };
         let stroke = Stroke {
             bbox: Default::default(),
             points: vec![
@@ -805,18 +820,14 @@ mod pencil_budget_atomic_tests {
     }
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod fountain_snapshot_budget_tests {
     use super::*;
+    use crate::ink::fountain_v14::test_stroke_v14;
 
     #[test]
     fn page_dispatch_rejection_and_paint_failure_scene_contract() {
-        let inputs: serde_json::Value = serde_json::from_str(include_str!(
-            "../tests/assets/fountain-v14/scene-sources.json"
-        ))
-        .unwrap();
-        let stroke: Stroke =
-            serde_json::from_value(inputs["strokes"][0]["stroke"].clone()).unwrap();
+        let stroke = test_stroke_v14();
         let page = crate::Page {
             uuid: String::new(),
             width: 8,
@@ -890,20 +901,7 @@ mod fountain_snapshot_budget_tests {
 
     #[test]
     fn scale_change_applies_to_both_fountain_profiles() {
-        let inputs: serde_json::Value = serde_json::from_str(include_str!(
-            "../tests/assets/fountain-v14/scene-sources.json"
-        ))
-        .unwrap();
-        let stroke: Stroke = serde_json::from_value(
-            inputs["strokes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|entry| entry["index"] == 29)
-                .unwrap()["stroke"]
-                .clone(),
-        )
-        .unwrap();
+        let stroke = test_stroke_v14();
         let initial = InkRasterContext {
             width: 128,
             height: 256,
@@ -912,11 +910,11 @@ mod fountain_snapshot_budget_tests {
         };
         let profiles = [
             InkRasterProfile::FountainPenV14DirectHost {
-                source_origin: [104, 168],
+                source_origin: [0, 0],
                 paint_argb: 0xff254a83,
             },
             InkRasterProfile::FountainPenV14Host {
-                source_origin: [104, 168],
+                source_origin: [0, 0],
                 paint_argb: 0xff254a83,
             },
         ];
@@ -937,12 +935,7 @@ mod fountain_snapshot_budget_tests {
 
     #[test]
     fn scale_change_preserves_budgets_and_rejects_stale_snapshot() {
-        let inputs: serde_json::Value = serde_json::from_str(include_str!(
-            "../tests/assets/fountain-v14/scene-sources.json"
-        ))
-        .unwrap();
-        let stroke: Stroke =
-            serde_json::from_value(inputs["strokes"][0]["stroke"].clone()).unwrap();
+        let stroke = test_stroke_v14();
         let context = InkRasterContext {
             width: 8,
             height: 8,
@@ -981,12 +974,7 @@ mod fountain_snapshot_budget_tests {
 
     #[test]
     fn rejected_prepared_paint_preserves_work_and_pixels() {
-        let inputs: serde_json::Value = serde_json::from_str(include_str!(
-            "../tests/assets/fountain-v14/scene-sources.json"
-        ))
-        .unwrap();
-        let stroke: Stroke =
-            serde_json::from_value(inputs["strokes"][0]["stroke"].clone()).unwrap();
+        let stroke = test_stroke_v14();
         let context = InkRasterContext {
             width: 8,
             height: 8,
@@ -1009,10 +997,9 @@ mod fountain_snapshot_budget_tests {
     }
 }
 
-#[cfg(all(test, feature = "serde"))]
+#[cfg(test)]
 mod oilbrush3_opaque_rejection_tests {
     use super::*;
-    use std::io::Read;
 
     #[test]
     fn opaque_rejections_preserve_pixels_and_budgets() {
@@ -1027,19 +1014,10 @@ mod oilbrush3_opaque_rejection_tests {
             pen_width: 8.,
             rendering: None,
         };
-        let decode = |bytes: &[u8]| {
-            let mut out = Vec::new();
-            flate2::read::ZlibDecoder::new(bytes)
-                .read_to_end(&mut out)
-                .unwrap();
-            out
-        };
-        let mask = decode(include_bytes!(
-            "../../../conformance/oilbrush3-v23-native-paint/oilbrush3-mask-r8.zlib"
-        ));
-        let depth = decode(include_bytes!(
-            "../../../conformance/oilbrush3-v23-native-paint/oilbrush3-depth-r8.zlib"
-        ));
+        let mask =
+            include_bytes!("../tests/fixtures/native/ink_brush/oilbrush3-mask.r8").as_slice();
+        let depth =
+            include_bytes!("../tests/fixtures/native/ink_brush/oilbrush3-depth.r8").as_slice();
         let context = InkRasterContext {
             width: 1920,
             height: 1080,
@@ -1050,14 +1028,14 @@ mod oilbrush3_opaque_rejection_tests {
         let before = canvas.pixels.clone();
         let work = canvas.budget.remaining_work;
         let submissions = canvas.budget.remaining_submissions;
-        let mut bad_mask = mask.clone();
+        let mut bad_mask = mask.to_vec();
         bad_mask[0] ^= 1;
         assert!(matches!(
-            canvas.paint_oilbrush3_opaque_host(&stroke, &bad_mask, &depth),
+            canvas.paint_oilbrush3_opaque_host(&stroke, &bad_mask, depth),
             Err(InkRasterError::UnsupportedStroke(_))
         ));
         assert!(matches!(
-            canvas.paint_oilbrush3_opaque_host(&stroke, &mask, &depth),
+            canvas.paint_oilbrush3_opaque_host(&stroke, mask, depth),
             Err(InkRasterError::UnsupportedStroke(_))
         ));
         assert_eq!(canvas.pixels, before);
@@ -1070,13 +1048,13 @@ mod oilbrush3_opaque_rejection_tests {
         );
         canvas.context.origin = InkRasterOrigin::BottomLeft;
         assert!(matches!(
-            canvas.paint_oilbrush3_opaque_host(&stroke, &mask, &depth),
+            canvas.paint_oilbrush3_opaque_host(&stroke, mask, depth),
             Err(InkRasterError::InvalidContext)
         ));
         canvas.context = context;
         canvas.pixels[0] = [0; 4];
         assert!(matches!(
-            canvas.paint_oilbrush3_opaque_host(&stroke, &mask, &depth),
+            canvas.paint_oilbrush3_opaque_host(&stroke, mask, depth),
             Err(InkRasterError::InvalidContext)
         ));
         canvas.pixels[0] = [41, 83, 127, 255];
@@ -1090,7 +1068,7 @@ mod oilbrush3_opaque_rejection_tests {
         );
         canvas.budget.remaining_work = 0;
         assert!(matches!(
-            canvas.paint_oilbrush3_opaque_host(&stroke, &mask, &depth),
+            canvas.paint_oilbrush3_opaque_host(&stroke, mask, depth),
             Err(InkRasterError::WorkLimit)
         ));
         assert_eq!(canvas.pixels, before);
@@ -1104,7 +1082,7 @@ mod oilbrush3_opaque_rejection_tests {
         canvas.budget.remaining_work = work;
         canvas.budget.remaining_submissions = 0;
         assert!(matches!(
-            canvas.paint_oilbrush3_opaque_host(&stroke, &mask, &depth),
+            canvas.paint_oilbrush3_opaque_host(&stroke, mask, depth),
             Err(InkRasterError::WorkLimit)
         ));
         assert_eq!(canvas.pixels, before);

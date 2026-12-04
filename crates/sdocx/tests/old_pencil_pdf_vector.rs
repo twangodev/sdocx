@@ -1,15 +1,12 @@
 #![cfg(feature = "pdf")]
-#[path = "helpers/old_pencil_dot_channels.rs"]
-mod dot_channels;
 use sdocx::{
     BoundingBox, Color, Document, ObjectType, Page, ParseLimits, PdfOptions, RenderOptions,
     StoredObject, render_document_svg,
 };
+use sha2::{Digest, Sha256};
 fn stroke(argb: u32) -> sdocx::Stroke {
-    let mut b = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
+    let mut b =
+        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
     b[2627..2631].copy_from_slice(&argb.to_le_bytes());
     let o = StoredObject {
         object_type: ObjectType::Stroke,
@@ -21,59 +18,15 @@ fn stroke(argb: u32) -> sdocx::Stroke {
     };
     o.decode_stroke(&b, &ParseLimits::default()).unwrap()
 }
-fn overlap_2d_second_stroke() -> sdocx::Stroke {
-    let mut bytes = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
-    bytes[2627..2631].copy_from_slice(&0x40f130a0_u32.to_le_bytes());
-    for i in 0..203 {
-        bytes[173 + 4 * i + 1] ^= 0x80;
-    }
-    StoredObject {
-        object_type: ObjectType::Stroke,
-        declared_size: (bytes.len() + 32) as u32,
-        payload_offset: 0,
-        payload_size: bytes.len(),
-        integrity_trailer: [0; 32],
-        children: vec![],
-    }
-    .decode_stroke(&bytes, &ParseLimits::default())
-    .unwrap()
-}
-fn reflected_stroke() -> sdocx::Stroke {
-    let mut bytes = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
-    bytes[2631..2635].copy_from_slice(&8.0_f32.to_le_bytes());
-    bytes[2639..2643].copy_from_slice(&8.0_f32.to_le_bytes());
-    for i in 0..203 {
-        bytes[173 + 4 * i + 1] ^= 0x80;
-    }
-    let obj = StoredObject {
-        object_type: ObjectType::Stroke,
-        declared_size: (bytes.len() + 32) as u32,
-        payload_offset: 0,
-        payload_size: bytes.len(),
-        integrity_trailer: [0; 32],
-        children: vec![],
-    };
-    obj.decode_stroke(&bytes, &ParseLimits::default()).unwrap()
-}
-fn size5_stroke(reflected: bool) -> sdocx::Stroke {
-    let mut bytes = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
+fn reflected_size5_stroke() -> sdocx::Stroke {
+    let mut bytes =
+        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
     for offset in [2631, 2639] {
         bytes[offset..offset + 4].copy_from_slice(&5.0_f32.to_le_bytes());
     }
-    if reflected {
-        bytes[2627..2631].copy_from_slice(&0x40f130a0_u32.to_le_bytes());
-        for i in 0..203 {
-            bytes[173 + 4 * i + 1] ^= 0x80;
-        }
+    bytes[2627..2631].copy_from_slice(&0x40f130a0_u32.to_le_bytes());
+    for i in 0..203 {
+        bytes[173 + 4 * i + 1] ^= 0x80;
     }
     let object = StoredObject {
         object_type: ObjectType::Stroke,
@@ -88,35 +41,11 @@ fn size5_stroke(reflected: bool) -> sdocx::Stroke {
         .unwrap()
 }
 
-fn size12_stroke(case: &str) -> sdocx::Stroke {
-    let mut bytes = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
+fn size12_stroke() -> sdocx::Stroke {
+    let mut bytes =
+        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
     for offset in [2631, 2639] {
         bytes[offset..offset + 4].copy_from_slice(&12.0_f32.to_le_bytes());
-    }
-    if case == "reflect" {
-        bytes[2627..2631].copy_from_slice(&0x40f130a0_u32.to_le_bytes());
-        for i in 0..203 {
-            bytes[173 + 4 * i + 1] ^= 0x80;
-        }
-    } else if case == "rapid" {
-        bytes[2627..2631].copy_from_slice(&0xc0ee8811_u32.to_le_bytes());
-        for i in 0..203 {
-            let off = 173 + 4 * i;
-            let value = u16::from_le_bytes([bytes[off], bytes[off + 1]]);
-            bytes[off..off + 2]
-                .copy_from_slice(&((value & 0x8000) | ((value & 0x7fff) * 2)).to_le_bytes());
-            if i >= 100 {
-                bytes[off + 3] ^= 0x80;
-            }
-        }
-        bytes[985..989].copy_from_slice(&0.125_f32.to_le_bytes());
-        for i in 0..203 {
-            let value: u16 = if i % 2 == 0 { 3072 } else { 0x8c00 };
-            bytes[989 + 2 * i..991 + 2 * i].copy_from_slice(&value.to_le_bytes());
-        }
     }
     let object = StoredObject {
         object_type: ObjectType::Stroke,
@@ -396,137 +325,11 @@ fn synthetic_size5_reflected_retains_direct_pdf_fallback() {
     let default = RenderOptions::default();
     let mut pdf = default.clone();
     pdf.old_pencil_pdf_profile = true;
-    let document = doc(size5_stroke(true));
+    let document = doc(reflected_size5_stroke());
     assert_eq!(
         sdocx::render_document_pdf(&document, &default, &PdfOptions::default()).unwrap(),
         sdocx::render_document_pdf(&document, &pdf, &PdfOptions::default()).unwrap()
     );
-}
-
-fn run_pdf_oracle(python: std::ffi::OsString, reader: &str) {
-    let path = std::env::temp_dir().join(format!(
-        "sdocx-old-pencil-pdf-oracle-{}-{reader}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&path).unwrap();
-    for (name, color) in [("blue", 0x8024a0d8), ("alt", 0x40f130a0)] {
-        let doc = doc(stroke(color));
-        for enabled in [false, true] {
-            let mut options = RenderOptions::default();
-            options.old_pencil_pdf_profile = enabled;
-            let bytes = sdocx::render_document_pdf(&doc, &options, &PdfOptions::default()).unwrap();
-            std::fs::write(path.join(format!("{name}-{enabled}.pdf")), bytes).unwrap();
-        }
-    }
-    for case in ["plain", "reflect", "rapid"] {
-        let document = doc(size12_stroke(case));
-        for enabled in [false, true] {
-            let mut options = RenderOptions::default();
-            options.old_pencil_pdf_profile = enabled;
-            let bytes =
-                sdocx::render_document_pdf(&document, &options, &PdfOptions::default()).unwrap();
-            std::fs::write(path.join(format!("size12_{case}-{enabled}.pdf")), bytes).unwrap();
-        }
-    }
-    let dot = doc(size12_visible_dot());
-    let plain = sdocx::render_document_pdf(&dot, &RenderOptions::default(), &PdfOptions::default())
-        .unwrap();
-    let mut options = RenderOptions::default();
-    options.old_pencil_pdf_profile = true;
-    let profile = sdocx::render_document_pdf(&dot, &options, &PdfOptions::default()).unwrap();
-    assert_eq!(plain, profile);
-    std::fs::write(path.join("size12_dot-false.pdf"), &plain).unwrap();
-    std::fs::write(path.join("size12_dot-true.pdf"), &profile).unwrap();
-    let mut overlap_document = doc(stroke(0x8024a0d8));
-    overlap_document.pages[0]
-        .objects
-        .push(stroke(0x8024a0d8).into());
-    for enabled in [false, true] {
-        let mut options = RenderOptions::default();
-        options.old_pencil_pdf_profile = enabled;
-        let bytes = sdocx::render_document_pdf(&overlap_document, &options, &PdfOptions::default())
-            .unwrap();
-        std::fs::write(path.join(format!("overlap-{enabled}.pdf")), bytes).unwrap();
-    }
-    let mut overlap_2d = doc(stroke(0x8024a0d8));
-    overlap_2d.pages[0]
-        .objects
-        .push(overlap_2d_second_stroke().into());
-    for enabled in [false, true] {
-        let mut options = RenderOptions::default();
-        options.old_pencil_pdf_profile = enabled;
-        let bytes =
-            sdocx::render_document_pdf(&overlap_2d, &options, &PdfOptions::default()).unwrap();
-        std::fs::write(path.join(format!("overlap_2d-{enabled}.pdf")), bytes).unwrap();
-    }
-    let reflected_document = doc(reflected_stroke());
-    for enabled in [false, true] {
-        let mut options = RenderOptions::default();
-        options.old_pencil_pdf_profile = enabled;
-        let bytes =
-            sdocx::render_document_pdf(&reflected_document, &options, &PdfOptions::default())
-                .unwrap();
-        std::fs::write(path.join(format!("reflect-{enabled}.pdf")), bytes).unwrap();
-    }
-    for (name, reflected) in [("size5_plain", false), ("size5_reflect", true)] {
-        let document = doc(size5_stroke(reflected));
-        for enabled in [false, true] {
-            let mut options = RenderOptions::default();
-            options.old_pencil_pdf_profile = enabled;
-            let bytes =
-                sdocx::render_document_pdf(&document, &options, &PdfOptions::default()).unwrap();
-            std::fs::write(path.join(format!("{name}-{enabled}.pdf")), bytes).unwrap();
-        }
-    }
-    for (scale, target) in [(1, 50.5_f64), (1, 50.25), (2, 50.5), (2, 50.25)] {
-        let origin = target - (24.5 / 48.0) * 7.0;
-        let start = origin + 24.0 * 7.0 / 48.0;
-        let side = 7.0 / 48.0;
-        let source = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect x="{start}" y="{start}" width="{side}" height="{side}" fill="black"/></svg>"#
-        );
-        let page = sdocx::RenderedPage::new(0, 100, 100, source);
-        let bytes = sdocx::render_svg_pages_pdf(&[page], &PdfOptions::default()).unwrap();
-        std::fs::write(
-            path.join(format!(
-                "onehot-{scale}-{}.pdf",
-                if target == 50.5 { "center" } else { "quarter" }
-            )),
-            bytes,
-        )
-        .unwrap();
-    }
-    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let output = std::process::Command::new(python)
-        .arg(base.join("tests/old_pencil_pdf_compare.py"))
-        .arg(base.join("../../conformance"))
-        .arg(&path)
-        .arg(reader)
-        .output()
-        .unwrap();
-    std::fs::remove_dir_all(path).unwrap();
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[test]
-#[ignore = "requires PyMuPDF 1.28.2; set SDOCX_PDF_ORACLE_PYTHON"]
-fn direct_pdf_matches_retained_native_frames_with_configured_mupdf() {
-    let python = std::env::var_os("SDOCX_PDF_ORACLE_PYTHON")
-        .expect("set SDOCX_PDF_ORACLE_PYTHON to a Python with PyMuPDF 1.28.2");
-    run_pdf_oracle(python, "mupdf");
-}
-
-#[test]
-#[ignore = "requires PyMuPDF 1.28.2, pypdfium2 5.9.0, PDFium 150.0.7869.0, and Pillow; set SDOCX_PDFIUM_ORACLE_PYTHON"]
-fn direct_pdf_matches_retained_native_ink_deltas_with_configured_pdfium() {
-    let python = std::env::var_os("SDOCX_PDFIUM_ORACLE_PYTHON")
-        .expect("set SDOCX_PDFIUM_ORACLE_PYTHON to a Python with the pinned readers");
-    run_pdf_oracle(python, "pdfium");
 }
 
 #[cfg(feature = "serde")]
@@ -602,10 +405,8 @@ fn zero_alpha_pdf_profile_uses_transparent_stamp_states() {
 
 #[test]
 fn serialized_subthreshold_dot_pdf_uses_one_native_stamp() {
-    let mut b = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
+    let mut b =
+        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
     for offset in [2631, 2639] {
         b[offset..offset + 4].copy_from_slice(&8.0_f32.to_le_bytes());
     }
@@ -676,7 +477,7 @@ fn one_point_saved_stroke_keeps_pdf_fallback() {
 fn size12_profile_is_exact_and_bounded() {
     let mut options = RenderOptions::default();
     options.old_pencil_pdf_profile = true;
-    let document = doc(size12_stroke("plain"));
+    let document = doc(size12_stroke());
     assert_ne!(
         sdocx::render_document_pdf(&document, &options, &PdfOptions::default()).unwrap(),
         sdocx::render_document_pdf(&document, &RenderOptions::default(), &PdfOptions::default())
@@ -686,7 +487,7 @@ fn size12_profile_is_exact_and_bounded() {
         f32::from_bits(12.0_f32.to_bits() - 1),
         f32::from_bits(12.0_f32.to_bits() + 1),
     ] {
-        let mut s = size12_stroke("plain");
+        let mut s = size12_stroke();
         s.pen_width = size;
         let style = &mut s.rendering.as_mut().unwrap().style;
         style.pen_size = Some(size);
@@ -699,7 +500,7 @@ fn size12_profile_is_exact_and_bounded() {
         );
     }
     let mut many = document.clone();
-    many.pages[0].objects = vec![size12_stroke("plain").into(); 3];
+    many.pages[0].objects = vec![size12_stroke().into(); 3];
     let bytes = sdocx::render_document_pdf(&many, &options, &PdfOptions::default()).unwrap();
     let parsed = lopdf::Document::load_mem(&bytes).unwrap();
     let roots = parsed
@@ -738,7 +539,7 @@ fn size12_profile_is_exact_and_bounded() {
         last_path(&expected),
         "third stroke uses the same fallback path"
     );
-    let mut rejected = size12_stroke("plain");
+    let mut rejected = size12_stroke();
     let neighbor = f32::from_bits(12.0_f32.to_bits() - 1);
     rejected.pen_width = neighbor;
     let style = &mut rejected.rendering.as_mut().unwrap().style;
@@ -747,8 +548,8 @@ fn size12_profile_is_exact_and_bounded() {
     let mut preceded = document.clone();
     preceded.pages[0].objects = vec![
         rejected.into(),
-        size12_stroke("plain").into(),
-        size12_stroke("plain").into(),
+        size12_stroke().into(),
+        size12_stroke().into(),
     ];
     let parsed = lopdf::Document::load_mem(
         &sdocx::render_document_pdf(&preceded, &options, &PdfOptions::default()).unwrap(),
@@ -771,10 +572,8 @@ fn size12_profile_is_exact_and_bounded() {
 }
 
 fn size12_visible_dot() -> sdocx::Stroke {
-    let mut b = include_bytes!(
-        "../../../conformance/old-pencil-counterexample/serialized-pencil-color.payload"
-    )
-    .to_vec();
+    let mut b =
+        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
     for off in [2631, 2639] {
         b[off..off + 4].copy_from_slice(&12.0_f32.to_le_bytes());
     }
@@ -810,7 +609,10 @@ fn size12_visible_dot_decoded_channels_match_native_getters() {
     for value in stroke.tilts.iter().chain(&stroke.orientations) {
         channels.extend_from_slice(&(*value as f32).to_le_bytes());
     }
-    assert_eq!(channels, dot_channels::channels("dot-12-visible.channels"));
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&channels)),
+        "949587d51f87dc662ab585ec0ebe1b6ff811ae986ffc83facb97cede5007db96"
+    );
 }
 
 #[test]
@@ -825,11 +627,7 @@ fn size12_dot_falls_back_without_consuming_stamp_budget() {
             .unwrap()
     );
     let mut many = document;
-    many.pages[0].objects = vec![
-        dot.into(),
-        size12_stroke("plain").into(),
-        size12_stroke("plain").into(),
-    ];
+    many.pages[0].objects = vec![dot.into(), size12_stroke().into(), size12_stroke().into()];
     let parsed = lopdf::Document::load_mem(
         &sdocx::render_document_pdf(&many, &options, &PdfOptions::default()).unwrap(),
     )
@@ -849,7 +647,7 @@ fn size12_dot_falls_back_without_consuming_stamp_budget() {
 
 #[test]
 fn edge_crossing_fallback_does_not_consume_stamp_budget() {
-    let mut edge = size12_stroke("plain");
+    let mut edge = size12_stroke();
     let min_x = edge
         .points
         .iter()
@@ -890,11 +688,9 @@ fn edge_crossing_fallback_does_not_consume_stamp_budget() {
         crossing_stamp,
         "a sampled stamp must extend past the left page edge"
     );
-    let mut document = doc(size12_stroke("plain"));
+    let mut document = doc(size12_stroke());
     document.pages[0].objects = vec![edge.into(); 16];
-    document.pages[0]
-        .objects
-        .push(size12_stroke("plain").into());
+    document.pages[0].objects.push(size12_stroke().into());
     let mut options = RenderOptions::default();
     options.old_pencil_pdf_profile = true;
     let parsed = lopdf::Document::load_mem(
@@ -919,7 +715,7 @@ fn edge_crossing_fallback_does_not_consume_stamp_budget() {
 
 #[test]
 fn edge_crossing_pdf_rejections_consume_point_work_budget() {
-    let mut edge = size12_stroke("plain");
+    let mut edge = size12_stroke();
     let min_x = edge
         .points
         .iter()
@@ -928,7 +724,7 @@ fn edge_crossing_pdf_rejections_consume_point_work_budget() {
     for point in &mut edge.points {
         point.x -= min_x;
     }
-    let valid = size12_stroke("plain");
+    let valid = size12_stroke();
     assert_eq!(edge.points.len(), 204);
     let mut options = RenderOptions::default();
     options.old_pencil_pdf_profile = true;

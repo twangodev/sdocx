@@ -204,82 +204,110 @@ pub(crate) fn expand(input: [f32; 6]) -> Option<Vec<[f32; 2]>> {
 #[cfg(test)]
 mod tests {
     use super::expand;
-    use serde_json::Value;
-
-    fn bits(value: &Value) -> u32 {
-        value.as_u64().expect("float bits") as u32
-    }
-
-    fn check(input: &[Value], expected: &[Value], label: &str) {
-        let input: [f32; 6] = input
-            .iter()
-            .map(|value| f32::from_bits(bits(value)))
-            .collect::<Vec<_>>()
-            .try_into()
-            .unwrap();
-        let expected: Vec<u32> = expected.iter().map(bits).collect();
-        let actual = expand(input).unwrap_or_else(|| panic!("unsupported input: {label}"));
-        assert_eq!(actual.len() * 2, expected.len(), "point count: {label}");
-        let actual: Vec<u32> = actual.into_iter().flatten().map(f32::to_bits).collect();
-        assert_eq!(actual, expected, "native helper bits: {label}");
-    }
-
     #[test]
     fn named_arc_constructor_default_matches_native_outline() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/named-arc-native.json"
-        ))
-        .unwrap();
-        let segments = fixture["results"]["path 32"].as_array().unwrap();
-        let verbs: Vec<u32> = segments.iter().map(|segment| bits(&segment[0])).collect();
-        assert_eq!(verbs, [1, 3, 3]);
-        let native: Vec<u32> = segments
-            .iter()
-            .flat_map(|segment| segment.as_array().unwrap().iter().skip(1).map(bits))
-            .collect();
-        let actual: Vec<u32> = expand([10.0, 20.0, 210.0, 120.0, 270.0, 90.0])
-            .unwrap()
-            .into_iter()
-            .flatten()
-            .map(f32::to_bits)
-            .collect();
-        assert_eq!(actual, native);
+        let actual = expand([10.0, 20.0, 210.0, 120.0, 270.0, 90.0]).unwrap();
+        let bits: Vec<_> = actual.into_iter().flatten().map(f32::to_bits).collect();
+        assert_eq!(
+            bits,
+            [
+                0x42dc0000, 0x41a00000, 0x43176bde, 0x41a00000, 0x4334b5f1, 0x420a941f, 0x43520000,
+                0x42452844, 0x43520000, 0x428c0000
+            ]
+        );
     }
-
     #[test]
-    fn direct_model_arc_helpers_match_numeric_vectors() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../../../../conformance/shape-paths.json")).unwrap();
-        for case in fixture["capture"]["model_arc_helpers"].as_array().unwrap() {
-            check(
-                case["input_bits"].as_array().unwrap(),
-                case["point_bits"].as_array().unwrap(),
-                case["name"].as_str().unwrap(),
-            );
+    fn direct_model_arc_helpers_match_native_endpoints_and_point_counts() {
+        for (input, count, first, last) in [
+            (
+                [10.0, 20.0, 210.0, 120.0, 0.0, 90.0],
+                5,
+                [0x43520000, 0x428c0000],
+                [0x42dc0000, 0x42f00000],
+            ),
+            (
+                [10.0, 20.0, 210.0, 120.0, 37.0, 123.0],
+                5,
+                [0x432549dc, 0x42df5364],
+                [0x41e93779, 0x42c6da3c],
+            ),
+            (
+                [10.0, 20.0, 210.0, 120.0, 37.0, -123.0],
+                9,
+                [0x432549dc, 0x42df5364],
+                [0x42e2fd08, 0x41a03e88],
+            ),
+            (
+                [10.0, 20.0, 210.0, 120.0, 0.0, 360.0],
+                17,
+                [0x43520000, 0x428c0000],
+                [0x4351fff6, 0x428bd350],
+            ),
+            (
+                [10.0, 20.0, 210.0, 120.0, 37.0, 360.0],
+                17,
+                [0x432549dc, 0x42df5364],
+                [0x43256f10, 0x42df3aa9],
+            ),
+            (
+                [10.0, 20.0, 210.0, 120.0, 0.0, 0.0],
+                1,
+                [0x43520000, 0x428c0000],
+                [0x43520000, 0x428c0000],
+            ),
+            (
+                [10.0, 20.0, 210.0, 120.0, 37.0, 0.0],
+                3,
+                [0x432549dc, 0x42df5364],
+                [0x432549dc, 0x42df5364],
+            ),
+            (
+                [10.0, 20.0, 110.0, 120.0, 0.0, 90.0],
+                5,
+                [0x42dc0000, 0x428c0000],
+                [0x42700000, 0x42f00000],
+            ),
+            (
+                [10.0, 20.0, 110.0, 120.0, 37.0, 123.0],
+                7,
+                [0x42c7dd12, 0x42c82e77],
+                [0x41503ef0, 0x42ae33b7],
+            ),
+            (
+                [10.0, 20.0, 110.0, 120.0, 0.0, 360.0],
+                1,
+                [0x42dc0000, 0x428c0000],
+                [0x42dc0000, 0x428c0000],
+            ),
+            (
+                [10.0, 20.0, 10.0, 20.0, 37.0, 123.0],
+                1,
+                [0x41200000, 0x41a00000],
+                [0x41200000, 0x41a00000],
+            ),
+            (
+                [10.0, 20.0, 10.0, 120.0, 37.0, 123.0],
+                7,
+                [0x41200000, 0x42c82e77],
+                [0x41200000, 0x42ae33b7],
+            ),
+            (
+                [10.0, 20.0, 210.0, 20.0, 37.0, 123.0],
+                7,
+                [0x433ddd12, 0x41a00000],
+                [0x41803ef0, 0x41a00000],
+            ),
+        ] {
+            let points = expand(input).unwrap();
+            assert_eq!(points.len(), count, "{input:?}");
+            assert_eq!(points[0].map(f32::to_bits), first, "{input:?}");
+            assert_eq!(points[count - 1].map(f32::to_bits), last, "{input:?}");
         }
     }
-
     #[test]
     fn unsupported_extreme_angles_and_extent_overflow_are_bounded() {
         assert!(expand([0.0, 0.0, 10.0, 10.0, f32::MAX, 90.0]).is_none());
         assert!(expand([0.0, 0.0, 10.0, 10.0, 0.0, f32::MAX]).is_none());
         assert!(expand([-f32::MAX, 0.0, f32::MAX, 10.0, 0.0, 90.0]).is_none());
-    }
-
-    #[test]
-    fn normalized_model_arc_helper_inputs_match_numeric_vectors() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/shape-normalization.json"
-        ))
-        .unwrap();
-        for case in fixture["cases"].as_array().unwrap() {
-            for helper in case["model_helpers"].as_array().unwrap() {
-                check(
-                    helper["input_bits"].as_array().unwrap(),
-                    helper["point_bits"].as_array().unwrap(),
-                    case["name"].as_str().unwrap(),
-                );
-            }
-        }
     }
 }

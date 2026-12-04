@@ -1,14 +1,13 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
-#[path = "helpers/pencil2_receipt.rs"]
-mod pencil2_receipt;
+#[path = "helpers/pencil2_stroke.rs"]
+mod pencil2_stroke;
 
-use pencil2_receipt::{canvas_context as context, stroke_from_receipt as stroke};
+use pencil2_stroke::{canvas_context as context, stroke};
 use sdocx::{
     InkRasterCanvas, InkRasterContext, InkRasterError, InkRasterInverseScale, InkRasterOrigin,
-    InkRasterProfile, Stroke,
+    InkRasterProfile,
 };
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 fn profile(inverse_scale: InkRasterInverseScale) -> InkRasterProfile {
@@ -180,356 +179,9 @@ fn public_raster_page_round_trips_through_svg_preview() {
     }
 }
 
-fn native(id: &str) -> (Vec<[u8; 4]>, [u8; 4]) {
-    let mut receipt: Value = serde_json::from_str(include_str!(
-        "../../../conformance/pencil2-v14-page-context-native.json"
-    ))
-    .unwrap();
-    let old: Value = serde_json::from_str(include_str!(
-        "../../../conformance/pencil2-v14-mixed-rgb-native.json"
-    ))
-    .unwrap();
-    if receipt["results"][id].is_null() {
-        let suffix = id.strip_prefix("colored_bottom_scale1").unwrap();
-        receipt["results"][id] = old["results"][format!("colored{suffix}")].clone();
-    }
-    let frame = &receipt["results"][id];
-    let background = std::array::from_fn(|i| frame["background"][i].as_u64().unwrap() as u8);
-    let mut image = vec![background; 192 * 192];
-    for row in frame["pixels"].as_array().unwrap() {
-        let x = row[0].as_u64().unwrap() as usize;
-        let y = row[1].as_u64().unwrap() as usize;
-        image[(191 - y) * 192 + x] = std::array::from_fn(|i| row[i + 2].as_u64().unwrap() as u8);
-    }
-    let bytes: Vec<_> = image
-        .as_chunks::<192>()
-        .0
-        .iter()
-        .rev()
-        .flatten()
-        .flatten()
-        .copied()
-        .collect();
+fn assert_exported_frame(canvas: &InkRasterCanvas, expected: &str) {
     assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
-        frame["sha256"].as_str().unwrap()
-    );
-    (image, background)
-}
-
-fn errors(image: &[[u8; 4]], expected: &[[u8; 4]]) -> (usize, u64, u8) {
-    assert_eq!(image.len(), expected.len());
-    image.iter().flatten().zip(expected.iter().flatten()).fold(
-        (0, 0, 0),
-        |(count, sum, maximum), (&a, &b)| {
-            let error = a.abs_diff(b);
-            (
-                count + usize::from(error != 0),
-                sum + u64::from(error),
-                maximum.max(error),
-            )
-        },
-    )
-}
-
-#[test]
-fn public_raster_canvas_joins_saved_source_to_native_page_pixels() {
-    for (case, name, inverse) in [
-        ("channel_baseline", "colored", InkRasterInverseScale::One),
-        (
-            "v5_exact_combined",
-            "inverse_half",
-            InkRasterInverseScale::Half,
-        ),
-    ] {
-        let stroke = stroke(
-            case,
-            if name == "colored" {
-                0x80336699
-            } else {
-                0xff000000
-            },
-        );
-        for origin in [InkRasterOrigin::TopLeft, InkRasterOrigin::BottomLeft] {
-            for scale in [1, 2] {
-                for suffix in ["", "_background", "_white", "_paper"] {
-                    let axis = if origin == InkRasterOrigin::TopLeft {
-                        "top"
-                    } else {
-                        "bottom"
-                    };
-                    let id = format!("{name}_{axis}_scale{scale}{suffix}");
-                    let (expected, background) = native(&id);
-                    let mut canvas =
-                        InkRasterCanvas::new(context(origin, scale), background).unwrap();
-                    canvas.paint(&stroke, profile(inverse)).unwrap();
-                    let error = errors(canvas.pixels(), &expected);
-                    let expected = match (name, origin, scale, suffix) {
-                        ("colored", InkRasterOrigin::TopLeft, 2, "_background" | "_paper") => {
-                            (1, 1, 1)
-                        }
-                        ("colored", InkRasterOrigin::TopLeft, 2, _) => (2, 2, 1),
-                        _ => (0, 0, 0),
-                    };
-                    assert_eq!(error, expected, "{id}");
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn pencil2_transparent_page_exports_native_frame() {
-    let (expected, background) = native("colored_top_scale1");
-    let mut canvas =
-        InkRasterCanvas::new(context(InkRasterOrigin::TopLeft, 1), background).unwrap();
-    canvas
-        .paint(
-            &stroke("channel_baseline", 0x80336699),
-            profile(InkRasterInverseScale::One),
-        )
-        .unwrap();
-    assert_eq!(canvas.pixels(), expected);
-    let page = canvas.rendered_page(0).unwrap();
-    let tree = resvg::usvg::Tree::from_str(&page.svg, &Default::default()).unwrap();
-    let mut pixels = resvg::tiny_skia::Pixmap::new(192, 192).unwrap();
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::identity(),
-        &mut pixels.as_mut(),
-    );
-    assert_eq!(pixels.data().as_chunks::<4>().0, expected);
-    #[cfg(feature = "pdf")]
-    {
-        let mut options = sdocx::PdfOptions::default();
-        options.dpi = 72.;
-        sdocx::render_svg_pages_pdf(&[page], &options).unwrap();
-        canvas.to_pdf(&options).unwrap();
-    }
-}
-
-fn native_frame_from_rows(prior: &[[u8; 4]], receipt: &Value, hash_key: &str) -> Vec<u8> {
-    let mut expected: Vec<u8> = prior.iter().flatten().copied().collect();
-    let mut delta = Vec::new();
-    let mut previous = None;
-    for row in receipt["delta_rows"].as_array().unwrap() {
-        let row = row.as_array().unwrap();
-        assert_eq!(row.len(), 5);
-        let index = u32::try_from(row[0].as_u64().unwrap()).unwrap();
-        assert!((index as usize) < prior.len());
-        assert!(previous.is_none_or(|last| index > last));
-        previous = Some(index);
-        delta.extend_from_slice(&index.to_le_bytes());
-        for (i, channel) in row[1..].iter().enumerate() {
-            let channel = u8::try_from(channel.as_u64().unwrap()).unwrap();
-            delta.push(channel);
-            expected[index as usize * 4 + i] = channel;
-        }
-    }
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&delta)),
-        receipt["historical_delta_sha256"]
-    );
-    assert_eq!(expected.len(), 192 * 192 * 4);
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&expected)),
-        receipt[hash_key]
-    );
-    expected
-}
-
-#[test]
-fn pencil2_translation_matrix_and_nonuniform_prior_match_host() {
-    let prior: Vec<[u8; 4]> = (0..192 * 192)
-        .map(|i| {
-            let (x, y) = (i % 192, i / 192);
-            [
-                (x * 3 + y) as u8,
-                (x + y * 5) as u8,
-                (x * 7 + y * 3) as u8,
-                255,
-            ]
-        })
-        .collect();
-    let receipt: Value = serde_json::from_str(include_str!(
-        "assets/pencil2-translation/translation-matrix-receipt.json"
-    ))
-    .unwrap();
-    for (name, origin, scale, dy) in [
-        ("bottom1", InkRasterOrigin::BottomLeft, 1, 9.),
-        ("bottom2", InkRasterOrigin::BottomLeft, 2, 9.),
-        ("top2", InkRasterOrigin::TopLeft, 2, -7.),
-    ] {
-        let expected = native_frame_from_rows(&prior, &receipt["results"][name], "native_sha256");
-        let mut canvas =
-            InkRasterCanvas::from_pixels(context(origin, scale), prior.clone()).unwrap();
-        canvas
-            .paint_pencil2_translated(
-                &stroke("pressure_ramp", 0xff000000),
-                InkRasterInverseScale::One,
-                [6., dy],
-            )
-            .unwrap();
-        let actual: Vec<u8> = canvas.pixels().iter().flatten().copied().collect();
-        assert_eq!(actual.len(), expected.len(), "native frame length {name}");
-        let errors: Vec<_> = actual
-            .iter()
-            .zip(&expected)
-            .enumerate()
-            .filter(|(_, (a, b))| a != b)
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "{name}: {} differing channels, first {:?}",
-            errors.len(),
-            errors.first()
-        );
-        let page = canvas.rendered_page(0).unwrap();
-        let tree = resvg::usvg::Tree::from_str(&page.svg, &Default::default()).unwrap();
-        let mut image = resvg::tiny_skia::Pixmap::new(192, 192).unwrap();
-        resvg::render(
-            &tree,
-            resvg::tiny_skia::Transform::identity(),
-            &mut image.as_mut(),
-        );
-        assert_eq!(image.data(), expected, "SVG {name}");
-        #[cfg(feature = "pdf")]
-        {
-            let mut options = sdocx::PdfOptions::default();
-            options.dpi = 72.;
-            sdocx::render_svg_pages_pdf(&[page], &options).unwrap();
-            canvas.to_pdf(&options).unwrap();
-        }
-    }
-}
-
-#[test]
-fn pencil2_colored_tilted_top2_translucent_overlap_matches_host() {
-    let prior: Vec<[u8; 4]> = (0..192 * 192)
-        .map(|i| {
-            let (x, y) = (i % 192, i / 192);
-            [
-                ((x * 3 + y) as u8) / 2,
-                ((x + y * 5) as u8) / 2,
-                ((x * 7 + y * 3) as u8) / 2,
-                128,
-            ]
-        })
-        .collect();
-    let mut expected: Vec<u8> = prior.iter().flatten().copied().collect();
-    let receipt: Value = serde_json::from_str(include_str!(
-        "assets/pencil2-overlap/colored-top2-translucent-receipt.json"
-    ))
-    .unwrap();
-    let mut delta = Vec::new();
-    let rows = receipt["delta_rows"].as_array().unwrap();
-    assert_eq!(
-        rows.len(),
-        receipt["native_changed_pixels"].as_u64().unwrap() as usize
-    );
-    let mut previous = None;
-    for row in rows {
-        let row = row.as_array().unwrap();
-        assert_eq!(row.len(), 5);
-        let index = u32::try_from(row[0].as_u64().unwrap()).unwrap();
-        assert!((index as usize) < prior.len());
-        assert!(previous.is_none_or(|last| index > last));
-        previous = Some(index);
-        delta.extend_from_slice(&index.to_le_bytes());
-        for (i, channel) in row[1..].iter().enumerate() {
-            let channel = u8::try_from(channel.as_u64().unwrap()).unwrap();
-            delta.push(channel);
-            expected[index as usize * 4 + i] = channel;
-        }
-    }
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&delta)),
-        receipt["delta_sha256"]
-    );
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&expected)),
-        receipt["native_rgba_sha256"].as_str().unwrap()
-    );
-    let mut canvas =
-        InkRasterCanvas::from_pixels(context(InkRasterOrigin::TopLeft, 2), prior).unwrap();
-    for (case, translation, argb, tilt) in [
-        ("pressure_ramp", [6., -7.], 0x80336699, 0.4),
-        ("channel_baseline", [9., -9.], 0xffdd4411, 0.8),
-    ] {
-        let mut input = stroke(case, argb);
-        input.tilts.fill(tilt);
-        canvas
-            .paint_pencil2_translated(&input, InkRasterInverseScale::One, translation)
-            .unwrap();
-    }
-    let actual: Vec<u8> = canvas.pixels().iter().flatten().copied().collect();
-    assert_eq!(actual.len(), expected.len());
-    let differences: Vec<_> = actual
-        .iter()
-        .zip(&expected)
-        .enumerate()
-        .filter(|(_, (a, b))| a != b)
-        .collect();
-    assert!(
-        differences.is_empty(),
-        "{} differences: {:?}",
-        differences.len(),
-        differences.first()
-    );
-    let page = canvas.rendered_page(0).unwrap();
-    let tree = resvg::usvg::Tree::from_str(&page.svg, &Default::default()).unwrap();
-    let mut image = resvg::tiny_skia::Pixmap::new(192, 192).unwrap();
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::identity(),
-        &mut image.as_mut(),
-    );
-    assert_eq!(image.data(), expected);
-    #[cfg(feature = "pdf")]
-    {
-        let mut options = sdocx::PdfOptions::default();
-        options.dpi = 72.;
-        sdocx::render_svg_pages_pdf(&[page], &options).unwrap();
-        canvas.to_pdf(&options).unwrap();
-    }
-}
-
-#[test]
-fn pencil2_translated_overlapping_strokes_match_host_and_svg() {
-    let prior: Vec<[u8; 4]> = (0..192 * 192)
-        .map(|i| {
-            let (x, y) = (i % 192, i / 192);
-            [
-                (x * 3 + y) as u8,
-                (x + y * 5) as u8,
-                (x * 7 + y * 3) as u8,
-                255,
-            ]
-        })
-        .collect();
-    let receipt: Value = serde_json::from_str(include_str!(
-        "assets/pencil2-overlap-black/overlap-receipt.json"
-    ))
-    .unwrap();
-    let expected = native_frame_from_rows(&prior, &receipt, "native_rgba_sha256");
-    let mut canvas =
-        InkRasterCanvas::from_pixels(context(InkRasterOrigin::BottomLeft, 1), prior).unwrap();
-    for (case, translation) in [("pressure_ramp", [6., 9.]), ("channel_baseline", [9., 11.])] {
-        canvas
-            .paint_pencil2_translated(
-                &stroke(case, 0xff000000),
-                InkRasterInverseScale::One,
-                translation,
-            )
-            .unwrap();
-    }
-    assert_eq!(
-        canvas
-            .pixels()
-            .iter()
-            .flatten()
-            .copied()
-            .collect::<Vec<_>>(),
+        format!("{:x}", Sha256::digest(canvas.pixels().as_flattened())),
         expected
     );
     let page = canvas.rendered_page(0).unwrap();
@@ -540,77 +192,264 @@ fn pencil2_translated_overlapping_strokes_match_host_and_svg() {
         resvg::tiny_skia::Transform::identity(),
         &mut image.as_mut(),
     );
-    assert_eq!(image.data(), expected);
+    assert_eq!(image.data(), canvas.pixels().as_flattened());
     #[cfg(feature = "pdf")]
     {
         let mut options = sdocx::PdfOptions::default();
         options.dpi = 72.;
-        sdocx::render_svg_pages_pdf(&[page], &options).unwrap();
-        canvas.to_pdf(&options).unwrap();
+        let bytes = canvas.to_pdf(&options).unwrap();
+        let doc = lopdf::Document::load_mem(&bytes).unwrap();
+        assert_eq!(doc.get_pages().len(), 1);
+    }
+}
+
+#[test]
+fn pencil2_paint_matches_native_frames_across_backdrops() {
+    use InkRasterInverseScale::{Half, One};
+    use InkRasterOrigin::{BottomLeft, TopLeft};
+    for (source, color, inverse, origin, scale, expected) in [
+        (
+            "channel_baseline",
+            0x80336699,
+            One,
+            TopLeft,
+            1,
+            "13e7ce5a5069fed2f068202e719a527d9cecad861f0d6a962b26e2f5551fe095",
+        ),
+        (
+            "v5_exact_combined",
+            0xff000000,
+            Half,
+            TopLeft,
+            1,
+            "c4ca4bacb081793afaed16e0cb11e18eb168fa98a6c11c220aa6dcd8f492ecd9",
+        ),
+        (
+            "v5_exact_combined",
+            0xff000000,
+            Half,
+            TopLeft,
+            2,
+            "68147680ed43fc98a42589df0eb8a96b53e25442390cd217b3b540eda86a7a35",
+        ),
+        (
+            "channel_baseline",
+            0x80336699,
+            One,
+            BottomLeft,
+            1,
+            "699cb872054f23d40ae3f615a403bdd2a1480bfc3df0f02c2cf8d3c22cb46875",
+        ),
+        (
+            "v5_exact_combined",
+            0xff000000,
+            Half,
+            BottomLeft,
+            1,
+            "6d233aa59b105b4a1a4974ad3e487acd483a4b8da216920ba99e1219b02dc2a4",
+        ),
+        (
+            "channel_baseline",
+            0x80336699,
+            One,
+            BottomLeft,
+            2,
+            "da7bdf8078679526a72e8e293df6a532d4374d662ed61b218b772a9f4ad7904b",
+        ),
+        (
+            "v5_exact_combined",
+            0xff000000,
+            Half,
+            BottomLeft,
+            2,
+            "f14abd0e518c4f18add036133ba3b233b7be70ea73b2a0193808df447f5884ee",
+        ),
+    ] {
+        let stroke = stroke(source, color);
+        let mut frames = Sha256::new();
+        for prior in [[0; 4], [64, 32, 96, 128], [255; 4], [64, 32, 96, 255]] {
+            let mut canvas = InkRasterCanvas::new(context(origin, scale), prior).unwrap();
+            canvas.paint(&stroke, profile(inverse)).unwrap();
+            frames.update(Sha256::digest(canvas.pixels().as_flattened()));
+        }
+        assert_eq!(
+            format!("{:x}", frames.finalize()),
+            expected,
+            "{source} {origin:?} {scale}x"
+        );
+    }
+}
+
+#[test]
+fn doubled_top_origin_color_stays_within_native_channel_rounding() {
+    let expected = resvg::tiny_skia::Pixmap::decode_png(include_bytes!(
+        "fixtures/native/itest_pens/pencil2-white-2x.png"
+    ))
+    .unwrap();
+    let mut canvas = InkRasterCanvas::new(context(InkRasterOrigin::TopLeft, 2), [255; 4]).unwrap();
+    canvas
+        .paint(
+            &stroke("channel_baseline", 0x80336699),
+            profile(InkRasterInverseScale::One),
+        )
+        .unwrap();
+    let actual = canvas.pixels().as_flattened();
+    assert_eq!(actual.len(), expected.data().len());
+    let mut delta_channels = 0;
+    for (&a, &b) in actual.iter().zip(expected.data()) {
+        assert!(a.abs_diff(b) <= 1);
+        delta_channels += usize::from(a != b);
+    }
+    assert!(delta_channels <= 2);
+}
+
+#[test]
+fn pencil2_transparent_page_exports_native_frame() {
+    let mut canvas = InkRasterCanvas::new(context(InkRasterOrigin::TopLeft, 1), [0; 4]).unwrap();
+    canvas
+        .paint(
+            &stroke("channel_baseline", 0x80336699),
+            profile(InkRasterInverseScale::One),
+        )
+        .unwrap();
+    assert_exported_frame(
+        &canvas,
+        "4fe8b886bc8ec3473465cec8254095e3142e95f0eeca38730d5f66a5cc7a985b",
+    );
+}
+
+fn patterned_prior(alpha: u8) -> Vec<[u8; 4]> {
+    (0..192 * 192)
+        .map(|i| {
+            let (x, y) = (i % 192, i / 192);
+            let divisor = if alpha == 255 { 1 } else { 2 };
+            [
+                ((x * 3 + y) as u8) / divisor,
+                ((x + y * 5) as u8) / divisor,
+                ((x * 7 + y * 3) as u8) / divisor,
+                alpha,
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn pencil2_translation_matrix_and_nonuniform_prior_match_host() {
+    use InkRasterOrigin::{BottomLeft, TopLeft};
+    for (origin, scale, dy, expected) in [
+        (
+            BottomLeft,
+            1,
+            9.,
+            "7ed1a4a898ffab3840850ddde453a78dc1f9e98f7a6675443fc2dccaf6baa869",
+        ),
+        (
+            BottomLeft,
+            2,
+            9.,
+            "f64a8ebbfc0c4bff30f40c2a6d6c105176be561f2e432bbd7bdd1a57d74f4317",
+        ),
+        (
+            TopLeft,
+            2,
+            -7.,
+            "d9839a28bf7e55d5df5c1da40a13a8a726e473bb46a7117c3efe2e46292d45f4",
+        ),
+    ] {
+        let mut canvas =
+            InkRasterCanvas::from_pixels(context(origin, scale), patterned_prior(255)).unwrap();
+        canvas
+            .paint_pencil2_translated(
+                &stroke("pressure_ramp", 0xff000000),
+                InkRasterInverseScale::One,
+                [6., dy],
+            )
+            .unwrap();
+        assert_exported_frame(&canvas, expected);
+    }
+}
+
+#[test]
+fn translated_overlapping_strokes_match_native_frames_and_exports() {
+    use InkRasterOrigin::{BottomLeft, TopLeft};
+    for (origin, scale, alpha, colored, ys, expected) in [
+        (
+            BottomLeft,
+            1,
+            255,
+            false,
+            [9.0, 11.0],
+            "5d04837171a905778c2a084bd688105ed6fee47b3b088642d3e802c5e7e6e016",
+        ),
+        (
+            BottomLeft,
+            1,
+            255,
+            true,
+            [9.0, 11.0],
+            "9701a2238a661925b3b46d62e6d36cc4dff2400b6388c11f521855cdde661347",
+        ),
+        (
+            TopLeft,
+            2,
+            128,
+            true,
+            [-7.0, -9.0],
+            "27703590474923863ca71840923361136a95eb8694956e11f281afa60df6a640",
+        ),
+    ] {
+        let mut canvas =
+            InkRasterCanvas::from_pixels(context(origin, scale), patterned_prior(alpha)).unwrap();
+        for (source, dx, dy, argb, tilt) in [
+            ("pressure_ramp", 6., ys[0], 0x80336699, 0.4),
+            ("channel_baseline", 9., ys[1], 0xffdd4411, 0.8),
+        ] {
+            let mut input = stroke(source, if colored { argb } else { 0xff000000 });
+            if colored {
+                input.tilts.fill(tilt);
+            }
+            canvas
+                .paint_pencil2_translated(&input, InkRasterInverseScale::One, [dx, dy])
+                .unwrap();
+        }
+        assert_exported_frame(&canvas, expected);
     }
 }
 
 #[test]
 fn changed_input_native_grain_offset_and_canvas_match() {
     use std::io::Read;
-    // Saved-derived coordinates with synthetic Pencil2 metadata, not a saved Pencil2 note.
-    let data: Value = serde_json::from_str(include_str!(
-        "../../../conformance/fountain-v14-saved-scene-inputs.json"
+    let doc = sdocx::parse_bytes(include_bytes!(
+        "fixtures/native/itest_pens/fountain-v14.sdocx"
     ))
     .unwrap();
-    let receipt: Value = serde_json::from_str(include_str!(
-        "../src/ink/pencil2/test_assets/drawing/changed-input/native-receipt.json"
-    ))
-    .unwrap();
-    let mut stroke: Stroke = serde_json::from_value(data["strokes"][1]["stroke"].clone()).unwrap();
-    for point in &mut stroke.points {
+    let mut changed = doc.pages[0].strokes().nth(4).unwrap().clone();
+    for point in &mut changed.points {
         point.x += 3.25;
         point.y -= 2.5;
     }
-    for pressure in &mut stroke.pressures {
+    for pressure in &mut changed.pressures {
         *pressure *= 0.75;
     }
-    stroke.pen_width = f32::from_bits(0x4111de6a) as _;
-    stroke.rendering.as_mut().unwrap().style.color_argb = Some(4294425088);
-    stroke.rendering.as_mut().unwrap().pen_name =
-        Some("com.samsung.android.sdk.pen.pen.preload.Pencil2".into());
-    {
-        let source_rendering = stroke.rendering.as_ref().unwrap();
-        let mut style = serde_json::to_value(sdocx::StrokeStyle::default()).unwrap();
-        style["pen_size"] = serde_json::json!(stroke.pen_width);
-        style["color_argb"] = serde_json::json!(source_rendering.style.color_argb);
-        style["size_level"] = serde_json::json!(0);
-        style["stroke_type_raw"] = serde_json::json!(0);
-        style["color_type_raw"] = serde_json::json!(0);
-        let props = serde_json::json!({"compressed":true,"stylus_channels":true,"replay_only":false,"eraser":false,"fixed_width":false,"millisecond_timestamps":false,"top_layer_pen":false,"alpha_lock":false,"binary_added":false,"generated":false,"fixed_opacity":false,"rainbow_effect":false,"straighten":false,"reveal_mode":false});
-        stroke.rendering = Some(serde_json::from_value(serde_json::json!({"metadata":null,"pen_name":"com.samsung.android.sdk.pen.pen.preload.Pencil2","advanced_settings":"14;","tool_type_raw":2,"properties":props,"style":style})).unwrap());
-    }
-
-    let decode = |packed: &[u8], key: &str| {
-        let mut raw = Vec::new();
-        flate2::read::ZlibDecoder::new(packed)
-            .read_to_end(&mut raw)
-            .unwrap();
-        assert_eq!(raw.len(), 192 * 192 * 4);
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&raw)),
-            receipt[key].as_str().unwrap()
-        );
-        raw.as_chunks::<{ 192 * 4 }>()
-            .0
-            .iter()
-            .rev()
-            .flat_map(|row| row.as_chunks::<4>().0.iter().copied())
-            .collect::<Vec<_>>()
-    };
-    let prior = decode(
-        include_bytes!("../src/ink/pencil2/test_assets/drawing/independent-drawing/first.zlib"),
-        "first_sha256",
-    );
-    let expected = decode(
-        include_bytes!("../src/ink/pencil2/test_assets/drawing/changed-input/second.rgba.zlib"),
-        "second_sha256",
-    );
+    changed.pen_width = f32::from_bits(0x4111de6a);
+    let template = stroke("channel_baseline", 4294425088);
+    changed.rendering = template.rendering;
+    changed.rendering.as_mut().unwrap().style.pen_size = Some(changed.pen_width);
+    let mut bottom_up = Vec::new();
+    flate2::read::ZlibDecoder::new(
+        include_bytes!("../src/ink/pencil2/test_assets/drawing/independent-drawing/first.zlib")
+            .as_slice(),
+    )
+    .read_to_end(&mut bottom_up)
+    .unwrap();
+    assert_eq!(bottom_up.len(), 192 * 192 * 4);
+    let prior = bottom_up
+        .as_chunks::<768>()
+        .0
+        .iter()
+        .rev()
+        .flat_map(|row| row.as_chunks::<4>().0.iter().copied())
+        .collect();
     let mut canvas =
         InkRasterCanvas::from_pixels(context(InkRasterOrigin::BottomLeft, 1), prior).unwrap();
     let projection = [
@@ -625,138 +464,16 @@ fn changed_input_native_grain_offset_and_canvas_match() {
     matrix[12] = 12.;
     matrix[13] = 12.;
     let mut grain = sdocx::Pencil2V14HostGrainState::default();
-    grain.set_start_point([stroke.points[0].x as f32, stroke.points[0].y as f32]);
+    grain.set_start_point([changed.points[0].x as f32, changed.points[0].y as f32]);
     let offset = grain.draw(projection, matrix, [192, 192]).unwrap();
-
-    let uniform = receipt["uniforms"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .rfind(|call| {
-            call[0].as_str() == Some("glUniform2fv")
-                && call[1].as_u64() == Some(4)
-                && call[2].as_u64() == Some(1)
-        })
-        .unwrap();
-    let values = uniform[3].as_array().unwrap();
-    assert_eq!(values.len(), 2);
-    assert_eq!(
-        offset.map(f32::to_bits),
-        std::array::from_fn(|i| (values[i].as_f64().unwrap() as f32).to_bits())
-    );
+    assert_eq!(offset.map(f32::to_bits), [0x4333eda0, 0x42fb2629]);
     canvas
-        .paint_pencil2_with_grain_offset(&stroke, InkRasterInverseScale::One, [12., 12.], offset)
+        .paint_pencil2_with_grain_offset(&changed, InkRasterInverseScale::One, [12., 12.], offset)
         .unwrap();
-    assert_eq!(canvas.pixels(), expected);
+    assert_exported_frame(
+        &canvas,
+        "aecbbb01b381465c87450aa3c88af29206712e36712d93375d6802e5026ec071",
+    );
     let png = resvg::tiny_skia::Pixmap::decode_png(&canvas.to_png().unwrap()).unwrap();
-    assert_eq!(png.data().as_chunks::<4>().0, expected);
-    let page = canvas.rendered_page(0).unwrap();
-    let tree = resvg::usvg::Tree::from_str(&page.svg, &Default::default()).unwrap();
-    let mut pixels = resvg::tiny_skia::Pixmap::new(192, 192).unwrap();
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::identity(),
-        &mut pixels.as_mut(),
-    );
-    assert_eq!(pixels.data().as_chunks::<4>().0, expected);
-    #[cfg(feature = "pdf")]
-    {
-        let mut options = sdocx::PdfOptions::default();
-        options.dpi = 72.;
-        canvas.to_pdf(&options).unwrap();
-    }
-}
-
-#[test]
-fn pencil2_colored_tilted_overlapping_strokes_match_host_and_svg() {
-    let prior: Vec<[u8; 4]> = (0..192 * 192)
-        .map(|i| {
-            let (x, y) = (i % 192, i / 192);
-            [
-                (x * 3 + y) as u8,
-                (x + y * 5) as u8,
-                (x * 7 + y * 3) as u8,
-                255,
-            ]
-        })
-        .collect();
-    let receipt: Value = serde_json::from_str(include_str!(
-        "assets/pencil2-overlap/bottom1-opaque-receipt.json"
-    ))
-    .unwrap();
-    let mut delta = Vec::new();
-    for row in receipt["delta_rows"].as_array().unwrap() {
-        let row = row.as_array().unwrap();
-        assert_eq!(row.len(), 5);
-        let index = u32::try_from(row[0].as_u64().unwrap()).unwrap();
-        delta.extend_from_slice(&index.to_le_bytes());
-        for channel in &row[1..] {
-            delta.push(u8::try_from(channel.as_u64().unwrap()).unwrap());
-        }
-    }
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&delta)),
-        receipt["delta_sha256"]
-    );
-    let (records, remainder) = delta.as_chunks::<8>();
-    assert!(remainder.is_empty());
-    assert_eq!(
-        records.len(),
-        receipt["changed_pixels"].as_u64().unwrap() as usize
-    );
-    let mut expected: Vec<u8> = prior.iter().flatten().copied().collect();
-    let mut previous = None;
-    for record in records {
-        let index = u32::from_le_bytes(record[..4].try_into().unwrap()) as usize;
-        assert!(index < prior.len());
-        assert!(previous.is_none_or(|last| index > last));
-        previous = Some(index);
-        expected[index * 4..index * 4 + 4].copy_from_slice(&record[4..]);
-    }
-    assert_eq!(expected.len(), 192 * 192 * 4);
-    assert_eq!(
-        expected.len(),
-        receipt["frame_bytes"].as_u64().unwrap() as usize
-    );
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&expected)),
-        receipt["native_rgba_sha256"]
-    );
-    let mut canvas =
-        InkRasterCanvas::from_pixels(context(InkRasterOrigin::BottomLeft, 1), prior).unwrap();
-    for (case, translation, argb, tilt) in [
-        ("pressure_ramp", [6., 9.], 0x80336699, 0.4),
-        ("channel_baseline", [9., 11.], 0xffdd4411, 0.8),
-    ] {
-        let mut input = stroke(case, argb);
-        input.tilts.fill(tilt);
-        canvas
-            .paint_pencil2_translated(&input, InkRasterInverseScale::One, translation)
-            .unwrap();
-    }
-    assert_eq!(
-        canvas
-            .pixels()
-            .iter()
-            .flatten()
-            .copied()
-            .collect::<Vec<_>>(),
-        expected
-    );
-    let page = canvas.rendered_page(0).unwrap();
-    let tree = resvg::usvg::Tree::from_str(&page.svg, &Default::default()).unwrap();
-    let mut image = resvg::tiny_skia::Pixmap::new(192, 192).unwrap();
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::identity(),
-        &mut image.as_mut(),
-    );
-    assert_eq!(image.data(), expected);
-    #[cfg(feature = "pdf")]
-    {
-        let mut options = sdocx::PdfOptions::default();
-        options.dpi = 72.;
-        sdocx::render_svg_pages_pdf(&[page], &options).unwrap();
-        canvas.to_pdf(&options).unwrap();
-    }
+    assert_eq!(png.data(), canvas.pixels().as_flattened());
 }

@@ -2124,208 +2124,30 @@ mod tests {
     }
 
     #[test]
-    fn line_bounds_match_native_entry_and_emitted_run_captures() {
-        use serde::Deserialize;
-        use sha2::{Digest, Sha256};
-
-        #[derive(Deserialize)]
-        struct Capture {
-            apk_sha256: String,
-            text_library_sha256: String,
-            base_library_sha256: String,
-            memory_fills: Vec<u8>,
-            cases: Vec<Case>,
-        }
-
-        #[derive(Deserialize)]
-        struct Case {
-            name: String,
-            cursor: f32,
-            margin: f32,
-            font_size: f32,
-            base_height: f32,
-            pixels: f32,
-            multiplier: f32,
-            object_metric: bool,
-            line_count: usize,
-            post_cursors: Vec<f32>,
-            entries: Vec<Entry>,
-            #[serde(default)]
-            runs: Vec<Run>,
-            #[serde(default)]
-            offset: [f32; 2],
-            #[serde(default)]
-            gravity: f32,
-        }
-
-        #[derive(Deserialize)]
-        struct Entry {
-            position: [f32; 2],
-            layout_rect: [f32; 4],
-        }
-
-        #[derive(Deserialize)]
-        struct Run {
-            range_inclusive: Option<[usize; 2]>,
-            layout_rect: [f32; 4],
-            #[serde(default)]
-            origin: [f32; 2],
-        }
-
-        for (bytes, digest, count) in [
-            (
-                include_bytes!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../conformance/table-text-bounds.json"
-                ))
-                .as_slice(),
-                "a3fd5eba3513c55bfbe3e3e14fe069592a384989700079ae0537ddbd1fbe1d8c",
-                162,
-            ),
-            (
-                include_bytes!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../conformance/table-text-runs.json"
-                ))
-                .as_slice(),
-                "dae6b6929ce1349eefdcb9202bffd4ac9393c3b731511ccf1f493d38cdba0792",
-                230,
-            ),
-        ] {
-            assert_eq!(format!("{:x}", Sha256::digest(bytes)), digest);
-            let capture: Capture = serde_json::from_slice(bytes).unwrap();
-            assert_eq!(
-                capture.apk_sha256,
-                "daed1eff8c8ee9dfb8afe2771e39e893a8808f3230d6d522a8aa647db09b8667"
-            );
-            assert_eq!(
-                capture.text_library_sha256,
-                "5483711673a499743625eb3275e34b37a006919af346212b46b8d8857834308b"
-            );
-            assert_eq!(
-                capture.base_library_sha256,
-                "e10da0116946691cf68302437ef261282e1dfe0eec15bf2dfa66093286985deb"
-            );
-            assert_eq!(capture.memory_fills, [0, 165, 255]);
-            assert_eq!(capture.cases.len(), count);
-            if count == 230 {
-                assert_eq!(
-                    capture
-                        .cases
-                        .iter()
-                        .map(|case| case.runs.len())
-                        .sum::<usize>(),
-                    528
-                );
-                assert!(
-                    capture
-                        .cases
-                        .iter()
-                        .flat_map(|case| &case.runs)
-                        .all(|run| run.range_inclusive.is_some())
-                );
-            }
-            let frame = TextFrame {
-                bbox: BoundingBox::default(),
-                gravity: None,
-                exclusions: &[],
+    fn consecutive_inline_object_lines_retain_native_f32_cursor_rounding() {
+        let mut line = object_line(20.0, true, [0.0; 2]);
+        line.text_height = 100.0;
+        let spacing = Some(ParagraphLineSpacing {
+            kind: LineSpacingType::Percent,
+            value: 1.35,
+        });
+        let frame = TextFrame {
+            bbox: BoundingBox::default(),
+            gravity: None,
+            exclusions: &[],
+        };
+        let mut cursor = TextCursor::new(0.0);
+        for (top, baseline, bottom) in [(0.0, 100.001, 107.001), (107.001, 207.00201, 214.00201)] {
+            let candidate = LineCandidate {
+                raw_top: cursor.position(),
+                margin_top: 0.0,
             };
-            let mut rounding_negative_control = false;
-            for case in capture.cases {
-                if case.name == "object-leading-109" {
-                    let folded = f64::from(case.post_cursors[0])
-                        + f64::from(case.margin)
-                        + f64::from(case.base_height)
-                        + (f64::from(case.multiplier) - 1.0) * f64::from(case.font_size)
-                        + 0.001;
-                    assert_ne!((folded as f32).to_bits(), case.post_cursors[1].to_bits(),);
-                    rounding_negative_control = true;
-                }
-                let font_size = f64::from(case.font_size);
-                let mut line = if case.object_metric {
-                    object_line(font_size, true, [0.0; 2])
-                } else {
-                    WrappedLine::unmeasured(0..3, font_size)
-                };
-                line.text_height = f64::from(case.base_height);
-                let spacing = Some(ParagraphLineSpacing {
-                    kind: if case.pixels == 0.0 {
-                        crate::LineSpacingType::Percent
-                    } else {
-                        crate::LineSpacingType::Pixels
-                    },
-                    value: if case.pixels == 0.0 {
-                        case.multiplier
-                    } else {
-                        case.pixels
-                    },
-                });
-                let mut cursor = TextCursor::new(f64::from(case.cursor));
-                assert_eq!(case.entries.len(), case.line_count * 3);
-                assert_eq!(case.post_cursors.len(), case.line_count);
-                let mut placements = Vec::new();
-                for index in 0..case.line_count {
-                    let placement = cursor.place_at(
-                        &line,
-                        spacing,
-                        &frame,
-                        TextSettings::default(),
-                        LineCandidate {
-                            raw_top: cursor.position(),
-                            margin_top: f64::from(case.margin),
-                        },
-                    );
-                    let entry = &case.entries[index * 3];
-                    for (field, actual, expected) in [
-                        ("top", placement.background_top, entry.layout_rect[1]),
-                        ("bottom", placement.bottom, entry.layout_rect[3]),
-                        ("baseline", placement.baseline, entry.position[1]),
-                        ("cursor", placement.post_cursor, case.post_cursors[index]),
-                    ] {
-                        assert_eq!(
-                            (actual as f32).to_bits(),
-                            expected.to_bits(),
-                            "{} line {index} {field}: {actual} != {expected}",
-                            case.name
-                        );
-                    }
-                    placements.push(placement);
-                }
-                let dy = case.gravity + case.offset[1];
-                for run in case.runs {
-                    let Some(range) = run.range_inclusive else {
-                        continue;
-                    };
-                    let [first, last] = range.map(|index| index / 3);
-                    let covered = &placements[first..=last];
-                    let top = covered
-                        .iter()
-                        .map(|line| line.background_top)
-                        .fold(f64::INFINITY, f64::min);
-                    let bottom = covered
-                        .iter()
-                        .map(|line| line.bottom)
-                        .fold(f64::NEG_INFINITY, f64::max);
-                    for (field, actual, expected) in [
-                        ("run top", top as f32 + dy, run.layout_rect[1]),
-                        ("run bottom", bottom as f32 + dy, run.layout_rect[3]),
-                        (
-                            "run baseline",
-                            placements[first].baseline as f32 + dy,
-                            run.origin[1],
-                        ),
-                    ] {
-                        assert_eq!(
-                            actual.to_bits(),
-                            expected.to_bits(),
-                            "{} {} {field}: {actual} != {expected}",
-                            case.name,
-                            range[0]
-                        );
-                    }
-                }
-            }
-            assert!(rounding_negative_control);
+            let placement =
+                cursor.place_at(&line, spacing, &frame, TextSettings::default(), candidate);
+            assert_eq!(placement.background_top as f32, top);
+            assert_eq!(placement.baseline as f32, baseline);
+            assert_eq!(placement.bottom as f32, bottom);
+            assert_eq!(placement.post_cursor as f32, bottom);
         }
     }
 

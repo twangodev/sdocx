@@ -5,11 +5,6 @@ use super::{NativeDrawSpan, NativeIdentityUnavailable};
 const MAX_UTF16_ENTRIES: usize = 250_000;
 pub(super) const MAX_CACHED_GLYPHS: usize = 1_000_000;
 
-#[cfg(all(test, feature = "serde"))]
-mod cell_fixture_tests;
-#[cfg(all(test, feature = "serde"))]
-mod fixture_tests;
-
 #[derive(Debug, Clone, Copy)]
 pub(super) enum NativeFontState<'a, Source = i32> {
     Missing,
@@ -495,6 +490,129 @@ mod tests {
             },
             paragraph_override: false,
         }
+    }
+
+    #[test]
+    fn ligature_continuation_shares_the_run_while_later_glyphs_keep_their_logical_owners() {
+        let span = NativeDrawSpan {
+            font_size: 20.0,
+            foreground: 0xff12_3456,
+            background: 0x8065_4321,
+            style_bits: 3,
+            ..span()
+        };
+        let first_glyph = [NativeCachedGlyph {
+            payload: 16641,
+            offset: [0.0, -0.75],
+        }];
+        let last_glyph = [NativeCachedGlyph {
+            payload: 16642,
+            offset: [2.25, -0.75],
+        }];
+        let first = NativeRunEntry {
+            position: [4.25, 28.0],
+            layout: NativeRect([4.25, 8.0, 14.25, 35.0]),
+            ink: NativeRect([4.25, 15.25, 12.25, 33.25]),
+            ..entry(&span, &first_glyph)
+        };
+        let continuation = NativeRunEntry {
+            kind: 3,
+            advance: 0.0,
+            position: [14.25, 28.0],
+            layout: NativeRect([14.25, 8.0, 14.25, 35.0]),
+            ink: NativeRect([14.25, 28.0, 14.25, 28.0]),
+            cache: NativeGlyphCache {
+                drawable: false,
+                glyphs: &[],
+            },
+            ..first
+        };
+        let last = NativeRunEntry {
+            advance: 14.0,
+            position: [14.25, 28.0],
+            layout: NativeRect([14.25, 8.0, 28.25, 35.0]),
+            ink: NativeRect([16.5, 15.25, 24.5, 33.25]),
+            ..entry(&span, &last_glyph)
+        };
+        let runs = native_runs(
+            &[first, continuation, last],
+            0..=2,
+            NativeRunOffset {
+                x: 100.25,
+                y: 200.75,
+                gravity: 0.0,
+            },
+        )
+        .unwrap();
+        let [run] = runs.as_slice() else {
+            panic!("expected one run")
+        };
+        assert_eq!(run.source, 0..=2);
+        assert_eq!(run.origin, [104.5, 228.75]);
+        assert_eq!(run.layout.0, [104.5, 208.75, 128.5, 235.75]);
+        assert_eq!(run.ink.0, [104.5, 216.0, 124.75, 234.0]);
+        assert_eq!(run.font_source, Some(7));
+        assert_eq!(
+            run.glyphs
+                .iter()
+                .map(|g| (g.payload, g.owner_utf16, g.x))
+                .collect::<Vec<_>>(),
+            [(16641, 0, 4.25), (16642, 2, 16.5)]
+        );
+    }
+
+    #[test]
+    fn object_emission_needs_cached_glyph_and_keeps_the_widget_paint() {
+        let span = NativeDrawSpan {
+            flags: 2,
+            foreground: 0xff12_3456,
+            ..span()
+        };
+        let glyphs = [NativeCachedGlyph {
+            payload: 16641,
+            offset: [0.0, -0.75],
+        }];
+        let input = NativeRunEntry {
+            kind: 5,
+            advance: 100.0,
+            position: [4.25, 43.251],
+            layout: NativeRect([4.25, 3.25, 34.25, 49.201]),
+            ink: NativeRect([4.25, 3.2509995, 34.25, 43.251]),
+            ..entry(&span, &glyphs)
+        };
+        let offset = NativeRunOffset {
+            x: 4.25,
+            y: 12.5,
+            gravity: 0.0,
+        };
+        let runs = native_runs(&[input], 0..=0, offset).unwrap();
+        let [run] = runs.as_slice() else {
+            panic!("expected one object run")
+        };
+        assert!(run.paint.object);
+        assert_eq!(run.paint.foreground, 0xff12_3456);
+        assert_eq!(run.origin, [8.5, 55.751]);
+        assert_eq!(run.layout.0, [8.5, 15.75, 38.5, 61.701]);
+        assert_eq!(
+            run.glyphs,
+            [NativeEmittedGlyph {
+                payload: 16641,
+                owner_utf16: 0,
+                x: 4.25
+            }]
+        );
+        let glyphless = NativeRunEntry {
+            cache: NativeGlyphCache {
+                drawable: false,
+                glyphs: &[],
+            },
+            font: NativeFontState::Missing,
+            ..input
+        };
+        assert_eq!(
+            native_runs(&[glyphless], 0..=0, offset),
+            Err(NativeRunError::MissingGlyph(0))
+        );
     }
 
     #[test]

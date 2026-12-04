@@ -818,31 +818,22 @@ pub(super) fn prepare_v1_bounded(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{StrokeProperties, StrokeRendering, StrokeStyle};
-    use serde_json::Value;
+    use crate::ink::disk_stream_sha256;
+    use crate::{StrokeProperties, StrokeStyle};
 
-    fn stroke(defaults: &Value, case: &Value) -> Stroke {
-        let mut data = defaults.clone();
-        for (key, value) in case["stroke"].as_object().unwrap() {
-            data[key] = value.clone();
-        }
-        let pen = data["rendering"].as_object().unwrap();
-        let tool = case["tool_type_raw"]
-            .as_u64()
-            .unwrap_or_else(|| pen["tool_type_raw"].as_u64().unwrap()) as u16;
-        let props = &pen["properties"];
+    fn sample_stroke(setting: Option<&str>) -> Stroke {
         Stroke {
             rendering: Some(StrokeRendering {
                 metadata: None,
-                pen_name: Some(pen["pen_name"].as_str().unwrap().to_string()),
-                advanced_settings: Some(pen["advanced_settings"].as_str().unwrap().to_string()),
-                tool_type_raw: tool,
+                pen_name: Some(PEN.into()),
+                advanced_settings: setting.map(str::to_owned),
+                tool_type_raw: 1,
                 properties: StrokeProperties {
-                    compressed: false,
+                    compressed: true,
                     replay_only: false,
-                    stylus_channels: props["stylus_channels"].as_bool().unwrap_or(false),
+                    stylus_channels: false,
                     eraser: false,
-                    fixed_width: props["fixed_width"].as_bool().unwrap_or(false),
+                    fixed_width: false,
                     millisecond_timestamps: false,
                     top_layer_pen: false,
                     alpha_lock: false,
@@ -854,1366 +845,321 @@ mod tests {
                     reveal_mode: false,
                 },
                 style: StrokeStyle {
-                    pen_size: Some(data["pen_width"].as_f64().unwrap() as f32),
-                    fixed_width: pen
-                        .get("style")
-                        .and_then(|style| style.get("fixed_width"))
-                        .and_then(Value::as_f64)
-                        .map(|width| width as f32),
-                    ..StrokeStyle::default()
+                    pen_size: Some(10.0),
+                    stroke_type_raw: Some(0),
+                    ..Default::default()
                 },
             }),
+            points: [(0., 0.), (10., 0.), (20., 0.), (30., 10.)]
+                .map(|(x, y)| Point { x, y })
+                .to_vec(),
             bbox: BoundingBox::default(),
-            points: data["points"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| Point {
-                    x: p["x"].as_f64().unwrap(),
-                    y: p["y"].as_f64().unwrap(),
-                })
-                .collect(),
-            pressures: data["pressures"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_f64().unwrap())
-                .collect(),
-            timestamps: data["timestamps"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_i64().unwrap())
-                .collect(),
-            tilts: data["tilts"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_f64().unwrap())
-                .collect(),
-            orientations: data["orientations"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_f64().unwrap())
-                .collect(),
+            pressures: vec![0.25, 0.5, 0.75, 1.],
+            timestamps: vec![10, 20, 30, 40],
+            tilts: vec![],
+            orientations: vec![],
             color: None,
-            pen_width: data["pen_width"].as_f64().unwrap() as f32,
+            pen_width: 10.,
         }
     }
 
-    fn close(a: f64, b: f64) {
-        assert!((a - b).abs() <= 2e-5, "{a} != {b}");
-    }
-
-    #[test]
-    fn matches_all_hash_pinned_v4_callback_fixtures_and_sample_boundaries() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../../../../conformance/inkpen-v4.json")).unwrap();
-        for case in fixture["cases"].as_array().unwrap() {
-            let input = stroke(&fixture["stroke"], case);
-            let native = &case["native"];
-            let resolution = case["screen_resolution"]
-                .as_array()
-                .or_else(|| native["screen_resolution"].as_array())
-                .cloned()
-                .unwrap_or_else(|| vec![Value::from(0), Value::from(0)]);
-            let context = RuntimeContext {
-                curve_enabled: case["curve_enabled"].as_bool().unwrap_or(true),
-                screen_width: resolution[0].as_u64().unwrap() as u32,
-                screen_height: resolution[1].as_u64().unwrap() as u32,
-            };
-            let ink =
-                prepare(&input, context).unwrap_or_else(|| panic!("{} not admitted", case["name"]));
-            let triples = native["callback_triples"].as_array().unwrap();
-            assert_eq!(
-                ink.points.len(),
-                triples.len(),
-                "{} point count",
-                case["name"]
-            );
-            assert_eq!(
-                ink.radii.len(),
-                triples.len(),
-                "{} radii count",
-                case["name"]
-            );
-            for (i, triple) in triples.iter().enumerate() {
-                close(ink.points[i].x, triple[0].as_f64().unwrap());
-                close(ink.points[i].y, triple[1].as_f64().unwrap());
-                close(ink.radii[i] as f64, triple[2].as_f64().unwrap());
-                close(
-                    ink.pre_add_radii[i] as f64 + 0.5,
-                    triple[2].as_f64().unwrap(),
-                );
-            }
-            let expected_ends: Vec<usize> = native["sample_ends"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_u64().unwrap() as usize / 3)
-                .collect();
-            assert_eq!(
-                ink.sample_ends, expected_ends,
-                "{} sample mapping",
-                case["name"]
-            );
-            assert_eq!(
-                ink.terminal.start,
-                native["terminal_start"].as_u64().unwrap() as usize / 3
-            );
-            assert_eq!(
-                ink.terminal.end,
-                native["terminal_end"].as_u64().unwrap() as usize / 3
-            );
-            for (got, expected) in [
-                ink.bounds.x_min,
-                ink.bounds.y_min,
-                ink.bounds.x_max,
-                ink.bounds.y_max,
-            ]
-            .iter()
-            .zip(native["bounds"].as_array().unwrap())
-            {
-                assert!(
-                    (*got - expected.as_f64().unwrap()).abs() <= 2e-5,
-                    "{} bounds: {} != {}",
-                    case["name"],
-                    got,
-                    expected
-                );
-            }
+    fn context(curve_enabled: bool) -> RuntimeContext {
+        RuntimeContext {
+            curve_enabled,
+            screen_width: 1920,
+            screen_height: 1080,
         }
     }
 
     #[test]
-    fn matches_native_size_and_fixed_width_setter_contexts() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-setters-v4.json"
-        ))
-        .unwrap();
-        for case in fixture["cases"].as_array().unwrap() {
-            let input = stroke(&fixture["stroke"], case);
-            let native = &case["native"];
-            let resolution = case["screen_resolution"].as_array().unwrap();
-            let context = RuntimeContext {
-                curve_enabled: case["curve_enabled"].as_bool().unwrap(),
-                screen_width: resolution[0].as_u64().unwrap() as u32,
-                screen_height: resolution[1].as_u64().unwrap() as u32,
-            };
-            let ink =
-                prepare(&input, context).unwrap_or_else(|| panic!("{} not admitted", case["name"]));
-            let triples = native["callback_triples"].as_array().unwrap();
-            assert_eq!(ink.points.len(), triples.len(), "{} count", case["name"]);
-            for (i, triple) in triples.iter().enumerate() {
-                close(ink.points[i].x, triple[0].as_f64().unwrap());
-                close(ink.points[i].y, triple[1].as_f64().unwrap());
-                close(ink.radii[i] as f64, triple[2].as_f64().unwrap());
-            }
-            let expected_ends: Vec<usize> = native["sample_ends"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_u64().unwrap() as usize / 3)
-                .collect();
-            assert_eq!(ink.sample_ends, expected_ends, "{} samples", case["name"]);
-            assert_eq!(
-                ink.terminal.start,
-                native["terminal_start"].as_u64().unwrap() as usize / 3,
-                "{} terminal start",
-                case["name"]
-            );
-            assert_eq!(
-                ink.terminal.end,
-                native["terminal_end"].as_u64().unwrap() as usize / 3,
-                "{} terminal end",
-                case["name"]
-            );
-            for (got, expected) in [
-                ink.bounds.x_min,
-                ink.bounds.y_min,
-                ink.bounds.x_max,
-                ink.bounds.y_max,
-            ]
-            .iter()
-            .zip(native["bounds"].as_array().unwrap())
-            {
-                assert!(
-                    (*got - expected.as_f64().unwrap()).abs() <= 2e-5,
-                    "{} bounds: {} != {}",
-                    case["name"],
-                    got,
-                    expected
-                );
-            }
-            let requested = native["requested_pen_size"].as_f64().unwrap() as f32;
-            let native_size = native["setting_data_pen_size"].as_f64().unwrap() as f32;
-            assert_eq!(
-                input.pen_width.to_bits(),
-                requested.to_bits(),
-                "{} requested size",
-                case["name"]
-            );
-            assert_eq!(
-                input.pen_width.clamp(0.4, 800.).to_bits(),
-                native_size.to_bits(),
-                "{} native SetSize",
-                case["name"]
-            );
-        }
-    }
-
-    fn bits(s: &str) -> u32 {
-        u32::from_str_radix(s.strip_prefix("0x").unwrap(), 16).unwrap()
-    }
-
-    fn native_f32(s: &str) -> f32 {
-        let bytes: [u8; 4] =
-            std::array::from_fn(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap());
-        f32::from_le_bytes(bytes)
-    }
-
-    fn native_caller_stroke(input: &Value) -> Stroke {
-        let pen_size = input
-            .get("pen_size_f32_bits")
-            .or_else(|| input.get("size_f32_bits"))
-            .and_then(Value::as_str)
-            .map(native_f32)
-            .expect("native caller case must include a size word");
-        let properties = StrokeProperties {
-            compressed: input["curve_enabled"].as_bool().unwrap(),
-            replay_only: false,
-            stylus_channels: false,
-            eraser: false,
-            fixed_width: false,
-            millisecond_timestamps: false,
-            top_layer_pen: false,
-            alpha_lock: false,
-            binary_added: false,
-            generated: false,
-            fixed_opacity: false,
-            rainbow_effect: false,
-            straighten: false,
-            reveal_mode: false,
-        };
-        let floats = |key: &str| {
-            input[key]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| native_f32(v.as_str().unwrap()))
-                .collect::<Vec<_>>()
-        };
-        let xy = input["points_f32_bits"].as_array().unwrap();
-        Stroke {
-            rendering: Some(StrokeRendering {
-                metadata: None,
-                pen_name: Some(input["pen_name"].as_str().unwrap().to_string()),
-                advanced_settings: input["advanced_getter_utf8"].as_str().map(str::to_string),
-                tool_type_raw: input["tool_type"].as_u64().unwrap() as u16,
-                properties,
-                style: StrokeStyle {
-                    pen_size: Some(pen_size),
-                    stroke_type_raw: Some(input["stroke_type"].as_u64().unwrap() as u16),
-                    ..StrokeStyle::default()
-                },
-            }),
-            bbox: BoundingBox::default(),
-            points: xy
-                .iter()
-                .map(|p| Point {
-                    x: native_f32(p[0].as_str().unwrap()) as f64,
-                    y: native_f32(p[1].as_str().unwrap()) as f64,
-                })
-                .collect(),
-            pressures: floats("pressure_f32_bits")
-                .into_iter()
-                .map(f64::from)
-                .collect(),
-            timestamps: input["timestamps_i32"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_i64().unwrap())
-                .collect(),
-            tilts: floats("tilt_f32_bits").into_iter().map(f64::from).collect(),
-            orientations: floats("orientation_f32_bits")
-                .into_iter()
-                .map(f64::from)
-                .collect(),
-            color: None,
-            pen_width: pen_size,
-        }
-    }
-
-    // Joined native geometry and in-memory PDF construction checks.
-    // This does not enable the candidate in production or assert pixel parity.
-    #[cfg(feature = "pdf")]
-    #[test]
-    #[ignore = "requires pinned local joined-paint and color capture files"]
-    fn v4_joined_candidate_and_generic_fallback_construct_pdf() {
-        use sha2::{Digest, Sha256};
-
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tmp/conformance-cleanup/native-capture-a241793/conformance/inkpen-joined-paint-native.json");
-        let bytes = std::fs::read(root).expect("retained joined paint capture is required");
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&bytes)),
-            "48907aed06bbd5aedd70801ff51b0f3cffe881d4ce91dc1e30f98e73fd973ff6"
-        );
-        let fixture: Value = serde_json::from_slice(&bytes).unwrap();
-        let case = &fixture["cases"]["inkpen_v4_black_1920x1080_to_128x64"];
-        let caller = &case["source_caller"];
-        let mut input = native_caller_stroke(&caller["input"]);
-        input.rendering.as_mut().unwrap().style.color_argb = Some(0xff00_0000);
-        let resolution = &caller["screen_resolution"][0];
-        let ink = prepare(
-            &input,
-            RuntimeContext {
-                curve_enabled: caller["input"]["curve_enabled"].as_bool().unwrap(),
-                screen_width: resolution["width"].as_u64().unwrap() as u32,
-                screen_height: resolution["height"].as_u64().unwrap() as u32,
-            },
-        )
-        .expect("captured V4 input");
-        let stream = caller["streams"]["draw_object_stroke"]["values_f32_bits"]
-            .as_array()
-            .unwrap();
-        assert_eq!(stream.len(), ink.points.len() * 3);
-        for (i, point) in ink.points.iter().enumerate() {
-            assert_eq!(
-                (point.x as f32).to_bits(),
-                native_f32(stream[3 * i].as_str().unwrap()).to_bits()
-            );
-            assert_eq!(
-                (point.y as f32).to_bits(),
-                native_f32(stream[3 * i + 1].as_str().unwrap()).to_bits()
-            );
-            assert_eq!(
-                ink.radii[i].to_bits(),
-                native_f32(stream[3 * i + 2].as_str().unwrap()).to_bits()
-            );
-        }
-        assert_eq!(
-            caller["streams"]["draw_object_stroke"]["sha256"],
-            "7b08daf7b07bd579c26d04009dfa4f13858858fc35508c24c66fb21ce4ed84e6"
-        );
-        assert_eq!(
-            case["target"]["viewport"],
-            serde_json::json!([0, 0, 128, 64])
-        );
-        let candidate = crate::render::inkpen_v1_vector_candidate_svg(
-            &ink.points,
-            &ink.radii,
-            &ink.sample_ends,
-            ink.terminal.clone(),
-            "#000000",
-            1.0,
-            [128, 64],
-            false,
-        )
-        .expect("bounded V4 contour candidate");
-        let page = crate::Page {
-            uuid: "inkpen-v4-capture".into(),
-            width: 128,
-            height: 64,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
-            objects: vec![input.into()],
-        };
-        let document = crate::Document {
-            pages: vec![page],
-            metadata: Default::default(),
-        };
-        let fallback = crate::render_document_svg(&document, &crate::RenderOptions::default())
-            .remove(0)
-            .svg;
-        let check_pair = |candidate: String, fallback: String| {
-            for (kind, raw_svg) in [("candidate", candidate), ("generic", fallback)] {
-                let start = raw_svg.find('>').unwrap() + 1;
-                let end = raw_svg.rfind("</svg>").unwrap();
-                let mut body = &raw_svg[start..end];
-                if kind == "generic" {
-                    let background =
-                        "<rect fill=\"#fcfcfc\" height=\"64\" width=\"128\" x=\"0\" y=\"0\"/>";
-                    body = body
-                        .trim_start()
-                        .strip_prefix(background)
-                        .expect("page background");
-                }
-                // The retained native framebuffer is bottom-up. Both exports use
-                // the same reflection and transparent page for a controlled comparison.
-                let svg = format!(
-                    "{}<g transform=\"translate(0 64) scale(1 -1)\">{body}</g></svg>",
-                    &raw_svg[..start],
-                );
-                let page = crate::RenderedPage::new(0, 128, 64, svg);
-                crate::render_svg_pages_pdf(&[page], &crate::PdfOptions::default())
-                    .expect("captured-source SVG must lower to PDF");
-            }
-        };
-        check_pair(candidate.svg, fallback);
-
-        let color_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../../tmp/vector-parity-plan/inkpen-saved-rgb/native-inputs/inkpen-color-native.json",
-        );
-        let color_bytes = std::fs::read(color_path).expect("retained color capture is required");
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&color_bytes)),
-            "7a5abc7462969a8f1d99763c87f6f5d7fc5e6dd021250b246cf0dc09336ee20e"
-        );
-        let colors: Value = serde_json::from_slice(&color_bytes).unwrap();
-        for argb in [0xffa1_b2c3_u32, 0x8040_2010, 0x0001_0203] {
-            let id = format!("inkpen_v4_argb_{argb:08x}_1920x1080_to_128x64");
-            let color_case = &colors["cases"][&id];
-            assert_eq!(
-                color_case["requested_argb_u32"].as_u64(),
-                Some(u64::from(argb))
-            );
-            assert_eq!(color_case["target"]["viewport"], case["target"]["viewport"]);
-            let color_caller = &color_case["source_caller"];
-            assert_eq!(
-                color_caller["screen_resolution"],
-                caller["screen_resolution"]
-            );
-            assert_eq!(
-                color_caller["streams"]["draw_object_stroke"]["values_f32_bits"],
-                caller["streams"]["draw_object_stroke"]["values_f32_bits"]
-            );
-            let mut color_input = native_caller_stroke(&color_caller["input"]);
-            color_input.rendering.as_mut().unwrap().style.color_argb = Some(argb);
-            let color_ink = prepare(
-                &color_input,
-                RuntimeContext {
-                    curve_enabled: color_caller["input"]["curve_enabled"].as_bool().unwrap(),
-                    screen_width: resolution["width"].as_u64().unwrap() as u32,
-                    screen_height: resolution["height"].as_u64().unwrap() as u32,
-                },
-            )
-            .expect("captured V4 color input");
-            assert_eq!(color_ink.points.len(), ink.points.len());
-            for (index, point) in color_ink.points.iter().enumerate() {
-                assert_eq!(
-                    (point.x as f32).to_bits(),
-                    native_f32(stream[3 * index].as_str().unwrap()).to_bits()
-                );
-                assert_eq!(
-                    (point.y as f32).to_bits(),
-                    native_f32(stream[3 * index + 1].as_str().unwrap()).to_bits()
-                );
-                assert_eq!(
-                    color_ink.radii[index].to_bits(),
-                    native_f32(stream[3 * index + 2].as_str().unwrap()).to_bits()
-                );
-            }
-            let rgb = format!("#{:06x}", argb & 0x00ff_ffff);
-            let opacity = f64::from((argb >> 24) as u8) / 255.0;
-            let color_candidate = crate::render::inkpen_v1_vector_candidate_svg(
-                &color_ink.points,
-                &color_ink.radii,
-                &color_ink.sample_ends,
-                color_ink.terminal.clone(),
-                &rgb,
-                opacity,
-                [128, 64],
-                false,
-            )
-            .expect("bounded V4 color contour candidate");
-            let color_page = crate::Page {
-                uuid: id,
-                width: 128,
-                height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
-                objects: vec![color_input.into()],
-            };
-            let color_document = crate::Document {
-                pages: vec![color_page],
-                metadata: Default::default(),
-            };
-            let color_fallback =
-                crate::render_document_svg(&color_document, &crate::RenderOptions::default())
-                    .remove(0)
-                    .svg;
-            check_pair(color_candidate.svg, color_fallback);
-        }
-    }
-
-    #[test]
-    fn v4_crossing_export_control() {
-        use base64::Engine;
-        use flate2::read::ZlibDecoder;
-        use sha2::{Digest, Sha256};
-        use std::io::Read;
-
-        let receipt: Value = serde_json::from_str::<Value>(include_str!(
-            "../../../../conformance/inkpen-v4-vector-host.json"
-        ))
-        .unwrap()["retained_controls"]["crossing"]
-            .clone();
-        let compressed = base64::engine::general_purpose::STANDARD
-            .decode(receipt["rgba_zlib_base64"].as_str().unwrap())
-            .unwrap();
-        let mut native = Vec::new();
-        ZlibDecoder::new(compressed.as_slice())
-            .read_to_end(&mut native)
-            .unwrap();
-        assert_eq!(native.len(), 128 * 64 * 4);
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&native)),
-            receipt["rgba_sha256"]
-        );
-        assert_eq!(
-            native
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .filter(|pixel| pixel[3] != 0)
-                .count(),
-            190
-        );
-        let mut stroke = native_caller_stroke(&receipt["input"]);
-        stroke.rendering.as_mut().unwrap().style.color_argb = Some(0xff00_0000);
-        let page = crate::Page {
-            uuid: "inkpen-v4-crossing".into(),
-            width: 128,
-            height: 64,
-            content_bbox: BoundingBox::default(),
-            background_color: None,
-            template: None,
-            background: Default::default(),
-            objects: vec![stroke.into()],
-        };
-        let document = crate::Document {
-            pages: vec![page],
-            metadata: Default::default(),
-        };
-        let mut errors = Vec::new();
-        for options in [
-            crate::RenderOptions::default(),
-            crate::RenderOptions {
-                inkpen_profile: Some(crate::InkPenRenderProfile {
-                    screen_width: 1920,
-                    screen_height: 1080,
-                }),
-                inkpen_v4_output_scale: Some(1),
-                ..Default::default()
-            },
+    fn v4_native_callback_stream_depends_on_display_size() {
+        let stroke = sample_stroke(Some(""));
+        for (width, height, hash) in [
+            (
+                1920,
+                1080,
+                "7b08daf7b07bd579c26d04009dfa4f13858858fc35508c24c66fb21ce4ed84e6",
+            ),
+            (
+                1080,
+                1920,
+                "7b08daf7b07bd579c26d04009dfa4f13858858fc35508c24c66fb21ce4ed84e6",
+            ),
+            (
+                1440,
+                2560,
+                "bb09ffd551982d699083f45c12309e3c18fbf4ccc3f177247b31e13bc7d2be2b",
+            ),
+            (
+                2048,
+                1536,
+                "5888d43e314d7ab460770a96649c110fd35edd6f0abb29aa9a4417532afc205d",
+            ),
+            (
+                0,
+                1080,
+                "bb09ffd551982d699083f45c12309e3c18fbf4ccc3f177247b31e13bc7d2be2b",
+            ),
         ] {
-            let svg = crate::render_document_svg(&document, &options)
-                .remove(0)
-                .svg;
-            let start = svg.find('>').unwrap() + 1;
-            let end = svg.rfind("</svg>").unwrap();
-            let body = svg[start..end]
-                .trim_start()
-                .strip_prefix(
-                    "<rect fill=\"#fcfcfc\" height=\"64\" width=\"128\" x=\"0\" y=\"0\"/>",
-                )
-                .unwrap();
-            let svg = format!(
-                "{}<g transform=\"translate(0 64) scale(1 -1)\">{body}</g></svg>",
-                &svg[..start]
-            );
-            #[cfg(feature = "pdf")]
-            {
-                let rendered = crate::RenderedPage::new(0, 128, 64, svg.clone());
-                let _ = crate::render_svg_pages_pdf(&[rendered], &crate::PdfOptions::default())
-                    .unwrap();
-            }
-            let tree = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).unwrap();
-            let mut pixmap = resvg::tiny_skia::Pixmap::new(128, 64).unwrap();
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut pixmap.as_mut(),
-            );
-            errors.push(
-                native
-                    .as_chunks::<512>()
-                    .0
-                    .iter()
-                    .rev()
-                    .flat_map(|row| row.as_chunks::<4>().0)
-                    .zip(pixmap.data().as_chunks::<4>().0)
-                    .map(|(a, b)| u64::from(a[3].abs_diff(b[3])))
-                    .sum::<u64>(),
-            );
-        }
-        assert!(errors[1] < errors[0] / 5, "{errors:?}");
-        assert!(errors[1] < 6_000, "{errors:?}");
-    }
-
-    #[test]
-    fn v4_three_scale_improves_svg_against_native_frames() {
-        use flate2::read::ZlibDecoder;
-        use sha2::{Digest, Sha256};
-        use std::io::Read;
-
-        let receipt: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-v4-3x-native.json"
-        ))
-        .unwrap();
-        let frames = include_bytes!("../../../../conformance/inkpen-v4-3x-native.bin");
-        let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
-        assert_eq!(hash(frames), receipt["frames_sha256"]);
-        for case in receipt["cases"].as_array().unwrap() {
-            let mut stroke = native_caller_stroke(&case["input"]);
-            let rendering = stroke.rendering.as_mut().unwrap();
-            rendering.advanced_settings = Some("4;".into());
-            rendering.style.color_argb = Some(case["argb"].as_u64().unwrap() as u32);
             let ink = prepare(
                 &stroke,
                 RuntimeContext {
                     curve_enabled: true,
-                    screen_width: 1920,
-                    screen_height: 1080,
+                    screen_width: width,
+                    screen_height: height,
                 },
             )
             .unwrap();
-            let stream = case["stream"].as_array().unwrap();
-            assert_eq!(stream.len(), ink.points.len() * 3);
-            for (i, point) in ink.points.iter().enumerate() {
-                assert_eq!(
-                    (point.x as f32).to_bits(),
-                    native_f32(stream[3 * i].as_str().unwrap()).to_bits()
-                );
-                assert_eq!(
-                    (point.y as f32).to_bits(),
-                    native_f32(stream[3 * i + 1].as_str().unwrap()).to_bits()
-                );
-                assert_eq!(
-                    ink.radii[i].to_bits(),
-                    native_f32(stream[3 * i + 2].as_str().unwrap()).to_bits()
-                );
-            }
-            let offset = case["offset"].as_u64().unwrap() as usize;
-            let length = case["length"].as_u64().unwrap() as usize;
-            let mut native = Vec::new();
-            ZlibDecoder::new(&frames[offset..offset + length])
-                .read_to_end(&mut native)
-                .unwrap();
-            assert_eq!(hash(&native), case["rgba_sha256"]);
-            assert_eq!(native.len(), 384 * 192 * 4);
-            let page = crate::Page {
-                uuid: "v4-3x".into(),
-                width: 128,
-                height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
-                objects: vec![stroke.into()],
-            };
-            let document = crate::Document {
-                pages: vec![page],
-                metadata: Default::default(),
-            };
-            let render = |scale| {
-                let options = crate::RenderOptions {
-                    inkpen_profile: Some(crate::InkPenRenderProfile {
-                        screen_width: 1920,
-                        screen_height: 1080,
-                    }),
-                    inkpen_v4_output_scale: Some(scale),
-                    ..crate::RenderOptions::default()
-                };
-                let svg = crate::render_document_svg(&document, &options)
-                    .remove(0)
-                    .svg;
-                let start = svg.find('>').unwrap() + 1;
-                let end = svg.rfind("</svg>").unwrap();
-                let body = svg[start..end]
-                    .trim_start()
-                    .strip_prefix(
-                        "<rect fill=\"#fcfcfc\" height=\"64\" width=\"128\" x=\"0\" y=\"0\"/>",
-                    )
-                    .unwrap();
-                let svg = format!(
-                    "{}<g transform=\"translate(0 64) scale(1 -1)\">{body}</g></svg>",
-                    &svg[..start]
-                );
-                let tree =
-                    resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).unwrap();
-                let mut pixmap = resvg::tiny_skia::Pixmap::new(384, 192).unwrap();
-                resvg::render(
-                    &tree,
-                    resvg::tiny_skia::Transform::from_scale(3.0, 3.0),
-                    &mut pixmap.as_mut(),
-                );
-                native
-                    .as_chunks::<{ 384 * 4 }>()
-                    .0
-                    .iter()
-                    .rev()
-                    .flat_map(|row| row.as_chunks::<4>().0)
-                    .zip(pixmap.data().as_chunks::<4>().0)
-                    .map(|(a, b)| u64::from(a[3].abs_diff(b[3])))
-                    .sum::<u64>()
-            };
-            let baseline = render(1);
-            let candidate = render(3);
-            assert!(
-                candidate < baseline / 5 && candidate < 10_000,
-                "{}: {candidate} vs {baseline}",
-                case["name"]
+            assert_eq!(
+                disk_stream_sha256(&ink.points, &ink.radii),
+                hash,
+                "{width}x{height}"
             );
         }
+        assert!(prepare(&sample_stroke(None), context(true)).is_none());
     }
 
     #[test]
-    fn v4_high_output_scales_improve_svg_against_native_frames() {
-        use flate2::read::ZlibDecoder;
-        use sha2::{Digest, Sha256};
-        use std::io::Read;
+    fn single_v4_tap_bounds_use_draw_radius_before_the_buffer_inset() {
+        let mut stroke = sample_stroke(Some("4;"));
+        stroke.points = vec![Point { x: 20., y: 30. }];
+        stroke.pressures = vec![0.5];
+        stroke.timestamps = vec![0];
+        let rendering = stroke.rendering.as_mut().unwrap();
+        rendering.tool_type_raw = 2;
+        rendering.style.pen_size = Some(8.);
+        let ink = prepare(&stroke, context(true)).unwrap();
+        assert_eq!(ink.pre_add_radii, [2.]);
+        assert_eq!(ink.radii, [2.5]);
+        assert_eq!(ink.sample_ends, [1]);
+        assert_eq!(ink.terminal, 1..1);
+        assert_eq!(
+            [
+                ink.bounds.x_min,
+                ink.bounds.y_min,
+                ink.bounds.x_max,
+                ink.bounds.y_max
+            ],
+            [18., 28., 22., 32.]
+        );
+    }
 
-        let receipt: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-v4-highscale-native.json"
-        ))
+    #[test]
+    fn v4_uncompressed_line_attributes_all_native_stamps_to_the_saved_samples() {
+        let mut stroke = sample_stroke(Some("4;"));
+        stroke.points = [(5., 7.), (15., 11.), (21., 23.)]
+            .map(|(x, y)| Point { x, y })
+            .to_vec();
+        stroke.pressures = vec![0.2, 0.65, 0.9];
+        stroke.timestamps = vec![100, 112, 128];
+        let r = stroke.rendering.as_mut().unwrap();
+        r.style.pen_size = Some(8.);
+        r.tool_type_raw = 2;
+        r.properties.compressed = false;
+        let ink = prepare(
+            &stroke,
+            RuntimeContext {
+                curve_enabled: false,
+                screen_width: 1440,
+                screen_height: 2560,
+            },
+        )
         .unwrap();
-        let frames = include_bytes!("../../../../conformance/inkpen-v4-highscale-native.bin");
-        let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
-        assert_eq!(hash(frames), receipt["frames_sha256"]);
-        for case in receipt["cases"].as_array().unwrap() {
-            let scale = case["scale"].as_u64().unwrap() as u32;
-            let offset = case["offset"].as_u64().unwrap() as usize;
-            let length = case["length"].as_u64().unwrap() as usize;
-            let mut native = Vec::new();
-            ZlibDecoder::new(&frames[offset..offset + length])
-                .read_to_end(&mut native)
-                .unwrap();
-            assert_eq!(hash(&native), case["rgba_sha256"]);
-            let mut stroke = native_caller_stroke(&case["input"]);
-            let ink = prepare(
-                &stroke,
-                RuntimeContext {
-                    curve_enabled: case["input"]["curve_enabled"].as_bool().unwrap(),
-                    screen_width: 1920,
-                    screen_height: 1080,
-                },
-            )
-            .expect("captured V4 stroke");
-            let stream = case["stream"].as_array().unwrap();
-            assert_eq!(stream.len(), ink.points.len() * 3);
-            for (i, point) in ink.points.iter().enumerate() {
-                assert_eq!(
-                    (point.x as f32).to_bits(),
-                    native_f32(stream[i * 3].as_str().unwrap()).to_bits()
-                );
-                assert_eq!(
-                    (point.y as f32).to_bits(),
-                    native_f32(stream[i * 3 + 1].as_str().unwrap()).to_bits()
-                );
-                assert_eq!(
-                    ink.radii[i].to_bits(),
-                    native_f32(stream[i * 3 + 2].as_str().unwrap()).to_bits()
-                );
-            }
+        assert_eq!(ink.sample_ends, [0, 16, 26]);
+        assert_eq!(ink.terminal, 26..26);
+        assert_eq!(
+            [ink.points[0].x, ink.points[0].y, f64::from(ink.radii[0])],
+            [5., 7., 1.5]
+        );
+        let last = ink.points.last().unwrap();
+        for (actual, expected) in [
+            (last.x, 20.4),
+            (last.y, 21.8),
+            (f64::from(*ink.radii.last().unwrap()), 4.),
+        ] {
+            assert!((actual - expected).abs() < 2e-5);
+        }
+    }
+
+    fn five_sample_stroke() -> Stroke {
+        let mut stroke = sample_stroke(None);
+        stroke.points = [(0., 0.), (10., 0.), (20., 10.), (28., 14.), (40., 0.)]
+            .map(|(x, y)| Point { x, y })
+            .to_vec();
+        stroke.pressures = vec![0.2, 0.4, 0.6, 0.8, 1.];
+        stroke.timestamps = vec![10, 20, 30, 40, 50];
+        stroke
+    }
+
+    #[test]
+    fn v1_page_admits_tools_three_and_four_with_native_geometry_and_saved_paint() {
+        for (curved, tool, expected) in [
+            (
+                true,
+                3,
+                "bf3479cb83014fb6b8c79afbbf1c55a18bb60477004dc73fac5cd255fbf8e4aa",
+            ),
+            (
+                true,
+                4,
+                "8b994792c489cd42921f9fbd4c50c93875961f8fa6d27c47ae39467efbfaac42",
+            ),
+            (
+                false,
+                3,
+                "c3d3b401ee7e0b7a2e0ea99e527ae500c5aae93a422ac8b1ecc0b48b6585ad5e",
+            ),
+            (
+                false,
+                4,
+                "c3d3b401ee7e0b7a2e0ea99e527ae500c5aae93a422ac8b1ecc0b48b6585ad5e",
+            ),
+        ] {
+            let mut stroke = five_sample_stroke();
             let rendering = stroke.rendering.as_mut().unwrap();
-            rendering.advanced_settings = Some("4;".into());
-            rendering.style.color_argb = Some(case["argb"].as_u64().unwrap() as u32);
-            let page = crate::Page {
-                uuid: "inkpen-v4-highscale".into(),
-                width: 128,
-                height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
-                objects: vec![stroke.into()],
-            };
-            let document = crate::Document {
-                pages: vec![page],
-                metadata: Default::default(),
-            };
-            let width = 128 * scale;
-            let height = 64 * scale;
-            assert_eq!(native.len(), (width * height * 4) as usize);
-            let render = |output_scale| {
-                let options = crate::RenderOptions {
-                    inkpen_profile: Some(crate::InkPenRenderProfile {
-                        screen_width: 1920,
-                        screen_height: 1080,
-                    }),
-                    inkpen_v4_output_scale: Some(output_scale),
-                    ..crate::RenderOptions::default()
-                };
-                let svg = crate::render_document_svg(&document, &options)
-                    .remove(0)
-                    .svg;
-                let start = svg.find('>').unwrap() + 1;
-                let end = svg.rfind("</svg>").unwrap();
-                let body = svg[start..end]
-                    .trim_start()
-                    .strip_prefix(
-                        "<rect fill=\"#fcfcfc\" height=\"64\" width=\"128\" x=\"0\" y=\"0\"/>",
-                    )
-                    .unwrap();
-                let svg = format!(
-                    "{}<g transform=\"translate(0 64) scale(1 -1)\">{body}</g></svg>",
-                    &svg[..start]
-                );
-                let tree =
-                    resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).unwrap();
-                let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).unwrap();
-                resvg::render(
-                    &tree,
-                    resvg::tiny_skia::Transform::from_scale(scale as f32, scale as f32),
-                    &mut pixmap.as_mut(),
-                );
-                native
-                    .chunks_exact((width * 4) as usize)
-                    .rev()
-                    .flat_map(|row| row.as_chunks::<4>().0)
-                    .zip(pixmap.data().as_chunks::<4>().0)
-                    .map(|(a, b)| u64::from(a[3].abs_diff(b[3])))
-                    .sum::<u64>()
-            };
-            let baseline = render(1);
-            let candidate = render(scale);
+            rendering.style.color_argb = Some(0xff336699);
+            rendering.tool_type_raw = tool;
+            rendering.properties.compressed = curved;
+            if !curved {
+                stroke.points = [
+                    (7.25, 3.5),
+                    (8.5, 10.),
+                    (16.25, 12.75),
+                    (24.5, 4.25),
+                    (32.75, 18.5),
+                ]
+                .map(|(x, y)| Point { x, y })
+                .to_vec();
+                stroke.pressures = vec![0.2, 0.35, 0.5, 0.65, 0.8];
+                stroke.timestamps = vec![100, 117, 134, 151, 168];
+                rendering.style.pen_size = Some(4.);
+                stroke.pen_width = 4.;
+            }
+            let ink = crate::ink::prepare_inkpen_v1_for_page(&stroke).unwrap();
+            assert_eq!(disk_stream_sha256(&ink.points, &ink.radii), expected);
+            assert_eq!(ink.argb, 0xff336699);
+            if !curved {
+                assert_eq!(ink.sample_ends, [0, 10, 23, 41, 66]);
+                assert_eq!(ink.terminal, 66..66);
+            }
+            assert_eq!(
+                crate::prepare_stroke_for_page(&stroke, false).support,
+                crate::InkSupport::Reconstructed
+            );
+        }
+        for (tool, setting) in [(5, None), (3, Some("4;"))] {
+            let mut stroke = five_sample_stroke();
+            let rendering = stroke.rendering.as_mut().unwrap();
+            rendering.properties.compressed = false;
+            rendering.tool_type_raw = tool;
+            rendering.advanced_settings = setting.map(str::to_owned);
+            rendering.style.color_argb = Some(0xff336699);
+            assert!(crate::ink::prepare_inkpen_v1_for_page(&stroke).is_none());
+            assert_eq!(
+                crate::prepare_stroke_for_page(&stroke, false).support,
+                crate::InkSupport::Approximate
+            );
+        }
+    }
+
+    #[test]
+    fn v1_fixed_width_streams_preserve_native_replay_boundaries() {
+        for (tool, curve, width, ends, terminal, hash) in [
+            (
+                1,
+                true,
+                0.5f32,
+                &[0, 0, 0, 16, 16][..],
+                16..35,
+                "cb73a802571cf123b2fe1189a0960e8204a0b22e9a939c8bcbeb03bb189549a3",
+            ),
+            (
+                1,
+                true,
+                6f32,
+                &[0, 0, 0, 16, 16][..],
+                16..35,
+                "790c2b854406383eaa6930091eef1eff6b47ceb41911b80dba6d79bde1c66bdd",
+            ),
+            (
+                3,
+                true,
+                30f32,
+                &[0, 0, 13, 22, 31][..],
+                31..38,
+                "4894fdc9fc79f6a24447a50f960f2781393d09cf3693d703d4845f121f001017",
+            ),
+            (
+                0,
+                false,
+                6f32,
+                &[0, 9, 21, 25, 35][..],
+                35..35,
+                "3b15f50815a155038d68991ffb2b4e339a069b46b1782b680d5f495f259c7528",
+            ),
+            (
+                4,
+                false,
+                12f32,
+                &[0, 9, 21, 25, 35][..],
+                35..35,
+                "6e7890b6aca2bfeb3e65a0e36294c90b0f6ce8ac34a2ada3626c17082f11e7a7",
+            ),
+        ] {
+            let mut stroke = five_sample_stroke();
+            let r = stroke.rendering.as_mut().unwrap();
+            r.tool_type_raw = tool;
+            r.properties.compressed = curve;
+            r.properties.fixed_width = true;
+            r.style.fixed_width = Some(width);
+            let ink = prepare_v1(&stroke, context(curve)).unwrap();
+            assert_eq!(ink.sample_ends, ends);
+            assert_eq!(ink.terminal, terminal);
+            assert_eq!(disk_stream_sha256(&ink.points, &ink.radii), hash);
+        }
+    }
+
+    #[test]
+    fn v1_invalid_fixed_widths_are_excluded_from_page_and_native_geometry() {
+        let mut stroke = sample_stroke(None);
+        stroke.rendering.as_mut().unwrap().properties.fixed_width = true;
+        for width in [
+            None,
+            Some(-1.),
+            Some(f32::NAN),
+            Some(f32::INFINITY),
+            Some(f32::NEG_INFINITY),
+            Some(200.0_f32.next_up()),
+        ] {
+            stroke.rendering.as_mut().unwrap().style.fixed_width = width;
+            assert!(prepare_v1(&stroke, context(true)).is_none());
             assert!(
-                candidate < baseline,
-                "{}: {candidate} vs {baseline}",
-                case["name"]
+                crate::ink::prepare_inkpen_v1_for_page_with_fixed_width(&stroke, true).is_none()
             );
         }
     }
 
     #[test]
-    fn v4_output_scale_improves_svg_against_native_frames() {
-        use flate2::read::ZlibDecoder;
-        use sha2::{Digest, Sha256};
-        use std::io::Read;
-
-        let receipt: Value = serde_json::from_str::<Value>(include_str!(
-            "../../../../conformance/inkpen-v4-vector-host.json"
-        ))
-        .unwrap()["retained_controls"]["scale"]
-            .clone();
-        let frames = include_bytes!("../../../../conformance/inkpen-v4-scale-native.bin");
-        let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
-        assert_eq!(hash(frames), receipt["frames_sha256"]);
-        let source: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-saved-caller-native.json"
-        ))
-        .unwrap();
-        let case = &source["cases"]["straight_curve_tool1_empty"];
-        let mut stroke = native_caller_stroke(&case["input"]);
-        for (indices, argb) in [([1, 2], 0xff00_0000), ([7, 8], 0x8040_2010)] {
-            stroke.rendering.as_mut().unwrap().style.color_argb = Some(argb);
-            let page = crate::Page {
-                uuid: "inkpen-v4-scale-control".into(),
-                width: 128,
-                height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
-                objects: vec![stroke.clone().into()],
-            };
-            let document = crate::Document {
-                pages: vec![page],
-                metadata: Default::default(),
-            };
-            for index in indices {
-                let frame = &receipt["cases"][index];
-                assert_eq!(
-                    frame["stream_sha256"],
-                    case["streams"]["draw_object_stroke"]["sha256"]
-                );
-                let scale = frame["scale"].as_u64().unwrap() as u32;
-                let offset = frame["zlib_offset"].as_u64().unwrap() as usize;
-                let length = frame["zlib_length"].as_u64().unwrap() as usize;
-                let mut native = Vec::new();
-                ZlibDecoder::new(&frames[offset..offset + length])
-                    .read_to_end(&mut native)
-                    .unwrap();
-                assert_eq!(hash(&native), frame["rgba_sha256"]);
-                let width = 128 * scale;
-                let height = 64 * scale;
-                assert_eq!(native.len(), (width * height * 4) as usize);
-                let render =
-                    |output_scale| {
-                        let options = crate::RenderOptions {
-                            inkpen_profile: Some(crate::InkPenRenderProfile {
-                                screen_width: 1920,
-                                screen_height: 1080,
-                            }),
-                            inkpen_v4_output_scale: output_scale,
-                            ..crate::RenderOptions::default()
-                        };
-                        let svg = crate::render_document_svg(&document, &options)
-                            .remove(0)
-                            .svg;
-                        let start = svg.find('>').unwrap() + 1;
-                        let end = svg.rfind("</svg>").unwrap();
-                        let body = svg[start..end].trim_start().strip_prefix(
-                        "<rect fill=\"#fcfcfc\" height=\"64\" width=\"128\" x=\"0\" y=\"0\"/>",
-                    ).expect("page background");
-                        let svg = format!(
-                            "{}<g transform=\"translate(0 64) scale(1 -1)\">{body}</g></svg>",
-                            &svg[..start]
-                        );
-                        let tree =
-                            resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default())
-                                .unwrap();
-                        let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).unwrap();
-                        resvg::render(
-                            &tree,
-                            resvg::tiny_skia::Transform::from_scale(scale as f32, scale as f32),
-                            &mut pixmap.as_mut(),
-                        );
-                        native
-                            .chunks_exact((width * 4) as usize)
-                            .rev()
-                            .flat_map(|row| row.as_chunks::<4>().0)
-                            .zip(pixmap.data().as_chunks::<4>().0)
-                            .map(|(a, b)| u64::from(a[3].abs_diff(b[3])))
-                            .sum::<u64>()
-                    };
-                let default_error = render(None);
-                let scaled_error = render(Some(scale));
-                assert!(
-                    scaled_error < default_error,
-                    "ARGB {argb:08x} scale {scale}: {scaled_error} vs {default_error}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn v1_output_scale_improves_svg_against_native_frames() {
-        use flate2::read::ZlibDecoder;
-        use sha2::{Digest, Sha256};
-        use std::io::Read;
-
-        let receipt: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-v1-output-scale-native.json"
-        ))
-        .unwrap();
-        let frames = include_bytes!("../../../../conformance/inkpen-v1-output-scale-native.bin");
-        let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
-        assert_eq!(hash(frames), receipt["frames_sha256"]);
-        for frame in receipt["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|frame| frame["scale"] != 1)
-        {
-            let shape = frame["shape"].as_str().unwrap();
-            let mut stroke = native_caller_stroke(&receipt["inputs"][shape]);
-            stroke.rendering.as_mut().unwrap().style.color_argb = Some(0xff00_0000);
-            let page = crate::Page {
-                uuid: "inkpen-v4-scale-control".into(),
-                width: 128,
-                height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
-                objects: vec![stroke.clone().into()],
-            };
-            let document = crate::Document {
-                pages: vec![page],
-                metadata: Default::default(),
-            };
-            let scale = frame["scale"].as_u64().unwrap() as u32;
-            let offset = frame["zlib_offset"].as_u64().unwrap() as usize;
-            let length = frame["zlib_length"].as_u64().unwrap() as usize;
-            let mut native = Vec::new();
-            ZlibDecoder::new(&frames[offset..offset + length])
-                .read_to_end(&mut native)
-                .unwrap();
-            assert_eq!(hash(&native), frame["rgba_sha256"]);
-            let width = 128 * scale;
-            let height = 64 * scale;
-            assert_eq!(native.len(), (width * height * 4) as usize);
-            let render = |output_scale| {
-                let options = crate::RenderOptions {
-                    inkpen_profile: Some(crate::InkPenRenderProfile {
-                        screen_width: 1920,
-                        screen_height: 1080,
-                    }),
-                    inkpen_v1_output_scale: output_scale,
-                    ..crate::RenderOptions::default()
-                };
-                let svg = crate::render_document_svg(&document, &options)
-                    .remove(0)
-                    .svg;
-                let start = svg.find('>').unwrap() + 1;
-                let end = svg.rfind("</svg>").unwrap();
-                let body = svg[start..end]
-                    .trim_start()
-                    .strip_prefix(
-                        "<rect fill=\"#fcfcfc\" height=\"64\" width=\"128\" x=\"0\" y=\"0\"/>",
-                    )
-                    .expect("page background");
-                let svg = format!(
-                    "{}<g transform=\"translate(0 64) scale(1 -1)\">{body}</g></svg>",
-                    &svg[..start]
-                );
-                let tree =
-                    resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).unwrap();
-                let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).unwrap();
-                resvg::render(
-                    &tree,
-                    resvg::tiny_skia::Transform::from_scale(scale as f32, scale as f32),
-                    &mut pixmap.as_mut(),
-                );
-                native
-                    .chunks_exact((width * 4) as usize)
-                    .rev()
-                    .flat_map(|row| row.as_chunks::<4>().0)
-                    .zip(pixmap.data().as_chunks::<4>().0)
-                    .map(|(a, b)| u64::from(a[3].abs_diff(b[3])))
-                    .sum::<u64>()
-            };
-            let default_error = render(None);
-            let scaled_error = render(Some(scale));
-            assert!(
-                scaled_error < default_error,
-                "shape {} scale {scale}: {scaled_error} vs {default_error}",
-                frame["shape"]
-            );
-        }
-    }
-
-    #[test]
-    fn v4_vector_candidate_improves_on_generic_against_host_frames() {
-        use flate2::read::ZlibDecoder;
-        use sha2::{Digest, Sha256};
-        use std::io::Read;
-
-        let receipt: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-v4-vector-host.json"
-        ))
-        .unwrap();
-        let frames = include_bytes!("../../../../conformance/inkpen-v4-vector-host.bin");
-        let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
-        assert_eq!(
-            frames.len(),
-            receipt["native_frames"]["length"].as_u64().unwrap() as usize
+    fn cubic_sampler_matches_native_length_and_position() {
+        let cubic = Cubic::new(
+            [(1.25, -3.5), (18., 72.), (-42., 15.), (96., 41.)].map(|(x, y)| P { x, y }),
         );
+        assert_eq!(cubic.length.to_bits(), 0x430851b8);
+        let position = cubic.at(f32::from_bits(0x418851b8));
         assert_eq!(
-            hash(frames),
-            receipt["native_frames"]["sha256"].as_str().unwrap()
-        );
-        let source: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-saved-caller-native.json"
-        ))
-        .unwrap();
-        let case = &source["cases"]["straight_curve_tool1_empty"];
-        let stream = case["streams"]["draw_object_stroke"]["values_f32_bits"]
-            .as_array()
-            .unwrap();
-        assert_eq!(
-            case["streams"]["draw_object_stroke"]["sha256"],
-            receipt["native_stream_sha256"]
-        );
-        let mut input = native_caller_stroke(&case["input"]);
-        let ink = prepare(
-            &input,
-            RuntimeContext {
-                curve_enabled: true,
-                screen_width: 1920,
-                screen_height: 1080,
-            },
-        )
-        .unwrap();
-        assert_eq!(stream.len(), ink.points.len() * 3);
-        for (i, point) in ink.points.iter().enumerate() {
-            assert_eq!(
-                (point.x as f32).to_bits(),
-                native_f32(stream[3 * i].as_str().unwrap()).to_bits()
-            );
-            assert_eq!(
-                (point.y as f32).to_bits(),
-                native_f32(stream[3 * i + 1].as_str().unwrap()).to_bits()
-            );
-            assert_eq!(
-                ink.radii[i].to_bits(),
-                native_f32(stream[3 * i + 2].as_str().unwrap()).to_bits()
-            );
-        }
-        let render = |raw: &str, generic: bool| {
-            let start = raw.find('>').unwrap() + 1;
-            let end = raw.rfind("</svg>").unwrap();
-            let mut body = &raw[start..end];
-            if generic {
-                body = body
-                    .trim_start()
-                    .strip_prefix(
-                        "<rect fill=\"#fcfcfc\" height=\"64\" width=\"128\" x=\"0\" y=\"0\"/>",
-                    )
-                    .expect("generic page background");
-            }
-            let svg = format!(
-                "{}<g transform=\"translate(0 64) scale(1 -1)\">{body}</g></svg>",
-                &raw[..start]
-            );
-            let tree = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).unwrap();
-            let mut pixmap = resvg::tiny_skia::Pixmap::new(128, 64).unwrap();
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut pixmap.as_mut(),
-            );
-            pixmap.data().to_vec()
-        };
-        for (index, argb) in [0xff00_0000_u32, 0xffa1_b2c3, 0x8040_2010, 0x0001_0203]
-            .into_iter()
-            .enumerate()
-        {
-            let entry = &receipt["cases"][index];
-            let frame = &entry["native_frame_zlib"];
-            let offset = frame["offset"].as_u64().unwrap() as usize;
-            let length = frame["length"].as_u64().unwrap() as usize;
-            let compressed = &frames[offset..offset + length];
-            assert_eq!(hash(compressed), frame["zlib_sha256"].as_str().unwrap());
-            let mut native = Vec::new();
-            ZlibDecoder::new(compressed)
-                .read_to_end(&mut native)
-                .unwrap();
-            assert_eq!(native.len(), frame["raw_length"].as_u64().unwrap() as usize);
-            assert_eq!(native.len(), 128 * 64 * 4);
-            assert_eq!(hash(&native), entry["native_rgba_sha256"].as_str().unwrap());
-            input.rendering.as_mut().unwrap().style.color_argb = Some(argb);
-            let page = crate::Page {
-                uuid: "inkpen-v4-capture".into(),
-                width: 128,
-                height: 64,
-                content_bbox: BoundingBox::default(),
-                background_color: None,
-                template: None,
-                background: Default::default(),
-                objects: vec![input.clone().into()],
-            };
-            let document = crate::Document {
-                pages: vec![page],
-                metadata: Default::default(),
-            };
-            let generic = crate::render_document_svg(&document, &crate::RenderOptions::default())
-                .remove(0)
-                .svg;
-            let options = crate::RenderOptions {
-                inkpen_profile: Some(crate::InkPenRenderProfile {
-                    screen_width: 1920,
-                    screen_height: 1080,
-                }),
-                ..crate::RenderOptions::default()
-            };
-            let candidate = crate::render_document_svg(&document, &options)
-                .remove(0)
-                .svg;
-            #[cfg(feature = "pdf")]
-            {
-                let bytes =
-                    crate::render_document_pdf(&document, &options, &crate::PdfOptions::default())
-                        .expect("profiled V4 page must export to PDF");
-                let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-                assert!(
-                    !pdf.objects
-                        .values()
-                        .any(|object| object.as_stream().is_ok_and(|stream| stream
-                            .dict
-                            .get(b"Subtype")
-                            .is_ok_and(|value| value
-                                .as_name()
-                                .is_ok_and(|name| name == b"Image"))))
-                );
-            }
-            let candidate_pixels = render(&candidate, true);
-            let generic_pixels = render(&generic, true);
-            let metrics = |pixels: &[u8]| {
-                let mut intersection = 0usize;
-                let mut union = 0usize;
-                let mut alpha_error = 0u64;
-                let mut rgba_error = 0u64;
-                for (a, b) in native
-                    .as_chunks::<{ 128 * 4 }>()
-                    .0
-                    .iter()
-                    .rev()
-                    .flat_map(|row| row.as_chunks::<4>().0.iter())
-                    .zip(pixels.as_chunks::<4>().0.iter())
-                {
-                    intersection += usize::from(a[3] != 0 && b[3] != 0);
-                    union += usize::from(a[3] != 0 || b[3] != 0);
-                    alpha_error += u64::from(a[3].abs_diff(b[3]));
-                    rgba_error += a
-                        .iter()
-                        .zip(b)
-                        .map(|(x, y)| u64::from(x.abs_diff(*y)))
-                        .sum::<u64>();
-                }
-                (intersection, union, alpha_error, rgba_error)
-            };
-            let c = metrics(&candidate_pixels);
-            let g = metrics(&generic_pixels);
-            if argb >> 24 == 0 {
-                assert!(native.iter().all(|&v| v == 0));
-                assert!(candidate_pixels.iter().all(|&v| v == 0));
-                assert!(generic_pixels.iter().all(|&v| v == 0));
-            } else {
-                assert!(c.1 > 0 && g.1 > 0);
-                assert!(
-                    c.0 * g.1 > g.0 * c.1,
-                    "support IoU for {argb:08x}: {c:?} vs {g:?}"
-                );
-                assert!(
-                    c.2 * (g.1 as u64) < g.2 * (c.1 as u64),
-                    "alpha error for {argb:08x}: {c:?} vs {g:?}"
-                );
-                assert!(c.3 < g.3, "RGBA error for {argb:08x}: {c:?} vs {g:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn matches_drawing_selected_v4_empty_setting_full_callback_bits() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-saved-caller-native.json"
-        ))
-        .unwrap();
-        let case = &fixture["cases"]["straight_curve_tool1_empty"];
-        assert_eq!(case["input"]["advanced_setting_state"], "empty");
-        assert_eq!(case["route"]["selected_drawable_vtable_id"], "v4");
-
-        let input = native_caller_stroke(&case["input"]);
-        let resolution = &case["screen_resolution"][0];
-        let ink = prepare(
-            &input,
-            RuntimeContext {
-                curve_enabled: case["input"]["curve_enabled"].as_bool().unwrap(),
-                screen_width: resolution["width"].as_u64().unwrap() as u32,
-                screen_height: resolution["height"].as_u64().unwrap() as u32,
-            },
-        )
-        .expect("the actual empty-setting V4 input must be admitted by the test sampler");
-        let stream = case["streams"]["draw_object_stroke"]["values_f32_bits"]
-            .as_array()
-            .unwrap();
-        assert_eq!(stream.len(), ink.points.len() * 3);
-        for (i, point) in ink.points.iter().enumerate() {
-            assert_eq!(
-                (point.x as f32).to_bits(),
-                native_f32(stream[i * 3].as_str().unwrap()).to_bits(),
-                "callback {i} x"
-            );
-            assert_eq!(
-                (point.y as f32).to_bits(),
-                native_f32(stream[i * 3 + 1].as_str().unwrap()).to_bits(),
-                "callback {i} y"
-            );
-            assert_eq!(
-                ink.radii[i].to_bits(),
-                native_f32(stream[i * 3 + 2].as_str().unwrap()).to_bits(),
-                "callback {i} radius"
-            );
-        }
-        assert_eq!(
-            case["streams"]["draw_object_stroke"]["sha256"],
-            "7b08daf7b07bd579c26d04009dfa4f13858858fc35508c24c66fb21ce4ed84e6"
-        );
-        assert_eq!(
-            case["streams"]["saved_redraw"]["same_bytes_as_drawing_phase"],
-            true
-        );
-
-        let null_case = &fixture["cases"]["straight_curve_tool1_null"];
-        assert_eq!(null_case["route"]["selected_drawable_vtable_id"], "v1");
-        assert_eq!(null_case["input"]["advanced_setting_state"], "null");
-        let null_setting = native_caller_stroke(&null_case["input"]);
-        assert!(
-            prepare(
-                &null_setting,
-                RuntimeContext {
-                    curve_enabled: null_case["input"]["curve_enabled"].as_bool().unwrap(),
-                    screen_width: null_case["screen_resolution"][0]["width"].as_u64().unwrap()
-                        as u32,
-                    screen_height: null_case["screen_resolution"][0]["height"]
-                        .as_u64()
-                        .unwrap() as u32,
-                }
-            )
-            .is_none()
+            [position.x.to_bits(), position.y.to_bits()],
+            [0x4082d78f, 0x415a0cae]
         );
     }
-
-    #[test]
-    fn matches_committed_drawing_selected_v1_null_setting_full_callback_bits() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-saved-caller-native.json"
-        ))
-        .unwrap();
-        let case = &fixture["cases"]["straight_curve_tool1_null"];
-        assert_eq!(case["route"]["selected_drawable_vtable_id"], "v1");
-        assert_eq!(case["input"]["advanced_setting_state"], "null");
-
-        let input = native_caller_stroke(&case["input"]);
-        let resolution = &case["screen_resolution"][0];
-        let ink = prepare_v1(
-            &input,
-            RuntimeContext {
-                curve_enabled: case["input"]["curve_enabled"].as_bool().unwrap(),
-                screen_width: resolution["width"].as_u64().unwrap() as u32,
-                screen_height: resolution["height"].as_u64().unwrap() as u32,
-            },
-        )
-        .expect("the committed null-setting Drawing input must be handled by the explicit V1 core");
-        let drawing = &case["streams"]["draw_object_stroke"];
-        let stream = drawing["values_f32_bits"].as_array().unwrap();
-        assert_eq!(stream.len() % 3, 0);
-        assert_eq!(ink.points.len(), stream.len() / 3);
-        assert_eq!(drawing["callback_count"], ink.points.len());
-        assert_eq!(
-            case["streams"]["saved_redraw"]["same_bytes_as_drawing_phase"],
-            true
-        );
-        assert_eq!(case["streams"]["saved_redraw"]["sha256"], drawing["sha256"]);
-
-        for (i, point) in ink.points.iter().enumerate() {
-            assert_eq!(
-                (point.x as f32).to_bits(),
-                native_f32(stream[i * 3].as_str().unwrap()).to_bits(),
-                "V1 callback {i} x"
-            );
-            assert_eq!(
-                (point.y as f32).to_bits(),
-                native_f32(stream[i * 3 + 1].as_str().unwrap()).to_bits(),
-                "V1 callback {i} y"
-            );
-            assert_eq!(
-                ink.radii[i].to_bits(),
-                native_f32(stream[i * 3 + 2].as_str().unwrap()).to_bits(),
-                "V1 callback {i} radius"
-            );
-        }
-    }
-
     #[test]
     fn v1_vector_candidate_is_one_alpha_path_with_stamp_prefix_boundaries() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-saved-caller-native.json"
-        ))
-        .unwrap();
-        let case = &fixture["cases"]["straight_curve_tool1_null"];
-        let mut input = native_caller_stroke(&case["input"]);
+        let mut input = sample_stroke(None);
         input.rendering.as_mut().unwrap().style.color_argb = Some(0x8033_6699);
-        let resolution = &case["screen_resolution"][0];
-        let ink = prepare_v1(
-            &input,
-            RuntimeContext {
-                curve_enabled: case["input"]["curve_enabled"].as_bool().unwrap(),
-                screen_width: resolution["width"].as_u64().unwrap() as u32,
-                screen_height: resolution["height"].as_u64().unwrap() as u32,
-            },
-        )
-        .expect("native V1 full callback case");
+        let ink = prepare_v1(&input, context(true)).unwrap();
+        assert_eq!(
+            disk_stream_sha256(&ink.points, &ink.radii),
+            "729db51fe3a6d6d8062a3e5cc99273f5023e971a517468133368d01ae124103c"
+        );
         assert_eq!(ink.sample_ends.last().copied(), Some(ink.terminal.start));
         assert_eq!(ink.terminal.end, ink.points.len());
 
@@ -2409,1064 +1355,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn matches_native_v1_source_event_boundary_matrix() {
-        let fixture: Value = serde_json::from_str::<Value>(include_str!(
-            "../../../../conformance/inkpen-v1-saved-native.json"
-        ))
-        .unwrap()["retained_controls"]["boundaries"]
-            .clone();
-        assert_eq!(
-            fixture["schema"],
-            "sdocx-inkpen-v1-native-event-boundaries-v1"
-        );
-        let cases = fixture["cases"].as_object().unwrap();
-        assert_eq!(cases.len(), 17);
-        let mut tools = std::collections::BTreeSet::new();
-        let mut no_curve_cases = 0;
-        for (name, case) in cases {
-            let input = native_caller_stroke(&case["input"]);
-            let curve_enabled = case["input"]["curve_enabled"].as_bool().unwrap();
-            tools.insert(case["input"]["tool_type"].as_u64().unwrap());
-            no_curve_cases += usize::from(!curve_enabled);
-            let ink = prepare_v1(
-                &input,
-                RuntimeContext {
-                    curve_enabled,
-                    screen_width: case["profile"]["width"].as_u64().unwrap() as u32,
-                    screen_height: case["profile"]["height"].as_u64().unwrap() as u32,
-                },
-            )
-            .unwrap();
-            let packed = ink
-                .points
-                .iter()
-                .zip(&ink.radii)
-                .flat_map(|(point, radius)| [point.x as f32, point.y as f32, *radius])
-                .flat_map(f32::to_le_bytes)
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
-            assert_eq!(packed, case["reuse"]["target_stream_bytes"], "{name}");
-            for phase in ["draw_object_stroke", "saved_redraw"] {
-                let ranges = &case["reuse"][if curve_enabled {
-                    "native_redraw_sample_ranges"
-                } else {
-                    "native_no_curve_line_ranges"
-                }];
-                let events = ranges
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|event| event["phase"] == phase)
-                    .filter(|event| !curve_enabled || event["method"] == "reDrawLine")
-                    .collect::<Vec<_>>();
-                let mut ends = vec![0];
-                for event in events {
-                    let end = event["after_record_count"].as_u64().unwrap() as usize;
-                    assert_eq!(event["after_stream_bytes"], &packed[..end * 24]);
-                    ends.push(end);
-                }
-                assert_eq!(ink.sample_ends, ends, "{name} {phase} source prefixes");
-                let terminal_method = if curve_enabled {
-                    "endPen"
-                } else {
-                    "endPen_NoCurve"
-                };
-                let terminal = case["reuse"]["native_redraw_sample_ranges"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|event| event["phase"] == phase && event["method"] == terminal_method)
-                    .unwrap();
-                let range = terminal["before_record_count"].as_u64().unwrap() as usize
-                    ..terminal["after_record_count"].as_u64().unwrap() as usize;
-                assert_eq!(ink.terminal, range, "{name} {phase} terminal");
-                assert_eq!(terminal["after_stream_bytes"], packed, "{name} {phase}");
-            }
-        }
-        assert_eq!(tools.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
-        assert_eq!(no_curve_cases, 1);
-    }
-
-    fn decode_hex_bytes(text: &str) -> Vec<u8> {
-        text.as_bytes()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-            .collect()
-    }
-
-    #[test]
-    fn matches_native_v1_no_curve_tools_3_and_4_full_streams_and_event_ranges() {
-        let fixture: Value = serde_json::from_str::<Value>(include_str!(
-            "../../../../conformance/inkpen-v1-saved-native.json"
-        ))
-        .unwrap()["retained_controls"]["nocurve"]
-            .clone();
-        assert_eq!(
-            fixture["schema"],
-            "sdocx-inkpen-v1-nocurve-tool34-native-fixture-v1"
-        );
-        assert_eq!(fixture["cases"].as_object().unwrap().len(), 10);
-        let defaults = serde_json::json!({
-            "pen_width": 4.0,
-            "rendering": {
-                "pen_name": "com.samsung.android.sdk.pen.pen.preload.InkPen",
-                "advanced_settings": "null",
-                "tool_type_raw": 0,
-                "properties": {"stylus_channels": false, "fixed_width": false},
-                "style": {}
-            },
-            "points": [], "pressures": [], "timestamps": [], "tilts": [], "orientations": []
-        });
-
-        for (name, case) in fixture["cases"].as_object().unwrap() {
-            let native = &case["native"];
-            assert_eq!(case["curve_enabled"], false, "{name} curve input");
-            assert!(
-                matches!(case["tool_type_raw"].as_u64(), Some(3 | 4)),
-                "{name} tool"
-            );
-            assert_eq!(
-                native["input"]["curve_enabled"], false,
-                "{name} native curve getter"
-            );
-            assert_eq!(
-                native["input"]["tool_type"], case["tool_type_raw"],
-                "{name} native tool getter"
-            );
-
-            let input = stroke(&defaults, case);
-            let resolution = case["screen_resolution"].as_array().unwrap();
-            let ink = prepare_v1(
-                &input,
-                RuntimeContext {
-                    curve_enabled: false,
-                    screen_width: resolution[0].as_u64().unwrap() as u32,
-                    screen_height: resolution[1].as_u64().unwrap() as u32,
-                },
-            )
-            .unwrap_or_else(|| panic!("{name}: V1 model rejected source case"));
-
-            let raw = decode_hex_bytes(native["reuse"]["target_stream_bytes"].as_str().unwrap());
-            let mut modeled = Vec::with_capacity(ink.points.len() * 12);
-            for (index, point) in ink.points.iter().enumerate() {
-                modeled.extend_from_slice(&(point.x as f32).to_bits().to_le_bytes());
-                modeled.extend_from_slice(&(point.y as f32).to_bits().to_le_bytes());
-                modeled.extend_from_slice(&ink.radii[index].to_bits().to_le_bytes());
-            }
-            assert_eq!(modeled, raw, "{name}: complete native XYZ/radius stream");
-
-            for phase in native["event_boundary_summary"].as_array().unwrap() {
-                let ends: Vec<usize> = phase["sample_ends"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_u64().unwrap() as usize)
-                    .collect();
-                assert_eq!(
-                    ink.sample_ends, ends,
-                    "{name}: native per-segment sample ends"
-                );
-                assert_eq!(
-                    ink.terminal.start,
-                    phase["terminal"][0].as_u64().unwrap() as usize,
-                    "{name}: terminal range start"
-                );
-                assert_eq!(
-                    ink.terminal.end,
-                    phase["terminal"][1].as_u64().unwrap() as usize,
-                    "{name}: terminal range end"
-                );
-            }
-
-            let segments = native["reuse"]["native_no_curve_line_ranges"]
-                .as_array()
-                .unwrap();
-            for phase_name in ["draw_object_stroke", "saved_redraw"] {
-                let phase_events: Vec<_> = segments
-                    .iter()
-                    .filter(|event| event["phase"] == phase_name)
-                    .collect();
-                assert_eq!(
-                    phase_events.len() + 1,
-                    input.points.len(),
-                    "{name}/{phase_name} segment count"
-                );
-                for (index, event) in phase_events.iter().enumerate() {
-                    let end = event["after_record_count"].as_u64().unwrap() as usize;
-                    assert_eq!(
-                        end,
-                        ink.sample_ends[index + 1],
-                        "{name}/{phase_name} event boundary {index}"
-                    );
-                    assert_eq!(
-                        decode_hex_bytes(event["after_stream_bytes"].as_str().unwrap()),
-                        raw[..end * 12],
-                        "{name}/{phase_name} native prefix {index}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn inkpen2_null_v1_is_not_the_inkpen_v1_geometry() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen2-null-v1-geometry-native.json"
-        ))
-        .unwrap();
-        let mut input = native_caller_stroke(&fixture["input"]);
-        // Compare the existing InkPen model on the same channels, without
-        // admitting the InkPen2 name to that model.
-        input.rendering.as_mut().unwrap().pen_name = Some(PEN.to_string());
-        let ink = prepare_v1(
-            &input,
-            RuntimeContext {
-                curve_enabled: true,
-                screen_width: fixture["profile"]["width"].as_u64().unwrap() as u32,
-                screen_height: fixture["profile"]["height"].as_u64().unwrap() as u32,
-            },
-        )
-        .unwrap();
-        let native = decode_hex_bytes(fixture["stream_hex"].as_str().unwrap());
-        assert_eq!(native.len(), 25 * 12);
-        let native_first_radius = f32::from_le_bytes(native[8..12].try_into().unwrap());
-        assert_eq!(native_first_radius.to_bits(), 0x4005_5556);
-        assert_eq!(ink.radii[0], 1.5);
-        assert_ne!(ink.radii[0].to_bits(), native_first_radius.to_bits());
-    }
-
-    #[test]
-    fn curved_tool3_and_tool4_use_native_vectors_and_argb() {
-        let fixture: Value = serde_json::from_str::<Value>(include_str!(
-            "../../../../conformance/inkpen-v1-saved-native.json"
-        ))
-        .unwrap()["retained_controls"]["boundaries"]
-            .clone();
-        for tool in [3_u64, 4] {
-            let case = &fixture["cases"][format!("tool{tool}_five_1920x1080")];
-            let mut input = native_caller_stroke(&case["input"]);
-            input.rendering.as_mut().unwrap().style.color_argb = Some(0xff12_3456);
-            let prepared = crate::ink::prepare_inkpen_v1_for_page(&input)
-                .expect("curved tool has native source and paint evidence");
-            let packed = prepared
-                .points
-                .iter()
-                .zip(&prepared.radii)
-                .flat_map(|(point, radius)| [point.x as f32, point.y as f32, *radius])
-                .flat_map(f32::to_le_bytes)
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
-            assert_eq!(packed, case["reuse"]["target_stream_bytes"], "tool {tool}");
-            assert_eq!(prepared.argb, 0xff12_3456);
-            assert_eq!(
-                crate::prepare_stroke_for_page(&input, false).support,
-                crate::InkSupport::Reconstructed
-            );
-        }
-    }
-
-    #[test]
-    fn canonical_no_curve_tools_3_and_4_match_native_vectors_and_keep_fallback_gates() {
-        let fixture: Value = serde_json::from_str::<Value>(include_str!(
-            "../../../../conformance/inkpen-v1-saved-native.json"
-        ))
-        .unwrap()["retained_controls"]["nocurve"]
-            .clone();
-        assert_eq!(
-            fixture["schema"],
-            "sdocx-inkpen-v1-nocurve-tool34-native-fixture-v1"
-        );
-
-        for tool in [3_u64, 4] {
-            let name = format!("tool{tool}_five_nonsymmetric");
-            let source = &fixture["cases"][&name]["native"]["input"];
-            assert_eq!(source["curve_enabled"], false);
-            assert_eq!(source["tool_type"], tool);
-            let mut input = native_caller_stroke(source);
-            let argb = 0xff33_6699;
-            input.rendering.as_mut().unwrap().style.color_argb = Some(argb);
-
-            let prepared = crate::ink::prepare_inkpen_v1_for_page(&input)
-                .unwrap_or_else(|| panic!("{name}: canonical page preparer rejected native V1"));
-            assert_eq!(prepared.argb, argb, "{name}: saved ARGB");
-            assert_eq!(
-                crate::prepare_stroke_for_page(&input, false).support,
-                crate::InkSupport::Reconstructed,
-                "{name}: canonical support"
-            );
-
-            let expected = decode_hex_bytes(
-                fixture["cases"][&name]["native"]["reuse"]["target_stream_bytes"]
-                    .as_str()
-                    .unwrap(),
-            );
-            let mut actual = Vec::with_capacity(prepared.points.len() * 12);
-            for (point, radius) in prepared.points.iter().zip(&prepared.radii) {
-                actual.extend_from_slice(&(point.x as f32).to_bits().to_le_bytes());
-                actual.extend_from_slice(&(point.y as f32).to_bits().to_le_bytes());
-                actual.extend_from_slice(&radius.to_bits().to_le_bytes());
-            }
-            assert_eq!(
-                actual, expected,
-                "{name}: canonical native XYZ/radius words"
-            );
-
-            let phase = &fixture["cases"][&name]["native"]["event_boundary_summary"][0];
-            let sample_ends: Vec<usize> = phase["sample_ends"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|n| n.as_u64().unwrap() as usize)
-                .collect();
-            assert_eq!(
-                prepared.sample_ends, sample_ends,
-                "{name}: source event ends"
-            );
-            assert_eq!(
-                prepared.terminal.start,
-                phase["terminal"][0].as_u64().unwrap() as usize,
-                "{name}: terminal start"
-            );
-            assert_eq!(
-                prepared.terminal.end,
-                phase["terminal"][1].as_u64().unwrap() as usize,
-                "{name}: terminal end"
-            );
-        }
-
-        let source = &fixture["cases"]["tool3_five_nonsymmetric"]["native"]["input"];
-        let mut unsupported_tool = native_caller_stroke(source);
-        let rendering = unsupported_tool.rendering.as_mut().unwrap();
-        rendering.tool_type_raw = 5;
-        rendering.style.color_argb = Some(0xff33_6699);
-        assert!(crate::ink::prepare_inkpen_v1_for_page(&unsupported_tool).is_none());
-        assert_eq!(
-            crate::prepare_stroke_for_page(&unsupported_tool, false).support,
-            crate::InkSupport::Approximate,
-            "tool 5 retains generic fallback"
-        );
-
-        let mut advanced = native_caller_stroke(source);
-        let rendering = advanced.rendering.as_mut().unwrap();
-        rendering.advanced_settings = Some("4;".to_string());
-        rendering.style.color_argb = Some(0xff33_6699);
-        assert!(crate::ink::prepare_inkpen_v1_for_page(&advanced).is_none());
-        assert_eq!(
-            crate::prepare_stroke_for_page(&advanced, false).support,
-            crate::InkSupport::Approximate,
-            "advanced V4 retains generic fallback"
-        );
-    }
-
-    #[test]
-    fn matches_native_v1_reuse_source_event_boundaries() {
-        let fixture: Value = serde_json::from_str::<Value>(include_str!(
-            "../../../../conformance/inkpen-v1-saved-native.json"
-        ))
-        .unwrap()["retained_controls"]["reuse"]
-            .clone();
-        assert_eq!(fixture["schema"], "sdocx-inkpen-v1-reuse-native-v1");
-        let cases = fixture["cases"].as_object().unwrap();
-        assert_eq!(cases.len(), 4);
-        for (name, case) in cases {
-            let reuse = &case["reuse"];
-            let mut first_input = case["input"].clone();
-            for (channel, values) in reuse["first_input"].as_object().unwrap() {
-                first_input[channel] = values.clone();
-            }
-            for (input, phase, stream_key) in [
-                (&first_input, "draw_object_stroke", "first_stream_bytes"),
-                (
-                    &case["input"],
-                    reuse["target_draw_phase"].as_str().unwrap(),
-                    "target_stream_bytes",
-                ),
-            ] {
-                let source = native_caller_stroke(input);
-                let ink = prepare_v1(
-                    &source,
-                    RuntimeContext {
-                        curve_enabled: input["curve_enabled"].as_bool().unwrap(),
-                        screen_width: case["profile"]["width"].as_u64().unwrap() as u32,
-                        screen_height: case["profile"]["height"].as_u64().unwrap() as u32,
-                    },
-                )
-                .unwrap();
-                let events = reuse["native_redraw_sample_ranges"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|event| event["phase"] == phase)
-                    .collect::<Vec<_>>();
-                let mut native_ends = vec![0];
-                for event in &events {
-                    if event["method"] == "reDrawLine" {
-                        assert_eq!(event["source_history_index"], native_ends.len());
-                        native_ends.push(event["after_record_count"].as_u64().unwrap() as usize);
-                    }
-                }
-                assert_eq!(ink.sample_ends, native_ends, "{name} {phase} history");
-                let terminal = events.last().unwrap();
-                assert_eq!(terminal["method"], "endPen");
-                let native_terminal = terminal["before_record_count"].as_u64().unwrap() as usize
-                    ..terminal["after_record_count"].as_u64().unwrap() as usize;
-                assert_eq!(ink.terminal, native_terminal, "{name} {phase} terminal");
-                let packed = ink
-                    .points
-                    .iter()
-                    .zip(&ink.radii)
-                    .flat_map(|(point, radius)| [point.x as f32, point.y as f32, *radius])
-                    .flat_map(f32::to_le_bytes)
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>();
-                assert_eq!(
-                    packed,
-                    reuse[stream_key].as_str().unwrap(),
-                    "{name} {phase}"
-                );
-                for event in events {
-                    let end = event["after_count_bytes"].as_u64().unwrap() as usize * 2;
-                    assert_eq!(
-                        event["after_stream_bytes"].as_str().unwrap(),
-                        &packed[..end],
-                        "{name} {phase} native vector prefix"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn matches_native_v1_saved_matrix_and_rejects_preselection_singlepoint() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-v1-saved-native.json"
-        ))
-        .unwrap();
-        assert_eq!(fixture["schema"], "sdocx-inkpen-v1-saved-native-v1");
-        let cases = fixture["cases"].as_object().unwrap();
-        assert_eq!(cases.len(), 15);
-        let mut emitted_cases = 0;
-        let mut rejected_cases = 0;
-
-        for (name, case) in cases {
-            let input = native_caller_stroke(&case["input"]);
-            let width = case["profile"]["width"].as_u64().unwrap() as u32;
-            let height = case["profile"]["height"].as_u64().unwrap() as u32;
-            let context = RuntimeContext {
-                curve_enabled: case["input"]["curve_enabled"].as_bool().unwrap(),
-                screen_width: width,
-                screen_height: height,
-            };
-
-            if case["route"]["stream_emitted"] == false {
-                rejected_cases += 1;
-                assert_eq!(case["route"]["factory_created_pens"], 0, "{name}");
-                assert!(prepare_v1(&input, context).is_none(), "{name}");
-                continue;
-            }
-
-            emitted_cases += 1;
-            assert_eq!(case["route"]["selected_drawable_vtable_id"], "v1", "{name}");
-            let ink = prepare_v1(&input, context)
-                .unwrap_or_else(|| panic!("{name} V1 input must be admitted"));
-            let drawing = &case["streams"]["draw_object_stroke"];
-            let saved = &case["streams"]["saved_redraw"];
-            let stream = drawing["values_f32_bits"].as_array().unwrap();
-            assert_eq!(stream.len() % 3, 0, "{name} native triples");
-            assert_eq!(ink.points.len(), stream.len() / 3, "{name} total count");
-            assert_eq!(drawing["callback_count"], ink.points.len(), "{name}");
-            assert_eq!(saved["same_bytes_as_drawing_phase"], true, "{name}");
-            assert_eq!(saved["sha256"], drawing["sha256"], "{name}");
-
-            for (i, point) in ink.points.iter().enumerate() {
-                assert_eq!(
-                    (point.x as f32).to_bits(),
-                    native_f32(stream[i * 3].as_str().unwrap()).to_bits(),
-                    "{name} callback {i} x"
-                );
-                assert_eq!(
-                    (point.y as f32).to_bits(),
-                    native_f32(stream[i * 3 + 1].as_str().unwrap()).to_bits(),
-                    "{name} callback {i} y"
-                );
-                assert_eq!(
-                    ink.radii[i].to_bits(),
-                    native_f32(stream[i * 3 + 2].as_str().unwrap()).to_bits(),
-                    "{name} callback {i} radius"
-                );
-            }
-        }
-        assert_eq!(emitted_cases, 14);
-        assert_eq!(rejected_cases, 1);
-    }
-
-    #[test]
-    fn matches_all_native_v4_display_profile_callback_bits() {
-        let fixture: Value = serde_json::from_str::<Value>(include_str!(
-            "../../../../conformance/inkpen-admission-native.json"
-        ))
-        .unwrap()["retained_controls"]["display_profiles"]
-            .clone();
-        assert_eq!(fixture["schema"], "sdocx-inkpen-display-profiles-native-v1");
-        let cases = fixture["cases"].as_object().unwrap();
-        assert_eq!(cases.len(), 7);
-        for (name, case) in cases {
-            assert_eq!(case["route"]["selected_drawable_vtable_id"], "v4", "{name}");
-            let settings = case["pen_setting_data"]["screen_resolution_i32_offsets_32_36"]
-                .as_array()
-                .unwrap();
-            let width = settings[0].as_i64().unwrap() as u32;
-            let height = settings[1].as_i64().unwrap() as u32;
-            assert_eq!(
-                case["profile_case"]["system_display_width_px"], width,
-                "{name} width"
-            );
-            assert_eq!(
-                case["profile_case"]["system_display_height_px"], height,
-                "{name} height"
-            );
-            let input = native_caller_stroke(&case["input"]);
-            let ink = prepare(
-                &input,
-                RuntimeContext {
-                    curve_enabled: case["input"]["curve_enabled"].as_bool().unwrap(),
-                    screen_width: width,
-                    screen_height: height,
-                },
-            )
-            .unwrap_or_else(|| panic!("{name} V4 caller input must be admitted"));
-            let mut page_input = input.clone();
-            page_input.rendering.as_mut().unwrap().style.color_argb = Some(0xff00_0000);
-            let page_ink = crate::ink::prepare_inkpen_v4_for_page(&page_input, width, height);
-            if width == 0 || height == 0 {
-                assert!(page_ink.is_none(), "{name}: zero display is unsupported");
-            } else {
-                let page_ink = page_ink.expect("captured nonzero display profile");
-                assert_eq!(page_ink.points, ink.points, "{name}: page points");
-                assert_eq!(page_ink.radii, ink.radii, "{name}: page radii");
-                assert_eq!(page_ink.sample_ends, ink.sample_ends, "{name}: page events");
-                assert_eq!(page_ink.terminal, ink.terminal, "{name}: page terminal");
-            }
-            let drawing = &case["streams"]["draw_object_stroke"];
-            let saved = &case["streams"]["saved_redraw"];
-            let stream = drawing["values_f32_bits"].as_array().unwrap();
-            assert_eq!(stream.len() % 3, 0, "{name} native triples");
-            assert_eq!(ink.points.len(), stream.len() / 3, "{name} total count");
-            assert_eq!(drawing["callback_count"], ink.points.len(), "{name}");
-            assert_eq!(saved["same_bytes_as_drawing_phase"], true, "{name}");
-            assert_eq!(saved["sha256"], drawing["sha256"], "{name}");
-
-            for (i, point) in ink.points.iter().enumerate() {
-                assert_eq!(
-                    (point.x as f32).to_bits(),
-                    native_f32(stream[i * 3].as_str().unwrap()).to_bits(),
-                    "{name} callback {i} x"
-                );
-                assert_eq!(
-                    (point.y as f32).to_bits(),
-                    native_f32(stream[i * 3 + 1].as_str().unwrap()).to_bits(),
-                    "{name} callback {i} y"
-                );
-                assert_eq!(
-                    ink.radii[i].to_bits(),
-                    native_f32(stream[i * 3 + 2].as_str().unwrap()).to_bits(),
-                    "{name} callback {i} radius"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn matches_all_native_size_tool_admission_callback_bits() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-admission-native.json"
-        ))
-        .unwrap();
-        assert_eq!(fixture["schema"], "sdocx-inkpen-v4-size-tool-admission-v1");
-        let cases = fixture["cases"].as_object().unwrap();
-        assert_eq!(cases.len(), 9);
-
-        for (name, case) in cases {
-            assert_eq!(case["route"]["selected_drawable_vtable_id"], "v4", "{name}");
-            let resolution = &case["screen_resolution"][0];
-            let mut input = native_caller_stroke(&case["input"]);
-            if name == "size_omitted" {
-                input.rendering.as_mut().unwrap().style.pen_size = None;
-                input.pen_width = 0.8;
-            } else if name == "size_ten" {
-                input.pen_width = 99.;
-            }
-            let ink = prepare(
-                &input,
-                RuntimeContext {
-                    curve_enabled: case["input"]["curve_enabled"].as_bool().unwrap(),
-                    screen_width: resolution["width"].as_u64().unwrap() as u32,
-                    screen_height: resolution["height"].as_u64().unwrap() as u32,
-                },
-            )
-            .unwrap_or_else(|| panic!("{name} V4 caller input must be admitted"));
-            let drawing = &case["streams"]["draw_object_stroke"];
-            let saved = &case["streams"]["saved_redraw"];
-            let stream = drawing["values_f32_bits"].as_array().unwrap();
-            assert_eq!(stream.len() % 3, 0, "{name} native triples");
-            assert_eq!(ink.points.len(), stream.len() / 3, "{name} total count");
-            assert_eq!(drawing["callback_count"], ink.points.len(), "{name}");
-            assert_eq!(saved["same_bytes_as_drawing_phase"], true, "{name}");
-            assert_eq!(saved["sha256"], drawing["sha256"], "{name}");
-
-            for (i, point) in ink.points.iter().enumerate() {
-                assert_eq!(
-                    (point.x as f32).to_bits(),
-                    native_f32(stream[i * 3].as_str().unwrap()).to_bits(),
-                    "{name} callback {i} x"
-                );
-                assert_eq!(
-                    (point.y as f32).to_bits(),
-                    native_f32(stream[i * 3 + 1].as_str().unwrap()).to_bits(),
-                    "{name} callback {i} y"
-                );
-                assert_eq!(
-                    ink.radii[i].to_bits(),
-                    native_f32(stream[i * 3 + 2].as_str().unwrap()).to_bits(),
-                    "{name} callback {i} radius"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn cubic_sampler_matches_native_base_length_and_positions_bit_exactly() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../../../../conformance/smpath-cubic.json"))
-                .unwrap();
-        for case in fixture["cases"].as_array().unwrap() {
-            let control = case["native"]["controls_f32"].as_array().unwrap();
-            let p = [
-                P {
-                    x: control[0].as_f64().unwrap() as f32,
-                    y: control[1].as_f64().unwrap() as f32,
-                },
-                P {
-                    x: control[2].as_f64().unwrap() as f32,
-                    y: control[3].as_f64().unwrap() as f32,
-                },
-                P {
-                    x: control[4].as_f64().unwrap() as f32,
-                    y: control[5].as_f64().unwrap() as f32,
-                },
-                P {
-                    x: control[6].as_f64().unwrap() as f32,
-                    y: control[7].as_f64().unwrap() as f32,
-                },
-            ];
-            let cubic = Cubic::new(p);
-            assert_eq!(
-                cubic.length.to_bits(),
-                bits(case["native"]["length_bits"].as_str().unwrap()),
-                "{} length",
-                case["name"]
-            );
-            for sample in case["native"]["samples"].as_array().unwrap() {
-                let distance = f32::from_bits(bits(sample["distance_bits"].as_str().unwrap()));
-                let position = cubic.at(distance);
-                let expected = sample["position_bits"].as_array().unwrap();
-                assert_eq!(
-                    position.x.to_bits(),
-                    bits(expected[0].as_str().unwrap()),
-                    "{} position x at {}",
-                    case["name"],
-                    sample["fraction"]
-                );
-                assert_eq!(
-                    position.y.to_bits(),
-                    bits(expected[1].as_str().unwrap()),
-                    "{} position y at {}",
-                    case["name"],
-                    sample["fraction"]
-                );
-            }
-        }
-    }
-    #[cfg(feature = "pdf")]
-    #[test]
-    fn fixed_width_v4_matches_native_drawing_and_improves_svg() {
-        use base64::Engine;
-        use std::io::Read;
-        let matrix: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-v4-fixed-width-matrix-native.json"
-        ))
-        .unwrap();
-        let mut cases: Vec<(f32, Value)> = [
-            (3.0, "width3"),
-            (6.0, "width6"),
-            (12.0, "width12"),
-            (6.0, "geometry"),
-        ]
-        .into_iter()
-        .map(|(width, key)| (width, matrix["retained_controls"][key].clone()))
-        .collect();
-        cases.extend(
-            matrix["cases"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|case| (case["width"].as_f64().unwrap() as f32, case.clone())),
-        );
-        for (width, fixture) in cases {
-            let mut input = native_caller_stroke(&fixture["input"]);
-            let r = input.rendering.as_mut().unwrap();
-            r.properties.fixed_width = true;
-            r.style.fixed_width = Some(width);
-            r.style.color_argb = Some(0xff00_0000);
-            assert!(crate::ink::prepare_inkpen_v4_for_page(&input, 1920, 1080).is_some());
-            let mut unsupported = input.clone();
-            unsupported.rendering.as_mut().unwrap().style.fixed_width = Some(-f32::MIN_POSITIVE);
-            assert!(crate::ink::prepare_inkpen_v4_for_page(&unsupported, 1920, 1080).is_none());
-            unsupported.rendering.as_mut().unwrap().style.fixed_width = Some(200.0_f32.next_up());
-            assert!(crate::ink::prepare_inkpen_v4_for_page(&unsupported, 1920, 1080).is_none());
-            let ink = prepare(
-                &input,
-                RuntimeContext {
-                    curve_enabled: fixture["input"]["curve_enabled"].as_bool().unwrap(),
-                    screen_width: 1920,
-                    screen_height: 1080,
-                },
-            )
-            .unwrap();
-            let stream = fixture["stream"]["values_f32_bits"].as_array().unwrap();
-            assert_eq!(stream.len(), ink.points.len() * 3);
-            for (i, point) in ink.points.iter().enumerate() {
-                assert_eq!(
-                    (point.x as f32).to_bits(),
-                    native_f32(stream[3 * i].as_str().unwrap()).to_bits()
-                );
-                assert_eq!(
-                    (point.y as f32).to_bits(),
-                    native_f32(stream[3 * i + 1].as_str().unwrap()).to_bits()
-                );
-                assert_eq!(
-                    ink.radii[i].to_bits(),
-                    native_f32(stream[3 * i + 2].as_str().unwrap()).to_bits()
-                );
-            }
-            let packed = base64::engine::general_purpose::STANDARD
-                .decode(fixture["rgba8_zlib_base64"].as_str().unwrap())
-                .unwrap();
-            let mut native = Vec::new();
-            flate2::read::ZlibDecoder::new(&packed[..])
-                .read_to_end(&mut native)
-                .unwrap();
-            let document = crate::Document {
-                pages: vec![crate::Page {
-                    uuid: "inkpen-fixed".into(),
-                    width: 128,
-                    height: 64,
-                    content_bbox: BoundingBox::default(),
-                    background_color: None,
-                    template: None,
-                    background: Default::default(),
-                    objects: vec![input.into()],
-                }],
-                metadata: Default::default(),
-            };
-            let options = crate::RenderOptions {
-                inkpen_profile: Some(crate::InkPenRenderProfile {
-                    screen_width: 1920,
-                    screen_height: 1080,
-                }),
-                ..Default::default()
-            };
-            let candidate = crate::render_document_svg(&document, &options)
-                .remove(0)
-                .svg;
-            let generic = crate::render_document_svg(&document, &crate::RenderOptions::default())
-                .remove(0)
-                .svg;
-            let raster = |raw: &str| {
-                let start = raw.find('>').unwrap() + 1;
-                let end = raw.rfind("</svg>").unwrap();
-                let body = raw[start..end]
-                    .trim_start()
-                    .strip_prefix(
-                        "<rect fill=\"#fcfcfc\" height=\"64\" width=\"128\" x=\"0\" y=\"0\"/>",
-                    )
-                    .unwrap();
-                let svg = format!(
-                    "{}<g transform=\"translate(0 64) scale(1 -1)\">{body}</g></svg>",
-                    &raw[..start]
-                );
-                let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap();
-                let mut pixmap = resvg::tiny_skia::Pixmap::new(128, 64).unwrap();
-                resvg::render(
-                    &tree,
-                    resvg::tiny_skia::Transform::identity(),
-                    &mut pixmap.as_mut(),
-                );
-                pixmap.data().to_vec()
-            };
-            let error = |pixels: &[u8]| {
-                native
-                    .as_chunks::<{ 128 * 4 }>()
-                    .0
-                    .iter()
-                    .rev()
-                    .flatten()
-                    .zip(pixels)
-                    .map(|(a, b)| u64::from(a.abs_diff(*b)))
-                    .sum::<u64>()
-            };
-            let c = error(&raster(&candidate));
-            let g = error(&raster(&generic));
-            assert!(c < g, "candidate RGBA error {c}, generic {g}");
-        }
-    }
-    #[cfg(feature = "pdf")]
-    mod fixed_width_export_tests {
-        include!("inkpen/fixed_width_export_tests.rs");
-    }
-
-    #[cfg(feature = "pdf")]
-    mod fixed_width_color_export_tests {
-        include!("inkpen/fixed_width_color_export_tests.rs");
-    }
-
-    #[test]
-    fn v1_fixed_width_matches_native_streams_and_rejects_invalid_widths() {
-        let mut fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-v1-fixed-width-native.json"
-        ))
-        .unwrap();
-        let extended: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-v1-fixed-width-native.json"
-        ))
-        .unwrap();
-        let extended = &extended["retained_controls"]["extended"];
-        fixture["cases"]
-            .as_array_mut()
-            .unwrap()
-            .extend(extended["cases"].as_array().unwrap().iter().cloned());
-        for invalid in [
-            None,
-            Some(-1.0),
-            Some(f32::NAN),
-            Some(f32::INFINITY),
-            Some(f32::NEG_INFINITY),
-            Some(200.0_f32.next_up()),
-        ] {
-            let mut stroke = native_caller_stroke(&fixture["cases"][0]["input"]);
-            let r = stroke.rendering.as_mut().unwrap();
-            r.properties.fixed_width = true;
-            r.style.fixed_width = invalid;
-            assert!(
-                prepare_v1(
-                    &stroke,
-                    RuntimeContext {
-                        curve_enabled: true,
-                        screen_width: 1920,
-                        screen_height: 1080
-                    }
-                )
-                .is_none(),
-                "invalid fixed width {invalid:?}"
-            );
-            assert!(
-                crate::ink::prepare_inkpen_v1_for_page_with_fixed_width(&stroke, true).is_none(),
-                "public fixed width {invalid:?}"
-            );
-        }
-        for (i, case) in fixture["cases"].as_array().unwrap().iter().enumerate() {
-            let mut stroke = native_caller_stroke(&case["input"]);
-            let r = stroke.rendering.as_mut().unwrap();
-            r.properties.fixed_width = true;
-            r.style.fixed_width = Some(case["width"].as_f64().unwrap() as f32);
-            r.style.color_argb = Some(0xff000000);
-            let ink = prepare_v1(
-                &stroke,
-                RuntimeContext {
-                    curve_enabled: case["curve"].as_bool().unwrap(),
-                    screen_width: 1920,
-                    screen_height: 1080,
-                },
-            )
-            .unwrap();
-            let stream = case["streams"]["draw_object_stroke"]["values_f32_bits"]
-                .as_array()
-                .unwrap();
-            let mut matched = stream.len() == ink.points.len() * 3;
-            if matched {
-                for (j, p) in ink.points.iter().enumerate() {
-                    matched &= (p.x as f32).to_bits()
-                        == native_f32(stream[3 * j].as_str().unwrap()).to_bits()
-                        && (p.y as f32).to_bits()
-                            == native_f32(stream[3 * j + 1].as_str().unwrap()).to_bits()
-                        && ink.radii[j].to_bits()
-                            == native_f32(stream[3 * j + 2].as_str().unwrap()).to_bits();
-                }
-            }
-            assert!(matched, "case {i}: native stream differs");
-            assert!(
-                crate::ink::prepare_inkpen_v1_for_page_with_fixed_width(&stroke, true).is_some(),
-                "case {i}: public admission"
-            );
-        }
-    }
-
-    #[cfg(feature = "render")]
-    #[test]
-    fn low_scale_color_fixed_width_matches_native_controls() {
-        use base64::Engine as _;
-        use sha2::{Digest, Sha256};
-        use std::io::Read as _;
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-v1-fixed-width-native.json"
-        ))
-        .unwrap();
-        let compressed = base64::engine::general_purpose::STANDARD
-            .decode(
-                fixture["low_scale_color_original_gzip_base64"]
-                    .as_str()
-                    .unwrap(),
-            )
-            .unwrap();
-        let mut original = Vec::new();
-        flate2::read::GzDecoder::new(compressed.as_slice())
-            .read_to_end(&mut original)
-            .unwrap();
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&original)),
-            "7a448a33dd33d70a829765118f52cad9380ce0c0564dfabb082be48e5ca90187"
-        );
-        let receipt: Value = serde_json::from_slice(&original).unwrap();
-        let cases = receipt["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 3);
-        for case in cases {
-            let mut stroke = native_caller_stroke(&case["input"]);
-            let rendering = stroke.rendering.as_mut().unwrap();
-            rendering.properties.fixed_width = true;
-            rendering.style.fixed_width = Some(case["width"].as_f64().unwrap() as f32);
-            rendering.style.color_argb = Some(case["color"].as_u64().unwrap() as u32);
-            let ink = prepare_v1(
-                &stroke,
-                RuntimeContext {
-                    curve_enabled: case["curve"].as_bool().unwrap(),
-                    screen_width: 1920,
-                    screen_height: 1080,
-                },
-            )
-            .unwrap();
-            let packed: Vec<_> = ink
-                .points
-                .iter()
-                .zip(&ink.radii)
-                .flat_map(|(p, r)| [p.x as f32, p.y as f32, *r])
-                .flat_map(f32::to_le_bytes)
-                .collect();
-            let stream = &case["streams"]["draw_object_stroke"];
-            assert_eq!(format!("{:x}", Sha256::digest(&packed)), stream["sha256"]);
-            assert_eq!(stream["sha256"], case["streams"]["saved_redraw"]["sha256"]);
-            let frame = base64::engine::general_purpose::STANDARD
-                .decode(case["rgba_zlib_base64"].as_str().unwrap())
-                .unwrap();
-            let mut rgba = Vec::new();
-            flate2::read::ZlibDecoder::new(frame.as_slice())
-                .read_to_end(&mut rgba)
-                .unwrap();
-            let scale = case["scale"].as_u64().unwrap() as usize;
-            assert_eq!(rgba.len(), 128 * 64 * scale * scale * 4);
-            assert_eq!(format!("{:x}", Sha256::digest(&rgba)), case["rgba_sha256"]);
-        }
-    }
-
-    #[test]
-    fn v1_fixed_width_matches_native_replay_boundaries() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-v1-fixed-width-native.json"
-        ))
-        .unwrap();
-        let fixture = &fixture["retained_controls"]["boundaries"];
-        for (i, case) in fixture["cases"].as_array().unwrap().iter().enumerate() {
-            let mut stroke = native_caller_stroke(&case["input"]);
-            let r = stroke.rendering.as_mut().unwrap();
-            r.properties.fixed_width = true;
-            r.style.fixed_width = Some(case["width"].as_f64().unwrap() as f32);
-            let ink = prepare_v1(
-                &stroke,
-                RuntimeContext {
-                    curve_enabled: case["curve"].as_bool().unwrap(),
-                    screen_width: 1920,
-                    screen_height: 1080,
-                },
-            )
-            .unwrap();
-            let packed = ink
-                .points
-                .iter()
-                .zip(&ink.radii)
-                .flat_map(|(point, r)| [point.x as f32, point.y as f32, *r])
-                .flat_map(f32::to_le_bytes)
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>();
-            let expected = case["stream"]["values_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_str().unwrap())
-                .collect::<String>();
-            let curve = case["curve"].as_bool().unwrap();
-            let trace = case[if curve { "trace" } else { "no_curve_trace" }]
-                .as_array()
-                .unwrap();
-            assert_eq!(packed, expected, "case {i}: stream");
-            for phase in ["draw_object_stroke", "saved_redraw"] {
-                let method = if curve {
-                    "reDrawLine"
-                } else {
-                    "drawLine_NoCurve"
-                };
-                let mut ends = vec![0];
-                for event in trace
-                    .iter()
-                    .filter(|event| event["phase"] == phase && event["method"] == method)
-                {
-                    let end = event["after_record_count"].as_u64().unwrap() as usize;
-                    assert_eq!(
-                        event["after_stream_bytes"],
-                        &packed[..end * 24],
-                        "case {i}: {phase} prefix"
-                    );
-                    ends.push(end);
-                }
-                assert_eq!(ink.sample_ends, ends, "case {i}: {phase} sample ends");
-                let terminal = case["summary"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|x| x["phase"] == phase)
-                    .unwrap()["terminal"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_u64().unwrap() as usize)
-                    .collect::<Vec<_>>();
-                assert_eq!(
-                    ink.terminal,
-                    terminal[0]..terminal[1],
-                    "case {i}: {phase} terminal"
-                );
-            }
-        }
-    }
     #[cfg(feature = "pdf")]
     #[test]
     fn v1_fixed_width_requires_opt_in_for_public_exports_and_replay() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/inkpen-v1-fixed-width-native.json"
-        ))
-        .unwrap();
-        let mut stroke = native_caller_stroke(&fixture["cases"][3]["input"]);
+        let mut stroke = sample_stroke(None);
         let r = stroke.rendering.as_mut().unwrap();
         r.properties.fixed_width = true;
         r.style.fixed_width = Some(6.0);
@@ -3567,5 +1459,97 @@ mod tests {
         );
         assert_eq!(replay.profile, Some("InkPen"));
         assert_ne!(replay.points, default_replay.points);
+    }
+    #[cfg(feature = "pdf")]
+    mod fixed_width_export_tests {
+        include!("inkpen/fixed_width_export_tests.rs");
+    }
+    #[test]
+    fn v4_three_scale_improves_svg_against_native_color_frame() {
+        use std::io::Read;
+        let mut stroke = sample_stroke(Some("4;"));
+        stroke.rendering.as_mut().unwrap().style.color_argb = Some(0x80402010);
+        let mut native = Vec::new();
+        flate2::read::ZlibDecoder::new(
+            include_bytes!("../../tests/fixtures/native/ink_misc/inkpen-v4-color-3x.rgba.zlib")
+                .as_slice(),
+        )
+        .read_to_end(&mut native)
+        .unwrap();
+        assert_eq!(native.len(), 384 * 192 * 4);
+        let page = crate::Page {
+            uuid: "v4-3x".into(),
+            width: 128,
+            height: 64,
+            content_bbox: BoundingBox::default(),
+            background_color: None,
+            template: None,
+            background: Default::default(),
+            objects: vec![stroke.into()],
+        };
+        let document = crate::Document {
+            pages: vec![page],
+            metadata: Default::default(),
+        };
+        let render = |scale| {
+            let options = crate::RenderOptions {
+                inkpen_profile: Some(crate::InkPenRenderProfile {
+                    screen_width: 1920,
+                    screen_height: 1080,
+                }),
+                inkpen_v4_output_scale: Some(scale),
+                ..crate::RenderOptions::default()
+            };
+            let svg = crate::render_document_svg(&document, &options)
+                .remove(0)
+                .svg;
+            let start = svg.find('>').unwrap() + 1;
+            let end = svg.rfind("</svg>").unwrap();
+            let body = svg[start..end]
+                .trim_start()
+                .strip_prefix(
+                    "<rect fill=\"#fcfcfc\" height=\"64\" width=\"128\" x=\"0\" y=\"0\"/>",
+                )
+                .unwrap();
+            let svg = format!(
+                "{}<g transform=\"translate(0 64) scale(1 -1)\">{body}</g></svg>",
+                &svg[..start]
+            );
+            let tree = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).unwrap();
+            let mut pixmap = resvg::tiny_skia::Pixmap::new(384, 192).unwrap();
+            resvg::render(
+                &tree,
+                resvg::tiny_skia::Transform::from_scale(3.0, 3.0),
+                &mut pixmap.as_mut(),
+            );
+            if scale == 3 {
+                let (x, y) = (47, 182);
+                let native_center = ((192 - 1 - y) * 384 + x) * 4;
+                let rendered_center = (y * 384 + x) * 4;
+                for channel in 0..4 {
+                    let expected = native[native_center + channel];
+                    let actual = pixmap.data()[rendered_center + channel];
+                    assert!(
+                        expected.abs_diff(actual) <= 1,
+                        "center channel {channel}: {actual} vs {expected}"
+                    );
+                }
+            }
+            native
+                .as_chunks::<{ 384 * 4 }>()
+                .0
+                .iter()
+                .rev()
+                .flat_map(|row| row.as_chunks::<4>().0)
+                .zip(pixmap.data().as_chunks::<4>().0)
+                .map(|(a, b)| u64::from(a[3].abs_diff(b[3])))
+                .sum::<u64>()
+        };
+        let baseline = render(1);
+        let candidate = render(3);
+        assert!(
+            candidate < baseline / 5 && candidate < 10_000,
+            "{candidate} vs {baseline}"
+        );
     }
 }

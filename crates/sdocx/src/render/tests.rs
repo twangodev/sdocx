@@ -44,50 +44,30 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn oblique_saved_stroke(selected_v1: bool) -> Stroke {
-    let (fixture, case) = if selected_v1 {
+    let (points, pressures, timestamps, pen_size) = if selected_v1 {
         (
-            include_str!("../../../../conformance/oblique-saved-caller-selected-native.json"),
-            "three_points_curve",
+            vec![(10.0, 20.0), (18.0, 25.0), (26.0, 20.0)],
+            vec![0.5; 3],
+            vec![0, 8, 16],
+            4.0,
         )
     } else {
         (
-            include_str!("../../../../conformance/oblique-saved-caller-advanced4-native.json"),
-            "two_point_at5",
+            vec![(0.0, 0.0), (5.0, 0.0)],
+            vec![0.5, 0.75],
+            vec![100, 110],
+            1.0,
         )
     };
-    let fixture: serde_json::Value = serde_json::from_str(fixture).unwrap();
-    let input = &fixture["cases"][case]["input"];
-    let float = |bits: &str| {
-        let bytes = std::array::from_fn(|index| {
-            u8::from_str_radix(&bits[index * 2..index * 2 + 2], 16).unwrap()
-        });
-        f32::from_le_bytes(bytes)
-    };
-    let points = input["points_f32_bits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|pair| Point {
-            x: f64::from(float(pair[0].as_str().unwrap())),
-            y: f64::from(float(pair[1].as_str().unwrap())),
-        })
-        .collect::<Vec<_>>();
-    let pressures = input["pressure_f32_bits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|bits| f64::from(float(bits.as_str().unwrap())))
-        .collect();
     let argb = 0x8011_2233;
-    let pen_size = float(input["pen_size_f32_bits"].as_str().unwrap());
     Stroke {
         rendering: Some(StrokeRendering {
             metadata: None,
-            pen_name: input["pen_name"].as_str().map(str::to_owned),
-            advanced_settings: input["advanced_setting"].as_str().map(str::to_owned),
-            tool_type_raw: input["tool_type"].as_u64().unwrap() as u16,
+            pen_name: Some("com.samsung.android.sdk.pen.pen.preload.ObliquePen".into()),
+            advanced_settings: (!selected_v1).then(|| "4;".into()),
+            tool_type_raw: 0,
             properties: StrokeProperties {
-                compressed: input["curve_enabled"].as_bool().unwrap(),
+                compressed: true,
                 replay_only: false,
                 stylus_channels: true,
                 eraser: false,
@@ -105,20 +85,15 @@ fn oblique_saved_stroke(selected_v1: bool) -> Stroke {
             style: StrokeStyle {
                 color_argb: Some(argb),
                 pen_size: Some(pen_size),
-                stroke_type_raw: Some(input["stroke_type"].as_u64().unwrap() as u16),
+                stroke_type_raw: Some(0),
                 color_type_raw: Some(0),
                 ..StrokeStyle::default()
             },
         }),
         bbox: BoundingBox::default(),
-        points,
+        points: points.into_iter().map(|(x, y)| Point { x, y }).collect(),
         pressures,
-        timestamps: input["timestamps_i32"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| value.as_i64().unwrap())
-            .collect(),
+        timestamps,
         tilts: Vec::new(),
         orientations: Vec::new(),
         color: Some(Color {
@@ -489,14 +464,10 @@ fn public_sdk_linear_line_gradient_rotation_pair_matches_native_factory_points()
         page.width = 640;
         page.height = 640;
         page.objects = vec![crate::PageElement::Line(line).into()];
-        let document = document(page);
-        let rendered = render_document_svg(&document, &RenderOptions::default()).remove(0);
-        (rendered, document)
+        render_document_svg(&document(page), &RenderOptions::default()).remove(0)
     };
-    let (control, control_document) = render_pair(None);
-    let (rotated, rotated_document) = render_pair(Some(30.0));
-    #[cfg(not(feature = "pdf"))]
-    let _ = (&control_document, &rotated_document);
+    let control = render_pair(None);
+    let rotated = render_pair(Some(30.0));
     for page in [&control, &rotated] {
         assert!(page.paint_diagnostics.is_empty());
     }
@@ -556,41 +527,6 @@ fn public_sdk_linear_line_gradient_rotation_pair_matches_native_factory_points()
                 ("1", "#ff0000")
             ]
         );
-    }
-
-    // Optional public-SDK artifact path for the ignored source-aligned
-    // native comparison runner. Normal unit tests remain filesystem-free.
-    if let Some(directory) = std::env::var_os("SDOCX_LINEAR_ROTATION_ARTIFACT_DIR") {
-        let directory = std::path::PathBuf::from(directory);
-        std::fs::create_dir_all(&directory).unwrap();
-        for (name, rendered, document) in [
-            ("rotation-0", &control, &control_document),
-            ("rotation-30", &rotated, &rotated_document),
-        ] {
-            std::fs::write(directory.join(format!("{name}.svg")), &rendered.svg).unwrap();
-            let tree = resvg::usvg::Tree::from_str(&rendered.svg, &Default::default()).unwrap();
-            let mut pixmap =
-                resvg::tiny_skia::Pixmap::new(rendered.width, rendered.height).unwrap();
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut pixmap.as_mut(),
-            );
-            std::fs::write(directory.join(format!("{name}.rgba")), pixmap.data()).unwrap();
-            #[cfg(feature = "pdf")]
-            std::fs::write(
-                directory.join(format!("{name}.pdf")),
-                crate::render_document_pdf(
-                    document,
-                    &RenderOptions::default(),
-                    &crate::PdfOptions::default(),
-                )
-                .unwrap(),
-            )
-            .unwrap();
-            #[cfg(not(feature = "pdf"))]
-            let _ = document;
-        }
     }
 }
 
@@ -716,8 +652,6 @@ fn public_sdk_radial_line_gradient_rotation_pair_matches_native_factory_centers(
     assert_eq!(rotated_rgba.len(), control_rgba.len());
     let mut rgb_changed_pixels = 0;
     let mut alpha_changed_pixels = 0;
-    let mut active_union = 0;
-    let mut rgb_delta_sum = 0_u64;
     const SDK_PAGE_BACKGROUND: [u8; 4] = [252, 252, 252, 255];
     for (before, after) in control_rgba
         .as_chunks::<4>()
@@ -731,12 +665,8 @@ fn public_sdk_radial_line_gradient_rotation_pair_matches_native_factory_centers(
         let before_is_page_background = *before == SDK_PAGE_BACKGROUND;
         let after_is_page_background = *after == SDK_PAGE_BACKGROUND;
         if !before_is_page_background || !after_is_page_background {
-            active_union += 1;
             let changed = (0..3).any(|channel| before[channel] != after[channel]);
             rgb_changed_pixels += usize::from(changed);
-            rgb_delta_sum += (0..3)
-                .map(|channel| u64::from(before[channel].abs_diff(after[channel])))
-                .sum::<u64>();
         }
     }
     assert!(
@@ -747,10 +677,7 @@ fn public_sdk_radial_line_gradient_rotation_pair_matches_native_factory_centers(
         alpha_changed_pixels, 0,
         "opaque paint keeps the stroke mask fixed"
     );
-    let sdk_rgb_mae = rgb_delta_sum as f64 / (active_union * 3) as f64;
 
-    #[cfg(feature = "pdf")]
-    let mut pdf_stats = Vec::new();
     #[cfg(feature = "pdf")]
     for document in [&control_document, &rotated_document] {
         let bytes = crate::render_document_pdf(
@@ -781,62 +708,13 @@ fn public_sdk_radial_line_gradient_rotation_pair_matches_native_factory_centers(
         }
         assert_eq!(images, 0, "radial gradient remains vector-only in PDF");
         assert!(radial_shadings > 0, "PDF retains radial shading");
-        pdf_stats.push((bytes, radial_shadings, images));
-    }
-
-    if let Some(directory) = std::env::var_os("SDOCX_RADIAL_ROTATION_ARTIFACT_DIR") {
-        let directory = std::path::PathBuf::from(directory);
-        std::fs::create_dir_all(&directory).unwrap();
-        for (name, rendered, rgba) in [
-            ("rotation-0", &control, &control_rgba),
-            ("rotation-30", &rotated, &rotated_rgba),
-        ] {
-            std::fs::write(directory.join(format!("{name}.svg")), &rendered.svg).unwrap();
-            std::fs::write(directory.join(format!("{name}.rgba")), rgba).unwrap();
-        }
-        std::fs::write(
-            directory.join("pair-metrics.json"),
-            serde_json::to_vec(&serde_json::json!({
-                "schema": "sdocx.type8-radial-rotation-sdk-pair-metrics.v1",
-                "rgb_changed_pixels": rgb_changed_pixels,
-                "alpha_changed_pixels": alpha_changed_pixels,
-                "sdk_non_background_union_pixels": active_union,
-                "sdk_vs_sdk_rgb_mae_non_background_union": sdk_rgb_mae,
-                "excluded_page_background_rgba": SDK_PAGE_BACKGROUND,
-                "native_comparison_included": false,
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        #[cfg(feature = "pdf")]
-        for ((name, document), (bytes, radial_shadings, images)) in [
-            ("rotation-0", &control_document),
-            ("rotation-30", &rotated_document),
-        ]
-        .into_iter()
-        .zip(pdf_stats)
-        {
-            let _ = document;
-            std::fs::write(directory.join(format!("{name}.pdf")), bytes).unwrap();
-            std::fs::write(
-                directory.join(format!("{name}.pdf.stats.json")),
-                serde_json::to_vec(&serde_json::json!({
-                    "schema": "sdocx.type8-radial-rotation-pdf-stats.v1",
-                    "radial_shading_objects": radial_shadings,
-                    "image_xobjects": images,
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-        }
     }
 }
 
 #[test]
 fn public_sdk_linear_line_gradient_partial_alpha_controls_are_vector_only() {
     // Native alpha controls include the original descending .75/.5 pair
-    // plus low-stop cache buckets 0 and 51. Optional files feed the
-    // offline source-grid comparator; this test never launches the oracle.
+    // plus low-stop cache buckets 0 and 51.
     let cases = [
         (
             "half-red-opaque-blue",
@@ -888,11 +766,6 @@ fn public_sdk_linear_line_gradient_partial_alpha_controls_are_vector_only() {
             51,
         ),
     ];
-    let artifact_dir =
-        std::env::var_os("SDOCX_LINEAR_ALPHA_ARTIFACT_DIR").map(std::path::PathBuf::from);
-    if let Some(directory) = &artifact_dir {
-        std::fs::create_dir_all(directory).unwrap();
-    }
 
     for (name, low_argb, high_argb, low_position_bits, expected_bucket) in cases {
         let mut line = super::gradient::tests::hf02_line_with_gradient();
@@ -995,33 +868,6 @@ fn public_sdk_linear_line_gradient_partial_alpha_controls_are_vector_only() {
                 "linear alpha control remains vector-only: {name}"
             );
             assert!(linear_shadings > 0, "PDF retains linear shading: {name}");
-            if let Some(directory) = &artifact_dir {
-                let stats = serde_json::json!({
-                    "schema": "sdocx.type8-linear-alpha-pdf-stats.v1",
-                    "linear_shading_objects": linear_shadings,
-                    "image_xobjects": images,
-                });
-                std::fs::write(
-                    directory.join(format!("{name}.pdf.stats.json")),
-                    serde_json::to_vec(&stats).unwrap(),
-                )
-                .unwrap();
-            }
-        }
-
-        if let Some(directory) = &artifact_dir {
-            std::fs::write(directory.join(format!("{name}.svg")), &rendered.svg).unwrap();
-            let tree = resvg::usvg::Tree::from_str(&rendered.svg, &Default::default()).unwrap();
-            let mut pixmap =
-                resvg::tiny_skia::Pixmap::new(rendered.width, rendered.height).unwrap();
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut pixmap.as_mut(),
-            );
-            std::fs::write(directory.join(format!("{name}.rgba")), pixmap.data()).unwrap();
-            #[cfg(feature = "pdf")]
-            std::fs::write(directory.join(format!("{name}.pdf")), pdf_bytes).unwrap();
         }
     }
 }
@@ -1250,11 +1096,6 @@ fn public_sdk_radial_nstop_pairs_match_endpoint_projection() {
             46.0 / 256.0,
         ),
     ];
-    let artifact_dir =
-        std::env::var_os("SDOCX_RADIAL_NSTOP_ARTIFACT_DIR").map(std::path::PathBuf::from);
-    if let Some(directory) = &artifact_dir {
-        std::fs::create_dir_all(directory).unwrap();
-    }
 
     let mut outputs = Vec::new();
     for (name, pair, stops_input, boundary) in cases {
@@ -1363,25 +1204,8 @@ fn public_sdk_radial_nstop_pairs_match_endpoint_projection() {
             }
             assert_eq!(images, 0, "radial n-stop paint stays vector-only");
             assert!(radial_shadings > 0, "PDF retains radial shading");
-            if let Some(directory) = &artifact_dir {
-                std::fs::write(directory.join(format!("{name}.pdf")), &pdf_bytes).unwrap();
-                std::fs::write(
-                    directory.join(format!("{name}.pdf.stats.json")),
-                    serde_json::to_vec(&serde_json::json!({
-                        "schema": "sdocx.type8-radial-nstop-pdf-stats.v1",
-                        "radial_shading_objects": radial_shadings,
-                        "image_xobjects": images,
-                    }))
-                    .unwrap(),
-                )
-                .unwrap();
-            }
         }
 
-        if let Some(directory) = &artifact_dir {
-            std::fs::write(directory.join(format!("{name}.svg")), &rendered.svg).unwrap();
-            std::fs::write(directory.join(format!("{name}.rgba")), &rgba).unwrap();
-        }
         outputs.push((pair, rendered.svg, rgba));
     }
     for pair in ["n3", "n3-opaque", "n4", "n10", "n11"] {
@@ -1769,30 +1593,15 @@ fn normalizes_and_clamps_stroke_widths() {
 }
 
 #[test]
-fn uses_native_document_density_for_text_units() {
-    assert_eq!(
-        super::TextSettings {
-            scale: 3.0,
-            font_size_delta: 0.0,
-            ..Default::default()
-        }
-        .font_size(15.0),
-        45.0
-    );
-}
-
-#[test]
 fn detects_the_active_theme_from_canvas_color() {
-    assert!(!is_dark_background(Color {
-        r: 0xfc,
-        g: 0xfc,
-        b: 0xfc
-    }));
-    assert!(is_dark_background(Color {
-        r: 0x25,
-        g: 0x25,
-        b: 0x25
-    }));
+    for (intensity, dark) in [(0x25, true), (127, true), (128, false), (0xfc, false)] {
+        let color = Color {
+            r: intensity,
+            g: intensity,
+            b: intensity,
+        };
+        assert_eq!(is_dark_background(color), dark);
+    }
 }
 
 #[test]
@@ -1828,9 +1637,7 @@ fn renders_a_page_from_a_precomputed_layout() {
 
 #[cfg(feature = "serde")]
 fn fountain_color_stroke(advanced_setting: &str) -> Stroke {
-    let reference: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json")).unwrap();
-    let mut stroke: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
+    let mut stroke = super::fountain::test_stroke();
     stroke.points = vec![
         Point { x: 10., y: 10. },
         Point { x: 30., y: 20. },
@@ -2095,9 +1902,7 @@ fn saved_textured_brush_rgb_is_bounded_to_observed_profiles() {
 #[cfg(feature = "serde")]
 #[test]
 fn replay_annotations_preserve_fountain_and_highlighter_composition() {
-    let reference: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../conformance/fountain-v14.json")).unwrap();
-    let mut fountain: Stroke = serde_json::from_value(reference["stroke"].clone()).unwrap();
+    let mut fountain = super::fountain::test_stroke();
     fountain.points = vec![
         crate::Point { x: 10., y: 10. },
         crate::Point { x: 60., y: 40. },

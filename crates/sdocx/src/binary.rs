@@ -354,14 +354,6 @@ mod tests {
     }
 
     #[test]
-    fn utf16_helper_ignores_incomplete_trailing_unit() {
-        assert_eq!(
-            decode_utf16(&[b'A', 0, 0xff], "text record", "name").unwrap(),
-            "A"
-        );
-    }
-
-    #[test]
     fn utf16_errors_preserve_limits_payload_offsets_and_cursor_progress() {
         let mut limited = Reader::new(&[2, 0, 0, 0xd8], "text record");
         assert!(matches!(

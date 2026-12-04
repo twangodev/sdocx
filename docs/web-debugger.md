@@ -54,8 +54,7 @@ at the end of the timeline. The viewer's camera and gesture cache stay mounted.
 Replay reconstructs saved geometry. Eraser history, live prediction, temporary
 tips and unsupported pen effects are not reconstructed. Source bounds need not
 match the painted outline, especially for flowing or transformed content.
-Fountain mask and blending limitations in Firefox are recorded in
-[vector parity](reverse-engineering/fountain-parity.md#vector-replay).
+Fountain mask and blending appearance can differ across browser engines.
 
 ## Resources and validation
 
@@ -77,7 +76,7 @@ render a second static preview.
 Unit tests cover timing fallbacks, byte bounds, exact integers, source identities,
 and stale worker requests. Browser tests cover inspection, replay, narrow-screen
 panels, and URL cleanup. The optional dense replay test uses
-`SDOCX_DEBUG_FIXTURE` or `tmp/stroke-conformance/handwritten.sdocx` and records frame
+an external `SDOCX_DEBUG_FIXTURE` and records frame
 cadence and SVG node counts without making machine-dependent frame-rate
 assertions. Dense scrubbing checks retained nodes, backward seeks, zero replay
 canvases and pixels after revisiting a timestamp. Zoom tests cover 400% rendering

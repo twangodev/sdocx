@@ -419,18 +419,12 @@ mod tests {
     }
     #[test]
     fn varied_native_mesh_needs_finer_checked_grid() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../../conformance/legacy-marker-varied-screen-control.json"
-        ))
+        let mesh = crate::ink::legacy_marker_mesh::generate_bounded_mesh(
+            &super::super::fixtures::VARIED_SCREEN,
+            8.,
+            [720, 480],
+        )
         .unwrap();
-        let points = fixture["points"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| [p[0].as_f64().unwrap() as f32, p[1].as_f64().unwrap() as f32])
-            .collect::<Vec<_>>();
-        let mesh =
-            crate::ink::legacy_marker_mesh::generate_bounded_mesh(&points, 8., [720, 480]).unwrap();
         let mut work = 0;
         for grid in [10_000., 100_000.] {
             let mut collapsed = false;

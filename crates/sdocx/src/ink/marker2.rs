@@ -273,209 +273,66 @@ mod tests {
         assert!(prepare(&stroke(&[(0., 0.), (400_001., 0.)], Some("2;"), 2)).is_none());
     }
 
-    fn native_fixture() -> serde_json::Value {
-        serde_json::from_str(include_str!(
-            "../../../../conformance/marker2-saved-caller-native.json"
-        ))
-        .unwrap()
-    }
-
-    fn native_f32(value: &serde_json::Value) -> f32 {
-        let text = value.as_str().unwrap();
-        let bytes: [u8; 4] = std::array::from_fn(|index| {
-            u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).unwrap()
-        });
-        f32::from_le_bytes(bytes)
-    }
-
-    fn caller_stroke(input: &serde_json::Value) -> Stroke {
-        let points = input["points_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|point| Point {
-                x: f64::from(native_f32(&point[0])),
-                y: f64::from(native_f32(&point[1])),
-            })
-            .collect::<Vec<_>>();
-        let curve_enabled = input["curve_enabled"].as_bool().unwrap();
-        let requested_size = native_f32(&input["pen_size_f32_bits"]);
-        let size_is_omitted = input["size_input"] == "omitted";
-        Stroke {
-            rendering: Some(StrokeRendering {
-                metadata: None,
-                pen_name: Some(PEN.into()),
-                advanced_settings: input["advanced_setting"].as_str().map(str::to_string),
-                tool_type_raw: input["tool_type"].as_u64().unwrap() as u16,
-                properties: StrokeProperties {
-                    compressed: curve_enabled,
-                    replay_only: false,
-                    stylus_channels: false,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: false,
-                    top_layer_pen: true,
-                    alpha_lock: false,
-                    binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
-                },
-                style: StrokeStyle {
-                    color_argb: Some(
-                        u32::from_str_radix(
-                            input["color_argb"]
-                                .as_str()
-                                .unwrap()
-                                .trim_start_matches("0x"),
-                            16,
-                        )
-                        .unwrap(),
-                    ),
-                    pen_size: (!size_is_omitted).then_some(requested_size),
-                    stroke_type_raw: Some(input["stroke_type"].as_u64().unwrap() as u16),
-                    ..StrokeStyle::default()
-                },
-            }),
-            bbox: BoundingBox::default(),
-            points,
-            pressures: input["pressure_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(native_f32)
-                .map(f64::from)
-                .collect(),
-            timestamps: input["timestamps_i32"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_i64().unwrap())
-                .collect(),
-            tilts: input["tilt_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(native_f32)
-                .map(f64::from)
-                .collect(),
-            orientations: input["orientation_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(native_f32)
-                .map(f64::from)
-                .collect(),
-            color: None,
-            // This is deliberately the serialized rendering fallback; native
-            // Marker2 sizing comes from `style.pen_size` above.
-            pen_width: if size_is_omitted { 0.8 } else { requested_size },
-        }
-    }
-
     #[test]
-    fn matches_native_caller_xy_words_and_sample_boundaries_for_all_sizes() {
-        let fixture = native_fixture();
-        let cases = fixture["cases"].as_object().unwrap();
-        assert_eq!(cases.len(), 5, "fixture must retain all native controls");
+    fn saved_caller_sizes_and_tools_reproduce_native_stamp_streams() {
+        use sha2::{Digest, Sha256};
 
-        for (case_id, case) in cases {
-            let ink = prepare(&caller_stroke(&case["input"])).expect(case_id);
-            let native_hex = case["phase_final_vectors"]["saved_redraw"]["vector_bytes"]
-                .as_str()
-                .unwrap();
-            assert_eq!(native_hex.len() % 8, 0, "{case_id} native XY stream");
-            let expected_words = native_hex
-                .as_bytes()
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|word| {
-                    let text = std::str::from_utf8(word).unwrap();
-                    let bytes: [u8; 4] = std::array::from_fn(|index| {
-                        u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).unwrap()
-                    });
-                    u32::from_le_bytes(bytes)
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(ink.points.len() * 2, expected_words.len(), "{case_id}");
-            for (index, (point, expected)) in ink
-                .points
-                .iter()
-                .flat_map(|point| [point.x as f32, point.y as f32])
-                .zip(expected_words)
-                .enumerate()
-            {
-                assert_eq!(point.to_bits(), expected, "{case_id} XY word {index}");
+        let points = [(10., 20.), (18., 25.), (26., 20.), (34., 25.)];
+        let full_stream = "8fe71701fe508874e021344985264abe7d54db634e4972319aa3e4060de6ed74";
+        let alternating_stream = "11fae97131f35efcc6566a000178b71bb850455b7333527956d59b8501e24d7e";
+        for (tool, curve, settings, size, radius, ends, digest) in [
+            (
+                0,
+                true,
+                Some("2;"),
+                Some(10.),
+                5.,
+                [1, 5, 14, 22],
+                full_stream,
+            ),
+            (
+                2,
+                true,
+                Some("2;"),
+                Some(10.),
+                5.,
+                [1, 5, 14, 22],
+                full_stream,
+            ),
+            (
+                1,
+                false,
+                Some("2;"),
+                Some(0.),
+                0.,
+                [1, 1, 9, 9],
+                alternating_stream,
+            ),
+            (
+                1,
+                true,
+                Some("2;"),
+                Some(0.),
+                0.,
+                [1, 1, 9, 9],
+                alternating_stream,
+            ),
+            (0, true, None, None, 0., [1, 5, 14, 22], full_stream),
+        ] {
+            let mut source = stroke(&points, settings, tool);
+            let rendering = source.rendering.as_mut().unwrap();
+            rendering.style.pen_size = size;
+            rendering.properties.compressed = curve;
+            let ink = prepare(&source).unwrap();
+            let mut xy = Sha256::new();
+            for p in &ink.points {
+                xy.update((p.x as f32).to_le_bytes());
+                xy.update((p.y as f32).to_le_bytes());
             }
-
-            let mut native_ends = vec![1];
-            native_ends.extend(
-                case["sample_boundaries_from_native_drawLine_returns"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|row| row["phase"] == "saved_redraw")
-                    .map(|row| row["sample_end"].as_u64().unwrap() as usize),
-            );
-            assert_eq!(ink.sample_ends, native_ends, "{case_id} sample boundaries");
-
-            let native_pen_size = native_f32(&serde_json::Value::String(
-                case["native_calls"]["pen_GetSize_after_draw_f32_bits"]
-                    .as_str()
-                    .unwrap()
-                    .to_string(),
-            ));
-            let native_width = native_pen_size as u32;
-            let expected_radius = f64::from(native_width) / 2.0;
-            assert!(
-                ink.radii.iter().all(|radius| *radius == expected_radius),
-                "{case_id} native integer width {native_width}"
-            );
-            if native_width == 0 {
-                assert_eq!(
-                    native_pen_size.to_bits(),
-                    0x3ecc_cccd,
-                    "{case_id} clamped size"
-                );
-                assert!(ink.radii.iter().all(|radius| *radius == 0.0), "{case_id}");
-            }
-        }
-    }
-    #[test]
-    fn saved_source_29_matches_native_drawing_and_redraw() {
-        let case: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../tools/marker2-note-v306/receipt.json"
-        ))
-        .unwrap();
-        let ink = prepare(&caller_stroke(&case["input"])).unwrap();
-        let words = ink
-            .points
-            .iter()
-            .flat_map(|point| [point.x as f32, point.y as f32])
-            .flat_map(f32::to_le_bytes)
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        for phase in ["draw_object_stroke", "saved_redraw"] {
-            assert_eq!(
-                words,
-                case["phase_final_vectors"][phase]["vector_bytes"]
-                    .as_str()
-                    .unwrap(),
-                "{phase}"
-            );
-            let mut ends = vec![1];
-            ends.extend(
-                case["sample_boundaries_from_native_drawLine_returns"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|row| row["phase"] == phase)
-                    .map(|row| row["sample_end"].as_u64().unwrap() as usize),
-            );
-            assert_eq!(ink.sample_ends, ends, "{phase} boundaries");
+            assert_eq!(format!("{:x}", xy.finalize()), digest);
+            assert_eq!(ink.sample_ends, ends);
+            assert_eq!(ink.radii.len(), ink.points.len());
+            assert!(ink.radii.iter().all(|r| *r == radius));
         }
     }
 }

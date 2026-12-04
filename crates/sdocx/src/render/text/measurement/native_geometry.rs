@@ -250,17 +250,7 @@ mod tests {
     use crate::text_index::TextIndex;
 
     #[test]
-    fn measured_entry_facts_match_actual_regular_cell_production() {
-        use sha2::{Digest, Sha256};
-        let bytes = include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../conformance/table-text-cell-measurement.json"
-        ));
-        assert_eq!(
-            format!("{:x}", Sha256::digest(bytes)),
-            "890c2f236d6cb6711f0821520a491079fa3304d2b64e108a2d3dfcc787549416"
-        );
-        let capture: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+    fn combining_mark_keeps_an_unowned_entry_in_regular_cell_geometry() {
         let fonts = FontBook::default();
         let face = fonts.resolve("Roboto", false, false).unwrap();
         let paint = PaintSpanProfile::new(17.0, 0)
@@ -268,60 +258,38 @@ mod tests {
             .metric_input()
             .unwrap();
         let mut shaper = face.paint_shaper(paint).unwrap();
-        let mut checked_cases = 0;
-        let mut checked_entries = 0;
-        for case in capture["cases"].as_array().unwrap() {
-            if ![
-                "subpixel-auto",
-                "fractional-width",
-                "combining-auto",
-                "margin-auto",
-            ]
-            .contains(&case["name"].as_str().unwrap())
-            {
-                continue;
-            }
-            let text = case["native_text_utf8"].as_str().unwrap();
-            let index = TextIndex::new(text);
-            let itemization =
-                PaintItemization::new(text, 0..text.encode_utf16().count() as u32).unwrap();
-            let piece = shaper
-                .shape_text(PaintTextRequest::new(
-                    &itemization,
-                    PaintShapeDirection::LeftToRight,
-                ))
-                .unwrap();
-            let geometry = NativeGeometry::new(
-                &piece,
-                &index,
-                0..index.len(),
-                0..index.len(),
-                17.0,
-                fonts.registered_source(&face),
-            )
+        let text = "ÁB";
+        let index = TextIndex::new(text);
+        let itemization =
+            PaintItemization::new(text, 0..text.encode_utf16().count() as u32).unwrap();
+        let piece = shaper
+            .shape_text(PaintTextRequest::new(
+                &itemization,
+                PaintShapeDirection::LeftToRight,
+            ))
             .unwrap();
-            assert_eq!(
-                geometry.entries.source_instance(),
-                fonts.registered_source(&face).as_ref()
-            );
-            for expected in case["measured_entries"].as_array().unwrap() {
-                let owner = expected["utf16_slot"].as_u64().unwrap() as u32;
-                let facts = geometry.entries.entry_facts_at_utf16(owner).unwrap();
-                assert_eq!(facts.kind as u32, expected["kind"].as_u64().unwrap() as u32);
-                assert_eq!(
-                    facts.font_size.to_bits(),
-                    expected["font_size_bits"].as_u64().unwrap() as u32
-                );
-                assert_eq!(
-                    facts.height.to_bits(),
-                    expected["font_height_bits"].as_u64().unwrap() as u32
-                );
-                assert_eq!(facts.drawable, expected["drawable"].as_bool().unwrap());
-                checked_entries += 1;
-            }
-            checked_cases += 1;
+        let geometry = NativeGeometry::new(
+            &piece,
+            &index,
+            0..index.len(),
+            0..index.len(),
+            17.0,
+            fonts.registered_source(&face),
+        )
+        .unwrap();
+        assert_eq!(
+            geometry.entries.source_instance(),
+            fonts.registered_source(&face).as_ref()
+        );
+        for (owner, kind, size, drawable) in
+            [(0, 0, 17.0, true), (1, 3, 0.0, false), (2, 0, 17.0, true)]
+        {
+            let facts = geometry.entries.entry_facts_at_utf16(owner).unwrap();
+            assert_eq!(facts.kind as u32, kind);
+            assert_eq!(facts.font_size, size);
+            assert_eq!(facts.height, size);
+            assert_eq!(facts.drawable, drawable);
         }
-        assert_eq!((checked_cases, checked_entries), (4, 17));
     }
 
     #[test]

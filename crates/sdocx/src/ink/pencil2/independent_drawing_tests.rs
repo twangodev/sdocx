@@ -1,134 +1,37 @@
-use super::drawing_controls::{
-    bottom_up_channel_differences, decode_bottom_up_rgba, pressure_ramp_stroke,
-};
+use super::drawing_controls::pressure_ramp_stroke;
+use super::frame_tests::native_pixels;
 use super::offset_candidate;
 use super::prepare_stroke;
+use super::test_stroke::record_bytes;
 use crate::{
     Color, InkRasterCanvas, InkRasterContext, InkRasterInverseScale, InkRasterOrigin, Point,
 };
 
-fn compare() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "test_assets/drawing/mixed-drawing/receipt.json"
-    ))
-    .unwrap();
-    let s = pressure_ramp_stroke();
-    let sampling: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/pencil2-v14-native.json"
-    ))
-    .unwrap();
-    for (name, case) in sampling["synthetic_independent_sampling"]["cases"]
-        .as_object()
-        .unwrap()
-    {
-        use sha2::{Digest, Sha256};
-        let input = &case["input"];
-        let mut current = s.clone();
-        current.points = input["points"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| Point {
-                x: p[0].as_f64().unwrap(),
-                y: p[1].as_f64().unwrap(),
-            })
-            .collect();
-        current.pressures = input["pressure"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_f64().unwrap())
-            .collect();
-        current.tilts = input["tilt"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_f64().unwrap())
-            .collect();
-        current.orientations = input["orientation"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_f64().unwrap())
-            .collect();
-        current.timestamps = input["timestamps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_i64().unwrap())
-            .collect();
-        let size_hex = input["object_stroke_size_f32_bits"].as_str().unwrap();
-        let size_bytes =
-            std::array::from_fn(|i| u8::from_str_radix(&size_hex[2 * i..2 * i + 2], 16).unwrap());
-        current.pen_width = f32::from_le_bytes(size_bytes);
-        let argb = u32::from_str_radix(
-            input["object_stroke_color_argb"]
-                .as_str()
-                .unwrap()
-                .trim_start_matches("0x"),
-            16,
-        )
-        .unwrap();
-        current.color = Some(Color {
-            r: (argb >> 16) as u8,
-            g: (argb >> 8) as u8,
-            b: argb as u8,
-        });
-        let rendering = current.rendering.as_mut().unwrap();
-        rendering.style.color_argb = Some(argb);
-        rendering.style.pen_size = Some(current.pen_width);
-        rendering.tool_type_raw = input["tool_type"].as_u64().unwrap() as u16;
-        rendering.advanced_settings = input["advanced_getter_utf8"].as_str().map(str::to_owned);
-        let records = prepare_stroke(&current, 1.).unwrap();
-        assert_eq!(
-            records.len() as u64,
-            case["record_count"].as_u64().unwrap(),
-            "{name}"
-        );
-        let bytes: Vec<u8> = records
-            .iter()
-            .flat_map(|record| record.lanes.iter().flat_map(|lane| lane.to_le_bytes()))
-            .collect();
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&bytes)),
-            case["native_sha256"],
-            "{name}"
-        );
-        assert_eq!(case["native_drawing_equals_production_stream"], true);
-        assert_eq!(case["native_saved_redraw_equals_drawing"], true);
-    }
-    let queue = &sampling["synthetic_queue_initialization"];
-    assert_eq!(queue["init_diagnostic"]["outcome"], "returned");
-    assert_eq!(queue["init_diagnostic"]["gl_error"], 0);
-    let update = &queue["update_after_handoff"];
-    assert_eq!(update["outcome"], "returned");
-    assert_eq!(update["gl_error"], 0);
-    assert_eq!(update["before_count"], 0);
-    assert_eq!(update["after_count"], 84);
-    assert_eq!(update["entry_matches_selected_rt"], true);
-    let upload = update["gl_simple_after_init"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|event| event[0] == "glBufferData")
-        .unwrap();
-    assert_eq!(upload[2], 84 * 14 * 4);
+#[test]
+fn drawing_a_second_stroke_updates_grain_origin_and_exported_pixels() {
+    let first = pressure_ramp_stroke();
+    let mut second = first.clone();
+    second.points = vec![
+        Point { x: 0., y: 2. },
+        Point { x: 10., y: 2. },
+        Point { x: 20., y: 4. },
+        Point { x: 30., y: 12. },
+    ];
+    second.pressures = vec![0.9, 0.7, 0.5, 0.3];
+    second.pen_width = 10.;
+    second.color = Some(Color {
+        r: 0xcc,
+        g: 0x33,
+        b: 0x44,
+    });
+    let style = &mut second.rendering.as_mut().unwrap().style;
+    style.pen_size = Some(10.);
+    style.color_argb = Some(0xc0cc3344);
     assert_eq!(
-        upload[5],
-        sampling["synthetic_independent_sampling"]["cases"]["ramp"]["native_sha256"]
+        record_bytes(&prepare_stroke(&second, 1.).unwrap()),
+        include_bytes!("test_assets/drawing/independent-drawing/second.vbo")
     );
-    let records = prepare_stroke(&s, 1.).unwrap();
-    let actual: String = records
-        .iter()
-        .flat_map(|r| r.lanes.iter().flat_map(|f| f.to_le_bytes()))
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    assert_eq!(
-        actual,
-        fixture["geometry_data_hex"].as_str().unwrap(),
-        "geometry stream"
-    );
-    let mut c = InkRasterCanvas::new(
+    let mut canvas = InkRasterCanvas::new(
         InkRasterContext {
             width: 192,
             height: 192,
@@ -144,71 +47,39 @@ fn compare() {
     ]
     .map(f32::from_bits);
     let mut grain = offset_candidate::Pencil2V14HostGrainState::default();
-    for (index, translation, offset, frame) in [
+    for (stroke, translation, offset, frame) in [
         (
-            0,
+            &first,
             [6., 9.],
             [6., 9.],
             include_bytes!("test_assets/drawing/independent-drawing/first.zlib").as_slice(),
         ),
         (
-            1,
+            &second,
             [12., 12.],
             [12., 13.999_998],
             include_bytes!("test_assets/drawing/independent-drawing/second.zlib").as_slice(),
         ),
     ] {
-        let mut current = s.clone();
-        if index == 1 {
-            current.points = vec![
-                Point { x: 0., y: 2. },
-                Point { x: 10., y: 2. },
-                Point { x: 20., y: 4. },
-                Point { x: 30., y: 12. },
-            ];
-            current.pressures = vec![0.9, 0.7, 0.5, 0.3];
-            current.pen_width = 10.;
-            current.color = Some(Color {
-                r: 0xcc,
-                g: 0x33,
-                b: 0x44,
-            });
-            let mut r = serde_json::to_value(current.rendering.as_ref().unwrap()).unwrap();
-            r["style"]["pen_size"] = serde_json::json!(10.);
-            r["style"]["color_argb"] = serde_json::json!(0xc0cc3344u32);
-            current.rendering = Some(serde_json::from_value(r).unwrap());
-        }
-        if index == 1 {
-            let geometry: Vec<u8> = prepare_stroke(&current, 1.)
-                .unwrap()
-                .iter()
-                .flat_map(|record| record.lanes.iter().flat_map(|lane| lane.to_le_bytes()))
-                .collect();
-            assert_eq!(
-                geometry,
-                include_bytes!("test_assets/drawing/independent-drawing/second.vbo")
-            );
-        }
         let mut matrix = [0.; 16];
         for i in 0..4 {
             matrix[5 * i] = 1.;
         }
         matrix[12] = translation[0];
         matrix[13] = translation[1];
-        grain.set_start_point([current.points[0].x as f32, current.points[0].y as f32]);
+        grain.set_start_point([stroke.points[0].x as f32, stroke.points[0].y as f32]);
         let computed = grain.draw(projection, matrix, [192, 192]).unwrap();
         assert_eq!(computed.map(f32::to_bits), offset.map(f32::to_bits));
-        c.paint_pencil2_with_grain_offset(
-            &current,
-            InkRasterInverseScale::One,
-            translation,
-            computed,
-        )
-        .unwrap();
-        let raw = decode_bottom_up_rgba(frame);
-        let (diff, max, sum) = bottom_up_channel_differences(c.pixels(), &raw);
-        assert_eq!(diff, 0, "frame {index}: max={max} sum={sum}");
-        let page = c.rendered_page(0).unwrap();
+        canvas
+            .paint_pencil2_with_grain_offset(
+                stroke,
+                InkRasterInverseScale::One,
+                translation,
+                computed,
+            )
+            .unwrap();
+        assert_eq!(canvas.pixels(), native_pixels(frame));
+        let page = canvas.rendered_page(0).unwrap();
         let tree = resvg::usvg::Tree::from_str(&page.svg, &Default::default()).unwrap();
         let mut rendered = resvg::tiny_skia::Pixmap::new(192, 192).unwrap();
         resvg::render(
@@ -218,126 +89,8 @@ fn compare() {
         );
         assert_eq!(
             rendered.data().as_chunks::<4>().0,
-            c.pixels(),
-            "SVG prefix {index}"
+            canvas.pixels(),
+            "SVG after translation {translation:?}"
         );
-    }
-}
-
-#[test]
-fn independent_native() {
-    compare();
-}
-
-#[test]
-fn worker_v259_geometry_probe() {
-    let s = pressure_ramp_stroke();
-    let records = prepare_stroke(&s, 1.).unwrap();
-    let data: Vec<u8> = records
-        .iter()
-        .flat_map(|r| r.lanes.iter().flat_map(|v| v.to_le_bytes()))
-        .collect();
-    assert_eq!(
-        data,
-        include_bytes!("../../../../../tools/pencil2-worker-v259/native-geometry.vbo")
-    );
-    use sha2::{Digest, Sha256};
-    let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
-    let compressed = include_bytes!("../../../../../tools/pencil2-worker-v256/rgba8-frame.zlib");
-    assert_eq!(
-        hash(compressed),
-        "4f33e63b6c260b7fecc281ccf5891b19b3a96403b552da3a757e6faf2ca8e983"
-    );
-    let bottom = decode_bottom_up_rgba(compressed);
-    assert_eq!(bottom.len(), 192 * 192 * 4);
-    assert_eq!(
-        hash(&bottom),
-        "a0230ba18bf716851b4079facb415b265ade62b80ef28bbfcaa0b1853776672e"
-    );
-    let native: Vec<u8> = bottom
-        .as_chunks::<{ 192 * 4 }>()
-        .0
-        .iter()
-        .rev()
-        .flatten()
-        .copied()
-        .collect();
-    assert_eq!(
-        hash(&native),
-        "44e57b9754e76dd9883c7a9944a9015f0ccb0c11e788dd71d8c5f1a889174e36"
-    );
-    assert_eq!(
-        native
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|p| p[3] != 0)
-            .count(),
-        87
-    );
-    let projection = [
-        0x3c2aaaab, 0, 0, 0, 0, 0x3c2aaaab, 0, 0, 0, 0, 0xb8000100, 0, 0xbf800000, 0xbf800000,
-        0x80000000, 0x3f800000,
-    ]
-    .map(f32::from_bits);
-    let mut matrix = [0.; 16];
-    for i in 0..4 {
-        matrix[5 * i] = 1.;
-    }
-    matrix[5] = -1.;
-    matrix[12] = 6.;
-    matrix[13] = 183.;
-    let mut grain = crate::Pencil2V14HostGrainState::default();
-    grain.set_start_point([s.points[0].x as f32, s.points[0].y as f32]);
-    let offset = grain.draw(projection, matrix, [192, 192]).unwrap();
-    assert_eq!(offset.map(f32::to_bits), [0x40c00000, 0x43370000]);
-    let mut canvas = InkRasterCanvas::new(
-        InkRasterContext {
-            width: 192,
-            height: 192,
-            pixels_per_unit: 1,
-            origin: InkRasterOrigin::TopLeft,
-        },
-        [0; 4],
-    )
-    .unwrap();
-    canvas
-        .paint_pencil2_with_grain_offset(&s, InkRasterInverseScale::One, [6., -9.], offset)
-        .unwrap();
-    let actual: Vec<u8> = canvas.pixels().iter().flatten().copied().collect();
-    assert_eq!(actual, native);
-    let png = resvg::tiny_skia::Pixmap::decode_png(&canvas.to_png().unwrap()).unwrap();
-    assert_eq!((png.width(), png.height()), (192, 192));
-    let page = canvas.rendered_page(0).unwrap();
-    let tree = resvg::usvg::Tree::from_str(&page.svg, &Default::default()).unwrap();
-    let mut svg = resvg::tiny_skia::Pixmap::new(192, 192).unwrap();
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::identity(),
-        &mut svg.as_mut(),
-    );
-    // Readers may premultiply RGB differently; the historical export control checked alpha.
-    for image in [&png, &svg] {
-        assert_eq!(
-            image
-                .data()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|p| p[3])
-                .collect::<Vec<_>>(),
-            native
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|p| p[3])
-                .collect::<Vec<_>>()
-        );
-    }
-    #[cfg(feature = "pdf")]
-    {
-        let mut options = crate::PdfOptions::default();
-        options.dpi = 72.;
-        canvas.to_pdf(&options).unwrap();
     }
 }

@@ -158,22 +158,6 @@ fn strict_intersection(left: [f32; 4], right: [f32; 4]) -> bool {
 mod tests {
     use super::*;
     use crate::{ObjectMetadata, StrokeProperties, StrokeRendering, StrokeStyle};
-    use serde_json::Value;
-
-    const FIXTURE: &str = include_str!("../../../../conformance/pdf-stroke-selection-native.json");
-
-    fn bits<const N: usize>(values: &Value) -> [f32; N] {
-        values
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| u32::from_str_radix(value.as_str().unwrap(), 16).unwrap())
-            .map(f32::from_bits)
-            .collect::<Vec<_>>()
-            .try_into()
-            .unwrap()
-    }
-
     fn metadata(bbox: BoundingBox, rotation_degrees: Option<f64>) -> ObjectMetadata {
         ObjectMetadata {
             format_version: 0,
@@ -245,149 +229,81 @@ mod tests {
         }
     }
 
-    fn fixture_stroke(fixture: &Value) -> Stroke {
-        let bbox_bits = bits::<4>(&fixture["bbox_f32_bits"]);
-        let bbox = BoundingBox {
-            x_min: f64::from(bbox_bits[0]),
-            y_min: f64::from(bbox_bits[1]),
-            x_max: f64::from(bbox_bits[2]),
-            y_max: f64::from(bbox_bits[3]),
-        };
-        let samples = fixture["samples_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| {
-                let point = bits::<2>(p);
-                [f64::from(point[0]), f64::from(point[1])]
-            })
-            .collect::<Vec<_>>();
-        let raw_size = f32::from_bits(
-            u32::from_str_radix(fixture["raw_pen_size_f32_bits"].as_str().unwrap(), 16).unwrap(),
-        );
-        stroke(bbox, &samples, Some(raw_size))
+    fn horizontal_stroke(pen_size: Option<f32>) -> Stroke {
+        stroke(
+            BoundingBox {
+                x_max: 10.0,
+                ..Default::default()
+            },
+            &[[0.0, 0.0], [10.0, 0.0]],
+            pen_size,
+        )
     }
 
     #[test]
     fn native_fixture_covers_containment_partial_sample_and_strict_edges() {
-        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        let source = fixture_stroke(&fixture);
-        for case in fixture["queries"].as_array().unwrap() {
-            let query = bits::<4>(&case["bits"]);
-            let expected = case["admitted"].as_bool().unwrap();
-            assert_eq!(
-                admit_stroke(&source, query),
-                if expected {
-                    StrokeAdmission::Admit
-                } else {
-                    StrokeAdmission::Reject
-                },
-                "{}",
-                case["name"].as_str().unwrap()
-            );
+        let source = horizontal_stroke(Some(2.0));
+        let selection = [-1.0, -1.0, 11.0, 2.0];
+        for (query, expected) in [
+            ([-2.0, -2.0, 11.0, 2.0], StrokeAdmission::Admit),
+            (selection, StrokeAdmission::Admit),
+            ([-2.0, -1.0, -1.0, 2.0], StrokeAdmission::Reject),
+            ([9.0, 0.0, 11.0, 0.5], StrokeAdmission::Admit),
+            ([5.0, 1.5, 6.0, 1.8], StrokeAdmission::Reject),
+            ([5.0, 0.0, 5.0, 1.0], StrokeAdmission::Reject),
+        ] {
+            assert_eq!(admit_stroke(&source, query), expected, "{query:?}");
         }
-        let bbox = rect_from_bbox(source.bbox).unwrap();
-        let half_size = source.rendering.as_ref().unwrap().style.pen_size.unwrap() * 0.5;
         assert_eq!(
-            native_selection_rect(bbox, half_size),
-            Some(bits::<4>(&fixture["selection_f32_bits"]))
-        );
-        assert_eq!(
-            admit_stroke(&source, bits::<4>(&fixture["selection_f32_bits"])),
-            StrokeAdmission::Admit
+            native_selection_rect(rect_from_bbox(source.bbox).unwrap(), 1.0),
+            Some(selection)
         );
     }
 
     #[test]
     fn native_one_point_control_and_unverified_inputs_fail_closed() {
-        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        let one = &fixture["one_point"];
-        let bbox_values = bits::<4>(&one["bbox_f32_bits"]);
-        let bbox = BoundingBox {
-            x_min: f64::from(bbox_values[0]),
-            y_min: f64::from(bbox_values[1]),
-            x_max: f64::from(bbox_values[2]),
-            y_max: f64::from(bbox_values[3]),
-        };
-        let sample = one["samples_f32_bits"].as_array().unwrap()[0]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| {
-                f64::from(f32::from_bits(
-                    u32::from_str_radix(v.as_str().unwrap(), 16).unwrap(),
-                ))
-            })
-            .collect::<Vec<_>>();
-        let point = stroke(bbox, &[[sample[0], sample[1]]], Some(2.0));
+        let point = stroke(BoundingBox::default(), &[[0.0, 0.0]], Some(2.0));
         assert_eq!(
-            admit_stroke(&point, bits::<4>(&one["contained_query_bits"])),
+            admit_stroke(&point, [-1.0, -1.0, 2.0, 2.0]),
             StrokeAdmission::Admit
         );
         assert_eq!(
-            admit_stroke(&point, bits::<4>(&one["partial_query_bits"])),
+            admit_stroke(&point, [0.0, 0.0, 0.5, 0.5]),
             StrokeAdmission::Reject
         );
 
-        let zero_segment = &fixture["zero_size_segment"];
-        let bbox = bits::<4>(&zero_segment["bbox_f32_bits"]);
-        let bbox = BoundingBox {
-            x_min: f64::from(bbox[0]),
-            y_min: f64::from(bbox[1]),
-            x_max: f64::from(bbox[2]),
-            y_max: f64::from(bbox[3]),
-        };
-        let samples = zero_segment["samples_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| {
-                let point = bits::<2>(p);
-                [f64::from(point[0]), f64::from(point[1])]
-            })
-            .collect::<Vec<_>>();
-        let horizontal = stroke(bbox, &samples, Some(0.0));
-        assert_eq!(
-            admit_stroke(&horizontal, bits::<4>(&zero_segment["query_f32_bits"])),
-            if zero_segment["admitted"].as_bool().unwrap() {
-                StrokeAdmission::Admit
-            } else {
-                StrokeAdmission::Reject
-            }
+        let horizontal = stroke(
+            BoundingBox {
+                x_min: -1.0,
+                y_min: -1.0,
+                x_max: 11.0,
+                y_max: 2.0,
+            },
+            &[[0.0, 0.0], [10.0, 0.0]],
+            Some(0.0),
         );
-
-        for case in fixture["raw_size_controls"].as_array().unwrap() {
-            let raw_size =
-                f32::from_bits(u32::from_str_radix(case["input"].as_str().unwrap(), 16).unwrap());
-            let getter =
-                f32::from_bits(u32::from_str_radix(case["getter"].as_str().unwrap(), 16).unwrap());
-            assert_eq!(raw_size.to_bits(), getter.to_bits());
-            let expected = bits::<4>(&case["selection"]);
+        assert_eq!(
+            admit_stroke(&horizontal, [5.0, -0.5, 6.0, 0.5]),
+            StrokeAdmission::Admit
+        );
+        let zero_width_selection = [0.0, 0.0, 10.0, 1.0];
+        for (raw_size, expected) in [
+            (0.0, zero_width_selection),
+            (0.2, [-0.1, -0.1, 10.1, 1.1]),
+            (800.0, [-400.0, -400.0, 410.0, 401.0]),
+            (900.0, [-450.0, -450.0, 460.0, 451.0]),
+        ] {
             assert_eq!(
                 native_selection_rect([0.0, 0.0, 10.0, 0.0], raw_size * 0.5),
                 Some(expected)
             );
         }
-        let zero_extent = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 10.0,
-            y_max: 0.0,
-        };
-        let missing_size = stroke(zero_extent, &[[0.0, 0.0], [10.0, 0.0]], None);
         assert_eq!(
-            native_selection_rect(rect_from_bbox(zero_extent).unwrap(), 0.0),
-            Some(bits::<4>(&fixture["raw_size_controls"][0]["selection"]))
-        );
-        assert_eq!(
-            admit_stroke(
-                &missing_size,
-                bits::<4>(&fixture["raw_size_controls"][0]["selection"])
-            ),
+            admit_stroke(&horizontal_stroke(None), zero_width_selection),
             StrokeAdmission::Admit
         );
 
-        let mut rotated = fixture_stroke(&fixture);
+        let mut rotated = horizontal_stroke(Some(2.0));
         rotated
             .rendering
             .as_mut()
@@ -400,19 +316,19 @@ mod tests {
             admit_stroke(&rotated, [-2.0, -2.0, 12.0, 3.0]),
             StrokeAdmission::Unsupported(UnsupportedReason::RotatedStroke)
         );
-        let mut missing = fixture_stroke(&fixture);
+        let mut missing = horizontal_stroke(Some(2.0));
         missing.rendering = None;
         assert_eq!(
             admit_stroke(&missing, [-2.0, -2.0, 12.0, 3.0]),
             StrokeAdmission::Unsupported(UnsupportedReason::MissingSavedMetadata)
         );
-        let mut mismatch = fixture_stroke(&fixture);
+        let mut mismatch = horizontal_stroke(Some(2.0));
         mismatch.bbox.x_max += 1.0;
         assert_eq!(
             admit_stroke(&mismatch, [-2.0, -2.0, 12.0, 3.0]),
             StrokeAdmission::Unsupported(UnsupportedReason::MismatchedBoundingBox)
         );
-        let mut nonfinite = fixture_stroke(&fixture);
+        let mut nonfinite = horizontal_stroke(Some(2.0));
         nonfinite.points[0].x = f64::NAN;
         assert_eq!(
             admit_stroke(&nonfinite, [-2.0, -2.0, 12.0, 3.0]),

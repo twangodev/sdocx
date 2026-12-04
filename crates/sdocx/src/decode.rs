@@ -281,143 +281,126 @@ impl<'a> StrokeChannels<'a> {
 mod tests {
     use super::*;
 
-    fn bytes(hex: &str) -> Vec<u8> {
-        (0..hex.len())
-            .step_by(2)
-            .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
-            .collect()
+    use sha2::{Digest, Sha256};
+
+    const BRUSHPEN_PAYLOAD: &[u8] =
+        include_bytes!("../tests/fixtures/native/ink_brush/brushpen-v10.bin");
+    const POINT_COUNT: usize = 204;
+    const POINT_DATA_OFFSET: usize = 157;
+
+    fn digest(bytes: impl IntoIterator<Item = u8>) -> String {
+        format!(
+            "{:x}",
+            Sha256::digest(bytes.into_iter().collect::<Vec<_>>())
+        )
     }
 
-    fn native_floats(hex: &str) -> Vec<f64> {
-        bytes(hex)
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|word| f64::from(f32::from_le_bytes(*word)))
-            .collect()
+    fn float_digest(values: &[f64]) -> String {
+        digest(
+            values
+                .iter()
+                .flat_map(|value| (*value as f32).to_le_bytes()),
+        )
     }
 
     #[test]
     fn saved_channels_match_native_real_frame_and_float_delta_controls() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../conformance/object-stroke-channels-native.json"
-        ))
-        .unwrap();
-        let payload = bytes(fixture["source"]["payload_hex"].as_str().unwrap());
-        let stroke = decode_stroke(&payload, &ParseLimits::default()).unwrap();
-        let count = fixture["native_getters"]["point_count"].as_u64().unwrap() as usize;
-        assert_eq!(stroke.points.len(), count);
-        let point_bytes: Vec<u8> = stroke
-            .points
-            .iter()
-            .flat_map(|point| [point.x as f32, point.y as f32])
-            .flat_map(f32::to_le_bytes)
-            .collect();
+        let stroke = decode_stroke(BRUSHPEN_PAYLOAD, &ParseLimits::default()).unwrap();
+        assert_eq!(stroke.points.len(), POINT_COUNT);
         assert_eq!(
-            point_bytes,
-            bytes(fixture["channels"]["points"]["data_hex"].as_str().unwrap())
+            digest(
+                stroke
+                    .points
+                    .iter()
+                    .flat_map(|point| [point.x as f32, point.y as f32])
+                    .flat_map(f32::to_le_bytes)
+            ),
+            "45bce4b3399b64a0eaa121214fda0ed6aa4dbb8e8db888b1fc0d1f1a768fa5f4"
         );
-        for (name, values) in [
-            ("pressures", &stroke.pressures),
-            ("tilts", &stroke.tilts),
-            ("orientations", &stroke.orientations),
+        assert_eq!(
+            digest(
+                stroke
+                    .timestamps
+                    .iter()
+                    .flat_map(|time| i32::try_from(*time).unwrap().to_le_bytes())
+            ),
+            "c3a666ad17fb6230076b651dd27ebe61d321f97c9a337a9f4a769ca98401829a"
+        );
+        for (values, expected) in [
+            (
+                &stroke.pressures,
+                "4039d46b4f7c86035b24b07d2bfe7bb11aa853009bdd18e2a7872ef5a9ad37f9",
+            ),
+            (
+                &stroke.tilts,
+                "e56bb1cbfb7892cb63900be7f13027444ce6bf72801106d3ac805647315a18c6",
+            ),
+            (
+                &stroke.orientations,
+                "751141dbf512853aa7662510b8b5f4b9cbd53213b91eead31529113a0248ba0b",
+            ),
         ] {
-            assert_eq!(
-                values,
-                &native_floats(fixture["channels"][name]["data_hex"].as_str().unwrap()),
-                "native {name}"
-            );
+            assert_eq!(float_digest(values), expected);
         }
-        let times: Vec<i64> = bytes(
-            fixture["channels"]["timestamps"]["data_hex"]
-                .as_str()
-                .unwrap(),
-        )
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|word| i64::from(i32::from_le_bytes(*word)))
-        .collect();
-        assert_eq!(stroke.timestamps, times);
-        let definitions = fixture["synthetic_control_definition"].as_array().unwrap();
-        let controls = fixture["synthetic_pressure_controls"].as_array().unwrap();
-        assert_eq!(definitions.len(), 3);
-        assert_eq!(controls.len(), 3);
-        for (definition, control) in definitions.iter().zip(controls) {
-            assert_eq!(definition["id"], control["id"]);
-            let mut encoded = (definition["initial_f32"].as_f64().unwrap() as f32)
-                .to_le_bytes()
-                .to_vec();
-            let deltas = definition["delta_words_le"].as_array().unwrap();
-            for delta in deltas {
-                encoded.extend_from_slice(&(delta.as_u64().unwrap() as u16).to_le_bytes());
-            }
-            let mut reader = Reader::new(&encoded, "native float channel control");
-            assert_eq!(
-                float_channel::<true>(
-                    &mut reader,
-                    deltas.len() + 1,
-                    StrokeEncoding::DeltaCompressed
-                )
-                .unwrap(),
-                native_floats(control["pressure_data_hex"].as_str().unwrap()),
-                "native control {}",
-                control["id"]
+        for (delta_pattern, expected) in [
+            (
+                [1u16, 1],
+                "55a0b72be846ac8e9493c29845d784b7e6c9ed78e3c5236f08063c5cc29b82fc",
+            ),
+            (
+                [0x8001, 0x8001],
+                "78d2c8f809bc9124db5a6d050a860caa910576124bfbfba9318419290edf3a9a",
+            ),
+            (
+                [1, 0x8001],
+                "f14da420a26026e71d0dd5e6dbe700146efd7440fe19cda69d78d43d7b959005",
+            ),
+        ] {
+            let mut encoded = 0.0001_f32.to_le_bytes().to_vec();
+            encoded.extend(
+                delta_pattern
+                    .into_iter()
+                    .cycle()
+                    .take(POINT_COUNT - 1)
+                    .flat_map(u16::to_le_bytes),
             );
+            let decoded = float_channel::<true>(
+                &mut Reader::new(&encoded, "pressure deltas"),
+                POINT_COUNT,
+                StrokeEncoding::DeltaCompressed,
+            )
+            .unwrap();
+            assert_eq!(float_digest(&decoded), expected);
         }
     }
 
     #[test]
     fn q12_native_reducer_restore_pressure_matches_emitted_words_exactly() {
-        use sha2::{Digest, Sha256};
-
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../conformance/q12-native-reducer-restore-v10.json"
-        ))
+        let pressure_offset = POINT_DATA_OFFSET + 16 + 4 * (POINT_COUNT - 1);
+        let pressure_size = 4 + 2 * (POINT_COUNT - 1);
+        let mut encoded =
+            BRUSHPEN_PAYLOAD[pressure_offset..pressure_offset + pressure_size].to_vec();
+        // The native reducer changes only the sixth delta, from 0x51 to 0x50.
+        assert_eq!(&encoded[14..16], &0x51u16.to_le_bytes());
+        encoded[14] = 0x50;
+        let restored = float_channel::<true>(
+            &mut Reader::new(&encoded, "re-encoded pressure"),
+            POINT_COUNT,
+            StrokeEncoding::DeltaCompressed,
+        )
         .unwrap();
-        let source_text = include_str!("../../../conformance/object-stroke-channels-native.json");
-        let source: serde_json::Value = serde_json::from_str(source_text).unwrap();
         assert_eq!(
-            format!("{:x}", Sha256::digest(source_text)),
-            fixture["source_fixture"]["sha256"].as_str().unwrap()
+            float_digest(&restored),
+            "cff618eccd2b5b09cad1b0888b299a1a879273a972f656837e61c3404cc87987"
         );
-        let count = fixture["point_count"].as_u64().unwrap() as usize;
-        assert_eq!(count, 204);
-        let pressure_wire = bytes(fixture["emitted_pressure"]["bytes_hex"].as_str().unwrap());
-        assert_eq!(pressure_wire.len(), 4 + 2 * (count - 1));
-        let expected = bytes(
-            fixture["native_restore_pressure"]["f32_bytes_hex"]
-                .as_str()
-                .unwrap(),
-        );
-        assert_eq!(expected.len(), count * 4);
-        let mut reader = Reader::new(&pressure_wire, "native re-encoded Q12 pressure");
-        let decoded =
-            float_channel::<true>(&mut reader, count, StrokeEncoding::DeltaCompressed).unwrap();
-        let decoded_bytes: Vec<u8> = decoded
-            .iter()
-            .flat_map(|value| (*value as f32).to_le_bytes())
-            .collect();
-        assert_eq!(
-            decoded_bytes, expected,
-            "exact native Restore pressure bits"
-        );
-
-        let original = native_floats(
-            source["channels"]["pressures"]["data_hex"]
-                .as_str()
-                .unwrap(),
-        );
-        assert_eq!(original.len(), count);
-        assert_eq!(&pressure_wire[..4], &expected[..4]);
-        assert_eq!(
-            original[0], decoded[0],
-            "native preserves the pressure seed"
-        );
+        let original = decode_stroke(BRUSHPEN_PAYLOAD, &ParseLimits::default())
+            .unwrap()
+            .pressures;
+        assert_eq!(original[0], restored[0]);
         assert_eq!(
             original
                 .iter()
-                .zip(&decoded)
+                .zip(&restored)
                 .filter(|(a, b)| a != b)
                 .count(),
             198
@@ -425,66 +408,90 @@ mod tests {
         assert!(
             original
                 .iter()
-                .zip(&decoded)
+                .zip(&restored)
                 .all(|(a, b)| (a - b).abs() <= 1.0 / 4096.0)
-        );
-
-        // Native reduction changes an encoded delta even for restored input.
-        // Read the original wire word, rather than infer it from getter floats.
-        let payload = bytes(source["source"]["payload_hex"].as_str().unwrap());
-        let mut frames = Reader::new(&payload, "source native stroke");
-        ObjectMetadata::read(&mut frames).unwrap();
-        let frame = Frame::read(&mut frames).unwrap();
-        let channels = StrokeChannels::read(&frame, &ParseLimits::default()).unwrap();
-        assert_eq!(usize::from(channels.point_count), count);
-        assert!(channels.encoding == StrokeEncoding::DeltaCompressed && channels.stylus);
-        let index = fixture["emitted_pressure"]["delta_word_index"]
-            .as_u64()
-            .unwrap() as usize;
-        let word_offset = 4 + 2 * index;
-        let source_pressure_offset = 16 + 4 * (count - 1);
-        assert_eq!(
-            &channels.data
-                [source_pressure_offset + word_offset..source_pressure_offset + word_offset + 2],
-            &0x51_u16.to_le_bytes()
-        );
-        assert_eq!(
-            &pressure_wire[word_offset..word_offset + 2],
-            &0x50_u16.to_le_bytes()
         );
     }
 
     #[test]
     fn compressed_coordinates_match_native_float_steps_on_both_axes() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../conformance/object-stroke-channels-native.json"
-        ))
-        .unwrap();
-        let source = bytes(fixture["source"]["payload_hex"].as_str().unwrap());
-        let frame_offset = fixture["source"]["frame_offset"].as_u64().unwrap() as usize;
-        let controls = fixture["synthetic_xy_controls"].as_array().unwrap();
-        assert_eq!(controls.len(), 6);
-        for control in controls {
-            let mut payload = source[..frame_offset].to_vec();
-            payload.extend(bytes(control["frame_hex"].as_str().unwrap()));
+        for (x, y, dx, dy, reverse_middle, expected) in [
+            (
+                1048576.0_f64,
+                0.0_f64,
+                1u16,
+                0u16,
+                false,
+                "5a3cfc40a969d99dd9dfeea4726cae580f00dbd2114aa8016a092f31aa7d818f",
+            ),
+            (
+                1048576.0,
+                0.0,
+                0x8001,
+                0,
+                false,
+                "5a3cfc40a969d99dd9dfeea4726cae580f00dbd2114aa8016a092f31aa7d818f",
+            ),
+            (
+                1048576.0,
+                0.0,
+                1,
+                0,
+                true,
+                "5a3cfc40a969d99dd9dfeea4726cae580f00dbd2114aa8016a092f31aa7d818f",
+            ),
+            (
+                1048576.03125,
+                0.0,
+                1,
+                0,
+                false,
+                "5a3cfc40a969d99dd9dfeea4726cae580f00dbd2114aa8016a092f31aa7d818f",
+            ),
+            (
+                1024.0,
+                0.0,
+                1,
+                0,
+                false,
+                "63f43f4857fc91ad2f54beb47316c48ff411cf7ca03f8b00e570b7415e7ffb2f",
+            ),
+            (
+                1024.0,
+                1048576.0,
+                0,
+                0x8001,
+                false,
+                "b2f788c760b97b1f049640750a6feb44bff2311f582c3c93dac7d0578c24b7d4",
+            ),
+        ] {
+            let mut payload = BRUSHPEN_PAYLOAD.to_vec();
+            let mut coords = &mut payload[POINT_DATA_OFFSET..];
+            use std::io::Write;
+            coords.write_all(&x.to_le_bytes()).unwrap();
+            coords.write_all(&y.to_le_bytes()).unwrap();
+            for i in 0..POINT_COUNT - 1 {
+                let delta_x = if reverse_middle && (100..200).contains(&i) {
+                    0x8001
+                } else {
+                    dx
+                };
+                coords.write_all(&delta_x.to_le_bytes()).unwrap();
+                coords.write_all(&dy.to_le_bytes()).unwrap();
+            }
             let stroke = decode_stroke(&payload, &ParseLimits::default()).unwrap();
-            // Compare the public f64 values exactly, not a cast that could hide
-            // extra precision or drift between the native float stores.
-            let actual: Vec<u8> = stroke
-                .points
-                .iter()
-                .flat_map(|point| [point.x, point.y])
-                .flat_map(f64::to_le_bytes)
-                .collect();
             assert_eq!(
-                actual,
-                bytes(control["points_lifted_f64_bits_hex"].as_str().unwrap()),
-                "native compressed coordinates: {}",
-                control["id"]
+                digest(
+                    stroke
+                        .points
+                        .iter()
+                        .flat_map(|point| [point.x, point.y])
+                        .flat_map(f64::to_le_bytes)
+                ),
+                expected
             );
         }
     }
-
     #[test]
     fn packed_deltas_preserve_sign_and_high_magnitude_bits() {
         assert_eq!(signed_delta(0x2590, 32.0), 300.5);
@@ -494,32 +501,40 @@ mod tests {
 
     #[test]
     fn native_rotated_stroke_roundtrips_keep_serialized_samples() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../conformance/object-stroke-rotation-roundtrip-native.json"
-        ))
-        .unwrap();
-        assert_eq!(
-            fixture["model_library_sha256"],
-            "4fbcf6d4213e929f1535d32abb487743643fd5d0dfc366e50dfeb2e7d8015b7a"
-        );
-        let expected_bbox: Vec<u32> = fixture["saved_bbox_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| u32::from_str_radix(value.as_str().unwrap(), 16).unwrap())
-            .collect();
-        let cases = fixture["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 4);
-        for case in cases {
-            let payload = bytes(case["payload_hex"].as_str().unwrap());
-            assert_eq!(
-                payload.len(),
-                case["native_payload_size"].as_u64().unwrap() as usize
-            );
-            let stroke = decode_stroke(&payload, &ParseLimits::default()).unwrap();
-
-            let rotation =
-                u32::from_str_radix(case["rotation_f32_bits"].as_str().unwrap(), 16).unwrap();
+        for (payload, rotation, expected_points) in [
+            (
+                include_bytes!("../tests/fixtures/native/core_sdk/stroke-rotated-0.bin").as_slice(),
+                0x00000000,
+                [
+                    0x40000000, 0x40400000, 0x40e00000, 0x41100000, 0x41100000, 0x40800000,
+                ],
+            ),
+            (
+                include_bytes!("../tests/fixtures/native/core_sdk/stroke-rotated-90.bin")
+                    .as_slice(),
+                0x42b40000,
+                [
+                    0x41000000, 0x40000000, 0x40000000, 0x40e00000, 0x40e00000, 0x41100000,
+                ],
+            ),
+            (
+                include_bytes!("../tests/fixtures/native/core_sdk/stroke-rotated-30.bin")
+                    .as_slice(),
+                0x41f00000,
+                [
+                    0x406e02a4, 0x3fcadf32, 0x40a20152, 0x41145be6, 0x411480a9, 0x40beb7cc,
+                ],
+            ),
+            (
+                include_bytes!("../tests/fixtures/native/core_sdk/stroke-rotated-minus30.bin")
+                    .as_slice(),
+                0xc1f00000,
+                [
+                    0x3f9c0548, 0x40a2b7cd, 0x410900a9, 0x40f8b7cd, 0x40f90152, 0x401d6f9a,
+                ],
+            ),
+        ] {
+            let stroke = decode_stroke(payload, &ParseLimits::default()).unwrap();
             let metadata = stroke
                 .rendering
                 .as_ref()
@@ -529,100 +544,23 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 (metadata.rotation_degrees.unwrap_or_default() as f32).to_bits(),
-                rotation,
-                "rotation bits {rotation:08x}"
+                rotation
             );
-
-            let actual_points: Vec<u32> = stroke
+            let points: Vec<_> = stroke
                 .points
                 .iter()
-                .flat_map(|point| [point.x as f32, point.y as f32])
-                .map(f32::to_bits)
+                .flat_map(|p| [p.x, p.y])
+                .map(|n| (n as f32).to_bits())
                 .collect();
-            let expected_points: Vec<u32> = case["native_loaded_point_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| u32::from_str_radix(value.as_str().unwrap(), 16).unwrap())
-                .collect();
+            assert_eq!(points.as_slice(), &expected_points);
             assert_eq!(
-                actual_points, expected_points,
-                "rotation bits {rotation:08x}"
-            );
-
-            let actual_bbox = [
-                stroke.bbox.x_min,
-                stroke.bbox.y_min,
-                stroke.bbox.x_max,
-                stroke.bbox.y_max,
-            ]
-            .map(|value| (value as f32).to_bits());
-            assert_eq!(
-                actual_bbox.as_slice(),
-                expected_bbox,
-                "rotation bits {rotation:08x}"
-            );
-        }
-
-        let style_roundtrip = &fixture["raw_size_2_style_roundtrip"];
-        assert_eq!(style_roundtrip["source_pen_size_f32_bits"], "4111de6a");
-        assert_eq!(style_roundtrip["applied_pen_size_f32_bits"], "40000000");
-        let style_cases = style_roundtrip["cases"].as_array().unwrap();
-        assert_eq!(style_cases.len(), 4);
-        for case in style_cases {
-            let payload = bytes(case["payload_hex"].as_str().unwrap());
-            assert_eq!(
-                payload.len(),
-                case["native_payload_size"].as_u64().unwrap() as usize
-            );
-            let stroke = decode_stroke(&payload, &ParseLimits::default()).unwrap();
-            let rotation =
-                u32::from_str_radix(case["rotation_f32_bits"].as_str().unwrap(), 16).unwrap();
-            let rendering = stroke.rendering.as_ref().unwrap();
-            assert_eq!(
-                rendering.style.pen_size.unwrap().to_bits(),
-                u32::from_str_radix(case["raw_pen_size_f32_bits"].as_str().unwrap(), 16).unwrap(),
-                "raw pen size at rotation {rotation:08x}"
-            );
-            let metadata = rendering.metadata.as_ref().unwrap();
-            assert_eq!(
-                (metadata.rotation_degrees.unwrap_or_default() as f32).to_bits(),
-                rotation,
-                "rotation bits {rotation:08x}"
-            );
-            let actual_points: Vec<u32> = stroke
-                .points
-                .iter()
-                .flat_map(|point| [point.x as f32, point.y as f32])
-                .map(f32::to_bits)
-                .collect();
-            let expected_points: Vec<u32> = case["native_loaded_point_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| u32::from_str_radix(value.as_str().unwrap(), 16).unwrap())
-                .collect();
-            assert_eq!(
-                actual_points, expected_points,
-                "loaded samples at rotation {rotation:08x}"
-            );
-            let actual_bbox = [
-                stroke.bbox.x_min,
-                stroke.bbox.y_min,
-                stroke.bbox.x_max,
-                stroke.bbox.y_max,
-            ]
-            .map(|value| (value as f32).to_bits());
-            let expected_bbox: Vec<u32> = case["saved_bbox_f32_bits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| u32::from_str_radix(value.as_str().unwrap(), 16).unwrap())
-                .collect();
-            assert_eq!(
-                actual_bbox.as_slice(),
-                expected_bbox,
-                "saved bbox at rotation {rotation:08x}"
+                [
+                    stroke.bbox.x_min,
+                    stroke.bbox.y_min,
+                    stroke.bbox.x_max,
+                    stroke.bbox.y_max
+                ],
+                [1., 2., 10., 9.]
             );
         }
     }

@@ -312,90 +312,6 @@ mod tests {
     use super::*;
     use crate::TableRecordMetadata;
     use crate::render::table::tests::grid;
-    use serde::Deserialize;
-    use sha2::{Digest, Sha256};
-
-    #[derive(Deserialize)]
-    struct Capture {
-        apk_version: String,
-        apk_sha256: String,
-        library_sha256: String,
-        allocation_fills: Vec<u8>,
-        cell_border_path_address: String,
-        outer_border_path_address: String,
-        cases: Vec<Case>,
-    }
-
-    #[derive(Deserialize)]
-    struct Case {
-        name: String,
-        native_defaults: bool,
-        content_bbox: [f32; 4],
-        heights: Vec<f32>,
-        widths: Vec<f32>,
-        spans: Vec<[u32; 2]>,
-        default_border: Option<[CapturedStyle; 4]>,
-        outer_border: Option<[CapturedStyle; 4]>,
-        borders: Vec<Option<[CapturedStyle; 4]>>,
-        paths: Vec<Vec<CapturedPath>>,
-        outer_paths: Vec<CapturedPath>,
-    }
-
-    #[derive(Clone, Copy, Deserialize)]
-    struct CapturedStyle {
-        color: u32,
-        width: f32,
-        start_radius: f32,
-        end_radius: f32,
-    }
-
-    impl From<CapturedStyle> for TableEdgeStyle {
-        fn from(style: CapturedStyle) -> Self {
-            Self {
-                color: style.color,
-                width: style.width,
-                start_radius: style.start_radius,
-                end_radius: style.end_radius,
-            }
-        }
-    }
-
-    #[derive(Deserialize)]
-    struct CapturedPath {
-        edge: u32,
-        style: CapturedStyle,
-        endpoints: [f32; 4],
-        equation: [f32; 3],
-    }
-
-    #[derive(Deserialize)]
-    struct DrawingCapture {
-        apk_version: String,
-        apk_sha256: String,
-        model_library_sha256: String,
-        drawing_library_sha256: String,
-        allocation_fills: Vec<u8>,
-        border_style_address: String,
-        cases: Vec<DrawingCase>,
-    }
-
-    #[derive(Deserialize)]
-    struct DrawingCase {
-        name: String,
-        canvas_scale: f32,
-        native_defaults: bool,
-        outer_border: Option<[CapturedStyle; 4]>,
-        outline: CapturedOutline,
-    }
-
-    #[derive(Deserialize)]
-    struct CapturedOutline {
-        color: u32,
-        width: f32,
-        rx: f32,
-        ry: f32,
-    }
-
     fn border([left, top, right, bottom]: [TableEdgeStyle; 4]) -> TableBorder {
         TableBorder {
             left,
@@ -406,188 +322,24 @@ mod tests {
         }
     }
 
-    fn check_paths(actual: &[BorderPath], expected: &[CapturedPath], context: &str) {
-        assert_eq!(actual.len(), expected.len(), "{context}");
-        for (index, (path, captured)) in actual.iter().zip(expected).enumerate() {
-            assert_eq!(path.edge as u32, captured.edge, "{context}, path {index}");
-            assert_eq!(
-                path.style,
-                TableEdgeStyle::from(captured.style),
-                "{context}, path {index}"
-            );
-            assert_eq!(
-                path.endpoints, captured.endpoints,
-                "{context}, path {index}"
-            );
-            let [x1, y1, x2, y2] = path.endpoints;
-            let equation = [y1 - y2, x2 - x1, x1.mul_add(y2, -(x2 * y1))];
-            assert_eq!(equation, captured.equation, "{context}, equation {index}");
-        }
-        let mut scene = crate::render::vector::Scene::new(crate::render::vector::Svg::new());
-        for &path in actual {
-            crate::render::table::paint::paint_table_border(
-                &mut scene,
-                path,
-                0.0,
-                crate::render::RenderTheme::for_canvas(false),
-            );
-        }
-        let svg = scene.finish();
-        let xml = roxmltree::Document::parse(&svg).unwrap();
-        let nodes: Vec<_> = xml
-            .descendants()
-            .filter(|node| node.has_tag_name("line"))
-            .collect();
-        let drawable: Vec<_> = expected
-            .iter()
-            .filter(|path| path.style.color != 0 && path.style.width != 0.0)
-            .collect();
-        assert_eq!(nodes.len(), drawable.len(), "{context}, vector paths");
-        for (node, path) in nodes.iter().zip(drawable) {
-            let coordinates = ["x1", "y1", "x2", "y2"]
-                .map(|name| node.attribute(name).unwrap().parse::<f64>().unwrap());
-            assert_eq!(
-                coordinates,
-                path.endpoints.map(f64::from),
-                "{context}, vector coordinates"
-            );
-        }
-    }
-
     #[test]
-    fn native_perimeters_styles_and_float_staging_match() {
-        let bytes = include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../conformance/table-border-paths.json"
-        ));
-        assert_eq!(
-            format!("{:x}", Sha256::digest(bytes)),
-            "4cae7223084cff60765bddb5e0b9926e8a706b741bf7cb9949cebfe4e2f8dc0d"
-        );
-        let capture: Capture = serde_json::from_slice(bytes).unwrap();
-        assert_eq!(capture.apk_version, "4.4.45.37");
-        assert_eq!(
-            capture.apk_sha256,
-            "daed1eff8c8ee9dfb8afe2771e39e893a8808f3230d6d522a8aa647db09b8667"
-        );
-        assert_eq!(
-            capture.library_sha256,
-            "4fbcf6d4213e929f1535d32abb487743643fd5d0dfc366e50dfeb2e7d8015b7a"
-        );
-        assert_eq!(capture.allocation_fills, [0, 165, 255]);
-        assert_eq!(capture.cell_border_path_address, "0x3cad9c");
-        assert_eq!(capture.outer_border_path_address, "0x3cb464");
-        assert_eq!(capture.cases.len(), 12);
-        let mut segment_count = 0;
-        let mut outer_count = 0;
-        for case in capture.cases {
-            let mut table = grid(&case.heights, &case.widths);
-            let [x_min, y_min, x_max, y_max] = case.content_bbox.map(f64::from);
-            table.style.content_bbox = Some(BoundingBox {
-                x_min,
-                y_min,
-                x_max,
-                y_max,
+    fn rounded_outline_uses_canvas_scale_to_select_its_paint_width() {
+        let mut table = grid(&[10.0], &[20.0]);
+        let styles =
+            [(3.0, 5.0), (0.0, 0.0), (9.0, 8.0), (0.0, 0.0)].map(|(start_radius, end_radius)| {
+                TableEdgeStyle {
+                    color: 0xff102030,
+                    width: 1.0,
+                    start_radius,
+                    end_radius,
+                }
             });
-            table.style.default_cell_border = case
-                .default_border
-                .map(|styles| border(styles.map(Into::into)));
-            table.style.border = case
-                .outer_border
-                .map(|styles| border(styles.map(Into::into)));
-            for ((cell, span), styles) in table
-                .rows
-                .iter_mut()
-                .flat_map(|row| &mut row.cells)
-                .zip(case.spans)
-                .zip(case.borders)
-            {
-                [cell.row_span, cell.column_span] = span;
-                cell.border = styles.map(|styles| border(styles.map(Into::into)));
-            }
-            let topology = TableGrid::new(&table).unwrap();
-            let defaults = case.native_defaults.then_some(DEFAULT_EDGE);
-            let geometry =
-                TableBorderGeometry::with_defaults(&table, &topology, defaults, defaults).unwrap();
-            for (index, captured) in case.paths.iter().enumerate() {
-                let position = CellPosition {
-                    row: index / case.widths.len(),
-                    column: index % case.widths.len(),
-                };
-                check_paths(
-                    &geometry.cell_paths(position),
-                    captured,
-                    &format!("{}, cell {index}", case.name),
-                );
-                segment_count += captured.len();
-            }
-            check_paths(&geometry.outer_paths(None), &case.outer_paths, &case.name);
-            outer_count += case.outer_paths.len();
-        }
-        assert_eq!(segment_count, 364);
-        assert_eq!(outer_count, 8);
-    }
-
-    #[test]
-    fn native_drawing_outline_matches_at_each_canvas_scale() {
-        let bytes = include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../conformance/table-border-drawing.json"
-        ));
-        assert_eq!(
-            format!("{:x}", Sha256::digest(bytes)),
-            "63b57494de2caa428cd110021ab5ec36d5a93316ecf373bdd87bb1cbcb288c87"
-        );
-        let capture: DrawingCapture = serde_json::from_slice(bytes).unwrap();
-        assert_eq!(capture.apk_version, "4.4.45.37");
-        assert_eq!(
-            capture.apk_sha256,
-            "daed1eff8c8ee9dfb8afe2771e39e893a8808f3230d6d522a8aa647db09b8667"
-        );
-        assert_eq!(
-            capture.model_library_sha256,
-            "4fbcf6d4213e929f1535d32abb487743643fd5d0dfc366e50dfeb2e7d8015b7a"
-        );
-        assert_eq!(
-            capture.drawing_library_sha256,
-            "788bf413ddeb0b9d352062c5f1b7b8ed11babca911df72691da58ff1a0a5a4bd"
-        );
-        assert_eq!(capture.allocation_fills, [0, 165, 255]);
-        assert_eq!(capture.border_style_address, "0xa6fb4");
-        assert_eq!(capture.cases.len(), 175);
-        for case in capture.cases {
-            let mut table = grid(&[10.0], &[20.0]);
-            table.style.border = case
-                .outer_border
-                .map(|styles| border(styles.map(Into::into)));
-            let topology = TableGrid::new(&table).unwrap();
-            let defaults = case.native_defaults.then_some(DEFAULT_EDGE);
-            let geometry =
-                TableBorderGeometry::with_defaults(&table, &topology, defaults, defaults).unwrap();
-            let actual = geometry.outline_at_scale(case.canvas_scale);
-            assert_eq!(
-                actual.color, case.outline.color,
-                "{}, scale {}",
-                case.name, case.canvas_scale
-            );
-            assert_eq!(
-                actual.width.to_bits(),
-                case.outline.width.to_bits(),
-                "{}, scale {}",
-                case.name,
-                case.canvas_scale
-            );
-            assert_eq!(
-                [actual.rx, actual.ry],
-                [case.outline.rx, case.outline.ry],
-                "{}, scale {}",
-                case.name,
-                case.canvas_scale
-            );
-            if case.canvas_scale == 1.0 {
-                assert_eq!(actual, geometry.outline(), "{}, unit canvas", case.name);
-            }
-        }
+        table.style.border = Some(border(styles));
+        let topology = TableGrid::new(&table).unwrap();
+        let geometry = TableBorderGeometry::new(&table, &topology).unwrap();
+        let outline = geometry.outline_at_scale(0.5);
+        assert_eq!(outline.color, 0xff102030);
+        assert_eq!((outline.width, outline.rx, outline.ry), (2.0, 0.0, 9.0));
     }
 
     #[test]

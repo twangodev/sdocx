@@ -28,7 +28,7 @@ const isolate: BidiCase = {
 	x: [85.89111328125, 0, 28.63037109375, 57.2607421875], line: [0, 0, 0, 0]
 };
 
-// Independent bodyABC source-size 45 capture in conformance/table-text-shaping-consumer-metrics.json.
+// Native bodyABC capture at source size 45.
 const [nativeA45, nativeB45, nativeC45] = [751500, 717187, 749812]
 	.map(advance => Math.fround(Math.fround(advance / 256) / 100));
 const inlineImageX = Math.fround(nativeA45 + nativeC45);

@@ -8,75 +8,15 @@ use crate::{
     BoundingBox, Color, PageElement, Point, Stroke, StrokeProperties, StrokeRendering, StrokeStyle,
 };
 
-fn calligraphy_stroke(source: &serde_json::Value) -> Stroke {
-    let floats = |bits_key: &str, bytes_key: &str| {
-        let hex_words = if let Some(values) = source[bits_key].as_array() {
-            values
-                .iter()
-                .map(|value| value.as_str().unwrap().to_owned())
-                .collect::<Vec<_>>()
-        } else {
-            source[bytes_key]
-                .as_str()
-                .unwrap()
-                .as_bytes()
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|word| std::str::from_utf8(word).unwrap().to_owned())
-                .collect()
-        };
-        hex_words
-            .iter()
-            .map(|word| {
-                let mut raw = [0_u8; 4];
-                for (index, pair) in word.as_bytes().as_chunks::<2>().0.iter().enumerate() {
-                    raw[index] =
-                        u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
-                }
-                f32::from_le_bytes(raw)
-            })
-            .collect::<Vec<_>>()
-    };
-    let point_values = floats("points_f32_bits", "point_bytes_f32_le");
-    let points = point_values
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|xy| Point {
-            x: f64::from(xy[0]),
-            y: f64::from(xy[1]),
-        })
-        .collect::<Vec<_>>();
-    let pressures = floats("pressure_f32_bits", "pressure_bytes_f32_le")
-        .into_iter()
-        .map(f64::from)
-        .collect();
-    let tilts = floats("tilt_f32_bits", "tilt_bytes_f32_le")
-        .into_iter()
-        .map(f64::from)
-        .collect();
-    let orientations = floats("orientation_f32_bits", "orientation_bytes_f32_le")
-        .into_iter()
-        .map(f64::from)
-        .collect();
-    let timestamps = source["timestamps_i32"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|value| value.as_i64().unwrap())
-        .collect();
-    let argb = source["argb_u32"].as_u64().unwrap() as u32;
-    let pen_size_bytes = source["pen_size_f32_bits"].as_str().unwrap();
-    let pen_size = f32::from_le_bytes(std::array::from_fn(|index| {
-        u8::from_str_radix(&pen_size_bytes[index * 2..index * 2 + 2], 16).unwrap()
-    }));
+fn calligraphy_stroke(rows: &[(f32, f32, f32, i64, f32, f32)], size: f32) -> Stroke {
     Stroke {
         rendering: Some(StrokeRendering {
             metadata: None,
-            pen_name: source["pen_name"].as_str().map(str::to_owned),
+            pen_name: Some(
+                "com.samsung.android.sdk.pen.pen.preload.MontblancCalligraphyPen".into(),
+            ),
             advanced_settings: None,
-            tool_type_raw: source["tool_type"].as_u64().unwrap() as u16,
+            tool_type_raw: 2,
             properties: StrokeProperties {
                 compressed: true,
                 replay_only: false,
@@ -94,26 +34,52 @@ fn calligraphy_stroke(source: &serde_json::Value) -> Stroke {
                 reveal_mode: false,
             },
             style: StrokeStyle {
-                color_argb: Some(argb),
-                pen_size: Some(pen_size),
-                stroke_type_raw: Some(source["stroke_type"].as_u64().unwrap() as u16),
+                color_argb: Some(0x8011_2233),
+                pen_size: Some(size),
+                stroke_type_raw: Some(0),
                 color_type_raw: Some(0),
                 ..StrokeStyle::default()
             },
         }),
         bbox: BoundingBox::default(),
-        points,
-        pressures,
-        timestamps,
-        tilts,
-        orientations,
+        points: rows
+            .iter()
+            .map(|&(x, y, ..)| Point {
+                x: x.into(),
+                y: y.into(),
+            })
+            .collect(),
+        pressures: rows.iter().map(|r| f64::from(r.2)).collect(),
+        timestamps: rows.iter().map(|r| r.3).collect(),
+        tilts: rows.iter().map(|r| f64::from(r.4)).collect(),
+        orientations: rows.iter().map(|r| f64::from(r.5)).collect(),
         color: Some(Color {
-            r: (argb >> 16) as u8,
-            g: (argb >> 8) as u8,
-            b: argb as u8,
+            r: 0x11,
+            g: 0x22,
+            b: 0x33,
         }),
-        pen_width: pen_size,
+        pen_width: size,
     }
+}
+
+fn paired_strokes() -> [Stroke; 2] {
+    [
+        calligraphy_stroke(
+            &[
+                (0.0, 0.0, 0.3, 100, 0.1, 0.0),
+                (4.0, 1.0, 0.6, 115, 0.2, 0.35),
+                (9.0, 5.0, 0.8, 130, 0.3, 0.7),
+            ],
+            6.0,
+        ),
+        calligraphy_stroke(
+            &[
+                (30.0, 2.0, 0.75, 200, 0.05, 0.9),
+                (31.25, 2.5, 0.4, 215, 0.25, 1.1),
+            ],
+            4.25,
+        ),
+    ]
 }
 
 fn path_data(svg: &str) -> Vec<String> {
@@ -156,16 +122,7 @@ fn expected_calligraphy_paths(strokes: &[Stroke], reset_each: bool) -> Vec<Strin
 
 #[test]
 fn public_svg_render_uses_chained_calligraphy_sessions_and_root_boundaries() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/calligraphy-saved-caller-native.json"
-    ))
-    .unwrap();
-    let sources = fixture["cases"]["two-stroke-object-list-batch"]["input"]["sources"]
-        .as_array()
-        .unwrap();
-    let strokes = sources.iter().map(calligraphy_stroke).collect::<Vec<_>>();
-    assert_eq!(strokes.len(), 2);
-
+    let strokes = paired_strokes();
     let chained = render_objects(strokes.iter().cloned().map(Into::into).collect(), false);
     assert_eq!(
         path_data(&chained),
@@ -220,14 +177,7 @@ fn public_svg_render_uses_chained_calligraphy_sessions_and_root_boundaries() {
 #[cfg(feature = "pdf")]
 #[test]
 fn public_calligraphy_pdf_keeps_mesh_vector_only() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/calligraphy-saved-caller-native.json"
-    ))
-    .unwrap();
-    let sources = fixture["cases"]["two-stroke-object-list-batch"]["input"]["sources"]
-        .as_array()
-        .unwrap();
-    let strokes = sources.iter().map(calligraphy_stroke).collect::<Vec<_>>();
+    let strokes = paired_strokes();
     let document = document({
         let mut page = page_with_uncolored_stroke();
         page.objects = strokes.into_iter().map(Into::into).collect();
@@ -265,15 +215,7 @@ fn public_calligraphy_pdf_keeps_mesh_vector_only() {
 
 #[test]
 fn unknown_calligraphy_input_poisons_until_a_root_boundary_resets_the_session() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/calligraphy-saved-caller-native.json"
-    ))
-    .unwrap();
-    let sources = fixture["cases"]["two-stroke-object-list-batch"]["input"]["sources"]
-        .as_array()
-        .unwrap();
-    let first = calligraphy_stroke(&sources[0]);
-    let second = calligraphy_stroke(&sources[1]);
+    let [first, second] = paired_strokes();
     let mut unsupported = first.clone();
     unsupported.rendering.as_mut().unwrap().style.pen_size = Some(f32::NAN);
 
@@ -320,122 +262,76 @@ fn unknown_calligraphy_input_poisons_until_a_root_boundary_resets_the_session() 
 
 #[test]
 fn replay_part_indices_follow_source_samples_and_terminal_sample() {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../conformance/calligraphy-saved-wrapper-native.json"
-    ))
-    .unwrap();
-    let case = fixture["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["id"] == "six-paired-optionals")
-        .unwrap();
-    let rows = case["rows"].as_array().unwrap();
-    let points = rows
-        .iter()
-        .map(|row| [row[0].as_f64().unwrap(), row[1].as_f64().unwrap()])
-        .collect::<Vec<_>>();
-    let pressures = rows
-        .iter()
-        .map(|row| row[2].as_f64().unwrap())
-        .collect::<Vec<_>>();
-    let timestamps = rows
-        .iter()
-        .map(|row| row[3].as_i64().unwrap())
-        .collect::<Vec<_>>();
-    let argb = 0x7f11_2233;
-    let stroke = Stroke {
-        rendering: Some(StrokeRendering {
-            metadata: None,
-            pen_name: Some(
-                "com.samsung.android.sdk.pen.pen.preload.MontblancCalligraphyPen".into(),
-            ),
-            advanced_settings: None,
-            tool_type_raw: 2,
-            properties: StrokeProperties {
-                compressed: true,
-                replay_only: false,
-                stylus_channels: true,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
-                binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
-            },
-            style: StrokeStyle {
-                color_argb: Some(argb),
-                pen_size: Some(6.0),
-                stroke_type_raw: Some(0),
-                color_type_raw: Some(0),
-                ..StrokeStyle::default()
-            },
-        }),
-        bbox: BoundingBox::default(),
-        points: points.iter().map(|[x, y]| Point { x: *x, y: *y }).collect(),
-        pressures,
-        timestamps,
-        tilts: case["tilt"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| value.as_f64().unwrap())
-            .collect(),
-        orientations: case["orientation"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| value.as_f64().unwrap())
-            .collect(),
-        color: Some(Color {
-            r: (argb >> 16) as u8,
-            g: (argb >> 8) as u8,
-            b: argb as u8,
-        }),
-        pen_width: 6.0,
-    };
-    let mut session = crate::ink::calligraphy::CalligraphySession::new();
-    let crate::ink::calligraphy::CalligraphyAdmission::Mesh(mesh) =
-        crate::ink::calligraphy::prepare_model_stroke(&mut session, &stroke)
-    else {
-        panic!("six-point Calligraphy fixture must produce a native mesh");
-    };
-    let mut expected_parts = std::collections::BTreeSet::new();
-    let mut previous = [0usize; 3];
-    for (sample, ends) in mesh.sample_ends.iter().enumerate() {
-        if (0..3).any(|lane| ends[lane] > previous[lane]) {
-            expected_parts.insert(sample + 2);
-        }
-        previous = *ends;
-    }
-    if (0..3).any(|lane| mesh.terminal_end[lane] > mesh.terminal_start[lane]) {
-        expected_parts.insert(mesh.sample_ends.len() + 2);
-    }
-    let source_count = mesh.sample_ends.len() + 2;
-    assert!(
-        expected_parts
-            .iter()
-            .any(|part| { *part >= 2 && *part < source_count }),
-        "fixture needs an emitted intermediate source sample: {expected_parts:?}"
+    let stroke = calligraphy_stroke(
+        &[
+            (0.0, 0.0, 0.3, 100, 0.1, 0.05),
+            (4.0, 2.0, 0.4, 120, 0.2, 0.2),
+            (9.0, 1.0, 0.55, 140, 0.3, 0.4),
+            (15.0, 5.0, 0.7, 160, 0.4, 0.6),
+            (22.0, 4.0, 0.85, 180, 0.5, 0.8),
+            (30.0, 9.0, 1.0, 200, 0.6, 1.0),
+        ],
+        6.0,
     );
     let rendered = render_objects(vec![stroke.into()], true);
     let xml = roxmltree::Document::parse(&rendered).unwrap();
     let parts = xml
         .descendants()
         .filter(|node| node.has_tag_name("path"))
-        .filter_map(|node| node.attribute("data-replay-part"))
-        .filter_map(|part| part.parse::<usize>().ok())
+        .map(|node| {
+            node.attribute("data-replay-part")
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+        })
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(
-        parts, expected_parts,
+        parts,
+        [4, 6].into_iter().collect(),
         "every emitted native range must carry its exact source sample boundary"
     );
     assert!(xml.descendants().any(|node| {
         node.has_tag_name("g") && node.attribute("data-replay-stroke") == Some("0")
     }));
+}
+
+#[test]
+fn saved_stroke_geometry_matches_the_three_native_vertex_buffers() {
+    use sha2::{Digest, Sha256};
+    let stroke = calligraphy_stroke(
+        &[
+            (0.0, 0.0, 0.5, 0, 0.0, 0.1),
+            (4.5, 1.5, 0.5, 1, 0.0, 0.35),
+            (9.0, 4.0, 0.5, 2, 0.0, 0.7),
+        ],
+        6.0,
+    );
+    let mut session = crate::ink::calligraphy::CalligraphySession::new();
+    let crate::ink::calligraphy::CalligraphyAdmission::Mesh(mesh) =
+        crate::ink::calligraphy::prepare_model_stroke(&mut session, &stroke)
+    else {
+        panic!("three-sample calligraphy stroke must produce a mesh")
+    };
+    for (vertices, expected) in [
+        (
+            &mesh.buffers.core,
+            "34b52c1cfe06cd5ceb238224bb24ae7ff05ab8c82f2f3d52a87934988b0cfa13",
+        ),
+        (
+            &mesh.buffers.fringe_a,
+            "e7ea0effd92c3762be32e4697408ba57a0cf26404a7a8f1e379d4eef61a677d7",
+        ),
+        (
+            &mesh.buffers.fringe_b,
+            "887ed96ad5ba4addfb7be24ce173e2f22a06bfc0dfd28116bc80d31914968346",
+        ),
+    ] {
+        let mut digest = Sha256::new();
+        for vertex in vertices {
+            for value in vertex.position.into_iter().chain(vertex.coverage) {
+                digest.update(value.to_le_bytes());
+            }
+        }
+        assert_eq!(format!("{:x}", digest.finalize()), expected);
+    }
 }

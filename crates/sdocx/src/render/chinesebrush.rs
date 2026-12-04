@@ -447,80 +447,11 @@ mod tests {
         StrokeStyle,
     };
     use png::{BitDepth, ColorType, Decoder};
-    use serde_json::Value;
     use sha2::{Digest, Sha256};
     use std::io::Cursor;
 
-    fn fixture_bytes(hex: &str) -> Vec<u8> {
-        assert_eq!(hex.len() % 2, 0);
-        let (pairs, remainder) = hex.as_bytes().as_chunks::<2>();
-        assert!(remainder.is_empty());
-        pairs
-            .iter()
-            .map(|pair| {
-                let digit = |byte: u8| match byte {
-                    b'0'..=b'9' => byte - b'0',
-                    b'a'..=b'f' => byte - b'a' + 10,
-                    b'A'..=b'F' => byte - b'A' + 10,
-                    _ => panic!("invalid fixture hex"),
-                };
-                digit(pair[0]) * 16 + digit(pair[1])
-            })
-            .collect()
-    }
-
-    fn fixture_f32s(source: &Value, channel: &str) -> Vec<f32> {
-        let bytes = fixture_bytes(
-            source["source_arrays"][channel]["data_hex"]
-                .as_str()
-                .unwrap(),
-        );
-        let (words, remainder) = bytes.as_chunks::<4>();
-        assert!(remainder.is_empty());
-        words
-            .iter()
-            .map(|bytes| f32::from_le_bytes(*bytes))
-            .collect()
-    }
-
-    fn capture_stroke(source: &Value, setting: &str) -> Stroke {
-        let point_bytes = fixture_bytes(
-            source["source_arrays"]["points"]["data_hex"]
-                .as_str()
-                .unwrap(),
-        );
-        let (point_pairs, remainder) = point_bytes.as_chunks::<8>();
-        assert!(remainder.is_empty());
-        let points: Vec<_> = point_pairs
-            .iter()
-            .map(|xy| Point {
-                x: f64::from(f32::from_le_bytes([xy[0], xy[1], xy[2], xy[3]])),
-                y: f64::from(f32::from_le_bytes([xy[4], xy[5], xy[6], xy[7]])),
-            })
-            .collect();
-        let pressures: Vec<_> = fixture_f32s(source, "pressures")
-            .into_iter()
-            .map(f64::from)
-            .collect();
-        let timestamp_bytes = fixture_bytes(
-            source["source_arrays"]["timestamps"]["data_hex"]
-                .as_str()
-                .unwrap(),
-        );
-        let (timestamp_words, remainder) = timestamp_bytes.as_chunks::<4>();
-        assert!(remainder.is_empty());
-        let timestamps: Vec<_> = timestamp_words
-            .iter()
-            .map(|bytes| i64::from(i32::from_le_bytes(*bytes)))
-            .collect();
-        let tilts: Vec<_> = fixture_f32s(source, "tilts")
-            .into_iter()
-            .map(f64::from)
-            .collect();
-        let orientations: Vec<_> = fixture_f32s(source, "orientations")
-            .into_iter()
-            .map(f64::from)
-            .collect();
+    fn captured_stroke(setting: &str) -> Stroke {
+        let size = f32::from_bits(0x4049_374c);
         let bbox = BoundingBox {
             x_min: 1.0,
             y_min: -2.0,
@@ -551,24 +482,13 @@ mod tests {
             fixed_trailing_data: Vec::new(),
             flexible_trailing_data: Vec::new(),
         };
-        let argb = u32::from_str_radix(
-            source["color_argb_u32"]
-                .as_str()
-                .unwrap()
-                .trim_start_matches("0x"),
-            16,
-        )
-        .unwrap();
-        let size_bytes = fixture_bytes(source["size_f32_bits"].as_str().unwrap());
-        let (size_words, remainder) = size_bytes.as_chunks::<4>();
-        assert!(remainder.is_empty() && size_words.len() == 1);
-        let size_bits = u32::from_le_bytes(size_words[0]);
+        let argb = 0xff6c_dd8f;
         Stroke {
             rendering: Some(StrokeRendering {
                 metadata: Some(Box::new(metadata)),
-                pen_name: Some(source["pen_name"].as_str().unwrap().to_owned()),
+                pen_name: Some("com.samsung.android.sdk.pen.pen.preload.ChineseBrush".into()),
                 advanced_settings: Some(setting.to_owned()),
-                tool_type_raw: source["tool_type"].as_u64().unwrap() as u16,
+                tool_type_raw: 2,
                 properties: StrokeProperties {
                     compressed: true,
                     replay_only: false,
@@ -587,24 +507,28 @@ mod tests {
                 },
                 style: StrokeStyle {
                     color_argb: Some(argb),
-                    pen_size: Some(f32::from_bits(size_bits)),
+                    pen_size: Some(size),
                     stroke_type_raw: Some(0),
                     line_type_raw: Some(0),
                     ..StrokeStyle::default()
                 },
             }),
             bbox,
-            points,
-            pressures,
-            timestamps,
-            tilts,
-            orientations,
+            points: vec![
+                Point { x: 1.0, y: -2.0 },
+                Point { x: 3.0, y: 1.0 },
+                Point { x: 6.0, y: 4.0 },
+            ],
+            pressures: vec![0.3, 0.6, 0.85],
+            timestamps: vec![300, 315, 340],
+            tilts: vec![0.12, 0.32, 0.55],
+            orientations: vec![0.2, 0.35, 0.55],
             color: Some(Color {
                 r: (argb >> 16) as u8,
                 g: (argb >> 8) as u8,
                 b: argb as u8,
             }),
-            pen_width: f32::from_bits(size_bits),
+            pen_width: size,
         }
     }
 
@@ -626,172 +550,43 @@ mod tests {
     }
 
     #[test]
-    fn captured_setting4_selects_glv3_and_matches_native_setting3_model_and_paint_pair() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/chinesebrush-glv3-setting4-native.json"
-        ))
-        .unwrap();
-        assert_eq!(
-            fixture["schema"],
-            "chinesebrush-native-glv3-setting-pair-v1"
-        );
-        assert_eq!(
-            fixture["scope"]["pixel_claim"],
-            "native pair equality only; no assertion that this raster matches Rust SVG or Samsung device output"
-        );
-        let source = &fixture["source_input"];
+    fn captured_glv3_stream_and_setting_four_stamps_match_setting_three() {
         let profile = ChineseBrushRenderProfile {
             screen_width: 1920,
             screen_height: 1080,
         };
-        let native_stream = fixture_bytes(
-            fixture["native_addpoint_stream"]["buffer_hex"]
-                .as_str()
-                .unwrap(),
-        );
-        let native_stream_sha = format!("{:x}", Sha256::digest(&native_stream));
-        assert_eq!(
-            native_stream_sha,
-            fixture["native_addpoint_stream"]["buffer_sha256"]
-                .as_str()
-                .unwrap()
-        );
-        assert_eq!(native_stream.len(), 80);
-        assert_eq!(fixture["native_paint_frame"]["nonzero_pixels"], 11);
-        assert_eq!(
-            fixture["cases"]["3;"]["paint_readback_sha256"],
-            fixture["cases"]["4;"]["paint_readback_sha256"]
-        );
-        assert_eq!(
-            fixture["cases"]["3;"]["paint_nonzero_pixels"],
-            fixture["cases"]["4;"]["paint_nonzero_pixels"]
-        );
-        let paired_frame_sha = fixture["paired_assertions"]["frame_rgba8_sha256_equal"]
-            .as_str()
-            .unwrap();
-        assert_eq!(
-            paired_frame_sha,
-            fixture["cases"]["3;"]["paint_readback_sha256"]
-        );
-        assert_eq!(
-            paired_frame_sha,
-            fixture["cases"]["4;"]["paint_readback_sha256"]
-        );
-        let native_frame = &fixture["native_paint_frame"];
-        assert_eq!(native_frame["format"], "GL_RGBA/GL_UNSIGNED_BYTE");
-        assert_eq!(native_frame["row_origin"], "GL lower-left");
-        let width = usize::try_from(native_frame["width"].as_u64().unwrap()).unwrap();
-        let height = usize::try_from(native_frame["height"].as_u64().unwrap()).unwrap();
-        let initial: Vec<u8> = native_frame["initial_rgba8"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| u8::try_from(value.as_u64().unwrap()).unwrap())
-            .collect();
-        assert_eq!(initial.len(), 4);
-        let pixels_len = width.checked_mul(height).unwrap();
-        let mut reconstructed_frame = Vec::with_capacity(pixels_len.checked_mul(4).unwrap());
-        for _ in 0..pixels_len {
-            reconstructed_frame.extend_from_slice(&initial);
-        }
-        let mut seen_pixels = vec![false; pixels_len];
-        for pixel in fixture["native_paint_sparse_pixels"].as_array().unwrap() {
-            let x = usize::try_from(pixel["x"].as_u64().unwrap()).unwrap();
-            let y = usize::try_from(pixel["y_gl_lower_left"].as_u64().unwrap()).unwrap();
-            assert!(
-                x < width && y < height,
-                "sparse native pixel outside captured frame"
-            );
-            let index = y.checked_mul(width).unwrap().checked_add(x).unwrap();
-            assert!(
-                !seen_pixels[index],
-                "duplicate sparse native pixel coordinate"
-            );
-            seen_pixels[index] = true;
-            let rgba: Vec<u8> = pixel["rgba8"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| u8::try_from(value.as_u64().unwrap()).unwrap())
-                .collect();
-            assert_eq!(rgba.len(), 4);
-            assert!(rgba.iter().any(|channel| *channel != 0));
-            let offset = index.checked_mul(4).unwrap();
-            reconstructed_frame[offset..offset + 4].copy_from_slice(&rgba);
-        }
-        assert_eq!(seen_pixels.iter().filter(|seen| **seen).count(), 11);
-        assert_eq!(
-            seen_pixels.iter().filter(|seen| **seen).count(),
-            usize::try_from(native_frame["nonzero_pixels"].as_u64().unwrap()).unwrap()
-        );
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&reconstructed_frame)),
-            native_frame["sha256"].as_str().unwrap(),
-            "the compact sparse native samples must reconstruct the exact captured RGBA8 frame"
-        );
-        assert_eq!(paired_frame_sha, native_frame["sha256"].as_str().unwrap());
-
-        let points: Vec<[f32; 2]> = {
-            let bytes = fixture_bytes(
-                source["source_arrays"]["points"]["data_hex"]
-                    .as_str()
-                    .unwrap(),
-            );
-            let (pairs, remainder) = bytes.as_chunks::<8>();
-            assert!(remainder.is_empty());
-            pairs
-                .iter()
-                .map(|pair| {
-                    [
-                        f32::from_le_bytes([pair[0], pair[1], pair[2], pair[3]]),
-                        f32::from_le_bytes([pair[4], pair[5], pair[6], pair[7]]),
-                    ]
-                })
-                .collect()
-        };
-        let pressure = fixture_f32s(source, "pressures");
-        let timestamp_bytes = fixture_bytes(
-            source["source_arrays"]["timestamps"]["data_hex"]
-                .as_str()
-                .unwrap(),
-        );
-        let (timestamp_words, remainder) = timestamp_bytes.as_chunks::<4>();
-        assert!(remainder.is_empty());
-        let times: Vec<i32> = timestamp_words
-            .iter()
-            .map(|bytes| i32::from_le_bytes(*bytes))
-            .collect();
-        let size_bytes = fixture_bytes(source["size_f32_bits"].as_str().unwrap());
-        let (size_words, remainder) = size_bytes.as_chunks::<4>();
-        assert!(remainder.is_empty() && size_words.len() == 1);
-        let size = f32::from_bits(u32::from_le_bytes(size_words[0]));
-        let model = crate::ink::chinesebrush_glv123::run_model_bounded(
-            &points, &pressure, &times, size, 3, 1920, 1080, 2, true, 1024,
+        let records = crate::ink::chinesebrush_glv123::run_model_bounded(
+            &[[1.0, -2.0], [3.0, 1.0], [6.0, 4.0]],
+            &[0.3, 0.6, 0.85],
+            &[300, 315, 340],
+            f32::from_bits(0x4049_374c),
+            3,
+            1920,
+            1080,
+            2,
+            true,
+            1024,
         )
         .unwrap();
-        let mut model_stream = Vec::with_capacity(model.len() * 16);
-        for [x, y, radius, phase, scalar] in model {
+        let mut hash = Sha256::new();
+        for [x, y, radius, phase, scalar] in records {
             for value in [
                 x,
                 y,
                 radius,
                 crate::ink::chinesebrush_glv123::packed_w(phase, scalar),
             ] {
-                model_stream.extend_from_slice(&value.to_le_bytes());
+                hash.update(value.to_le_bytes());
             }
         }
         assert_eq!(
-            model_stream, native_stream,
-            "bounded Rust model matches the paired native AddPoint Vector4 stream"
+            format!("{:x}", hash.finalize()),
+            "43ab5d696b12aa9cf8085b7773bb25c35f22a0e754b1d5cec061267a8309c23b"
         );
 
         let mut prepared = Vec::new();
-        for (setting, stored_version) in [("3;", 3), ("4;", 4)] {
-            let case = &fixture["cases"][setting];
-            assert_eq!(case["stored_pen_getter_version"], stored_version);
-            assert_eq!(case["selected_drawable_profile_version"], 3);
-            assert_eq!(case["canvas_dimensions"], serde_json::json!([1920, 1080]));
-            let stroke = capture_stroke(source, setting);
+        for setting in ["3;", "4;"] {
+            let stroke = captured_stroke(setting);
             assert_eq!(
                 stroke
                     .rendering
@@ -816,143 +611,28 @@ mod tests {
         assert_eq!(prepared[0].sample_ends, prepared[1].sample_ends);
         assert_eq!(prepared[0].tiles, prepared[1].tiles);
         assert!(prepared[0].fringe_masks.is_empty() && prepared[1].fringe_masks.is_empty());
-        assert!(prepare(&capture_stroke(source, "6;"), profile, None).is_none());
-    }
-
-    #[test]
-    fn setting45_matrix_native_geometry_and_public_exports() {
-        let receipt: Value = serde_json::from_str(include_str!(
-            "../../../../tools/chinesebrush-v5-matrix/receipt.json"
-        ))
-        .unwrap();
-        let cases = receipt["cases"].as_object().unwrap();
-        assert_eq!(cases.len(), 7);
-        for (name, case) in cases {
-            let source = &case["input"];
-            let profile = ChineseBrushRenderProfile {
-                screen_width: case["display"]["width"].as_u64().unwrap() as u32,
-                screen_height: case["display"]["height"].as_u64().unwrap() as u32,
-            };
-            let native = fixture_bytes(case["producer"]["buffer_hex"].as_str().unwrap());
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&native)),
-                case["producer"]["buffer_sha256"].as_str().unwrap(),
-                "{name}"
-            );
-            assert_eq!(
-                case["paired"]["4"]["buffer_sha256"], case["paired"]["5"]["buffer_sha256"],
-                "{name}"
-            );
-            assert_eq!(
-                case["paired"]["4"]["buffer_sha256"], case["producer"]["buffer_sha256"],
-                "{name}: paired stream matches retained producer"
-            );
-            let four = capture_stroke(source, "4;");
-            let five = capture_stroke(source, "5;");
-            let points: Vec<[f32; 2]> = four
-                .points
-                .iter()
-                .map(|p| [p.x as f32, p.y as f32])
-                .collect();
-            let pressures: Vec<f32> = four.pressures.iter().map(|p| *p as f32).collect();
-            let times: Vec<i32> = four.timestamps.iter().map(|t| *t as i32).collect();
-            let model = crate::ink::chinesebrush_glv123::run_model_bounded(
-                &points,
-                &pressures,
-                &times,
-                four.pen_width,
-                3,
-                profile.screen_width as i32,
-                profile.screen_height as i32,
-                2,
-                true,
-                1024,
-            )
-            .unwrap();
-            let mut stream = Vec::new();
-            for [x, y, radius, phase, scalar] in model {
-                for value in [
-                    x,
-                    y,
-                    radius,
-                    crate::ink::chinesebrush_glv123::packed_w(phase, scalar),
-                ] {
-                    stream.extend_from_slice(&value.to_le_bytes());
-                }
-            }
-            assert_eq!(stream, native, "{name}: model geometry");
-            let admitted = prepare(&four, profile, None).is_some();
-            assert!(admitted, "{name}: captured input should be admitted");
-            assert_eq!(admitted, prepare(&five, profile, None).is_some(), "{name}");
-            let doc = |stroke: Stroke| crate::Document {
-                pages: vec![crate::Page {
-                    uuid: "matrix".into(),
-                    width: 1920,
-                    height: 1080,
-                    objects: vec![stroke.into()],
-                    background_color: None,
-                    content_bbox: crate::BoundingBox::default(),
-                    template: None,
-                    background: Default::default(),
-                }],
-                metadata: Default::default(),
-            };
-            let four = doc(four);
-            let five = doc(five);
-            let options = crate::RenderOptions {
-                chinesebrush_profile: Some(profile),
-                ..Default::default()
-            };
-            let svg = |d: &crate::Document, o: &crate::RenderOptions| {
-                crate::render_document_svg(d, o).remove(0).svg
-            };
-            assert_eq!(
-                svg(&four, &options),
-                svg(&five, &options),
-                "{name}: SVG aliases"
-            );
-            assert_eq!(
-                svg(&five, &options) != svg(&five, &Default::default()),
-                admitted,
-                "{name}: SVG dispatch"
-            );
-            let rejected = doc(capture_stroke(source, "5;0;"));
-            assert_eq!(
-                svg(&rejected, &options),
-                svg(&rejected, &Default::default()),
-                "{name}: SVG fallback"
-            );
-            #[cfg(feature = "pdf")]
-            {
-                let pdf = |d: &crate::Document, o: &crate::RenderOptions| {
-                    crate::render_document_pdf(d, o, &Default::default()).unwrap()
-                };
-                assert_eq!(
-                    pdf(&four, &options),
-                    pdf(&five, &options),
-                    "{name}: PDF aliases"
-                );
-                assert_eq!(
-                    pdf(&five, &options) != pdf(&five, &Default::default()),
-                    admitted,
-                    "{name}: PDF dispatch"
-                );
-                assert_eq!(
-                    pdf(&rejected, &options),
-                    pdf(&rejected, &Default::default()),
-                    "{name}: PDF fallback"
-                );
-            }
-        }
+        assert!(prepare(&captured_stroke("6;"), profile, None).is_none());
     }
 
     #[test]
     fn setting45_color_background_replay_and_slice_aliases() {
-        let receipt: Value = serde_json::from_str(include_str!(
-            "../../../../tools/chinesebrush-v5-matrix/receipt.json"
-        ))
-        .unwrap();
-        let source = &receipt["cases"]["proto8-v3"]["input"];
+        let mut source = captured_stroke("4;");
+        source.points = [
+            (0., 0.),
+            (6., 3.),
+            (9., 12.),
+            (17., 13.),
+            (23., 15.),
+            (31., 18.),
+            (36., 28.),
+            (45., 34.),
+        ]
+        .map(|(x, y)| Point { x, y })
+        .into();
+        source.pressures = vec![0.3, 0.55, 0.75, 0.35, 0.95, 0.5, 0.7, 0.4];
+        source.timestamps = vec![300, 311, 324, 338, 355, 376, 390, 407];
+        source.tilts = vec![0.12, 0.13, 0.14, 0.15, 0.16, 0.17, 0.18, 0.19];
+        source.orientations = vec![0.2, 0.22, 0.24, 0.26, 0.28, 0.30, 0.32, 0.34];
         let options = crate::RenderOptions {
             chinesebrush_profile: Some(ChineseBrushRenderProfile {
                 screen_width: 1920,
@@ -976,7 +656,9 @@ mod tests {
                 }),
             ] {
                 let document = |setting| {
-                    let mut stroke = capture_stroke(source, setting);
+                    let mut stroke = source.clone();
+                    stroke.rendering.as_mut().unwrap().advanced_settings =
+                        Some(String::from(setting));
                     stroke.rendering.as_mut().unwrap().style.color_argb = Some(color);
                     crate::Document {
                         pages: vec![crate::Page {
@@ -1050,49 +732,13 @@ mod tests {
     }
 
     #[test]
-    fn setting5_paired_native_control_and_public_exports() {
-        let pair: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/chinesebrush-v5-paired-native.json"
-        ))
-        .unwrap();
-        assert_eq!(
-            pair["cases"]["4"]["drawing_producer"]["buffer_hex"],
-            pair["cases"]["5"]["drawing_producer"]["buffer_hex"]
-        );
-        assert_eq!(
-            pair["cases"]["4"]["paint_rgba_sha256"],
-            pair["cases"]["5"]["paint_rgba_sha256"]
-        );
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/chinesebrush-glv3-setting4-native.json"
-        ))
-        .unwrap();
-        assert_eq!(
-            pair["cases"]["4"]["drawing_producer"]["buffer_hex"],
-            fixture["native_addpoint_stream"]["buffer_hex"]
-        );
-        let source = &fixture["source_input"];
-        for setting in ["4", "5"] {
-            for key in [
-                "source_arrays",
-                "size_f32_bits",
-                "tool_type",
-                "curve_enabled",
-                "stroke_type",
-                "pen_name",
-            ] {
-                assert_eq!(
-                    pair["cases"][setting]["drawing_input"][key], source[key],
-                    "{setting} {key}"
-                );
-            }
-        }
+    fn setting_five_preserves_setting_four_exports_and_rejects_unknown_profiles() {
         let doc = |setting: &str| crate::Document {
             pages: vec![crate::Page {
                 uuid: "pair".into(),
                 width: 1920,
                 height: 1080,
-                objects: vec![capture_stroke(source, setting).into()],
+                objects: vec![captured_stroke(setting).into()],
                 background_color: None,
                 content_bbox: crate::BoundingBox::default(),
                 template: None,

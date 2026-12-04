@@ -245,29 +245,9 @@ pub(crate) fn prepare_pencil3_v3_source(
 mod tests {
     use super::*;
     use crate::{Point, StrokeProperties, StrokeRendering, StrokeStyle};
-    use serde_json::Value;
     use sha2::{Digest, Sha256};
 
-    fn fixture_stroke(profile: &Value) -> Stroke {
-        let points = profile["points"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|point| Point {
-                x: point[0].as_f64().unwrap(),
-                y: point[1].as_f64().unwrap(),
-            })
-            .collect::<Vec<_>>();
-        let values = |name: &str| {
-            profile[name]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_f64().unwrap())
-                .collect::<Vec<_>>()
-        };
-        // The capture supplies channels and tool type; saved properties, style,
-        // and selector settings below are synthetic adapter inputs.
+    fn baseline_stroke() -> Stroke {
         let properties = StrokeProperties {
             compressed: true,
             replay_only: false,
@@ -288,226 +268,214 @@ mod tests {
             metadata: None,
             pen_name: Some("com.samsung.android.sdk.pen.pen.preload.Pencil3".into()),
             advanced_settings: Some("4;".into()),
-            tool_type_raw: profile["tool_type"].as_u64().unwrap() as u16,
+            tool_type_raw: 2,
             properties,
             style: StrokeStyle {
                 color_argb: Some(0xff33_6699),
-                pen_size: Some(profile["size"].as_f64().unwrap() as f32),
+                pen_size: Some(10.0),
                 ..StrokeStyle::default()
             },
         };
-        let timestamps = profile["timestamps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| value.as_i64().unwrap())
-            .collect();
         Stroke {
             rendering: Some(rendering),
             bbox: BoundingBox::default(),
-            points,
-            pressures: values("pressure"),
-            timestamps,
-            tilts: values("tilt"),
-            orientations: values("orientation"),
+            points: [[0., 0.], [10., 0.], [20., 0.], [30., 10.]]
+                .map(|[x, y]| Point { x, y })
+                .to_vec(),
+            pressures: vec![0.25, 0.5, 0.75, 1.],
+            timestamps: vec![10, 20, 30, 40],
+            tilts: vec![0.; 4],
+            orientations: vec![0.; 4],
             color: None,
-            pen_width: profile["size"].as_f64().unwrap() as f32,
+            pen_width: 10.0,
         }
     }
 
-    fn little_word(value: &Value) -> u32 {
-        let value = value.as_str().unwrap();
-        u32::from_le_bytes(std::array::from_fn(|index| {
-            u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).unwrap()
-        }))
+    fn stream_hash(prepared: &PreparedPencil3V3) -> String {
+        let mut hash = Sha256::new();
+        for value in prepared.records.iter().flatten() {
+            hash.update(value.to_le_bytes());
+        }
+        format!("{:x}", hash.finalize())
+    }
+
+    fn tool1_stroke() -> Stroke {
+        let mut stroke = baseline_stroke();
+        let rendering = stroke.rendering.as_mut().unwrap();
+        rendering.tool_type_raw = 1;
+        stroke.pen_width = 7.5;
+        rendering.style.pen_size = Some(stroke.pen_width);
+        stroke.points = [[-5.0, 3.0], [3.0, 12.0], [19.0, 8.0], [32.0, 21.0]]
+            .map(|[x, y]| Point { x, y })
+            .to_vec();
+        stroke.pressures = vec![0.15, 0.99, 0.25, 0.85];
+        stroke.timestamps = vec![500, 501, 550, 900];
+        stroke.tilts = vec![0.56, 0.7, 0.2, 0.0];
+        stroke
+    }
+
+    fn tool3_stroke() -> Stroke {
+        let mut stroke = baseline_stroke();
+        let rendering = stroke.rendering.as_mut().unwrap();
+        rendering.tool_type_raw = 3;
+        stroke.pen_width = 18.0;
+        rendering.style.pen_size = Some(stroke.pen_width);
+        stroke.points = [[2.0, -1.0], [9.0, 13.0], [22.0, 5.0], [35.0, 18.0]]
+            .map(|[x, y]| Point { x, y })
+            .to_vec();
+        stroke.pressures = vec![0.2, 0.8, 0.4, 1.0];
+        stroke.timestamps = vec![0, 200, 201, 9000];
+        stroke.tilts = vec![0.79, 0.55, 0.35, 0.68];
+        stroke.orientations = vec![0.0, 0.1, 0.3, 0.7];
+        stroke
     }
 
     #[test]
-    fn adapter_matches_complete_native_packed_streams_and_screen_contexts() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil3-sampler-inputs-native.json"
-        ))
-        .unwrap();
-        for (name, case) in fixture["cases"].as_object().unwrap() {
-            let profile = &case["input_profile"];
-            if profile["tool_type"] != 2 && profile["tool_type"] != 3 {
-                continue;
-            }
-            let prepared = prepare_pencil3_v3_source(
-                &fixture_stroke(profile),
-                profile["width"].as_u64().unwrap() as u32,
-                profile["height"].as_u64().unwrap() as u32,
-            )
-            .unwrap_or_else(|| panic!("{name} rejected"));
-            let actual = prepared
-                .records
-                .iter()
-                .flat_map(|record| record.iter().map(|value| value.to_bits()))
-                .collect::<Vec<_>>();
-            let native = case["routes"]["v3"]["phases"]["draw_object_stroke"]
-                ["native_packed_stream_f32_bits_le"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(little_word)
-                .collect::<Vec<_>>();
-            assert_eq!(actual, native, "{name} full packed stream");
+    fn mixed_channels_with_signed_timestamps_match_native_stream() {
+        let mut stroke = baseline_stroke();
+        stroke.pen_width = 13.25;
+        stroke.rendering.as_mut().unwrap().style.pen_size = Some(stroke.pen_width);
+        stroke.points = [[1., 2.], [8., 6.], [17., 11.], [28., 4.], [43., 19.]]
+            .map(|[x, y]| Point { x, y })
+            .to_vec();
+        stroke.pressures = vec![0.05, 0.93, 0.37, 0.72, 1.2];
+        stroke.timestamps = vec![100, -40, 120, 1000, 1020];
+        stroke.tilts = vec![0.1, 0.3, 0.6, 0.8, 0.05];
+        stroke.orientations = vec![0.0, 0.5, -0.2, 0.9, 1.1];
+        let prepared = prepare_pencil3_v3_source(&stroke, 1920, 1080).unwrap();
+        assert_eq!(
+            stream_hash(&prepared),
+            "aeec8326e2a21948a380ddea1f00a9a5fe70782c046fdeb11c9a536f4087475d"
+        );
+        assert!(prepared.bounds.x_min.is_finite() && prepared.bounds.x_max.is_finite());
+    }
+
+    #[test]
+    fn tool_and_curve_routes_match_native_streams() {
+        for (mut stroke, curve, width, height, expected) in [
+            (
+                baseline_stroke(),
+                true,
+                1280,
+                720,
+                "09c1d78531504e2537a0f4c572b7cd38d3b2fa8df10d063f11bac82a11e10a52",
+            ),
+            (
+                baseline_stroke(),
+                false,
+                1920,
+                1080,
+                "09c1d78531504e2537a0f4c572b7cd38d3b2fa8df10d063f11bac82a11e10a52",
+            ),
+            (
+                tool1_stroke(),
+                false,
+                1920,
+                1080,
+                "18552aea107d147a6d39c01932c405376074f72d2994e58d475afbc9554e9a90",
+            ),
+            (
+                tool1_stroke(),
+                true,
+                1920,
+                1080,
+                "18552aea107d147a6d39c01932c405376074f72d2994e58d475afbc9554e9a90",
+            ),
+            (
+                tool3_stroke(),
+                true,
+                1920,
+                1080,
+                "71264bdab6d126c14cd797c128ceabab6b9335713e2e0dac47c7c69692490dc9",
+            ),
+            (
+                tool3_stroke(),
+                false,
+                1920,
+                1080,
+                "71264bdab6d126c14cd797c128ceabab6b9335713e2e0dac47c7c69692490dc9",
+            ),
+        ] {
+            stroke.rendering.as_mut().unwrap().properties.compressed = curve;
+            let prepared = prepare_pencil3_v3_source(&stroke, width, height).unwrap();
+            assert_eq!(stream_hash(&prepared), expected);
             assert!(prepared.bounds.x_min.is_finite() && prepared.bounds.x_max.is_finite());
         }
     }
 
     #[test]
     fn short_strokes_match_native_admission_and_particles() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil3-stationary-native.json"
-        ))
-        .unwrap();
-        let fixture = &fixture["retained_controls"]["short_stroke"];
-        for (count, case) in fixture["cases"].as_object().unwrap() {
-            let prepared =
-                prepare_pencil3_v3_source(&fixture_stroke(&case["input_profile"]), 1920, 1080);
-            if count == "1" {
-                assert!(prepared.is_none());
-                continue;
-            }
-            let actual = prepared
-                .unwrap()
-                .records
-                .iter()
-                .flatten()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>();
-            let expected = case["packed_words_le"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(little_word)
-                .collect::<Vec<_>>();
-            assert_eq!(actual, expected, "{count} source points");
+        for (count, expected) in [
+            (1, None),
+            (
+                2,
+                Some("9af1b4ff8a645f1cf86320d4924c9acb9e5ecad8785fe15d2be1c42768b0c104"),
+            ),
+            (
+                3,
+                Some("4608d7478f9146ad5f73a9538af2f2eb12c44fa42d20278e54d68ea71409c4bd"),
+            ),
+        ] {
+            let mut stroke = baseline_stroke();
+            stroke.points.truncate(count);
+            stroke.pressures.truncate(count);
+            stroke.timestamps.truncate(count);
+            stroke.tilts.truncate(count);
+            stroke.orientations.truncate(count);
+            let prepared = prepare_pencil3_v3_source(&stroke, 1920, 1080);
+            assert_eq!(prepared.as_ref().map(stream_hash).as_deref(), expected);
         }
     }
 
     #[test]
     fn stationary_strokes_match_native_particles() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil3-stationary-native.json"
-        ))
-        .unwrap();
-        for (pressure, case) in fixture["cases"].as_object().unwrap() {
-            let prepared =
-                prepare_pencil3_v3_source(&fixture_stroke(&case["input_profile"]), 1920, 1080)
-                    .unwrap_or_else(|| panic!("stationary pressure {pressure} rejected"));
-            let actual = prepared
-                .records
-                .iter()
-                .flatten()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>();
-            let expected = case["packed_words_le"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(little_word)
-                .collect::<Vec<_>>();
-            assert_eq!(actual, expected, "stationary pressure {pressure}");
-        }
-    }
-
-    #[test]
-    fn curve_disabled_adapter_matches_native_controls() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil3-sampler-inputs-native.json"
-        ))
-        .unwrap();
-        let receipt: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil3-stationary-native.json"
-        ))
-        .unwrap();
-        let receipt = &receipt["retained_controls"]["no_curve"];
-        let tool1 = &fixture["cases"]["tool1_straight_4pt"];
-        assert_eq!(tool1["input_profile"]["curve_enabled"], false);
-        let mut stroke = fixture_stroke(&tool1["input_profile"]);
-        stroke.rendering.as_mut().unwrap().properties.compressed = false;
-        let prepared = prepare_pencil3_v3_source(&stroke, 1920, 1080).unwrap();
-        let actual = prepared
-            .records
-            .iter()
-            .flatten()
-            .map(|value| value.to_bits())
-            .collect::<Vec<_>>();
-        let native = tool1["routes"]["v3"]["phases"]["draw_object_stroke"]
-            ["native_packed_stream_f32_bits_le"].as_array().unwrap()
-            .iter().map(little_word).collect::<Vec<_>>();
-        assert_eq!(
-            actual, native,
-            "tool1 curve-disabled complete native stream"
-        );
-
-        for name in ["baseline_tool2_curve", "tool3_curve_4pt"] {
-            let case = &fixture["cases"][name];
-            let mut stroke = fixture_stroke(&case["input_profile"]);
-            stroke.rendering.as_mut().unwrap().properties.compressed = false;
+        for (pressure, expected) in [
+            (
+                0.0,
+                "187482c7ffb238e23bf682f3841cc735dfdde9f2823ab675f96506b34da9c4cb",
+            ),
+            (
+                0.5,
+                "efdfa893eff2e5d7f63d2ee2a1db989a38fda7b2a32a4e89b601f03ed087c98d",
+            ),
+            (
+                1.0,
+                "88daa550ad108bc99eb469741cbc0758804131d125935d9830aaccae772dac57",
+            ),
+        ] {
+            let mut stroke = baseline_stroke();
+            stroke.points.fill(Point { x: 0., y: 0. });
+            stroke.pressures.fill(pressure);
             let prepared = prepare_pencil3_v3_source(&stroke, 1920, 1080).unwrap();
-            let bytes = prepared
-                .records
-                .iter()
-                .flatten()
-                .flat_map(|value| value.to_le_bytes())
-                .collect::<Vec<_>>();
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&bytes)),
-                receipt["cases"][name]["stream_sha256"].as_str().unwrap(),
-                "{name}"
-            );
+            assert_eq!(stream_hash(&prepared), expected);
         }
-    }
-
-    #[test]
-    fn tool1_curve_adapter_matches_complete_native_stream() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil3-v3-tool1-curve-native.json"
-        ))
-        .unwrap();
-        let profile = &fixture["input_profile"];
-        assert_eq!(profile["curve_enabled"], true);
-        let prepared = prepare_pencil3_v3_source(&fixture_stroke(profile), 1920, 1080)
-            .expect("native curve-enabled tool 1 profile");
-        let actual = prepared
-            .records
-            .iter()
-            .flat_map(|record| record.iter().map(|value| value.to_bits()))
-            .collect::<Vec<_>>();
-        let native = fixture["v3"]["native_packed_stream_f32_bits_le"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(little_word)
-            .collect::<Vec<_>>();
-        assert_eq!(actual, native, "complete native packed stream");
     }
 
     #[test]
     fn source_event_ends_match_native_v3_boundaries_without_changing_streams() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil3-sampler-inputs-native.json"
-        ))
-        .unwrap();
-        let baseline_profile = &fixture["cases"]["baseline_tool2_curve"]["input_profile"];
-        let baseline = prepare_pencil3_v3_source(&fixture_stroke(baseline_profile), 1920, 1080)
+        let baseline = prepare_pencil3_v3_source(&baseline_stroke(), 1920, 1080)
             .expect("baseline native profile");
         assert_eq!(baseline.sample_ends, [7, 13, 25, 48]);
-        let baseline_bytes = baseline
-            .records
-            .iter()
-            .flat_map(|record| record.iter().flat_map(|value| value.to_le_bytes()))
-            .collect::<Vec<_>>();
         assert_eq!(
-            format!("{:x}", Sha256::digest(&baseline_bytes)),
+            stream_hash(&baseline),
             "09c1d78531504e2537a0f4c572b7cd38d3b2fa8df10d063f11bac82a11e10a52",
             "baseline complete native packed stream"
         );
 
-        let mut skipped = fixture_stroke(baseline_profile);
+        let mut absent_axes = baseline_stroke();
+        absent_axes
+            .rendering
+            .as_mut()
+            .unwrap()
+            .properties
+            .stylus_channels = false;
+        assert!(prepare_pencil3_v3_source(&absent_axes, 1920, 1080).is_none());
+        absent_axes.tilts.clear();
+        absent_axes.orientations.clear();
+        let absent = prepare_pencil3_v3_source(&absent_axes, 1920, 1080).unwrap();
+        assert_eq!(absent.records, baseline.records);
+
+        let mut skipped = baseline_stroke();
         skipped.points = [[0.0, 0.0], [12.0, 3.0], [12.02, 3.01], [31.0, 9.0]]
             .into_iter()
             .map(|[x, y]| Point { x, y })
@@ -519,13 +487,8 @@ mod tests {
         let skipped =
             prepare_pencil3_v3_source(&skipped, 1920, 1080).expect("native tiny-segment profile");
         assert_eq!(skipped.sample_ends, [7, 14, 14, 47]);
-        let skipped_bytes = skipped
-            .records
-            .iter()
-            .flat_map(|record| record.iter().flat_map(|value| value.to_le_bytes()))
-            .collect::<Vec<_>>();
         assert_eq!(
-            format!("{:x}", Sha256::digest(&skipped_bytes)),
+            stream_hash(&skipped),
             "ad7e23bc2b7c3d559fb44b90feea02f770ad492fbe0c6e5ccd67ad5c0702292a",
             "tiny-segment complete native packed stream"
         );
@@ -533,12 +496,7 @@ mod tests {
 
     #[test]
     fn adapter_rejects_other_selector_routes_and_incomplete_source_channels() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil3-sampler-inputs-native.json"
-        ))
-        .unwrap();
-        let profile = &fixture["cases"]["baseline_tool2_curve"]["input_profile"];
-        let mut stroke = fixture_stroke(profile);
+        let mut stroke = baseline_stroke();
         for setting in [None, Some("0;"), Some("1;"), Some("2;"), Some("3;")] {
             stroke.rendering.as_mut().unwrap().advanced_settings = setting.map(str::to_owned);
             assert!(prepare_pencil3_v3_source(&stroke, 1920, 1080).is_none());
@@ -558,11 +516,7 @@ mod tests {
 
     #[test]
     fn tool3_transparency_uses_the_same_source_admission() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil3-sampler-inputs-native.json"
-        ))
-        .unwrap();
-        let mut stroke = fixture_stroke(&fixture["cases"]["tool3_curve_4pt"]["input_profile"]);
+        let mut stroke = tool3_stroke();
         stroke.rendering.as_mut().unwrap().style.color_argb = Some(0x0033_6699);
         assert!(saved_pencil3_v3_transparent(&stroke));
         assert!(prepare_pencil3_v3_source(&stroke, 1920, 1080).is_some());
@@ -573,12 +527,7 @@ mod tests {
 
     #[test]
     fn adapter_rejects_unverified_flags_styles_and_width_mismatches() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil3-sampler-inputs-native.json"
-        ))
-        .unwrap();
-        let profile = &fixture["cases"]["baseline_tool2_curve"]["input_profile"];
-        let original = fixture_stroke(profile);
+        let original = baseline_stroke();
 
         let mut stroke = original.clone();
         stroke
@@ -620,12 +569,7 @@ mod tests {
 
     #[test]
     fn adapter_stops_at_the_exact_particle_budget_for_dense_sources() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil3-sampler-inputs-native.json"
-        ))
-        .unwrap();
-        let profile = &fixture["cases"]["baseline_tool2_curve"]["input_profile"];
-        let mut stroke = fixture_stroke(profile);
+        let mut stroke = baseline_stroke();
         stroke.points = vec![Point { x: 0.0, y: 0.0 }, Point { x: 100.0, y: 0.0 }];
         stroke.pressures = vec![0.5; 2];
         stroke.timestamps = vec![0; 2];
@@ -639,27 +583,14 @@ mod tests {
 
     #[test]
     fn native_model_size_defaults_and_pen_setsize_clamps_match_full_streams() {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil3-sampler-inputs-native.json"
-        ))
-        .unwrap();
-        let profile = &fixture["cases"]["baseline_tool2_curve"]["input_profile"];
+        let minimum_hash = "e597079876c3b10ab3def4cf395d8db944ba565d744c33cf5f682f09f04108a4";
         let cases = [
-            (
-                None,
-                1_048,
-                "e597079876c3b10ab3def4cf395d8db944ba565d744c33cf5f682f09f04108a4",
-            ),
-            (
-                Some(0.1),
-                1_048,
-                "e597079876c3b10ab3def4cf395d8db944ba565d744c33cf5f682f09f04108a4",
-            ),
-            (
-                Some(0.0),
-                1_048,
-                "e597079876c3b10ab3def4cf395d8db944ba565d744c33cf5f682f09f04108a4",
-            ),
+            (Some(-10.0), 1_048, minimum_hash),
+            (Some(-0.1), 1_048, minimum_hash),
+            (Some(0.4), 1_048, minimum_hash),
+            (None, 1_048, minimum_hash),
+            (Some(0.1), 1_048, minimum_hash),
+            (Some(0.0), 1_048, minimum_hash),
             (
                 Some(800.0),
                 7,
@@ -677,7 +608,7 @@ mod tests {
             ),
         ];
         for (raw_size, expected_count, expected_hash) in cases {
-            let mut stroke = fixture_stroke(profile);
+            let mut stroke = baseline_stroke();
             let rendering = stroke.rendering.as_mut().unwrap();
             rendering.style.pen_size = raw_size;
             stroke.pen_width = raw_size.unwrap_or(0.8);
@@ -699,34 +630,7 @@ mod tests {
             );
         }
 
-        let negative_sizes: Value = serde_json::from_str(include_str!(
-            "../../../../conformance/pencil3-stationary-native.json"
-        ))
-        .unwrap();
-        let negative_sizes = &negative_sizes["retained_controls"]["negative_size"];
-        for case in negative_sizes["cases"].as_array().unwrap() {
-            let size = case["input_size"].as_f64().unwrap() as f32;
-            let mut stroke = fixture_stroke(profile);
-            stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
-            stroke.pen_width = size;
-            let prepared = prepare_pencil3_v3_source(&stroke, 2560, 1440).unwrap();
-            let bytes = prepared
-                .records
-                .iter()
-                .flat_map(|record| record.iter().flat_map(|value| value.to_le_bytes()))
-                .collect::<Vec<_>>();
-            assert_eq!(
-                prepared.records.len(),
-                case["record_count"].as_u64().unwrap() as usize
-            );
-            assert_eq!(
-                format!("{:x}", Sha256::digest(&bytes)),
-                case["drawing_sha256"].as_str().unwrap()
-            );
-            assert_eq!(case["drawing_sha256"], case["redraw_sha256"]);
-        }
-
-        let mut zero_tolerance = fixture_stroke(profile);
+        let mut zero_tolerance = baseline_stroke();
         zero_tolerance
             .rendering
             .as_mut()

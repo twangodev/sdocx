@@ -1,113 +1,15 @@
-# Byte-compiled / optimized / DLL files
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-
-# Distribution / packaging
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-!/web/src/lib/
-!/web/src/lib/**
-lib64/
-parts/
-sdist/
-var/
-wheels/
-share/python-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-MANIFEST
-
-# PyInstaller
-*.manifest
-*.spec
-
-# Installer logs
-pip-log.txt
-pip-delete-this-directory.txt
-
-# Unit test / coverage reports
-htmlcov/
-.tox/
-.nox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-*.py,cover
-.hypothesis/
-.pytest_cache/
-.ruff_cache/
-cover/
-
-# Translations
-*.mo
-*.pot
-
-# Environments
-.env
-.venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
-
-# pyenv
-# .python-version
-
-# pdm
-.pdm.toml
-.pdm-python
-.pdm-build/
-
-# PEP 582
-__pypackages__/
-
-# Celery
-celerybeat-schedule
-celerybeat.pid
-
-# SageMath
-*.sage.py
-
-# Type checkers
-.mypy_cache/
-.dmypy.json
-dmypy.json
-.pyre/
-.pytype/
-
-# Cython debug symbols
-cython_debug/
-
-# Sphinx docs
-docs/_build/
-
-# mkdocs
-/site
-
-# Logs
-*.log
-
-# Rust
 target/
+*.log
+.env
 
-# Reverse Engineering
+# Local research and external corpus checkout
 /tmp/
 /scratch/
+/hf/
+/.venv/
+/.ruff_cache/
+__pycache__/
 
-# Private note-derived native capture inputs and evidence.
 /conformance/pencil2-v14-backdrops/
 /conformance/pencil2-v14-real-backdrop-native.json
 /conformance/pencil2-v14-real-backdrop-full-native.json
@@ -121,5 +23,4 @@ target/
 /web/test-results/
 /web/.wrangler/
 
-# JetBrains IDEs
 .idea/

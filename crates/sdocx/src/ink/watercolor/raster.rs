@@ -209,15 +209,4 @@ impl Plan {
         }
         Ok(pixels)
     }
-
-    #[cfg(all(test, feature = "serde"))]
-    pub(crate) fn mask_with_trace(&self, index: usize) -> (Vec<[u8; 4]>, Vec<[u8; 4]>) {
-        let mut mask = self.empty_mask().unwrap();
-        let mut trace = Vec::new();
-        for stamp in &self.stamps {
-            self.stamp(stamp, &mut mask);
-            trace.push(mask[index]);
-        }
-        (mask, trace)
-    }
 }

@@ -4,8 +4,6 @@
 use super::path::{P, Quad};
 use crate::Point;
 
-#[cfg(all(test, feature = "serde"))]
-mod paint;
 pub(crate) mod raster;
 mod shader;
 mod source;
@@ -104,27 +102,6 @@ enum DrawableVersion {
     V2,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MathProfile {
-    /// Direct glibc 2.41 `sincosf` FMA implementation used by the older captures.
-    GlibcSincosfFma,
-    /// V22 capture callback: Python `math.sin` and `math.cos` on the exact f32
-    /// input promoted to f64, each result independently rounded back to f32.
-    #[cfg(all(test, feature = "serde"))]
-    CapturePythonDoubleSinCos,
-}
-
-impl DrawableVersion {
-    #[cfg(test)]
-    fn from_observed_class(name: &str) -> Option<Self> {
-        match name {
-            "WaterColorBrushStrokeDrawableGLV1" => Some(Self::V1),
-            "WaterColorBrushStrokeDrawableGLV2" => Some(Self::V2),
-            _ => None,
-        }
-    }
-}
-
 struct SavedStrokeInput<'a> {
     points: &'a [Point],
     pressures: &'a [f64],
@@ -171,14 +148,6 @@ impl SampleError {
 fn sample_saved_stroke(
     input: SavedStrokeInput<'_>,
     version: DrawableVersion,
-) -> Result<Vec<[f32; 6]>, SampleError> {
-    sample_saved_stroke_with_math(input, version, MathProfile::GlibcSincosfFma)
-}
-
-fn sample_saved_stroke_with_math(
-    input: SavedStrokeInput<'_>,
-    version: DrawableVersion,
-    math_profile: MathProfile,
 ) -> Result<Vec<[f32; 6]>, SampleError> {
     let n = input.points.len();
     if !(2..=MAX_INPUT_POINTS).contains(&n)
@@ -298,18 +267,7 @@ fn sample_saved_stroke_with_math(
                 return Err(SampleError::OutputLimit);
             }
             let p = curve.at(distance);
-            let (sin, cos) = match math_profile {
-                MathProfile::GlibcSincosfFma => host_math::sincosf_bounded(phase),
-                #[cfg(all(test, feature = "serde"))]
-                MathProfile::CapturePythonDoubleSinCos
-                    if phase.is_finite() && (0.0..=TAU).contains(&phase) =>
-                {
-                    Some(((phase as f64).sin() as f32, (phase as f64).cos() as f32))
-                }
-                #[cfg(all(test, feature = "serde"))]
-                MathProfile::CapturePythonDoubleSinCos => None,
-            }
-            .ok_or(SampleError::InvalidPhase)?;
+            let (sin, cos) = host_math::sincosf_bounded(phase).ok_or(SampleError::InvalidPhase)?;
             output.push(Dib {
                 lanes: [
                     p.x,
@@ -367,97 +325,4 @@ fn alpha_lane(alpha_state: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{DrawableVersion, Point, SavedStrokeInput, sample_saved_stroke};
-    use serde_json::Value;
-    use sha2::{Digest, Sha256};
-
-    const FIXTURE: &str = include_str!("../../../../conformance/watercolor-native.json");
-    const NATIVE_STREAMS: &[u8] = include_bytes!("../../../../conformance/watercolor-native.bin");
-
-    fn f32_array(value: &Value) -> Vec<f64> {
-        value
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_f64().unwrap())
-            .collect()
-    }
-
-    fn digest(bytes: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(bytes))
-    }
-
-    #[test]
-    fn saved_stroke_v1_v2_match_native_addpoint_streams() {
-        let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
-        assert_eq!(fixture["schema"], "sdocx-watercolor-native-v1");
-        assert_eq!(NATIVE_STREAMS.len(), 720);
-        assert_eq!(
-            digest(NATIVE_STREAMS),
-            fixture["stream"]["sha256"].as_str().unwrap()
-        );
-        let cases = fixture["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 2);
-
-        for case in cases {
-            let observed_class = case["selected_drawable_class"].as_str().unwrap();
-            let version = DrawableVersion::from_observed_class(observed_class).unwrap();
-            let input = &case["input"];
-            let point_rows = input["points_xy"].as_array().unwrap();
-            let points: Vec<Point> = point_rows
-                .iter()
-                .map(|p| Point {
-                    x: p[0].as_f64().unwrap(),
-                    y: p[1].as_f64().unwrap(),
-                })
-                .collect();
-            let pressures = f32_array(&input["pressure"]);
-            let timestamps: Vec<i64> = input["timestamps"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|t| t.as_i64().unwrap())
-                .collect();
-            let canvas = input["canvas"].as_array().unwrap();
-            let input = SavedStrokeInput {
-                points: &points,
-                pressures: &pressures,
-                timestamps: &timestamps,
-                pen_size: input["pen_size"].as_f64().unwrap() as f32,
-                color_argb: u32::from_str_radix(
-                    input["color_argb"]
-                        .as_str()
-                        .unwrap()
-                        .trim_start_matches("0x"),
-                    16,
-                )
-                .unwrap(),
-                color_type: input["color_type"].as_u64().unwrap() as u8,
-                stroke_type: input["stroke_type"].as_u64().unwrap() as u8,
-                curve_enabled: input["curve_enabled"].as_bool().unwrap(),
-                tool_type: input["tool_type"].as_u64().unwrap() as u8,
-                canvas: [
-                    canvas[0].as_u64().unwrap() as u32,
-                    canvas[1].as_u64().unwrap() as u32,
-                ],
-            };
-            let actual = sample_saved_stroke(input, version).unwrap();
-            let expected_offset = case["stream_offset_bytes"].as_u64().unwrap() as usize;
-            let expected_count = case["record_count"].as_u64().unwrap() as usize;
-            assert_eq!(actual.len(), expected_count);
-            for (i, row) in actual.iter().enumerate() {
-                for (lane, value) in row.iter().enumerate() {
-                    let offset = expected_offset + (i * 6 + lane) * 4;
-                    let expected =
-                        f32::from_le_bytes(NATIVE_STREAMS[offset..offset + 4].try_into().unwrap());
-                    assert_eq!(
-                        value.to_bits(),
-                        expected.to_bits(),
-                        "{observed_class} row {i} lane {lane}"
-                    );
-                }
-            }
-        }
-    }
-}
+mod tests;

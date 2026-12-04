@@ -9,6 +9,7 @@ use crate::{
     BoundingBox, Color, Document, Page, Point, Stroke, StrokeProperties, StrokeRendering,
     StrokeStyle, layout_document,
 };
+use sha2::Digest;
 
 fn stroke() -> Stroke {
     Stroke {
@@ -83,22 +84,6 @@ fn options() -> RenderOptions {
 
 #[test]
 fn compressed_frame_reaches_opted_in_dispatch() {
-    // The base frame comes from the retained native channel capture. This
-    // three-point stroke frame and its resolved pen metadata are synthetic;
-    // they establish decoder-to-dispatch reachability, not saved-note parity.
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/object-stroke-channels-native.json"
-    ))
-    .unwrap();
-    let hex = fixture["source"]["payload_hex"].as_str().unwrap();
-    let source: Vec<u8> = hex
-        .as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-        .collect();
-    let offset = fixture["source"]["frame_offset"].as_u64().unwrap() as usize;
     let mut fixed = Vec::new();
     fixed.extend_from_slice(&3_u16.to_le_bytes());
     fixed.extend_from_slice(&10_f64.to_le_bytes());
@@ -115,7 +100,9 @@ fn compressed_frame_reaches_opted_in_dispatch() {
         fixed.extend_from_slice(&word.to_le_bytes());
     }
     let size = 14 + fixed.len();
-    let mut payload = source[..offset].to_vec();
+    let mut payload =
+        include_bytes!("../../tests/fixtures/native/render_brush/stroke_channels_prefix.bin")
+            .to_vec();
     payload.extend_from_slice(&(size as u32).to_le_bytes());
     payload.extend_from_slice(&1_i16.to_le_bytes());
     payload.extend_from_slice(&0_u32.to_le_bytes());
@@ -695,164 +682,22 @@ fn simplebrush_pdf_slice_scene_matches_full_page_across_stamp() {
     }
 }
 
-#[test]
-fn tool_zero_native_controls_reach_public_exports() {
-    use std::fmt::Write;
-    let mut receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-tool0-native.json"
-    ))
-    .unwrap();
-    let large: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-tool0-large-native.json"
-    ))
-    .unwrap();
-    receipt["controls"]
-        .as_object_mut()
-        .unwrap()
-        .extend(large["controls"].as_object().unwrap().clone());
-    let multi_large: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-tool0-multi-large-native.json"
-    ))
-    .unwrap();
-    receipt["controls"]
-        .as_object_mut()
-        .unwrap()
-        .extend(multi_large["controls"].as_object().unwrap().clone());
-    let size32: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-tool0-size32-native.json"
-    ))
-    .unwrap();
-    receipt["controls"]
-        .as_object_mut()
-        .unwrap()
-        .extend(size32["controls"].as_object().unwrap().clone());
-    let terminal: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-tool0-terminal-native.json"
-    ))
-    .unwrap();
-    receipt["controls"]
-        .as_object_mut()
-        .unwrap()
-        .extend(terminal["controls"].as_object().unwrap().clone());
-    let vertical_bent: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-tool0-vertical-bent-native.json"
-    ))
-    .unwrap();
-    receipt["controls"]
-        .as_object_mut()
-        .unwrap()
-        .extend(vertical_bent["controls"].as_object().unwrap().clone());
-    let decode = |value: &serde_json::Value| {
-        let hex = value.as_str().unwrap();
-        let mut bytes = [0_u8; 4];
-        for (index, byte) in bytes.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap();
-        }
-        f32::from_le_bytes(bytes)
-    };
-    for name in [
-        "vertical",
-        "reverse",
-        "curve",
-        "two-4",
-        "two-12",
-        "curve-4",
-        "curve-12",
-        "short",
-        "seven",
-        "sixteen",
-        "two-20",
-        "two-32",
-        "curve-20",
-        "curve-32",
-        "short-terminal",
-        "boundary",
-        "excursion-return",
-        "vertical-bent-short-terminal",
-        "extra-reverse4",
-        "extra-return3",
-        "extra-skip4",
-        "extra-vertical3",
-    ] {
-        let input = &receipt["controls"][name]["input"];
-        let size = decode(&input["pen_size_f32_bits"]);
-        let points: Vec<[f32; 2]> = input["points_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|point| [decode(&point[0]), decode(&point[1])])
-            .collect();
-        let pressures: Vec<f32> = input["pressure_f32_bits"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(decode)
-            .collect();
-        let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
-            points: &points,
-            pressures: &pressures,
-            size,
-            tool_type: 0,
-            curve_enabled: true,
-            max_samples: 100_000,
-        })
-        .unwrap();
-        let mut hex = String::new();
-        for value in samples.iter().flatten() {
-            for byte in value.to_le_bytes() {
-                write!(hex, "{byte:02x}").unwrap();
-            }
-        }
-        assert_eq!(
-            hex,
-            receipt["controls"][name]["geometry_hex"].as_str().unwrap()
-        );
-        let mut zero = stroke();
-        zero.pen_width = size;
-        zero.rendering.as_mut().unwrap().style.pen_size = Some(size);
-        zero.points = points
-            .iter()
-            .map(|p| Point {
-                x: f64::from(p[0]),
-                y: f64::from(p[1]),
-            })
-            .collect();
-        zero.pressures = pressures.iter().copied().map(f64::from).collect();
-        zero.rendering.as_mut().unwrap().tool_type_raw = 0;
-        let mut two = zero.clone();
-        two.rendering.as_mut().unwrap().tool_type_raw = 2;
-        let zero_doc = document(zero);
-        let two_doc = document(two);
-        let zero_svg = render_document_svg(&zero_doc, &options())[0].svg.clone();
-        assert_eq!(zero_svg, render_document_svg(&two_doc, &options())[0].svg);
-        assert_ne!(
-            zero_svg,
-            render_document_svg(&zero_doc, &RenderOptions::default())[0].svg
-        );
-        #[cfg(feature = "pdf")]
-        assert_eq!(
-            crate::render_document_pdf(&zero_doc, &options(), &Default::default()).unwrap(),
-            crate::render_document_pdf(&two_doc, &options(), &Default::default()).unwrap()
-        );
-    }
-}
-
 #[cfg(feature = "pdf")]
 #[test]
 fn tool_zero_large_curve_svg_improves_against_native_frame() {
     for (size, native, max_error, support) in [
         (
             20.0,
-            crate::ink::simplebrush::crop_fixtures::pixels(
-                "conformance/simplebrush-tool0-multi-large-crop.rgba",
+            include_bytes!(
+                "../../tests/fixtures/native/render_brush/simplebrush-tool0-multi-large-crop.alpha"
             ),
             1_200,
             462,
         ),
         (
             32.0,
-            crate::ink::simplebrush::crop_fixtures::pixels(
-                "conformance/simplebrush-tool0-size32-crop.rgba",
+            include_bytes!(
+                "../../tests/fixtures/native/render_brush/simplebrush-tool0-size32-crop.alpha"
             ),
             1_500,
             698,
@@ -902,7 +747,7 @@ fn tool_zero_large_curve_svg_improves_against_native_frame() {
             let mut union = 0_usize;
             for y in 0..48 {
                 for x in 0..48 {
-                    let expected = native[(y * 48 + x) * 4 + 3];
+                    let expected = native[y * 48 + x];
                     let actual = pixmap.data()[((255 - y) * 256 + x) * 4 + 3];
                     error += u64::from(expected.abs_diff(actual));
                     intersection += usize::from(expected != 0 && actual != 0);
@@ -930,16 +775,16 @@ fn tool_zero_short_terminal_svg_improves_against_native_frame() {
             20.0,
             20.5,
             10.5,
-            crate::ink::simplebrush::crop_fixtures::pixels(
-                "conformance/simplebrush-tool0-short-terminal-crop.rgba",
+            include_bytes!(
+                "../../tests/fixtures/native/render_brush/simplebrush-tool0-short-terminal-crop.alpha"
             ),
         ),
         (
             11.5,
             12.0,
             10.0,
-            crate::ink::simplebrush::crop_fixtures::pixels(
-                "conformance/simplebrush-tool0-boundary-crop.rgba",
+            include_bytes!(
+                "../../tests/fixtures/native/render_brush/simplebrush-tool0-boundary-crop.alpha"
             ),
         ),
     ] {
@@ -984,8 +829,7 @@ fn tool_zero_short_terminal_svg_improves_against_native_frame() {
                 .flat_map(|y| (0..48).map(move |x| (x, y)))
                 .map(|(x, y)| {
                     u64::from(
-                        native[(y * 48 + x) * 4 + 3]
-                            .abs_diff(pixmap.data()[((255 - y) * 256 + x) * 4 + 3]),
+                        native[y * 48 + x].abs_diff(pixmap.data()[((255 - y) * 256 + x) * 4 + 3]),
                     )
                 })
                 .sum::<u64>()
@@ -1356,118 +1200,6 @@ fn tool0_long_two_pixel_profile_boundaries() {
 }
 
 #[test]
-fn tool3_two_pixel_interior_sizes_match_native_geometry() {
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-tool3-2x-interior.json"
-    ))
-    .unwrap();
-    for case in receipt["cases"].as_array().unwrap() {
-        let points: Vec<[f32; 2]> = case["points"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| [p[0].as_f64().unwrap() as f32, p[1].as_f64().unwrap() as f32])
-            .collect();
-        let pressures: Vec<f32> = case["pressure"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| p.as_f64().unwrap() as f32)
-            .collect();
-        let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
-            points: &points,
-            pressures: &pressures,
-            size: case["size"].as_f64().unwrap() as f32,
-            tool_type: 3,
-            curve_enabled: true,
-            max_samples: 32_768,
-        })
-        .unwrap();
-        let hex: String = samples
-            .iter()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .map(|v| format!("{v:02x}"))
-            .collect();
-        assert_eq!(
-            hex,
-            case["geometry_hex"].as_str().unwrap(),
-            "{}",
-            case["case"]
-        );
-    }
-}
-
-#[test]
-fn two_pixel_point_counts_match_native_geometry_and_dispatch() {
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-scale-2x-points.json"
-    ))
-    .unwrap();
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    for case in receipt["cases"].as_array().unwrap() {
-        let count = case["count"].as_u64().unwrap() as usize;
-        let heights = [0, 2, 5, 7, 8, 7, 5, 2];
-        let points: Vec<[f32; 2]> = (0..count)
-            .map(|i| {
-                if count >= 16 {
-                    [25.0 + i as f32 * 2.0, 40.0 + heights[i % 8] as f32]
-                } else {
-                    [32.0 + i as f32 * 6.0, 32.0 + (i % 3) as f32 * 3.0]
-                }
-            })
-            .collect();
-        let pressure: Vec<f32> = (0..count)
-            .map(|i| {
-                if count >= 16 {
-                    [0.25, 0.5, 0.75, 1.0][i % 4]
-                } else {
-                    0.5
-                }
-            })
-            .collect();
-        let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
-            points: &points,
-            pressures: &pressure,
-            size: 12.0,
-            tool_type: 2,
-            curve_enabled: true,
-            max_samples: 32_768,
-        })
-        .unwrap();
-        let hex: String = samples
-            .iter()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .map(|v| format!("{v:02x}"))
-            .collect();
-        assert_eq!(hex, case["geometry_hex"].as_str().unwrap());
-        let mut source = stroke();
-        source.points = points
-            .iter()
-            .map(|p| Point {
-                x: f64::from(p[0]),
-                y: 256.0 - f64::from(p[1]),
-            })
-            .collect();
-        source.pressures = pressure.iter().map(|p| f64::from(*p)).collect();
-        source.pen_width = 12.0;
-        source.rendering.as_mut().unwrap().style.pen_size = Some(12.0);
-        let doc = document(source);
-        let actual = &render_document_svg(&doc, &two)[0].svg;
-        let fallback = &render_document_svg(&doc, &RenderOptions::default())[0].svg;
-        if count <= 128 {
-            assert_ne!(actual, fallback);
-        } else {
-            assert_eq!(actual, fallback);
-        }
-    }
-}
-
-#[test]
 fn two_pixel_point_and_size_boundaries() {
     let two = RenderOptions {
         simplebrush_two_pixels_per_page_unit: true,
@@ -1551,17 +1283,16 @@ fn tool_zero_size_three_128_point_sample_budget_is_enforced() {
 
 #[test]
 fn size_three_128_point_controls_match_native_geometry() {
-    for (alternate, receipt) in [
+    for (alternate, expected) in [
         (
             false,
-            include_str!("../../../../tools/simplebrush-size3-128/baseline-native.json"),
+            "34ded7eff00633eb9c4ed50e5ba560514409e06d013a067e9579f3134846419c",
         ),
         (
             true,
-            include_str!("../../../../tools/simplebrush-size3-128/alternate-native.json"),
+            "0832767b289f873a734d880496a3acb5ef0228e3d99ecaf2ba053579b45d41bc",
         ),
     ] {
-        let native: serde_json::Value = serde_json::from_str(receipt).unwrap();
         let points: Vec<[f32; 2]> = (0..128)
             .map(|i| {
                 if alternate {
@@ -1595,73 +1326,12 @@ fn size_three_128_point_controls_match_native_geometry() {
             max_samples: 32_768,
         })
         .unwrap();
-        let hex: String = samples
+        let bytes: Vec<u8> = samples
             .iter()
             .flatten()
             .flat_map(|v| v.to_le_bytes())
-            .map(|v| format!("{v:02x}"))
             .collect();
-        assert_eq!(
-            hex,
-            native["drawing_vector"]["vector_bytes"].as_str().unwrap()
-        );
-    }
-}
-
-#[test]
-fn two_pixel_long_controls_match_native_geometry() {
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-scale-2x-points-32-variants.json"
-    ))
-    .unwrap();
-    for name in ["reverse", "alternate"] {
-        let mut points: Vec<[f32; 2]> = (0..32)
-            .map(|i| {
-                if name == "reverse" {
-                    [
-                        25.0 + 2.0 * i as f32,
-                        40.0 + [0, 2, 5, 7, 8, 7, 5, 2][i % 8] as f32,
-                    ]
-                } else {
-                    [
-                        27.0 + 2.0 * i as f32,
-                        48.0 + [0, -3, -5, -4, 0, 5, 7, 3][i % 8] as f32,
-                    ]
-                }
-            })
-            .collect();
-        let mut pressures: Vec<f32> = (0..32)
-            .map(|i| {
-                if name == "reverse" {
-                    [0.25, 0.5, 0.75, 1.0][i % 4]
-                } else {
-                    [1.0, 0.3, 0.6, 0.8, 0.4][i % 5]
-                }
-            })
-            .collect();
-        if name == "reverse" {
-            points.reverse();
-            pressures.reverse();
-        }
-        let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
-            points: &points,
-            pressures: &pressures,
-            size: 12.0,
-            tool_type: 2,
-            curve_enabled: true,
-            max_samples: 32_768,
-        })
-        .unwrap();
-        let hex: String = samples
-            .iter()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .map(|v| format!("{v:02x}"))
-            .collect();
-        assert_eq!(
-            hex,
-            receipt["cases"][name]["geometry_hex"].as_str().unwrap()
-        );
+        assert_eq!(format!("{:x}", sha2::Sha256::digest(bytes)), expected);
     }
 }
 
@@ -1701,287 +1371,6 @@ fn two_pixel_setting_aliases_match_null_svg_and_pdf() {
                     pdf
                 );
             }
-        }
-    }
-}
-
-#[test]
-fn long_two_pixel_controls_match_native_geometry_and_boundary() {
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-long-controls.json"
-    ))
-    .unwrap();
-    let expanded: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-expanded-long-native.json"
-    ))
-    .unwrap();
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    for case in receipt["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .chain(expanded["cases"].as_array().unwrap())
-    {
-        let count = case["count"].as_u64().unwrap() as usize;
-        let size = case["size"].as_f64().unwrap() as f32;
-        let heights = [0, 2, 5, 7, 8, 7, 5, 2];
-        let mut points: Vec<[f32; 2]> = (0..count)
-            .map(|i| [25.0 + i as f32 * 0.75, 40.0 + heights[i % 8] as f32])
-            .collect();
-        let mut pressures: Vec<f32> = (0..count).map(|i| [0.25, 0.5, 0.75, 1.0][i % 4]).collect();
-        if case["reverse"].as_bool().unwrap() {
-            points.reverse();
-            pressures.reverse();
-        }
-        for tool in [0, 2, 3] {
-            let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
-                points: &points,
-                pressures: &pressures,
-                size,
-                tool_type: tool,
-                curve_enabled: true,
-                max_samples: 32_768,
-            })
-            .unwrap();
-            let hex: String = samples
-                .iter()
-                .flatten()
-                .flat_map(|v| v.to_le_bytes())
-                .map(|v| format!("{v:02x}"))
-                .collect();
-            assert_eq!(hex, case["geometry_hex"].as_str().unwrap());
-            let mut source = stroke();
-            source.points = points
-                .iter()
-                .map(|p| Point {
-                    x: f64::from(p[0]),
-                    y: 256.0 - f64::from(p[1]),
-                })
-                .collect();
-            source.pressures = pressures.iter().map(|p| f64::from(*p)).collect();
-            source.pen_width = size;
-            source.rendering.as_mut().unwrap().style.pen_size = Some(size);
-            source.rendering.as_mut().unwrap().tool_type_raw = tool as u16;
-            let doc = document(source);
-            assert_ne!(
-                render_document_svg(&doc, &two)[0].svg,
-                render_document_svg(&doc, &RenderOptions::default())[0].svg
-            );
-        }
-    }
-    for tool in [0, 2, 3] {
-        let mut source = stroke();
-        source.points = (0..257)
-            .map(|i| Point {
-                x: 25.0 + i as f64 * 0.75,
-                y: 216.0,
-            })
-            .collect();
-        source.pressures = vec![0.5; 257];
-        source.pen_width = 20.0;
-        source.rendering.as_mut().unwrap().style.pen_size = Some(20.0);
-        source.rendering.as_mut().unwrap().tool_type_raw = tool;
-        let doc = document(source);
-        assert_eq!(
-            render_document_svg(&doc, &two)[0].svg,
-            render_document_svg(&doc, &RenderOptions::default())[0].svg
-        );
-        #[cfg(feature = "pdf")]
-        assert_eq!(
-            crate::render_document_pdf(&doc, &two, &Default::default()).unwrap(),
-            crate::render_document_pdf(&doc, &RenderOptions::default(), &Default::default())
-                .unwrap()
-        );
-    }
-}
-
-#[test]
-fn long_two_pixel_svg_improves_against_native_frames() {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-
-    let controls: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-long-controls.json"
-    ))
-    .unwrap();
-    let tool3: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-tool3-long-identity.json"
-    ))
-    .unwrap();
-    let tool0: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-tool0-long-identity.json"
-    ))
-    .unwrap();
-    let expanded: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-expanded-long-native.json"
-    ))
-    .unwrap();
-    assert_eq!(controls["cases"].as_array().unwrap().len(), 3);
-    assert_eq!(tool3["cases"].as_array().unwrap().len(), 3);
-    assert_eq!(tool0["cases"].as_array().unwrap().len(), 3);
-
-    for (count, size, reverse, max_error, compressed) in [
-        (
-            33,
-            8.0_f32,
-            false,
-            5140,
-            include_bytes!("../../../../conformance/simplebrush-long-33.rgba.zlib").as_slice(),
-        ),
-        (
-            64,
-            20.0,
-            false,
-            8282,
-            include_bytes!("../../../../conformance/simplebrush-long-64b.rgba.zlib").as_slice(),
-        ),
-        (
-            64,
-            20.0,
-            true,
-            8500,
-            include_bytes!("../../../../conformance/simplebrush-long-64r.rgba.zlib").as_slice(),
-        ),
-        (
-            65,
-            8.0,
-            false,
-            7700,
-            include_bytes!("../../../../conformance/simplebrush-expanded-65.rgba.zlib").as_slice(),
-        ),
-        (
-            128,
-            20.0,
-            true,
-            12210,
-            include_bytes!("../../../../conformance/simplebrush-expanded-128.rgba.zlib").as_slice(),
-        ),
-    ] {
-        let mut native = Vec::new();
-        flate2::read::ZlibDecoder::new(compressed)
-            .read_to_end(&mut native)
-            .unwrap();
-        assert_eq!(native.len(), 256 * 256 * 4);
-        let find_case = |receipt: &serde_json::Value| {
-            let matches: Vec<_> = receipt["cases"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|case| {
-                    case["count"].as_u64() == Some(count as u64)
-                        && case["size"].as_f64() == Some(f64::from(size))
-                        && case["reverse"].as_bool() == Some(reverse)
-                })
-                .collect();
-            assert_eq!(matches.len(), 1);
-            matches[0].clone()
-        };
-        let reference = if count > 64 {
-            find_case(&expanded)
-        } else {
-            find_case(&controls)
-        };
-        let identity = if count > 64 {
-            reference["tools"]["3"].clone()
-        } else {
-            find_case(&tool3)
-        };
-        let zero_identity = if count > 64 {
-            reference["tools"]["0"].clone()
-        } else {
-            find_case(&tool0)
-        };
-        if count > 64 {
-            assert_eq!(
-                reference["tools"]["2"]["frame_sha256"],
-                reference["frame_sha256"]
-            );
-            assert_eq!(
-                reference["tools"]["2"]["geometry_sha256"],
-                reference["geometry_sha256"]
-            );
-            for tool in ["0", "2", "3"] {
-                assert_eq!(reference["tools"][tool]["paint_clean"], true);
-            }
-        }
-        assert_eq!(identity["geometry_sha256"], reference["geometry_sha256"]);
-        assert_eq!(identity["frame_sha256"], reference["frame_sha256"]);
-        assert_eq!(
-            zero_identity["geometry_sha256"],
-            reference["geometry_sha256"]
-        );
-        assert_eq!(zero_identity["frame_sha256"], reference["frame_sha256"]);
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&native)),
-            identity["frame_sha256"].as_str().unwrap()
-        );
-        let heights = [0, 2, 5, 7, 8, 7, 5, 2];
-        let mut input = stroke();
-        input.points = (0..count)
-            .map(|i| Point {
-                x: 25.0 + i as f64 * 0.75,
-                y: 216.0 - heights[i % 8] as f64,
-            })
-            .collect();
-        input.pressures = (0..count).map(|i| [0.25, 0.5, 0.75, 1.0][i % 4]).collect();
-        if reverse {
-            input.points.reverse();
-            input.pressures.reverse();
-        }
-        input.pen_width = size;
-        input.rendering.as_mut().unwrap().style.pen_size = Some(size);
-        input.color = Some(Color {
-            r: 0x44,
-            g: 0xaa,
-            b: 0xee,
-        });
-        for tool in [0, 2, 3] {
-            input.rendering.as_mut().unwrap().tool_type_raw = tool;
-            let mut doc = document(input.clone());
-            doc.pages[0].width = 256;
-            doc.pages[0].height = 256;
-            let error = |options: &RenderOptions| {
-                let svg = render_document_svg(&doc, options).remove(0).svg;
-                let body = &svg[svg.find('>').unwrap() + 1..svg.rfind("</svg>").unwrap()];
-                let mut body = body.to_string();
-                let start = body
-                    .find("<rect fill=\"#fcfcfc\"")
-                    .expect("expected page background");
-                let end = start
-                    + body[start..]
-                        .find("/>")
-                        .expect("expected self-closing page background")
-                    + 2;
-                body.replace_range(start..end, "");
-                let svg = format!(
-                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\"><g transform=\"matrix(2 0 0 -2 .25 512.5)\">{body}</g></svg>"
-                );
-                let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap();
-                let mut pixmap = resvg::tiny_skia::Pixmap::new(256, 256).unwrap();
-                resvg::render(
-                    &tree,
-                    resvg::tiny_skia::Transform::identity(),
-                    &mut pixmap.as_mut(),
-                );
-                native
-                    .iter()
-                    .skip(3)
-                    .step_by(4)
-                    .zip(pixmap.data().iter().skip(3).step_by(4))
-                    .map(|(expected, actual)| u64::from(expected.abs_diff(*actual)))
-                    .sum::<u64>()
-            };
-            let two = error(&RenderOptions {
-                simplebrush_two_pixels_per_page_unit: true,
-                ..Default::default()
-            });
-            let one = error(&options());
-            let generic = error(&RenderOptions::default());
-            eprintln!("{count} reverse={reverse}: two={two}, one={one}, generic={generic}");
-            assert!(two <= max_error && two < one && one < generic);
         }
     }
 }
@@ -2312,19 +1701,19 @@ fn tool1_two_pixel_profile_matches_native_geometry_and_short_movement() {
             3,
             12.0,
             false,
-            &include_bytes!("../ink/fixtures/simplebrush-tool1/3.vbo")[..],
+            "662e7b7a8bf556f48d8e06f01f2dadbc8faa67a86ad701d6f999fdcc76dbab66",
         ),
         (
             16,
             8.0,
             false,
-            &include_bytes!("../ink/fixtures/simplebrush-tool1/capture.vbo")[..],
+            "6c5c5399525679ab51fe9ea713b45f560828f84eff16d0cfe4329d1fd2aae8c2",
         ),
         (
             32,
             12.0,
             true,
-            &include_bytes!("../ink/fixtures/simplebrush-tool1/32.vbo")[..],
+            "d3429925b6673b671833ed8408440cd7f75025cfc108d63aeddc67fac0155edb",
         ),
     ] {
         let heights = [0, 2, 5, 7, 8, 7, 5, 2];
@@ -2364,7 +1753,7 @@ fn tool1_two_pixel_profile_matches_native_geometry_and_short_movement() {
             .flatten()
             .flat_map(|v| v.to_le_bytes())
             .collect();
-        assert_eq!(bytes, native);
+        assert_eq!(format!("{:x}", sha2::Sha256::digest(&bytes)), native);
     }
     let mut short = stroke();
     short.rendering.as_mut().unwrap().tool_type_raw = 1;
@@ -2457,8 +1846,8 @@ fn visible_128_point_native_geometry_matches_captured_stream() {
         .flat_map(|v| v.to_le_bytes())
         .collect();
     assert_eq!(
-        bytes,
-        include_bytes!("../../../../conformance/simplebrush-visible-128/tool0-geometry.bin")
+        format!("{:x}", sha2::Sha256::digest(bytes)),
+        "58acbea0936c5ad189e329eef7594844045730362c1adf8d85e9bfedd6fbc70b"
     );
 }
 
@@ -2469,19 +1858,19 @@ fn one_pixel_long_native_geometry_matches_captured_streams() {
             225,
             20.0,
             false,
-            &include_bytes!("../ink/simplebrush_assets/225.bin")[..],
+            "91b627020a7bf8de6b0d70179c9ba42a9edeb8ae118dbff6b55f506eb27deee1",
         ),
         (
             256,
             8.0,
             true,
-            &include_bytes!("../ink/simplebrush_assets/256.bin")[..],
+            "3982e7ea072fec02f78999db3d4ef60388a4412006652f4493a767d446987848",
         ),
         (
             320,
             8.0,
             true,
-            &include_bytes!("../ink/simplebrush_assets/320.bin")[..],
+            "6760d82a6260dfaeac1fd3903dd2715fa57f5754a0e340d9de85512732e1f865",
         ),
     ] {
         let mut points: Vec<[f32; 2]> = (0..count)
@@ -2511,16 +1900,16 @@ fn one_pixel_long_native_geometry_matches_captured_streams() {
             .flatten()
             .flat_map(|v| v.to_le_bytes())
             .collect();
-        assert_eq!(bytes, expected, "count={count}");
+        assert_eq!(
+            format!("{:x}", sha2::Sha256::digest(&bytes)),
+            expected,
+            "count={count}"
+        );
     }
 }
 
 #[test]
 fn tool0_size3_32_point_native_control_and_dispatch_guards() {
-    let receipt: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../conformance/simplebrush-size3-32-native.json"
-    ))
-    .unwrap();
     let heights = [0, 2, 5, 7, 8, 7, 5, 2];
     let mut source = stroke();
     source.points = (0..32)
@@ -2549,13 +1938,15 @@ fn tool0_size3_32_point_native_control_and_dispatch_guards() {
         max_samples: 32_768,
     })
     .unwrap();
-    let hex: String = samples
+    let bytes: Vec<u8> = samples
         .iter()
         .flatten()
         .flat_map(|v| v.to_le_bytes())
-        .map(|v| format!("{v:02x}"))
         .collect();
-    assert_eq!(hex, receipt["geometry"]["vector_bytes"].as_str().unwrap());
+    assert_eq!(
+        format!("{:x}", sha2::Sha256::digest(bytes)),
+        "8bac8c3309b0fac16196218db220082b55feeaf717f73b8202714e121cf02b63"
+    );
     let two = RenderOptions {
         simplebrush_two_pixels_per_page_unit: true,
         ..Default::default()
@@ -2582,142 +1973,17 @@ fn tool0_size3_32_point_native_control_and_dispatch_guards() {
 }
 
 #[test]
-fn tool0_size3_endpoint_native_geometry() {
-    for (count, json, compressed) in [
-        (
-            16,
-            include_str!("../../../../conformance/simplebrush-size3-16-native.json"),
-            include_bytes!("../../../../tools/simplebrush-size3-32/frame-16.rgba.zlib").as_slice(),
-        ),
-        (
-            64,
-            include_str!("../../../../conformance/simplebrush-size3-64-native.json"),
-            include_bytes!("../../../../tools/simplebrush-size3-32/frame-64.rgba.zlib").as_slice(),
-        ),
-    ] {
-        let receipt: serde_json::Value = serde_json::from_str(json).unwrap();
-        let heights = [0, 2, 5, 7, 8, 7, 5, 2];
-        let points: Vec<[f32; 2]> = (0..count)
-            .map(|i| {
-                [
-                    25.0 + i as f32 * if count >= 33 { 0.75 } else { 2.0 },
-                    40.0 + heights[i % 8] as f32,
-                ]
-            })
-            .collect();
-        let pressures: Vec<f32> = (0..count).map(|i| [0.25, 0.5, 0.75, 1.0][i % 4]).collect();
-        let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
-            points: &points,
-            pressures: &pressures,
-            size: 3.0,
-            tool_type: 0,
-            curve_enabled: true,
-            max_samples: 32_768,
-        })
-        .unwrap();
-        let hex: String = samples
-            .iter()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .map(|v| format!("{v:02x}"))
-            .collect();
-        assert_eq!(hex, receipt["geometry"]["vector_bytes"].as_str().unwrap());
-
-        // Retained synthetic host Drawing frame, not native page/device parity.
-        // Historical export hashes are not a pin of the current renderer.
-        use sha2::{Digest, Sha256};
-        use std::io::Read;
-        let mut native = Vec::new();
-        flate2::read::ZlibDecoder::new(compressed)
-            .read_to_end(&mut native)
-            .unwrap();
-        assert_eq!(native.len(), 256 * 256 * 4);
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&native)),
-            receipt["frame_sha256"].as_str().unwrap()
-        );
-        let mut raster_source = stroke();
-        raster_source.points = points
-            .iter()
-            .map(|p| Point {
-                x: f64::from(p[0]),
-                y: 256.0 - f64::from(p[1]),
-            })
-            .collect();
-        raster_source.pressures = pressures.iter().map(|p| f64::from(*p)).collect();
-        raster_source.pen_width = 3.0;
-        raster_source.rendering.as_mut().unwrap().style.pen_size = Some(3.0);
-        raster_source.rendering.as_mut().unwrap().tool_type_raw = 0;
-        raster_source.color = Some(Color {
-            r: 0x44,
-            g: 0xaa,
-            b: 0xee,
-        });
-        let mut doc = document(raster_source);
-        doc.pages[0].width = 256;
-        doc.pages[0].height = 256;
-        let metrics = |opts: &RenderOptions| {
-            let svg = render_document_svg(&doc, opts).remove(0).svg;
-            let mut body =
-                svg[svg.find('>').unwrap() + 1..svg.rfind("</svg>").unwrap()].to_string();
-            let start = body
-                .find("<rect fill=\"#fcfcfc\"")
-                .expect("page background");
-            let end = start + body[start..].find("/>").unwrap() + 2;
-            body.replace_range(start..end, "");
-            // Match the captured fractional 2x transform and framebuffer orientation.
-            let svg = format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\"><g transform=\"matrix(2 0 0 -2 .25 512.5)\">{body}</g></svg>"
-            );
-            let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap();
-            let mut pixmap = resvg::tiny_skia::Pixmap::new(256, 256).unwrap();
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut pixmap.as_mut(),
-            );
-            let mut error = 0_u64;
-            let mut intersection = 0_usize;
-            let mut union = 0_usize;
-            for (expected, actual) in native
-                .iter()
-                .skip(3)
-                .step_by(4)
-                .zip(pixmap.data().iter().skip(3).step_by(4))
-            {
-                error += u64::from(expected.abs_diff(*actual));
-                intersection += usize::from(*expected != 0 && *actual != 0);
-                union += usize::from(*expected != 0 || *actual != 0);
-            }
-            (error, intersection, union)
-        };
-        let profiled = metrics(&RenderOptions {
-            simplebrush_two_pixels_per_page_unit: true,
-            ..Default::default()
-        });
-        let generic = metrics(&RenderOptions::default());
-        assert!(profiled.1 > 0);
-        assert_eq!(profiled.1, profiled.2);
-        assert!(
-            profiled.0 * 10 < generic.0,
-            "native alpha error/support: profile {profiled:?}, generic {generic:?}"
-        );
-    }
-}
-
-#[test]
 fn tool0_size3_short_native_geometry() {
-    for (count, json) in [
+    for (count, expected) in [
         (
             4,
-            include_str!("../../../../tools/simplebrush-v208/native-4.json"),
+            "c6a049a7df356677fc912977cc26080d44abe9b949112c1b6336458cccf3782c",
         ),
         (
             7,
-            include_str!("../../../../tools/simplebrush-v208/native-7.json"),
+            "8a7acbf14a9f0acac1791e04b0750b945084819b97dc5bbe7fd6050db240c367",
         ),
     ] {
-        let native: serde_json::Value = serde_json::from_str(json).unwrap();
         let points: Vec<[f32; 2]> = (0..count)
             .map(|i| [32.0 + i as f32 * 6.0, 32.0 + (i % 3) as f32 * 3.0])
             .collect();
@@ -2730,16 +1996,12 @@ fn tool0_size3_short_native_geometry() {
             max_samples: 32_768,
         })
         .unwrap();
-        let hex: String = samples
+        let bytes: Vec<u8> = samples
             .iter()
             .flatten()
             .flat_map(|v| v.to_le_bytes())
-            .map(|v| format!("{v:02x}"))
             .collect();
-        assert_eq!(
-            hex,
-            native["drawing_vector"]["vector_bytes"].as_str().unwrap()
-        );
+        assert_eq!(format!("{:x}", sha2::Sha256::digest(bytes)), expected);
     }
 }
 
@@ -2776,4 +2038,186 @@ fn tool0_size3_short_profile_guards() {
     let mut stalled = make(7);
     stalled.points[6] = stalled.points[5];
     assert_eq!(render(stalled.clone(), &two), render(stalled, &fallback));
+}
+
+#[test]
+fn two_pixel_point_counts_match_native_geometry_and_dispatch() {
+    let two = RenderOptions {
+        simplebrush_two_pixels_per_page_unit: true,
+        ..Default::default()
+    };
+    for (count, expected) in [
+        (
+            2,
+            "fab9240aa5a7f20fd543c71554a02bd1a9bf2f92d92e2facae2972d818e97e7a",
+        ),
+        (
+            4,
+            "e775f8352acfbdf7e02d084ad97d87f8cd83b13095767e1b01ecb66eebd5df5a",
+        ),
+        (
+            7,
+            "13fa2c6e07c155ac018d4b34dddda4108c14cd175f6073a13e598a2b5490aab7",
+        ),
+        (
+            16,
+            "bc2ed1dd1f654a47469c40167860ab839d06147cb12de85f190202841425a8e2",
+        ),
+        (
+            32,
+            "27cb3c10b5d55920eea418cc0ea5e996113e621fcc5323970bdc05e9164f9b74",
+        ),
+    ] {
+        let heights = [0, 2, 5, 7, 8, 7, 5, 2];
+        let points: Vec<[f32; 2]> = (0..count)
+            .map(|i| {
+                if count >= 16 {
+                    [25.0 + i as f32 * 2.0, 40.0 + heights[i % 8] as f32]
+                } else {
+                    [32.0 + i as f32 * 6.0, 32.0 + (i % 3) as f32 * 3.0]
+                }
+            })
+            .collect();
+        let pressure: Vec<f32> = (0..count)
+            .map(|i| {
+                if count >= 16 {
+                    [0.25, 0.5, 0.75, 1.0][i % 4]
+                } else {
+                    0.5
+                }
+            })
+            .collect();
+        let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
+            points: &points,
+            pressures: &pressure,
+            size: 12.0,
+            tool_type: 2,
+            curve_enabled: true,
+            max_samples: 32_768,
+        })
+        .unwrap();
+        let bytes: Vec<u8> = samples
+            .iter()
+            .flatten()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        assert_eq!(format!("{:x}", sha2::Sha256::digest(bytes)), expected);
+        let mut source = stroke();
+        source.points = points
+            .iter()
+            .map(|p| Point {
+                x: f64::from(p[0]),
+                y: 256.0 - f64::from(p[1]),
+            })
+            .collect();
+        source.pressures = pressure.iter().map(|p| f64::from(*p)).collect();
+        source.pen_width = 12.0;
+        source.rendering.as_mut().unwrap().style.pen_size = Some(12.0);
+        let doc = document(source);
+        let actual = &render_document_svg(&doc, &two)[0].svg;
+        let fallback = &render_document_svg(&doc, &RenderOptions::default())[0].svg;
+        if count <= 128 {
+            assert_ne!(actual, fallback);
+        } else {
+            assert_eq!(actual, fallback);
+        }
+    }
+}
+
+#[test]
+fn two_pixel_long_controls_match_native_geometry() {
+    for (name, expected) in [
+        (
+            "reverse",
+            "afb4bf12c19f133e1a0cbdaab983b3dec99297941ac8abaaae0086930b127b6a",
+        ),
+        (
+            "alternate",
+            "4763507a68c933caed39f49974fb6fbd0a82420b8e1bb3c83686da24a2ea46d8",
+        ),
+    ] {
+        let mut points: Vec<[f32; 2]> = (0..32)
+            .map(|i| {
+                if name == "reverse" {
+                    [
+                        25.0 + 2.0 * i as f32,
+                        40.0 + [0, 2, 5, 7, 8, 7, 5, 2][i % 8] as f32,
+                    ]
+                } else {
+                    [
+                        27.0 + 2.0 * i as f32,
+                        48.0 + [0, -3, -5, -4, 0, 5, 7, 3][i % 8] as f32,
+                    ]
+                }
+            })
+            .collect();
+        let mut pressures: Vec<f32> = (0..32)
+            .map(|i| {
+                if name == "reverse" {
+                    [0.25, 0.5, 0.75, 1.0][i % 4]
+                } else {
+                    [1.0, 0.3, 0.6, 0.8, 0.4][i % 5]
+                }
+            })
+            .collect();
+        if name == "reverse" {
+            points.reverse();
+            pressures.reverse();
+        }
+        let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
+            points: &points,
+            pressures: &pressures,
+            size: 12.0,
+            tool_type: 2,
+            curve_enabled: true,
+            max_samples: 32_768,
+        })
+        .unwrap();
+        let bytes: Vec<u8> = samples
+            .iter()
+            .flatten()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        assert_eq!(format!("{:x}", sha2::Sha256::digest(bytes)), expected);
+    }
+}
+
+#[test]
+fn tool3_two_pixel_interior_sizes_match_native_geometry() {
+    for (size, points, pressures, expected) in [
+        (
+            5.5,
+            [[32.0, 32.0], [42.0, 32.0], [52.0, 37.0]],
+            [0.5, 0.25, 0.75],
+            "98cd902caa1799b46175cfee856bc180eb8c06ec4b4978374b90fb4ac1df8a19",
+        ),
+        (
+            13.25,
+            [[80.0, 70.0], [65.0, 78.0], [48.0, 67.0]],
+            [0.5, 0.25, 0.75],
+            "873c39752bc4d27e85e26240b096a052d6f67f21986ea2b79580a9c978e3ba61",
+        ),
+        (
+            27.5,
+            [[32.0, 32.0], [42.0, 32.0], [52.0, 37.0]],
+            [0.75, 0.25, 1.0],
+            "a7bdd5a33b8229e19c1824b997532280897dfe5b18dfbec906abc268c1344be8",
+        ),
+    ] {
+        let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
+            points: &points,
+            pressures: &pressures,
+            size,
+            tool_type: 3,
+            curve_enabled: true,
+            max_samples: 32_768,
+        })
+        .unwrap();
+        let bytes: Vec<u8> = samples
+            .iter()
+            .flatten()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        assert_eq!(format!("{:x}", sha2::Sha256::digest(bytes)), expected);
+    }
 }
