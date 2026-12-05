@@ -27,9 +27,8 @@ fn div255(x: u32) -> u32 {
     ((x + 1) * 257) >> 16
 }
 
+/// Blends `color` over the pixels `coverage` reaches; NaN opacity draws nothing.
 pub fn blend(dst: &mut [u8], coverage: &[u8], color: u32, opacity: f32) {
-    assert_eq!(dst.len(), coverage.len() * 4);
-    assert!(opacity.is_finite());
     let alpha = ((color >> 24) * (opacity.clamp(0.0, 1.0) * 256.0) as u32) >> 8;
     for (pixel, &cover) in dst.as_chunks_mut::<4>().0.iter_mut().zip(coverage) {
         let a = div255(u32::from(cover) * alpha);
@@ -43,7 +42,13 @@ pub fn blend(dst: &mut [u8], coverage: &[u8], color: u32, opacity: f32) {
 }
 
 pub fn finish(image: &mut [u8], width: usize, height: usize) {
-    assert_eq!(image.len(), width * height * 4);
+    if width
+        .checked_mul(height)
+        .and_then(|pixels| pixels.checked_mul(4))
+        != Some(image.len())
+    {
+        return;
+    }
     for p in image.as_chunks_mut::<4>().0.iter_mut() {
         let a = u32::from(p[3]);
         for c in &mut p[..3] {

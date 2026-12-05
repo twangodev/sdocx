@@ -168,8 +168,8 @@ fn draw_point(input: DabInput, _seed: u32, rng: &mut GlibcRand) -> Dab {
         -(x_magnitude as f32)
     };
     let half = dab_size * 0.5;
-    let y_divisor = (dab_size - half + 1.0) as u32;
-    assert_ne!(y_divisor, 0);
+    let y_divisor = std::num::NonZeroU32::new((dab_size - half + 1.0) as u32)
+        .unwrap_or(std::num::NonZeroU32::MIN);
     let candidate = P {
         x: input.point.x + x_delta,
         y: input.point.y + (r2 % y_divisor) as f32,

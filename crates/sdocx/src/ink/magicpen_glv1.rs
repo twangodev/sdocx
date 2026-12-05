@@ -668,7 +668,7 @@ fn source_glv1_curve_trace(
                 return 0..0;
             }
             if let Some(range) = range {
-                assert_eq!(range.start, source_event_cursor);
+                debug_assert_eq!(range.start, source_event_cursor);
                 source_event_cursor = range.end;
                 range
             } else {

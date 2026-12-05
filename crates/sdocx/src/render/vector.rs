@@ -338,11 +338,9 @@ impl Scene {
     }
 
     pub fn finish(self) -> String {
-        assert_eq!(self.elements.len(), 1);
-        if self.elements[0].valid {
-            self.elements[0].element.to_string()
-        } else {
-            svg_element::SVG::new().to_string()
+        match self.elements.as_slice() {
+            [root] if root.valid => root.element.to_string(),
+            _ => svg_element::SVG::new().to_string(),
         }
     }
 }

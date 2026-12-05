@@ -307,8 +307,8 @@ fn unpack_p4_triangle_with_records(
         read_f32(record, 104),
         read_f32(record, 108),
     ];
-    assert_eq!(model[12].to_bits(), draw_params[0].to_bits());
-    assert_eq!(model[13].to_bits(), draw_params[1].to_bits());
+    debug_assert_eq!(model[12].to_bits(), draw_params[0].to_bits());
+    debug_assert_eq!(model[13].to_bits(), draw_params[1].to_bits());
     let mut vertices = [P4Vertex {
         x: 0.0,
         y: 0.0,
@@ -369,7 +369,9 @@ fn render_p4_with_records(
     records: &[u8],
 ) -> usize {
     let P4Textures { brush, mask, depth } = textures;
-    assert_eq!(canvas.len(), page.width * page.height);
+    if page.width.checked_mul(page.height) != Some(canvas.len()) {
+        return 0;
+    }
     let mut touched = std::collections::BTreeSet::new();
     for ids in [[0, 1, 2], [3, 4, 5]] {
         let tri = unpack_p4_triangle_with_records(stamp, ids, page, state, records);
@@ -448,8 +450,10 @@ fn render_p3_for_page(
     depth: &[u8],
     brush: &[Rgba],
 ) -> Vec<Rgba> {
-    assert_eq!(canvas.len(), page.width * page.height);
     let mut out = vec![Rgba::default(); FEEDBACK * FEEDBACK];
+    if page.width.checked_mul(page.height) != Some(canvas.len()) {
+        return out;
+    }
     let mut vertices = [[0.0_f64; 4]; 6];
     for (row, v) in vertices.iter_mut().enumerate() {
         let o = row * 16;

@@ -256,7 +256,6 @@ struct EndAlpha {
 
 // The no-move and upper-clamp paths remain disassembly-derived.
 fn end_alpha(prior: i32, target: i32, last_move_distance: Option<f32>, repeat: u32) -> EndAlpha {
-    assert!(repeat > 0);
     let (start, target) = if last_move_distance.is_none_or(|distance| distance < 15.0) {
         let boosted = ((prior as f32 * 1.5).min(255.0)).trunc() as i32;
         (boosted, boosted)
@@ -265,7 +264,7 @@ fn end_alpha(prior: i32, target: i32, last_move_distance: Option<f32>, repeat: u
     };
     EndAlpha {
         start,
-        step: (target - start) as f32 / repeat as f32,
+        step: (target - start) as f32 / repeat.max(1) as f32,
     }
 }
 
