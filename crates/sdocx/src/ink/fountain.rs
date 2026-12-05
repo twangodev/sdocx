@@ -1096,6 +1096,14 @@ mod tests {
             &stroke,
             crate::ink::InkRenderContext::CanonicalPage,
         );
+        // Regression e3d8a4df: the scaled route hands its scale to the renderer.
+        let scaled =
+            crate::ink::prepare_stroke_for_context_with_fountain_v16_rainbow_ignored_output_scale(
+                &stroke,
+                crate::ink::InkRenderContext::CanonicalPage,
+                2.0,
+            );
+        assert_eq!(scaled.fountain_output_scale, Some(2.0));
         assert_eq!(oversized.points, canonical.points);
         assert_eq!(
             oversized.dot_radii.as_deref().unwrap(),
