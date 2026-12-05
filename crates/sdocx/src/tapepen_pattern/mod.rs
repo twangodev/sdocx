@@ -62,8 +62,8 @@ pub fn rasterize(source: &str, size: usize) -> Result<Vec<u8>, AssetError> {
         "<svg width=\"120\" height=\"120\" viewBox=\"0 0 120 120\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">",
     )?;
     expect_line(&mut lines, "<g clip-path=\"url(#clip0_17692_100364)\">")?;
-    let mut image = vec![0; size * size * 4];
-    let full = vec![255; size * size];
+    let mut image = vec![0; size.saturating_mul(size).saturating_mul(4)];
+    let full = vec![255; size.saturating_mul(size)];
     let rect = |line: &str| -> Result<u32, AssetError> {
         let (c, end) = attribute(line, "<rect width=\"120\" height=\"120\" fill=\"", "\"/>")?;
         if !end.is_empty() {
@@ -84,7 +84,7 @@ pub fn rasterize(source: &str, size: usize) -> Result<Vec<u8>, AssetError> {
         rect(lines.next().ok_or(AssetError::UnsupportedDocument)?)?,
         1.0,
     );
-    let mut count = 0;
+    let mut count = 0_usize;
     loop {
         let line = lines.next().ok_or(AssetError::UnsupportedDocument)?;
         if line == "</g>" {
@@ -135,7 +135,7 @@ pub fn rasterize(source: &str, size: usize) -> Result<Vec<u8>, AssetError> {
         if width < 0.0 {
             return Err(AssetError::InvalidValue);
         }
-        count += 1;
+        count = count.saturating_add(1);
         if width * scale <= 0.01 {
             continue;
         }

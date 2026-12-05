@@ -82,7 +82,7 @@ pub fn try_stroke(p: [f32; 8], width: f32, scale: f32) -> Result<Vec<Edge>, ()> 
         let mut first = (0.0, 0.0);
         let mut prev = first;
         for i in 0..n {
-            let a = i as f32 / (n - 1) as f32 * std::f32::consts::PI;
+            let a = i as f32 / n.saturating_sub(1) as f32 * std::f32::consts::PI;
             let (ax, ay) = (a.cos() * w, a.sin() * w);
             let point = (p.0 - dlx * ax - dx * ay, p.1 - dly * ax - dy * ay);
             if i == 0 {

@@ -30,8 +30,8 @@ impl RichTextBox {
                 let start = run.start.max(range.start);
                 let end = run.end.min(range.end);
                 (start < end).then(|| crate::types::RichTextRun {
-                    start: start - range.start,
-                    end: end - range.start,
+                    start: start.saturating_sub(range.start),
+                    end: end.saturating_sub(range.start),
                     bold: run.bold,
                     italic: run.italic,
                 })
@@ -50,8 +50,8 @@ impl RichTextBox {
                 let end = paragraph.end_paragraph.min(paragraph_range.end);
                 (start < end).then(|| {
                     let mut paragraph = paragraph.clone();
-                    paragraph.start_paragraph = start - paragraph_range.start;
-                    paragraph.end_paragraph = end - paragraph_range.start;
+                    paragraph.start_paragraph = start.saturating_sub(paragraph_range.start);
+                    paragraph.end_paragraph = end.saturating_sub(paragraph_range.start);
                     paragraph
                 })
             })
@@ -64,7 +64,7 @@ impl RichTextBox {
                 (index >= start_utf16 && index < end_utf16).then(|| {
                     let mut object_span = object_span.clone();
                     object_span.text_index_utf16 =
-                        i32::try_from(index - start_utf16).unwrap_or(i32::MAX);
+                        i32::try_from(index.saturating_sub(start_utf16)).unwrap_or(i32::MAX);
                     object_span
                 })
             })
@@ -114,8 +114,8 @@ fn slice_span(
         && span.start_utf16 <= range.end;
     (start < end || font_caret).then(|| {
         let mut span = span.clone();
-        span.start_utf16 = start - range.start;
-        span.end_utf16 = end - range.start;
+        span.start_utf16 = start.saturating_sub(range.start);
+        span.end_utf16 = end.saturating_sub(range.start);
         span
     })
 }

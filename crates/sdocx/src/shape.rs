@@ -9,7 +9,6 @@ use crate::{BoundingBox, Error, ObjectMetadata, ParseLimits, Result, RichTextBox
 
 pub(crate) mod model_arc;
 mod model_quad_arc;
-#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod native_arc;
 #[cfg(test)]
 mod native_normalize;

@@ -107,11 +107,15 @@ fn native_capture_window(
         .iter()
         .map(|section| section_char_range(index, *section))
         .collect::<Option<Vec<_>>>()?;
-    if ranges.windows(2).any(|pair| pair[0].start > pair[1].start) {
+    if ranges
+        .iter()
+        .zip(ranges.iter().skip(1))
+        .any(|(a, b)| a.start > b.start)
+    {
         return None;
     }
     let mut first_page_index = requested_page_index;
-    let requested_start = ranges[requested_page_index].start;
+    let requested_start = ranges.last()?.start;
     if requested_page_index > 0
         && requested_start > 0
         && index.slice(requested_start..requested_start.checked_add(1)?)? != "\n"
@@ -127,34 +131,37 @@ fn native_capture_window(
                 .nth(usize::try_from(paragraph_index).ok()?)?
                 .physical
                 .start;
-            while first_page_index > 0 && ranges[first_page_index].start > paragraph_start {
-                first_page_index -= 1;
+            while let Some(previous) = first_page_index.checked_sub(1)
+                && ranges.get(first_page_index)?.start > paragraph_start
+            {
+                first_page_index = previous;
             }
         }
     }
-    while first_page_index > 0 && ranges[first_page_index - 1].end > ranges[first_page_index].start
+    while let Some(previous) = first_page_index.checked_sub(1)
+        && ranges.get(previous)?.end > ranges.get(first_page_index)?.start
     {
-        first_page_index -= 1;
+        first_page_index = previous;
     }
-    let first_nonempty =
-        (first_page_index..=requested_page_index).find(|&page| !ranges[page].is_empty())?;
+    let nonempty = |page: &usize| ranges.get(*page).is_some_and(|range| !range.is_empty());
+    let first_nonempty = (first_page_index..=requested_page_index).find(nonempty)?;
     let last_nonempty = (first_nonempty..=requested_page_index)
         .rev()
-        .find(|&page| !ranges[page].is_empty())?;
-    let saved_source_range = ranges[first_nonempty].start..ranges[last_nonempty].end;
+        .find(nonempty)?;
+    let saved_source_range = ranges.get(first_nonempty)?.start..ranges.get(last_nonempty)?.end;
     index.slice(saved_source_range.clone())?;
     let mut source_range = saved_source_range.clone();
     let keep_initial_lf =
-        source_range.start == 0 && ranges[..first_nonempty].iter().all(Range::is_empty);
+        source_range.start == 0 && ranges.iter().take(first_nonempty).all(Range::is_empty);
     if !keep_initial_lf
         && index.slice(source_range.start..source_range.start.checked_add(1)?) == Some("\n")
     {
-        source_range.start += 1;
+        source_range.start = source_range.start.saturating_add(1);
     }
     let mut reported_source_start = if requested_page_index == 0 {
         0
     } else {
-        ranges[first_page_index].start
+        ranges.get(first_page_index)?.start
     };
     let reported_utf16 = index.char_to_utf16(reported_source_start)?;
     let full_utf16 = index.char_to_utf16(index.len())?;
@@ -162,7 +169,7 @@ fn native_capture_window(
         && reported_utf16.checked_add(1)? < full_utf16
         && index.slice(reported_source_start..reported_source_start.checked_add(1)?) == Some("\n")
     {
-        reported_source_start += 1;
+        reported_source_start = reported_source_start.saturating_add(1);
     }
     Some(BodyTextCaptureWindow {
         saved_source_range,
@@ -252,7 +259,7 @@ impl LayoutPage {
         let reflow = metadata.reflow.as_ref()?;
         let body = document.metadata.note_text.as_ref()?;
         let index = TextIndex::new(&body.text);
-        let visible_count = document.pages.len() - usize::from(omits_trailing_blank_page(document));
+        let visible_count = visible_page_count(document);
         if metadata.capture_window.is_some()
             || reflow.first_page_index != 0
             || reflow.requested_page_index != self.source_page_index
@@ -285,7 +292,7 @@ impl LayoutPage {
             return None;
         }
         let body = document.metadata.note_text.as_ref()?;
-        let visible_count = document.pages.len() - usize::from(omits_trailing_blank_page(document));
+        let visible_count = visible_page_count(document);
         let ranges = inspection_text_ranges(body, index, visible_count);
         let mut expected_range = ranges.get(self.source_page_index)?.clone()?;
         trim_inspection_lf(index, &mut expected_range, self.source_page_index);
@@ -473,7 +480,7 @@ fn saved_inspection_ranges(
         .iter()
         .position(Option::is_none)
         .unwrap_or(ranges.len());
-    if ranges[exhausted..].iter().any(Option::is_some) {
+    if ranges.iter().skip(exhausted).any(Option::is_some) {
         return None;
     }
     let present = ranges.iter().flatten();
@@ -547,7 +554,11 @@ fn translate_continuing_objects(
         if anchor_page >= page_index {
             continue;
         }
-        let delta_y = -page_heights[anchor_page..page_index].iter().sum::<f64>();
+        let delta_y = -page_heights
+            .get(anchor_page..page_index)
+            .unwrap_or_default()
+            .iter()
+            .sum::<f64>();
         translate_object_content_y(object_span.content.as_mut(), delta_y);
     }
 }
@@ -604,14 +615,17 @@ fn has_list_compatibility_page(document: &Document) -> bool {
     let Some((_, padding)) = metadata.flow_page_padding else {
         return false;
     };
+    let gaps = (document.pages.len() as u64)
+        .saturating_sub(1)
+        .saturating_mul(u64::from(padding));
     let total_height = document
         .pages
         .iter()
         .map(|page| u64::from(page.height))
-        .sum::<u64>()
-        + (document.pages.len() as u64 - 1) * u64::from(padding);
-    let last = &document.pages[document.pages.len() - 1];
-    let previous = &document.pages[document.pages.len() - 2];
+        .fold(gaps, u64::saturating_add);
+    let [.., previous, last] = document.pages.as_slice() else {
+        return false;
+    };
     total_height == u64::from(flow_height)
         && flow_width == last.width
         && last.width == previous.width
@@ -619,6 +633,14 @@ fn has_list_compatibility_page(document: &Document) -> bool {
         && last.background == previous.background
         && last.template == previous.template
         && last.background_color == previous.background_color
+}
+
+/// Stored pages that render; a trailing blank continuous page is omitted.
+fn visible_page_count(document: &Document) -> usize {
+    document
+        .pages
+        .len()
+        .saturating_sub(usize::from(omits_trailing_blank_page(document)))
 }
 
 fn is_blank_storage_page(page: &Page) -> bool {
@@ -634,7 +656,7 @@ fn balanced_line_ranges(text: &str, page_count: usize) -> Vec<Range<usize>> {
     let mut line_ends = text
         .char_indices()
         .scan(0_usize, |character_index, (_, character)| {
-            *character_index += 1;
+            *character_index = character_index.saturating_add(1);
             Some((character == '\n').then_some(*character_index))
         })
         .flatten()
@@ -645,15 +667,23 @@ fn balanced_line_ranges(text: &str, page_count: usize) -> Vec<Range<usize>> {
 
     let mut ranges = Vec::with_capacity(page_count);
     let mut start = 0_usize;
-    for page_index in 0..page_count {
-        let end = if page_index + 1 == page_count {
+    for pages_done in (0..page_count).map(|page_index| page_index.saturating_add(1)) {
+        let end = if pages_done == page_count {
             character_count
         } else {
-            let target = character_count.saturating_mul(page_index + 1) / page_count;
-            let remaining_pages = page_count - page_index - 1;
-            let max_line_index = line_ends.len().saturating_sub(remaining_pages + 1);
+            let target = character_count
+                .saturating_mul(pages_done)
+                .checked_div(page_count)
+                .unwrap_or(character_count);
+            let remaining_pages = page_count.saturating_sub(pages_done);
+            let max_line_index = line_ends
+                .len()
+                .saturating_sub(remaining_pages.saturating_add(1));
             let candidate = line_ends.partition_point(|line_end| *line_end < target);
-            line_ends[candidate.min(max_line_index)]
+            line_ends
+                .get(candidate.min(max_line_index))
+                .copied()
+                .unwrap_or(character_count)
         };
         ranges.push(start..end);
         start = end;

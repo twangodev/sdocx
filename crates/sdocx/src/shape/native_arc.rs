@@ -92,11 +92,12 @@ pub(crate) fn expand(values: [f64; 6]) -> Option<Vec<NativePathCommand>> {
     let direction_ccw = sweep <= 0.0;
     let unit_points = build_quad_arc(start_vector, end_vector, direction_ccw)?;
     let mut commands = Vec::with_capacity(unit_points.len().saturating_sub(1));
-    let start_point = map_point(unit_points[0], start_vector, direction_ccw, rx, ry, cx, cy);
+    let (&first, rest) = unit_points.split_first()?;
+    let start_point = map_point(first, start_vector, direction_ccw, rx, ry, cx, cy);
     commands.push(NativePathCommand::Move(start_point.map(f64::from)));
-    for points in unit_points[1..].as_chunks::<2>().0 {
-        let control = map_point(points[0], start_vector, direction_ccw, rx, ry, cx, cy);
-        let endpoint = map_point(points[1], start_vector, direction_ccw, rx, ry, cx, cy);
+    for &[control, endpoint] in rest.as_chunks::<2>().0 {
+        let control = map_point(control, start_vector, direction_ccw, rx, ry, cx, cy);
+        let endpoint = map_point(endpoint, start_vector, direction_ccw, rx, ry, cx, cy);
         commands.push(NativePathCommand::Quadratic([
             control.map(f64::from),
             endpoint.map(f64::from),
@@ -156,25 +157,18 @@ pub(super) fn unit_quad_points(x: f32, y: f32) -> Option<Vec<[f32; 2]>> {
     } else if x == 0.0 {
         if y > 0.0 { 2 } else { 6 }
     } else {
-        let mut octant = 0;
-        if y < 0.0 {
-            octant += 4;
-        }
         let same_sign = (x < 0.0) == (y < 0.0);
-        if !same_sign {
-            octant += 2;
-        }
-        if (abs_x < abs_y) == same_sign {
-            octant += 1;
-        }
-        octant
+        (if y < 0.0 { 4 } else { 0 })
+            | (if same_sign { 0 } else { 2 })
+            | usize::from((abs_x < abs_y) == same_sign)
     };
 
-    let whole = octant * 2;
-    let mut points = UNIT_ARC[..=whole].to_vec();
-    let curve_start = UNIT_ARC[whole];
-    let curve_control = UNIT_ARC[whole + 1];
-    let curve_end = UNIT_ARC[whole + 2];
+    let whole = octant.saturating_mul(2);
+    let mut points = UNIT_ARC.get(..=whole)?.to_vec();
+    let &[curve_start, curve_control, curve_end] = UNIT_ARC.get(whole..whole.saturating_add(3))?
+    else {
+        return None;
+    };
     if let Some(control) = truncate_last_curve(curve_start, curve_control, curve_end, [x, y]) {
         points.push(control);
         points.push([x, y]);
@@ -188,15 +182,9 @@ fn truncate_last_curve(
     end: [f32; 2],
     target: [f32; 2],
 ) -> Option<[f32; 2]> {
-    let axis = if target[0].abs() < target[1].abs() {
-        0
-    } else {
-        1
-    };
-    let a = start[axis];
-    let b = control[axis];
-    let c = end[axis];
-    let target_axis = target[axis];
+    let along_x = target[0].abs() < target[1].abs();
+    let along = |point: [f32; 2]| if along_x { point[0] } else { point[1] };
+    let (a, b, c, target_axis) = (along(start), along(control), along(end), along(target));
     let qa = b.mul_add(-2.0, a) + c;
     let qb = 2.0 * (b - a);
     let qc = a - target_axis;
@@ -209,9 +197,7 @@ fn truncate_last_curve(
             (control[1] - start[1]).mul_add(t, start[1]),
         ]);
     }
-    if (start[axis] < end[axis] && target_axis > control[axis])
-        || (start[axis] > end[axis] && target_axis < control[axis])
-    {
+    if (a < c && target_axis > b) || (a > c && target_axis < b) {
         return Some(control);
     }
     None
@@ -250,23 +236,28 @@ fn unit_quad_roots(a: f32, b: f32, c: f32, roots: &mut [f32; 2]) -> usize {
     } else {
         -((b + discriminant) / 2.0)
     };
-    let mut count = 0;
-    if let Some(root) = valid_divide(q, a) {
-        roots[count] = root;
-        count += 1;
-    }
-    if let Some(root) = valid_divide(c, q) {
-        roots[count] = root;
-        count += 1;
-    }
-    if count == 2 {
-        if roots[0] > roots[1] {
-            roots.swap(0, 1);
-        } else if roots[0] == roots[1] {
-            count -= 1;
+    let mut valid = [valid_divide(q, a), valid_divide(c, q)]
+        .into_iter()
+        .flatten();
+    match (valid.next(), valid.next()) {
+        (Some(first), Some(second)) if first == second => {
+            *roots = [first, second];
+            1
         }
+        (Some(first), Some(second)) => {
+            *roots = if first > second {
+                [second, first]
+            } else {
+                [first, second]
+            };
+            2
+        }
+        (Some(only), None) => {
+            roots[0] = only;
+            1
+        }
+        _ => 0,
     }
-    count
 }
 
 fn map_point(

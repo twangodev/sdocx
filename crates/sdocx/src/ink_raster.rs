@@ -79,7 +79,9 @@ impl InkRasterDepthContext {
         {
             return Err(InkRasterError::InvalidDepthMap);
         }
-        let count = self.width as usize * self.height as usize;
+        let count = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .ok_or(InkRasterError::WorkLimit)?;
         if count > MAX_PIXELS {
             return Err(InkRasterError::WorkLimit);
         }
@@ -303,9 +305,14 @@ impl InkRasterCanvas {
         }
         .map_err(InkRasterError::UnsupportedStroke)?;
         self.pixels = pixels;
-        self.remaining_work -= work;
-        self.remaining_submissions -= 1;
+        self.charge(work);
         Ok(())
+    }
+
+    /// Spends one submission and `work`; callers check affordability before painting.
+    fn charge(&mut self, work: usize) {
+        self.remaining_work = self.remaining_work.saturating_sub(work);
+        self.remaining_submissions = self.remaining_submissions.saturating_sub(1);
     }
 
     /// Paint atomically: failed source validation or exhausted work preserves pixels.
@@ -356,8 +363,7 @@ impl InkRasterCanvas {
             self.remaining_work,
         )?;
         let pixels = plan.render(&self.pixels)?;
-        self.remaining_work -= plan.work();
-        self.remaining_submissions -= 1;
+        self.charge(plan.work());
         self.pixels = pixels;
         Ok(())
     }
@@ -387,8 +393,7 @@ impl InkRasterCanvas {
             self.remaining_work,
         )?;
         let pixels = plan.render(&self.pixels)?;
-        self.remaining_work -= plan.work();
-        self.remaining_submissions -= 1;
+        self.charge(plan.work());
         self.pixels = pixels;
         Ok(())
     }
@@ -415,8 +420,7 @@ impl InkRasterCanvas {
             self.remaining_work,
         )?;
         let pixels = plan.render(&self.pixels)?;
-        self.remaining_work -= plan.work();
-        self.remaining_submissions -= 1;
+        self.charge(plan.work());
         self.pixels = pixels;
         Ok(())
     }
@@ -521,7 +525,7 @@ impl InkRasterCanvas {
             .ok_or(InkRasterError::Allocation)?;
         self.pixels = pixels;
         self.remaining_work = remaining;
-        self.remaining_submissions -= 1;
+        self.remaining_submissions = self.remaining_submissions.saturating_sub(1);
         Ok(())
     }
 
@@ -556,7 +560,7 @@ impl InkRasterCanvas {
             .ok_or(InkRasterError::WorkLimit)?;
         let mut bytes = Vec::new();
         bytes
-            .try_reserve_exact(self.pixels.len() * 4)
+            .try_reserve_exact(self.pixels.len().saturating_mul(4))
             .map_err(|_| InkRasterError::Allocation)?;
         for row in self.pixels.chunks_exact(self.context.width as usize).rev() {
             for pixel in row {
@@ -600,7 +604,7 @@ impl InkRasterCanvas {
             }
         }
         self.remaining_work = remaining;
-        self.remaining_submissions -= 1;
+        self.remaining_submissions = self.remaining_submissions.saturating_sub(1);
         Ok(())
     }
 
@@ -656,8 +660,7 @@ impl InkRasterCanvas {
             depth,
         )?;
         let pixels = plan.render(&self.pixels)?;
-        self.remaining_work -= plan.work();
-        self.remaining_submissions -= 1;
+        self.charge(plan.work());
         self.pixels = pixels;
         Ok(())
     }
@@ -667,16 +670,7 @@ impl InkRasterCanvas {
         let rgba: Vec<_> = self
             .pixels
             .iter()
-            .flat_map(|&[r, g, b, a]| {
-                let straight = |v: u8| {
-                    if a == 0 {
-                        0
-                    } else {
-                        ((u32::from(v) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8
-                    }
-                };
-                [straight(r), straight(g), straight(b), a]
-            })
+            .flat_map(|&[r, g, b, a]| [straight(r, a), straight(g, a), straight(b, a), a])
             .collect();
         let mut bytes = Vec::new();
         {
@@ -748,6 +742,17 @@ fn device_context(context: InkRasterContext) -> device_raster::Context {
         grain_offset: [0., 0.],
         y_up: context.origin == InkRasterOrigin::BottomLeft,
     }
+}
+
+/// Un-premultiplies one 8-bit channel, rounding to nearest; transparent stays black.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "255 * 255 + 127 stays far inside u32"
+)]
+fn straight(channel: u8, alpha: u8) -> u8 {
+    (u32::from(channel) * 255 + u32::from(alpha) / 2)
+        .checked_div(u32::from(alpha))
+        .map_or(0, |value| value.min(255) as u8)
 }
 
 #[cfg(all(test, feature = "serde"))]

@@ -23,11 +23,19 @@
  */
 //! Altered Rust translation of NanoSVG solid blending and defringing.
 
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "products of 8-bit channels and 257 stay inside u32"
+)]
 fn div255(x: u32) -> u32 {
     ((x + 1) * 257) >> 16
 }
 
 /// Blends `color` over the pixels `coverage` reaches; NaN opacity draws nothing.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "8-bit channel arithmetic stays inside u32"
+)]
 pub fn blend(dst: &mut [u8], coverage: &[u8], color: u32, opacity: f32) {
     let alpha = ((color >> 24) * (opacity.clamp(0.0, 1.0) * 256.0) as u32) >> 8;
     for (pixel, &cover) in dst.as_chunks_mut::<4>().0.iter_mut().zip(coverage) {
@@ -49,45 +57,61 @@ pub fn finish(image: &mut [u8], width: usize, height: usize) {
     {
         return;
     }
-    for p in image.as_chunks_mut::<4>().0.iter_mut() {
-        let a = u32::from(p[3]);
-        for c in &mut p[..3] {
-            if let Some(value) = (u32::from(*c) * 255).checked_div(a) {
-                *c = value as u8;
+    let pixels = image.as_chunks_mut::<4>().0;
+    for [red, green, blue, alpha] in pixels.iter_mut() {
+        for channel in [red, green, blue] {
+            if let Some(value) = u32::from(*channel)
+                .saturating_mul(255)
+                .checked_div(u32::from(*alpha))
+            {
+                *channel = value as u8;
             }
         }
     }
+    // Defringe: a transparent pixel takes the mean color of its opaque neighbors.
+    // Only transparent pixels change and only opaque ones are read, so order is free.
+    let at = |pixels: &[[u8; 4]], x: usize, y: usize| {
+        y.checked_mul(width)
+            .and_then(|row| row.checked_add(x))
+            .and_then(|index| pixels.get(index))
+            .copied()
+    };
     for y in 0..height {
         for x in 0..width {
-            let i = (y * width + x) * 4;
-            if image[i + 3] != 0 {
+            if at(pixels, x, y).is_none_or(|[_, _, _, alpha]| alpha != 0) {
                 continue;
             }
-            let mut sum = [0u32; 3];
-            let mut count = 0;
-            let mut add = |j: usize| {
-                if image[j + 3] != 0 {
-                    for c in 0..3 {
-                        sum[c] += u32::from(image[j + c]);
+            // NanoSVG skips the first column and row as left and upper neighbors.
+            let neighbors = [
+                x.checked_sub(1).filter(|_| x > 1).map(|left| (left, y)),
+                x.checked_add(1)
+                    .filter(|&right| right < width)
+                    .map(|right| (right, y)),
+                y.checked_sub(1).filter(|_| y > 1).map(|up| (x, up)),
+                y.checked_add(1)
+                    .filter(|&down| down < height)
+                    .map(|down| (x, down)),
+            ];
+            let (sum, count) = neighbors
+                .into_iter()
+                .flatten()
+                .filter_map(|(nx, ny)| at(pixels, nx, ny))
+                .filter(|[_, _, _, alpha]| *alpha != 0)
+                .fold(([0_u32; 3], 0_u32), |(sum, count), [r, g, b, _]| {
+                    let [sr, sg, sb] = sum;
+                    let channels = [
+                        sr.saturating_add(r.into()),
+                        sg.saturating_add(g.into()),
+                        sb.saturating_add(b.into()),
+                    ];
+                    (channels, count.saturating_add(1))
+                });
+            let index = y.checked_mul(width).and_then(|row| row.checked_add(x));
+            if let Some([red, green, blue, _]) = index.and_then(|index| pixels.get_mut(index)) {
+                for (channel, total) in [red, green, blue].into_iter().zip(sum) {
+                    if let Some(value) = total.checked_div(count) {
+                        *channel = value as u8;
                     }
-                    count += 1;
-                }
-            };
-            if x > 1 {
-                add(i - 4);
-            }
-            if x + 1 < width {
-                add(i + 4);
-            }
-            if y > 1 {
-                add(i - width * 4);
-            }
-            if y + 1 < height {
-                add(i + width * 4);
-            }
-            for c in 0..3 {
-                if let Some(value) = sum[c].checked_div(count) {
-                    image[i + c] = value as u8;
                 }
             }
         }

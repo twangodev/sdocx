@@ -72,21 +72,24 @@ pub fn try_coverage(edges: &[Edge], width: usize, height: usize) -> Result<Vec<u
         let slope = (f64::from(e.x1) - f64::from(e.x0)) / dy;
         ensure!(dy >= 0.0001 && slope.abs() <= max_slope);
     }
-    ensure!(edges.windows(2).all(|pair| pair[0].y0 <= pair[1].y0));
+    ensure!(
+        edges
+            .iter()
+            .zip(edges.iter().skip(1))
+            .all(|(a, b)| a.y0 <= b.y0)
+    );
     let mut result = vec![0; width.checked_mul(height).ok_or(())?];
     let mut active: Vec<Active> = Vec::new();
     let mut next = 0;
-    for y in 0..height {
-        let row = &mut result[y * width..(y + 1) * width];
+    for (y, row) in result.chunks_exact_mut(width.max(1)).enumerate() {
         for sample in 0..5 {
-            let scan_y = (y * 5 + sample) as f32 + 0.5;
+            let scan_y = y.saturating_mul(5).saturating_add(sample) as f32 + 0.5;
             active.retain(|edge| edge.end > scan_y);
             for edge in &mut active {
                 edge.x = edge.x.checked_add(edge.dx).ok_or(())?;
             }
             active.sort_by_key(|edge| edge.x);
-            while next < edges.len() && edges[next].y0 <= scan_y {
-                let e = edges[next];
+            while let Some(&e) = edges.get(next).filter(|e| e.y0 <= scan_y) {
                 if e.y1 > scan_y {
                     let slope = (e.x1 - e.x0) / (e.y1 - e.y0);
                     let edge = Active {
@@ -96,22 +99,23 @@ pub fn try_coverage(edges: &[Edge], width: usize, height: usize) -> Result<Vec<u
                         dir: e.dir,
                     };
                     // NanoSVG inserts after the first equal edge and before subsequent equals.
-                    let pos = if active.is_empty() || edge.x < active[0].x {
-                        0
-                    } else {
-                        1 + active[1..].partition_point(|other| other.x < edge.x)
+                    let pos = match active.split_first() {
+                        Some((first, rest)) if edge.x >= first.x => rest
+                            .partition_point(|other| other.x < edge.x)
+                            .saturating_add(1),
+                        _ => 0,
                     };
                     active.insert(pos, edge);
                 }
-                next += 1;
+                next = next.saturating_add(1);
             }
-            let mut winding = 0;
+            let mut winding = 0_i32;
             let mut start = 0;
             for edge in &active {
                 if winding == 0 {
                     start = edge.x;
                 }
-                winding += edge.dir;
+                winding = winding.saturating_add(edge.dir);
                 if winding == 0 {
                     fill(row, start, edge.x);
                 }
@@ -120,6 +124,10 @@ pub fn try_coverage(edges: &[Edge], width: usize, height: usize) -> Result<Vec<u
     }
     Ok(result)
 }
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "edges stay within ±10,000 px, so 22.10 fixed-point products stay below 2^31"
+)]
 fn fill(row: &mut [u8], x0: i32, x1: i32) {
     let mut i = x0 >> 10;
     let mut j = x1 >> 10;
@@ -128,7 +136,9 @@ fn fill(row: &mut [u8], x0: i32, x1: i32) {
         return;
     }
     let add = |row: &mut [u8], at: i32, amount: i32| {
-        row[at as usize] = row[at as usize].wrapping_add(amount as u8);
+        if let Some(cell) = usize::try_from(at).ok().and_then(|at| row.get_mut(at)) {
+            *cell = cell.wrapping_add(amount as u8);
+        }
     };
     if i == j {
         add(row, i, ((x1 - x0) * 51) >> 10);

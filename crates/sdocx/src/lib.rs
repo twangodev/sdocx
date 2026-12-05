@@ -45,11 +45,9 @@ mod image;
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod ink;
 #[cfg(feature = "render")]
-#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod ink_raster;
 mod integrity;
 mod layer;
-#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod layout;
 mod math;
 mod media;
@@ -75,7 +73,6 @@ mod storage;
 mod stroke_metadata;
 mod table;
 /// Restricted source-driven TapePen pattern rasterization.
-#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod tapepen_pattern;
 mod text_index;
 mod types;
