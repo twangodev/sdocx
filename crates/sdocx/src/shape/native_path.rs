@@ -1,4 +1,4 @@
-use super::{NativePathCommand, visit_path};
+use super::{NativePathCommand, declared_count, visit_path};
 use crate::Result;
 
 const OVAL_DIAGONAL: f32 = f32::from_bits(0x3f35_04f3);
@@ -35,10 +35,9 @@ pub(crate) fn normalize_model_path(
     }
     let mut source = Vec::new();
     let (consumed, _) = visit_path(data, |command| source.push(command))?;
-    if data.len() < 4 {
+    let Some(declared) = declared_count(data) else {
         return Ok(None);
-    }
-    let declared = u32::from_le_bytes(data[..4].try_into().expect("four-byte count")) as usize;
+    };
     if declared == 0 || source.len() != declared || consumed != data.len() {
         return Ok(None);
     }
@@ -138,13 +137,14 @@ fn append_model_arc(
     close: bool,
     allow_link: bool,
 ) {
-    let start = [f64::from(points[0][0]), f64::from(points[0][1])];
-    let index = output.len();
-    let linked = if allow_link && index > 0 {
-        model_path_linked(output.last().unwrap(), start)
-    } else {
-        false
+    let Some((&[x, y], rest)) = points.split_first() else {
+        return;
     };
+    let start = [f64::from(x), f64::from(y)];
+    let linked = allow_link
+        && output
+            .last()
+            .is_some_and(|previous| model_path_linked(previous, start));
     if linked {
         if let Some(previous) = output.last_mut() {
             snap_model_path_start(previous, start);
@@ -152,16 +152,10 @@ fn append_model_arc(
     } else {
         output.push(NativePathCommand::Move(start));
     }
-    let mut cursor = 1;
-    while cursor + 1 < points.len() {
-        output.push(NativePathCommand::Quadratic([
-            [f64::from(points[cursor][0]), f64::from(points[cursor][1])],
-            [
-                f64::from(points[cursor + 1][0]),
-                f64::from(points[cursor + 1][1]),
-            ],
-        ]));
-        cursor += 2;
+    for pair in rest.as_chunks::<2>().0 {
+        output.push(NativePathCommand::Quadratic(
+            pair.map(|point| point.map(f64::from)),
+        ));
     }
     if close {
         output.push(NativePathCommand::Close);
@@ -181,11 +175,8 @@ fn model_path_linked(previous: &NativePathCommand, start: [f64; 2]) -> bool {
 }
 
 fn snap_model_path_start(command: &mut NativePathCommand, start: [f64; 2]) {
-    match command {
-        NativePathCommand::Move(point) | NativePathCommand::Line(point) => *point = start,
-        NativePathCommand::Quadratic(points) => points[1] = start,
-        NativePathCommand::Cubic(points) => points[2] = start,
-        _ => {}
+    if let Some(end) = command.points_mut().last_mut() {
+        *end = start;
     }
 }
 
@@ -199,7 +190,7 @@ fn narrow_model_command(command: NativePathCommand) -> Option<NativePathCommand>
         NativePathCommand::Quadratic(points) => NativePathCommand::Quadratic(points.map(narrow)),
         NativePathCommand::Cubic(points) => NativePathCommand::Cubic(points.map(narrow)),
         NativePathCommand::Close => NativePathCommand::Close,
-        NativePathCommand::Arc(_) | NativePathCommand::Oval(_) => unreachable!(),
+        NativePathCommand::Arc(_) | NativePathCommand::Oval(_) => return None,
     };
     model_command_finite(&command).then_some(command)
 }
@@ -238,13 +229,7 @@ pub(crate) fn rotate_model_commands(
         point[1] = f64::from(center[1] + ry as f32);
     };
     for command in commands {
-        match command {
-            NativePathCommand::Move(point) | NativePathCommand::Line(point) => rotate(point),
-            NativePathCommand::Quadratic(points) => points.iter_mut().for_each(rotate),
-            NativePathCommand::Cubic(points) => points.iter_mut().for_each(rotate),
-            NativePathCommand::Close => {}
-            NativePathCommand::Arc(_) | NativePathCommand::Oval(_) => unreachable!(),
-        }
+        command.points_mut().iter_mut().for_each(rotate);
     }
 }
 
@@ -257,10 +242,9 @@ pub(crate) fn visit_drawing_path(
     data: &[u8],
     mut visitor: impl FnMut(NativePathCommand),
 ) -> Result<(usize, bool)> {
-    if data.len() < 4 {
+    let Some(declared) = declared_count(data) else {
         return visit_path(data, visitor);
-    }
-    let declared = u32::from_le_bytes(data[..4].try_into().expect("four-byte count")) as usize;
+    };
     let mut visited = 0usize;
     let mut supported = true;
     let mut emit = |command| visitor(command);

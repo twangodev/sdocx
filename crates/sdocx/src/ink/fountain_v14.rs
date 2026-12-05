@@ -9,12 +9,18 @@ use crate::{Point, Stroke};
 #[cfg(feature = "render")]
 pub(crate) mod raster;
 
-pub(super) fn prepare(s: &Stroke, size: f32, tolerance: f32) -> Dots {
+pub(super) fn prepare(s: &Stroke, size: f32, tolerance: f32) -> Option<Dots> {
     prepare_with_repeat(s, size, tolerance, 0.82)
 }
 
-pub(super) fn prepare_with_repeat(s: &Stroke, size: f32, tolerance: f32, repeat: f32) -> Dots {
-    let rendering = s.rendering.as_ref().unwrap();
+/// `None` without saved settings, or with a fixed-width flag but no saved width.
+pub(super) fn prepare_with_repeat(
+    s: &Stroke,
+    size: f32,
+    tolerance: f32,
+    repeat: f32,
+) -> Option<Dots> {
+    let rendering = s.rendering.as_ref()?;
     let stylus = rendering.tool_type_raw == 2;
     let pressure_at = |i| {
         if stylus {
@@ -125,14 +131,14 @@ pub(super) fn prepare_with_repeat(s: &Stroke, size: f32, tolerance: f32, repeat:
     }
     dots.sample_ends[last] = dots.points.len();
     if rendering.properties.fixed_width {
-        let fixed_radius = (rendering.style.fixed_width.unwrap() * 0.5).max(0.1);
+        let fixed_radius = (rendering.style.fixed_width? * 0.5).max(0.1);
         dots.radii.fill(fixed_radius as f64);
     }
-    dots
+    Some(dots)
 }
 
 fn emit(dots: &mut Dots, p: P, radius: f32, tangent: Option<P>) {
-    let directions = dots.directions.as_mut().unwrap();
+    let directions = dots.directions.get_or_insert_with(Vec::new);
     let fallback = Point::new(0., 1.);
     let direction = tangent.map_or_else(
         || directions.last().copied().unwrap_or(fallback),

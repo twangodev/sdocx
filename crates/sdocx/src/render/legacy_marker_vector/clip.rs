@@ -166,13 +166,19 @@ fn exact_orientation(t: &[[f32; 2]]) -> Option<i8> {
             .signum() as i8,
     )
 }
+/// `[x_min, y_min, x_max, y_max]`; an empty polygon's inverted box intersects nothing.
 fn bbox(p: &[P]) -> [i128; 4] {
-    [
-        p.iter().map(|v| v[0].n).min().unwrap(),
-        p.iter().map(|v| v[1].n).min().unwrap(),
-        p.iter().map(|v| v[0].n).max().unwrap(),
-        p.iter().map(|v| v[1].n).max().unwrap(),
-    ]
+    p.iter().fold(
+        [i128::MAX, i128::MAX, i128::MIN, i128::MIN],
+        |[x0, y0, x1, y1], v| {
+            [
+                x0.min(v[0].n),
+                y0.min(v[1].n),
+                x1.max(v[0].n),
+                y1.max(v[1].n),
+            ]
+        },
+    )
 }
 fn intersects(a: [i128; 4], b: [i128; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]

@@ -281,7 +281,7 @@ fn project_stops(
     stops: &[crate::GradientStopSource],
 ) -> Result<Vec<ProjectedStop>, PaintDiagnosticKind> {
     let saved = &stops[..stops.len().min(10)];
-    let Some(first) = saved.first() else {
+    let (Some(first), Some(last)) = (saved.first(), saved.last()) else {
         return Err(PaintDiagnosticKind::InvalidGradient);
     };
     if saved.len() == 1 {
@@ -321,7 +321,6 @@ fn project_stops(
             argb: stop.argb,
         });
     }
-    let last = saved.last().unwrap();
     if last.position.value() != 1.0 {
         stops.push(ProjectedStop {
             offset: 1.0,
@@ -473,12 +472,8 @@ fn project_radial_line_stops(
             },
         ]);
     }
-    if stops.len() != 2 {
-        return project_stops(&stops);
-    }
-
     let [high, low] = stops.as_slice() else {
-        unreachable!("the stop count was checked")
+        return project_stops(&stops);
     };
     let high_position = high.position.value();
     let low_position = low.position.value();
@@ -560,7 +555,7 @@ fn normalize_outline_stops(
             .position
             .value()
             .partial_cmp(&source.stops[*left].position.value())
-            .expect("all line stop positions were validated as finite")
+            .unwrap_or(std::cmp::Ordering::Equal)
     });
 
     // Equal-position ordering is not pinned. If differently colored tied

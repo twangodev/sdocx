@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 pub use fontdb;
 use fontdb::{Database, Family, ID, Query, Style, Weight};
@@ -83,6 +83,11 @@ struct GlyphInkKey {
 }
 
 /// Left-to-right shaping of lone clusters, keyed by face index and text.
+/// Caches insert whole values, so a guard poisoned by another thread's panic is still sound.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 type StandaloneShapes = Mutex<HashMap<(u32, Box<str>), Arc<Vec<ShapedGlyph>>>>;
 
 #[derive(Clone)]
@@ -362,7 +367,7 @@ impl FontBook {
     }
 
     fn resolve_id(&self, id: ID, family: &str) -> Result<ResolvedFace, FontError> {
-        let mut faces = self.faces.lock().expect("font cache lock");
+        let mut faces = lock(&self.faces);
         if let Some(face) = faces.get(&id) {
             return Ok(face.clone());
         }
@@ -450,19 +455,24 @@ impl Default for FontBook {
                 }
                 database.set_sans_serif_family("Roboto");
                 database.set_monospace_family("Roboto Mono");
-                let mut native_names = NativeFontNameConfig::new("sans-serif")
-                    .unwrap()
-                    .with_family_alias("sans-serif", "Roboto")
-                    .unwrap();
-                for filename in [
-                    "Roboto-Regular.ttf",
-                    "Roboto-Bold.ttf",
-                    "Roboto-Italic.ttf",
-                    "Roboto-BoldItalic.ttf",
-                ] {
-                    native_names = native_names.with_font_file(filename, "sans-serif").unwrap();
+                let native_names = NativeFontNameConfig::new("sans-serif")
+                    .and_then(|names| names.with_family_alias("sans-serif", "Roboto"))
+                    .and_then(|names| {
+                        [
+                            "Roboto-Regular.ttf",
+                            "Roboto-Bold.ttf",
+                            "Roboto-Italic.ttf",
+                            "Roboto-BoldItalic.ttf",
+                        ]
+                        .into_iter()
+                        .try_fold(names, |names, file| {
+                            names.with_font_file(file, "sans-serif")
+                        })
+                    });
+                let mut fonts = Self::new(Arc::new(database));
+                if let Ok(native_names) = native_names {
+                    fonts = fonts.with_native_name_config(native_names);
                 }
-                let mut fonts = Self::new(Arc::new(database)).with_native_name_config(native_names);
                 fonts.native_registry = Some(Arc::new(registered_source::RegisteredFontRegistry));
                 fonts
             })
@@ -575,7 +585,7 @@ impl ResolvedFace {
             face_index: self.index,
             glyph_id,
         };
-        let mut bounds = self.ink_bounds.lock().expect("glyph ink bounds cache lock");
+        let mut bounds = lock(&self.ink_bounds);
         if let Some(bounds) = bounds.get(&key) {
             return Ok(*bounds);
         }
@@ -594,10 +604,7 @@ impl ResolvedFace {
         text: &str,
     ) -> Result<Arc<Vec<ShapedGlyph>>, FontError> {
         let key = (self.index, Box::from(text));
-        let mut cache = self
-            .standalone_shapes
-            .lock()
-            .expect("standalone shaping cache lock");
+        let mut cache = lock(&self.standalone_shapes);
         if let Some(glyphs) = cache.get(&key) {
             return Ok(glyphs.clone());
         }

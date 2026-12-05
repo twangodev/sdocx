@@ -546,10 +546,10 @@ fn prepare_with_rainbow_mode(
             {
                 return None;
             }
-            let dots = super::fountain_v14::prepare_with_repeat(s, size, tolerance, repeat);
+            let dots = super::fountain_v14::prepare_with_repeat(s, size, tolerance, repeat)?;
             return (dots.points.len() <= 8192).then_some(dots);
         }
-        return Some(super::fountain_v14::prepare(s, size, tolerance));
+        return super::fountain_v14::prepare(s, size, tolerance);
     }
     let repeat = match v16_output_scale {
         Some(scale) => {
@@ -760,7 +760,7 @@ mod tests {
                 let actual = if v14 {
                     // This fixture captures the lower-level V14 sampler helper,
                     // before Drawing applies the saved Pen::SetSize clamp.
-                    super::super::fountain_v14::prepare(&stroke, case.size, case.tolerance)
+                    super::super::fountain_v14::prepare(&stroke, case.size, case.tolerance).unwrap()
                 } else {
                     prepare(&stroke).unwrap_or_else(|| {
                         panic!("{} unexpectedly used fallback geometry", case.name)

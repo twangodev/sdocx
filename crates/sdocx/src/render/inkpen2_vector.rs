@@ -144,8 +144,11 @@ fn field_region(ink: &PreparedInkPen2V9) -> (f64, f64, f64, f64) {
 fn render_per_stamp_rgb_direct(svg: &mut Scene, ink: &PreparedInkPen2V9, replay: bool) {
     for (index, vertex) in ink.records.iter().enumerate() {
         let [cx, cy, rx, ry, edge, coverage, red, green, blue] = *vertex;
-        let color = ColorValue::rgb_components(f64::from(red), f64::from(green), f64::from(blue))
-            .expect("all per-stamp RGB channels were prevalidated");
+        let Some(color) =
+            ColorValue::rgb_components(f64::from(red), f64::from(green), f64::from(blue))
+        else {
+            continue;
+        };
         let id = svg.definition::<Gradient>();
         let opacity = f64::from(coverage * ink.opacity as f32);
         let stop = (edge * 2.0).clamp(0.0, 1.0);
@@ -197,12 +200,13 @@ fn render_per_stamp_rgb_max(svg: &mut Scene, replay: bool, atlas: &max_field::Ma
             for (index, [cx, cy, rx, ry, edge, coverage, red, green, blue]) in
                 ink.records.iter().enumerate()
             {
-                let color = ColorValue::rgb_components(
+                let Some(color) = ColorValue::rgb_components(
                     f64::from(*red),
                     f64::from(*green),
                     f64::from(*blue),
-                )
-                .expect("all per-stamp RGB channels were prevalidated");
+                ) else {
+                    continue;
+                };
                 let id = svg.definition::<Gradient>();
                 let opacity = f64::from(*coverage * ink.opacity as f32);
                 let stop = (*edge * 2.0).clamp(0.0, 1.0);
@@ -309,8 +313,9 @@ fn render_max(svg: &mut Scene, ink: &PreparedInkPen2V9, replay: bool) {
     for [_, _, _, _, edge, coverage, ..] in &ink.records {
         let id = svg.definition::<Gradient>();
         let stop = (*edge * 2.).clamp(0., 1.);
-        let gray = ColorValue::gray(f64::from(*coverage))
-            .expect("prepared InkPen2 coverage is normalized");
+        let Some(gray) = ColorValue::gray(f64::from(*coverage)) else {
+            continue;
+        };
         let mut gradient = RadialGradient::new(&id)
             .cx(0)
             .cy(0)

@@ -20,16 +20,40 @@ impl ArchiveTail {
         reader.read_exact(&mut tail)?;
         reader.seek(SeekFrom::Start(0))?;
 
-        for offset in 0..tail.len().saturating_sub(ZIP_END_RECORD_SIZE - 1) {
-            let footer = &tail[offset..offset + ZIP_END_RECORD_SIZE];
-            if &footer[..4] != b"PK\x05\x06"
-                || footer[4..8] != [0; 4]
-                || footer[8..10] != footer[10..12]
-            {
+        for (offset, record) in tail.windows(ZIP_END_RECORD_SIZE).enumerate() {
+            // Signature, disk numbers zero, this disk's entry count equal to the total.
+            let &[
+                b'P',
+                b'K',
+                5,
+                6,
+                0,
+                0,
+                0,
+                0,
+                d0,
+                d1,
+                t0,
+                t1,
+                s0,
+                s1,
+                s2,
+                s3,
+                o0,
+                o1,
+                o2,
+                o3,
+                c0,
+                c1,
+            ] = record
+            else {
+                continue;
+            };
+            if [d0, d1] != [t0, t1] {
                 continue;
             }
-            let directory_size = u32::from_le_bytes(footer[12..16].try_into().unwrap());
-            let directory_offset = u32::from_le_bytes(footer[16..20].try_into().unwrap());
+            let directory_size = u32::from_le_bytes([s0, s1, s2, s3]);
+            let directory_offset = u32::from_le_bytes([o0, o1, o2, o3]);
             if directory_size != u32::MAX
                 && directory_offset != u32::MAX
                 && u64::from(directory_size) + u64::from(directory_offset)
@@ -37,7 +61,7 @@ impl ArchiveTail {
             {
                 continue;
             }
-            let comment_length = usize::from(u16::from_le_bytes([footer[20], footer[21]]));
+            let comment_length = usize::from(u16::from_le_bytes([c0, c1]));
             let tag_start = offset + ZIP_END_RECORD_SIZE + comment_length;
             let Some(tag) = tail.get(tag_start..) else {
                 continue;
@@ -51,7 +75,10 @@ impl ArchiveTail {
             if tag.len() < 2 + END_TAG_SIGNATURE.len() {
                 continue;
             }
-            let declared_size = usize::from(u16::from_le_bytes([tag[0], tag[1]]));
+            let &[l0, l1, ..] = tag else {
+                continue;
+            };
+            let declared_size = usize::from(u16::from_le_bytes([l0, l1]));
             if declared_size + 2 != tag.len() && !tag.ends_with(END_TAG_SIGNATURE) {
                 continue;
             }

@@ -1662,38 +1662,38 @@ fn prepare_pdf_paper_records(
                     source,
                 })?;
         let resource_name = resolved.resource.name.clone();
-        if !sources.contains_key(&resource_name) {
-            if resolved.data.len() > 1024 * 1024 * 1024 {
-                return Err(PdfPaperAdmissionError::SourceTooLarge {
-                    record_index,
-                    resource: resource_name,
-                });
-            }
-            let doc = Document::load_mem(resolved.data).map_err(|error| {
-                PdfPaperAdmissionError::InvalidPdf {
-                    record_index,
-                    resource: resource_name.clone(),
-                    message: error.to_string(),
+        let source = match sources.entry(resource_name.clone()) {
+            std::collections::btree_map::Entry::Occupied(cached) => cached.into_mut(),
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                if resolved.data.len() > 1024 * 1024 * 1024 {
+                    return Err(PdfPaperAdmissionError::SourceTooLarge {
+                        record_index,
+                        resource: resource_name,
+                    });
                 }
-            })?;
-            let pages = doc.get_pages();
-            if pages.is_empty() {
-                return Err(PdfPaperAdmissionError::EmptyPdf {
-                    record_index,
-                    resource: resource_name,
-                });
+                let doc = Document::load_mem(resolved.data).map_err(|error| {
+                    PdfPaperAdmissionError::InvalidPdf {
+                        record_index,
+                        resource: resource_name.clone(),
+                        message: error.to_string(),
+                    }
+                })?;
+                let pages = doc.get_pages();
+                if pages.is_empty() {
+                    return Err(PdfPaperAdmissionError::EmptyPdf {
+                        record_index,
+                        resource: resource_name,
+                    });
+                }
+                slot.insert(ParsedSource { doc, pages })
             }
-            sources.insert(resource_name.clone(), ParsedSource { doc, pages });
-        }
+        };
         if record.page_index < 0 {
             return Err(PdfPaperAdmissionError::NegativePageIndex {
                 record_index,
                 page_index: record.page_index,
             });
         }
-        let source = sources
-            .get(&resource_name)
-            .expect("source inserted or already cached");
         let page_number = u32::try_from(record.page_index)
             .ok()
             .and_then(|index| index.checked_add(1));
@@ -1881,7 +1881,9 @@ fn validate_assembly_inputs<'a>(
     // structure trees, output intents, AcroForm, etc.), so reject that case.
     if selected_sources.len() > 1 {
         for key in &selected_sources {
-            let source = parsed.get(key).expect("selected source was parsed");
+            let source = parsed
+                .get(key)
+                .ok_or_else(|| format!("selected source PDF {key:?} was not parsed"))?;
             if !catalog_is_page_tree_only(&source.doc)? {
                 return Err(format!(
                     "cannot combine source PDF {:?}: document catalog has global context that cannot be merged safely",
@@ -1988,8 +1990,11 @@ fn assemble_prepared_output_pages(
 
     // Clone the retained source catalog before page graphs so cycles and
     // references to selected pages can be remapped consistently.
-    let first_source_key = selected_sources.iter().next().expect("nonempty");
-    let source = parsed.get(first_source_key).expect("selected source");
+    let (first_source_key, source) = selected_sources
+        .iter()
+        .next()
+        .and_then(|key| Some((key, parsed.get(key)?)))
+        .ok_or("no parsed source PDF was selected")?;
     ensure_catalog_context_supported(&source.doc)?;
     let root_id = source
         .doc

@@ -646,6 +646,24 @@ pub(crate) enum NativePathCommand<T = f64> {
     Oval([T; 4]),
 }
 
+impl<T> NativePathCommand<T> {
+    /// The positioned points a command carries; arcs and ovals carry bounds instead.
+    pub(crate) fn points_mut(&mut self) -> &mut [[T; 2]] {
+        match self {
+            Self::Move(point) | Self::Line(point) => std::slice::from_mut(point),
+            Self::Quadratic(points) => points,
+            Self::Cubic(points) => points,
+            Self::Arc(_) | Self::Close | Self::Oval(_) => &mut [],
+        }
+    }
+}
+
+/// The little-endian `u32` count that opens a native path record.
+pub(crate) fn declared_count(data: &[u8]) -> Option<usize> {
+    data.first_chunk::<4>()
+        .map(|count| u32::from_le_bytes(*count) as usize)
+}
+
 /// Visit native WDoc path commands without allocating from the untrusted count.
 /// Unknown verbs have unknown widths; their bounded remainder stays opaque.
 pub(crate) fn visit_path(

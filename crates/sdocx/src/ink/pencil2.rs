@@ -170,6 +170,34 @@ impl<const N: usize> ChannelRing<N> {
     }
 }
 
+/// The channels of one source event.
+#[derive(Clone, Copy)]
+struct Sample {
+    point: P,
+    pressure: f32,
+    tilt: f32,
+    orientation: f32,
+}
+
+impl SavedInput {
+    fn sample(&self, index: usize) -> Option<Sample> {
+        Some(Sample {
+            point: *self.points.get(index)?,
+            pressure: *self.pressure.get(index)?,
+            tilt: *self.tilt.get(index)?,
+            orientation: *self.orientation.get(index)?,
+        })
+    }
+
+    /// The first and last events, when every channel holds both.
+    fn ends(&self) -> Option<(Sample, Sample)> {
+        Some((
+            self.sample(0)?,
+            self.sample(self.points.len().checked_sub(1)?)?,
+        ))
+    }
+}
+
 fn finite_input(input: &SavedInput) -> Result<(), SamplerError> {
     if input.advanced_version != 14 {
         return Err(SamplerError::Unsupported("advanced setting is not 14"));
@@ -369,6 +397,9 @@ pub fn sample_with_inverse_scale(
         return Err(SamplerError::Unsupported("uncaptured inverse scale"));
     }
     finite_input(input)?;
+    let (first, last) = input.ends().ok_or(SamplerError::Invalid(
+        "every channel holds the first and last event",
+    ))?;
     if alpha.alpha_byte != (input.color_argb >> 24) as u8 {
         return Err(SamplerError::Unsupported(
             "alpha state disagrees with source color",
@@ -386,8 +417,8 @@ pub fn sample_with_inverse_scale(
     let mut out = Vec::new();
     let mut tilt_ring = ChannelRing::<70>::new();
     let mut orientation_ring = ChannelRing::<50>::new();
-    tilt_ring.initialize(finite_tilt(input.tilt[0]));
-    orientation_ring.initialize(finite_orientation(input.orientation[0]));
+    tilt_ring.initialize(finite_tilt(first.tilt));
+    orientation_ring.initialize(finite_orientation(first.orientation));
 
     let spacing = 0.4f32;
     let mut residual = spacing; // startPen resets +92 to +88.
@@ -442,21 +473,13 @@ pub fn sample_with_inverse_scale(
     // endPen's final quadratic runs from the carried midpoint through the last
     // accepted point to the actual terminal point. Terminal alpha/radius state
     // follows the same channel normalization and interpolation contract.
-    let terminal = P {
-        x: input.points.last().unwrap().x,
-        y: input.points.last().unwrap().y,
-    };
+    let terminal = last.point;
     let [a, b, c] = paths.terminal();
     let path = Quad::new(a, b, c);
-    let pressure = finite_pressure(
-        *input.pressure.last().unwrap(),
-        input.tool_type,
-        input.source,
-    );
+    let pressure = finite_pressure(last.pressure, input.tool_type, input.source);
     let target_alpha = pressure_alpha(pressure, alpha);
-    let mean_tilt = tilt_ring.push_and_mean(finite_tilt(*input.tilt.last().unwrap()));
-    let mean_orientation =
-        orientation_ring.push_and_mean(finite_orientation(*input.orientation.last().unwrap()));
+    let mean_tilt = tilt_ring.push_and_mean(finite_tilt(last.tilt));
+    let mean_orientation = orientation_ring.push_and_mean(finite_orientation(last.orientation));
     let tilt_factor = adjusted_tilt(mean_tilt);
     let target_radius = base_radius.mul_add(
         tilt_factor.mul_add(-2.0, 1.0),

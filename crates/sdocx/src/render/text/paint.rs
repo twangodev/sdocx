@@ -326,17 +326,16 @@ pub(in crate::render) fn render_measured_line(
     };
     let text = text_carrier(x, baseline);
     let emit_span = |svg: &mut Scene, span: &PositionedSpan, role: SpanTextRole| {
+        let Some(source) = styled.index.slice(span.source.clone()) else {
+            return;
+        };
         let mut style = span.style.clone();
         if span.positioned || role == SpanTextRole::OutlineCarrier {
             style.underline = false;
             style.strikethrough = false;
         }
-        let mut node = styled_tspan(
-            styled.index.slice(span.source.clone()).unwrap(),
-            &style,
-            styled.context(),
-        )
-        .y(decimal(baseline + span.offset_y, 5));
+        let mut node =
+            styled_tspan(source, &style, styled.context()).y(decimal(baseline + span.offset_y, 5));
         if !span.positions.is_empty() {
             node = node.x_positions(&span.positions, 5);
         }
@@ -675,25 +674,23 @@ fn render_retained_fragment(
             .take(last_cluster)
             .skip(first_cluster)
         {
-            let position = line.text_position(index, true).unwrap();
+            let (Some(position), Some(source)) = (
+                line.text_position(index, true),
+                styled.index.slice(placement.cluster.source.clone()),
+            ) else {
+                continue;
+            };
             let style = styled.style_at(placement.cluster.source.start, theme, predefined);
             let mut style = renderer.output_style_with_face(&style, &placement.cluster.run.face);
             style.underline = false;
             style.strikethrough = false;
-            let mut span = styled_tspan(
-                styled
-                    .index
-                    .slice(placement.cluster.source.clone())
-                    .unwrap(),
-                &style,
-                styled.context(),
-            )
-            .x_positions(&[x + position.x], 5)
-            .font_face(
-                placement.cluster.run.face.weight,
-                placement.cluster.run.face.style,
-            )
-            .font_synthesis(placement.cluster.run.synthesis);
+            let mut span = styled_tspan(source, &style, styled.context())
+                .x_positions(&[x + position.x], 5)
+                .font_face(
+                    placement.cluster.run.face.weight,
+                    placement.cluster.run.face.style,
+                )
+                .font_synthesis(placement.cluster.run.synthesis);
             if visual_shear.is_some()
                 && placement.cluster.run.native_flow_synthetic_italic
                 && placement.cluster.run.synthesis.italic
@@ -753,7 +750,10 @@ fn render_retained_decorations(
             {
                 break;
             }
-            let position = line.text_position(index, true).unwrap();
+            let Some(position) = line.text_position(index, true) else {
+                index += 1;
+                break;
+            };
             let start = x + position.x;
             intervals.push(DecorationInterval {
                 last_visual_rank: position.visual_rank,

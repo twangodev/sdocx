@@ -145,9 +145,13 @@ pub(crate) fn prepare_stroke(
     inverse_scale: f32,
 ) -> Result<Vec<SampledRecord>, SamplerError> {
     let planned = plan_stroke(stroke, inverse_scale)?;
-    let style = &stroke.rendering.as_ref().unwrap().style;
-    let color = style.color_argb.unwrap();
-    let size = style.pen_size.unwrap();
+    let style = stroke.rendering.as_ref().map(|rendering| &rendering.style);
+    let (Some(color), Some(size)) = (
+        style.and_then(|style| style.color_argb),
+        style.and_then(|style| style.pen_size),
+    ) else {
+        return Err(SamplerError::Invalid("saved color and pen size"));
+    };
     let channels = |values: &[f64]| values.iter().map(|&value| value as f32).collect();
     let alpha = AlphaState {
         alpha_byte: (color >> 24) as u8,
