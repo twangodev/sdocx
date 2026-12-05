@@ -40,7 +40,7 @@ pub fn parse_page_selection(
             Ok(page)
         };
         let mut endpoints = expression.split(['-', '–']);
-        let start = number(endpoints.next().unwrap())?;
+        let start = number(endpoints.next().unwrap_or_default())?;
         let end = endpoints.next().map(number).transpose()?.unwrap_or(start);
         if endpoints.next().is_some() {
             return Err(invalid());

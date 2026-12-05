@@ -218,13 +218,9 @@ impl<Q: SegmentQueries> Planner<'_, Q> {
                     record_index: record.source_record_index,
                     slice,
                 };
-                if can_group {
-                    let Some(Segment::Imported(pages)) = segments.last_mut() else {
-                        unreachable!("PDF segment")
-                    };
-                    pages.push(page);
-                } else {
-                    segments.push(Segment::Imported(vec![page]));
+                match segments.last_mut() {
+                    Some(Segment::Imported(pages)) if can_group => pages.push(page),
+                    _ => segments.push(Segment::Imported(vec![page])),
                 }
                 previous_pdf_record = Some(record);
             } else if let Some(Segment::Ordinary(slices)) = segments.last_mut() {

@@ -421,7 +421,7 @@ fn render_stamps(svg: &mut Scene, prepared: &Prepared, replay: bool) {
             .iter()
             .find(|(tile, _)| *tile == stamp.tile)
         else {
-            unreachable!("all referenced atlas cells were prepared before emission");
+            continue;
         };
         let transform =
             Transform::matrix_unrounded([stamp.radius, 0.0, 0.0, stamp.radius, stamp.x, stamp.y]);

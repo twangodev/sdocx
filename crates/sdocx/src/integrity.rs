@@ -109,9 +109,10 @@ impl IntegrityVerifier {
         }
 
         let footer = data.get(page.integrity_offset..).unwrap_or_default();
-        let stored = if footer.len() == 32 + PAGE_SIGNATURE.len() && footer[32..] == *PAGE_SIGNATURE
+        let stored = if let Some((digest, signature)) = footer.split_first_chunk::<32>()
+            && signature == PAGE_SIGNATURE
         {
-            Some(footer[..32].try_into().unwrap())
+            Some(*digest)
         } else {
             self.unavailable(
                 Scope::Page,

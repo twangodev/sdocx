@@ -180,7 +180,7 @@ impl<'a> Reader<'a> {
             .map_err(|_| Error::Format(format!("{}: invalid UTF-8 in {field}", self.context)))
     }
 
-    fn read_array<const N: usize>(&mut self, field: &'static str) -> Result<[u8; N]> {
+    pub(crate) fn read_array<const N: usize>(&mut self, field: &'static str) -> Result<[u8; N]> {
         self.read_bytes(N, field)?
             .try_into()
             .map_err(|_| Error::Format(format!("{}: invalid {field}", self.context)))

@@ -333,9 +333,15 @@ fn pdf_number(value: f64) -> String {
         return "0".into();
     }
     let scientific = format!("{:.17e}", value.abs());
-    let (mantissa, exponent) = scientific.split_once('e').expect("PDF numbers are finite");
+    // Only non-finite values, which callers reject, format without an exponent.
+    let Some((mantissa, Ok(exponent))) = scientific
+        .split_once('e')
+        .map(|(mantissa, exponent)| (mantissa, exponent.parse::<i32>()))
+    else {
+        return "0".into();
+    };
     let digits = mantissa.replace('.', "");
-    let point = exponent.parse::<i32>().expect("integer exponent") + 1;
+    let point = exponent + 1;
     let mut number = String::from(if value < 0.0 { "-" } else { "" });
     match usize::try_from(point) {
         Ok(point) if point >= digits.len() => {

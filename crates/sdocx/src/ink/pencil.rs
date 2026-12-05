@@ -553,7 +553,9 @@ pub(super) fn try_sample_saved_redraw_with_source_index(
         0.5
     };
     let terminal_alpha = terminal_pressure.clamp(0.1, 0.6) / 1.5;
-    let terminal = *stroke.points.last().unwrap();
+    let Some(&terminal) = stroke.points.last() else {
+        return true;
+    };
     try_sample_line_with_phase(
         midpoint,
         raw,
@@ -597,8 +599,14 @@ pub(super) fn saved_redraw_v3_particles_with_source_ends_bounded(
     rng: &mut V3PrivateRandom,
     max_particles: usize,
 ) -> Result<(Vec<V3Particle>, Vec<usize>), &'static str> {
-    saved_redraw_v3_bounded_inner(stroke, rng, max_particles, true)
-        .map(|(particles, source_ends)| (particles, source_ends.expect("requested source ends")))
+    saved_redraw_v3_bounded_inner(stroke, rng, max_particles, true).and_then(
+        |(particles, source_ends)| {
+            Ok((
+                particles,
+                source_ends.ok_or("requested source ends were not recorded")?,
+            ))
+        },
+    )
 }
 
 fn saved_redraw_v3_bounded_inner(

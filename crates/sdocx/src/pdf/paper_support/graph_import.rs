@@ -352,12 +352,8 @@ impl<'a> GraphCloner<'a> {
                 if is_annotation {
                     self.annotation_objects
                         .insert((current_page, *id), target_id);
-                } else if page_sensitive {
-                    self.plan
-                        .as_mut()
-                        .expect("page-sensitive objects require a plan")
-                        .local_objects
-                        .insert((current_page, *id), target_id);
+                } else if let Some(plan) = self.plan.as_mut().filter(|_| page_sensitive) {
+                    plan.local_objects.insert((current_page, *id), target_id);
                 } else {
                     self.objects.insert(*id, target_id);
                 }

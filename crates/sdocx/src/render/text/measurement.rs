@@ -410,9 +410,9 @@ impl<'a, 'text, 'fonts> ParagraphMeasurer<'a, 'text, 'fonts> {
         let directions = (0..range.len())
             .map(|scalar| {
                 bidi.direction_at(scalar)
-                    .expect("validated paragraph scalar")
+                    .ok_or(MeasurementError::InvalidRange)
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()?;
         let mut extensions = Vec::new();
         for character in text.chars() {
             extensions.push(character.script_extension());
@@ -922,12 +922,10 @@ impl<'a, 'text, 'fonts> ParagraphMeasurer<'a, 'text, 'fonts> {
         let mut buffer = UnicodeBuffer::new();
         buffer.push_str(text);
         buffer.set_direction(direction);
-        buffer.set_script(
-            script
-                .short_name()
-                .parse()
-                .expect("Unicode scripts have valid ISO 15924 tags"),
-        );
+        // Any four-letter ISO 15924 tag parses; one the shaper lacks reads as Unknown.
+        if let Ok(tag) = script.short_name().parse() {
+            buffer.set_script(tag);
+        }
         let latin_features = native_features();
         let features = if script == Script::Latin {
             latin_features.as_slice()

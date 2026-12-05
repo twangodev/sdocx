@@ -127,9 +127,11 @@ impl NativeParagraphSlots {
         let mut entries = Vec::with_capacity((source_utf16.utf16().end - origin_utf16) as usize);
         for item in items {
             let MeasuredItem::TextCluster(cluster) = item else {
-                unreachable!()
+                return Ok(None);
             };
-            let native = cluster.run.native_entries.as_ref().unwrap();
+            let Some(native) = cluster.run.native_entries.as_ref() else {
+                return Ok(None);
+            };
             let text = styled
                 .index
                 .slice(cluster.source.clone())

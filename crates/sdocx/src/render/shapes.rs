@@ -40,28 +40,26 @@ fn native_svg_commands(
 
     let mut prepared = Vec::new();
     let mut contour_start = None;
-    let mut after_close = false;
+    // The start of the contour just closed; drawing again reopens it there.
+    let mut reopen = None;
     for command in commands {
         match command {
             NativePathCommand::Move(point) => {
                 contour_start = Some(point);
-                after_close = false;
+                reopen = None;
                 prepared.push(NativePathCommand::Move(point));
             }
             NativePathCommand::Close => {
-                if contour_start.is_some() && !after_close {
+                if contour_start.is_some() && reopen.is_none() {
                     prepared.push(NativePathCommand::Close);
-                    after_close = true;
+                    reopen = contour_start;
                 }
             }
             draw @ (NativePathCommand::Line(_)
             | NativePathCommand::Quadratic(_)
             | NativePathCommand::Cubic(_)) => {
-                if after_close {
-                    prepared.push(NativePathCommand::Move(
-                        contour_start.expect("closed contour"),
-                    ));
-                    after_close = false;
+                if let Some(start) = reopen.take() {
+                    prepared.push(NativePathCommand::Move(start));
                 } else if contour_start.is_none() {
                     contour_start = Some([0.0, 0.0]);
                     prepared.push(NativePathCommand::Move([0.0, 0.0]));
@@ -641,7 +639,8 @@ fn project_shape_paint(
         crate::ShapePaint::None => Ok((Paint::None, 0.0)),
         crate::ShapePaint::Solid(_) => {
             let (color, opacity) = shape_paint(paint, theme);
-            Ok((Paint::from_hex(&color).unwrap(), opacity))
+            let paint = Paint::from_hex(&color).ok_or(PaintDiagnosticKind::UnsupportedPaint)?;
+            Ok((paint, opacity))
         }
         crate::ShapePaint::Gradient => {
             let Some(crate::ShapePaintSource::Color(source)) = source else {

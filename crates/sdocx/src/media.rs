@@ -192,7 +192,7 @@ pub fn parse_media_manifest_bytes_with_limits(
                     "media record: invalid SHA-256 hexadecimal digest".into(),
                 ));
             }
-            Some(String::from_utf8(hash).expect("hexadecimal ASCII"))
+            String::from_utf8(hash).ok()
         };
         let reference_count = record.read_u16("reference count")?;
         let modified_time_raw = record.read_i64("modification timestamp")?;

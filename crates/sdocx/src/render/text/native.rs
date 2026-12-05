@@ -179,12 +179,15 @@ impl NativeTextRegistry {
     }
 
     fn enter_anchored_scope(&mut self, anchor: usize, phase: ReadingPhase, kind: ReadingScopeKind) {
+        debug_assert!(
+            !self.scopes.is_empty(),
+            "anchored text requires a parent text source"
+        );
         let mut path = self
             .scopes
             .last()
-            .expect("anchored text requires a parent text source")
-            .path
-            .clone();
+            .map(|scope| scope.path.clone())
+            .unwrap_or_default();
         path.extend([anchor, phase as usize]);
         self.scopes.push(ReadingScope {
             path,
@@ -194,8 +197,12 @@ impl NativeTextRegistry {
     }
 
     fn leave_scope(&mut self, kind: ReadingScopeKind) {
-        let scope = self.scopes.pop().expect("unbalanced reading scope");
-        assert_eq!(scope.kind, kind, "mismatched reading scope");
+        let scope = self.scopes.pop();
+        debug_assert_eq!(
+            scope.map(|scope| scope.kind),
+            Some(kind),
+            "mismatched reading scope"
+        );
     }
 
     pub fn register(

@@ -705,6 +705,11 @@ pub(super) fn prepare_bounded(
         raw_pressure
     };
     let width = pressure * size;
+    let fixed_width_radius = if r.properties.fixed_width {
+        Some(r.style.fixed_width? * 0.5)
+    } else {
+        None
+    };
     let mut pass = Pass {
         size,
         tool: r.tool_type_raw,
@@ -715,10 +720,7 @@ pub(super) fn prepare_bounded(
         previous_time: s.timestamps[0],
         movement: 0.,
         width,
-        fixed_width_radius: r
-            .properties
-            .fixed_width
-            .then(|| r.style.fixed_width.unwrap() * 0.5),
+        fixed_width_radius,
         alternate: false,
         max_generated_dots: max_generated_dots.min(MAX_GENERATED_DOTS),
         points: Vec::new(),
@@ -867,6 +869,11 @@ pub(super) fn prepare_v1_bounded(
 
     let size = requested_size.clamp(0.4, 800.);
     let first: P = s.points[0].into();
+    let fixed_width_radius = if r.properties.fixed_width {
+        Some(r.style.fixed_width? * 0.5)
+    } else {
+        None
+    };
     let mut pass = Pass {
         size,
         tool: r.tool_type_raw,
@@ -877,10 +884,7 @@ pub(super) fn prepare_v1_bounded(
         previous_time: s.timestamps[0],
         movement: 0.,
         width: 0.,
-        fixed_width_radius: r
-            .properties
-            .fixed_width
-            .then(|| r.style.fixed_width.unwrap() * 0.5),
+        fixed_width_radius,
         alternate: false,
         max_generated_dots: max_generated_dots.min(MAX_GENERATED_DOTS),
         points: Vec::new(),

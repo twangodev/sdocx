@@ -1090,6 +1090,7 @@ fn empty_gravity_height(styled: &StyledText<'_>, margins: [f64; 4]) -> f64 {
     f64::from((height + margins[1] as f32) + margins[3] as f32)
 }
 
+/// Only native cell measurement can fail, and this route never requests it.
 fn layout_text_with_context(
     styled: &StyledText<'_>,
     frame: TextFrame<'_>,
@@ -1107,7 +1108,7 @@ fn layout_text_with_context(
         measurement_size,
         None,
     )
-    .expect("constrained text layout does not require native automatic measurement")
+    .unwrap_or_default()
 }
 
 struct HorizontalLinePlacement {
@@ -1455,10 +1456,10 @@ fn try_layout_text_with_context(
             let ordinal = styled
                 .index
                 .paragraph_index(paragraph.content.start)
-                .unwrap();
-            paragraph_layout(text_box, ordinal, settings)
+                .ok_or(ObjectDiagnosticKind::UnsupportedContent)?;
+            Ok(paragraph_layout(text_box, ordinal, settings))
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, _>>()?;
     let mut lines = Vec::new();
     let mut cursor = TextCursor::new(margins[1]);
     if let Some(measurement) = native_cell_measurement {

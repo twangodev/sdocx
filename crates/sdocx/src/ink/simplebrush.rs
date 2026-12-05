@@ -197,8 +197,8 @@ pub(crate) fn generate(input: NativeInput<'_>) -> Result<Vec<[f32; 3]>, &'static
         accepted_points.push(points[0]);
         accepted_pressures.push(pressures[0]);
         let mut skipped = false;
+        let mut previous = points[0];
         for index in 1..points.len() {
-            let previous = *accepted_points.last().unwrap();
             let current = points[index];
             if (current[0] - previous[0]).abs() < 1.5 && (current[1] - previous[1]).abs() < 1.5 {
                 if index == points.len() - 1 {
@@ -227,6 +227,7 @@ pub(crate) fn generate(input: NativeInput<'_>) -> Result<Vec<[f32; 3]>, &'static
             } else {
                 accepted_points.push(current);
                 accepted_pressures.push(pressures[index]);
+                previous = current;
             }
         }
         if skipped {

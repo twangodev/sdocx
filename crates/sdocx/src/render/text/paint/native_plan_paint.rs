@@ -328,19 +328,18 @@ impl NativePaintDispatcher {
             let draw = |svg: &mut Scene| {
                 svg.scope(node, |svg| {
                     for span in &group.spans {
+                        let Some(source) = styled.index.slice(span.source.clone()) else {
+                            continue;
+                        };
                         let style = renderer.output_style_with_face(&span.style, &group.run.face);
                         renderer
                             .for_source(span.source.clone())
                             .report_resolution(&span.style, styled.context());
-                        let node = styled_tspan(
-                            styled.index.slice(span.source.clone()).unwrap(),
-                            &style,
-                            styled.context(),
-                        )
-                        .x_coordinates(&span.positions)
-                        .y(span.baseline)
-                        .font_face(group.run.face.weight, group.run.face.style)
-                        .font_synthesis(group.run.synthesis());
+                        let node = styled_tspan(source, &style, styled.context())
+                            .x_coordinates(&span.positions)
+                            .y(span.baseline)
+                            .font_face(group.run.face.weight, group.run.face.style)
+                            .font_synthesis(group.run.synthesis());
                         push_text_span(svg, node, &style);
                     }
                     #[cfg(feature = "pdf")]

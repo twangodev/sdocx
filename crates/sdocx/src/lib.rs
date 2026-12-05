@@ -10,6 +10,18 @@
 //! unsupported content and does not indicate a lossless decode. Preserve the
 //! source document when fidelity is important.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+
 #[cfg(feature = "render")]
 extern crate alloc;
 

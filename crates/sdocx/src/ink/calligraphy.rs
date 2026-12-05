@@ -420,11 +420,11 @@ fn saved_object_stroke_redraw_bounded(
             .iter()
             .enumerate()
             .map(|(index, point)| {
-                let orientation = if paired_stylus {
-                    input.orientation.expect("paired optional channel")[index]
-                } else {
-                    0.0
-                };
+                let orientation = input
+                    .orientation
+                    .filter(|_| paired_stylus)
+                    .and_then(|channel| channel.get(index).copied())
+                    .unwrap_or(0.0);
                 [point[0], point[1], orientation]
             })
             .collect();

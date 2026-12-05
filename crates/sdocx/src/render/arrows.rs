@@ -256,7 +256,7 @@ impl Plan {
                                 ),
                             ),
                             5 => svg.push(fill.add(Circle::new().cx(0).cy(0).r(half))),
-                            _ => unreachable!(),
+                            _ => {}
                         }
                     },
                 );

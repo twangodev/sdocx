@@ -65,9 +65,9 @@ fn layout_native_page_text_profile(
             );
         }
     };
-    let mut layout = try_layout_text_with_context(
+    let Ok(mut layout) = try_layout_text_with_context(
         styled,
-        frame,
+        frame.clone(),
         theme,
         renderer,
         LayoutContext::Capture,
@@ -76,8 +76,12 @@ fn layout_native_page_text_profile(
             width: NativeCellMeasurementWidth::Fixed(width),
             height_limit: f32::INFINITY,
         }),
-    )
-    .expect("fixed-width body layout does not require native automatic measurement");
+    ) else {
+        return (
+            layout_capture_text(styled, frame, theme, renderer),
+            Err(NativePageIndexUnavailable::OutsideCertificate),
+        );
+    };
     let page_layout = if paper {
         NativePageLayout::from_measured_profile(styled, &layout, width, true)
     } else {

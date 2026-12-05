@@ -744,7 +744,9 @@ impl<'a> StyledText<'a> {
             }
         }
         for paragraph in self.index.display_paragraphs() {
-            let ordinal = self.index.paragraph_index(paragraph.content.start).unwrap();
+            let Some(ordinal) = self.index.paragraph_index(paragraph.content.start) else {
+                continue;
+            };
             let layout = paragraph_layout(self.text_box, ordinal, self.settings);
             let mut ranges = self.segments(paragraph.content.clone()).collect::<Vec<_>>();
             if ranges.is_empty() {

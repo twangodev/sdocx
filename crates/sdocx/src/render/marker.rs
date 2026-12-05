@@ -360,7 +360,7 @@ fn alphabetic_value(mut number: u32, uppercase: bool) -> String {
     }
     characters.reverse();
     characters.push(b'.');
-    String::from_utf8(characters).expect("alphabetic markers contain ASCII")
+    characters.into_iter().map(char::from).collect()
 }
 
 fn roman_value(number: u32) -> Option<String> {

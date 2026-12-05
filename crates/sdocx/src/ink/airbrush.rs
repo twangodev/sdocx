@@ -196,11 +196,10 @@ fn v2_offset(point: &mut P, counter: u32, tolerance: f32) {
             point.x -= tolerance;
             point.y += tolerance;
         }
-        7 => {
+        7.. => {
             point.x += tolerance;
             point.y += tolerance;
         }
-        _ => unreachable!(),
     }
 }
 

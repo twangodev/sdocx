@@ -280,7 +280,7 @@ pub(super) fn paint_layout(
     chunks: &[PaintLayoutChunk<'_>],
 ) -> Result<PaintLayout, PaintLayoutError> {
     let (spacing, half_spacing) = paint.spacing()?;
-    let Some(first) = chunks.first() else {
+    let (Some(first), Some(last)) = (chunks.first(), chunks.last()) else {
         return Err(PaintLayoutError::UnsupportedChunks);
     };
     if chunks.len() > MAX_UTF16_ENTRIES {
@@ -292,7 +292,7 @@ pub(super) fn paint_layout(
     {
         return Err(PaintLayoutError::UnsupportedChunks);
     }
-    let range = first.range_utf16.start..chunks.last().unwrap().range_utf16.end;
+    let range = first.range_utf16.start..last.range_utf16.end;
     let mut glyph_count = 0_usize;
     for chunk in chunks {
         if chunk.source != first.source

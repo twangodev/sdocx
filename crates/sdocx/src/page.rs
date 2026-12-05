@@ -448,10 +448,7 @@ fn parse_page_properties(data: &[u8], stored: &StoredPage, page: &mut Page) -> R
                 for _ in 0..count {
                     let media_id = records.read_i32("PDF media ID")?;
                     let page_index = records.read_i32("PDF page index")?;
-                    let raw: [u8; 16] = records
-                        .read_bytes(16, "PDF rectangle")?
-                        .try_into()
-                        .expect("reader returned exactly 16 bytes");
+                    let raw: [u8; 16] = records.read_array("PDF rectangle")?;
                     let words = raw.as_chunks::<4>().0;
                     let rectangle = match header.format_version {
                         Some(2034..) => PdfPaperRectangle::Integer(std::array::from_fn(|index| {
@@ -483,7 +480,7 @@ fn parse_page_properties(data: &[u8], stored: &StoredPage, page: &mut Page) -> R
                     });
                 }
             }
-            _ => unreachable!(),
+            _ => {}
         }
     }
     if let Some(page_index) = pdf_page_index {

@@ -69,8 +69,9 @@ pub(super) fn many_point(input: Input<'_>) -> Result<Vec<RtRecord>, Error> {
         y: input.points[i][1],
     };
     let mut accepted = vec![0];
+    let mut previous = 0;
     for i in 1..n - 1 {
-        let prev = p(*accepted.last().unwrap());
+        let prev = p(previous);
         let next = p(i);
         let dx = (next.x - prev.x).abs();
         let dy = (next.y - prev.y).abs();
@@ -79,6 +80,7 @@ pub(super) fn many_point(input: Input<'_>) -> Result<Vec<RtRecord>, Error> {
         }
         if dx >= 5.0 || dy >= 5.0 {
             accepted.push(i);
+            previous = i;
         }
     }
     if accepted.len() < 4 {
@@ -129,8 +131,10 @@ pub(super) fn many_point(input: Input<'_>) -> Result<Vec<RtRecord>, Error> {
         width = target_width;
         alpha = target_alpha;
     }
-    let last = *accepted.last().unwrap();
-    let distance = p(last).sub(p(accepted[accepted.len() - 2])).len();
+    let &[.., before_last, last] = accepted.as_slice() else {
+        return Err(Error::InvalidInput);
+    };
+    let distance = p(last).sub(p(before_last)).len();
     if !distance.is_finite() {
         return Err(Error::InvalidInput);
     }

@@ -108,7 +108,6 @@ pub fn render_crayon2_host_grid_svg(
 ) -> Result<String, String> {
     let (fragments, _) = sample_host_grid(stroke, context)?;
     let mut fragment_svg = String::new();
-    use std::fmt::Write;
     for fragment in fragments {
         let grid_test::GridFragment {
             x,
@@ -116,7 +115,7 @@ pub fn render_crayon2_host_grid_svg(
             rgb: [r, g, b],
             alpha,
         } = fragment;
-        writeln!(fragment_svg, "<rect x=\"{x}\" y=\"{y}\" width=\"1\" height=\"1\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{alpha:.9}\"/>").unwrap();
+        fragment_svg.push_str(&format!("<rect x=\"{x}\" y=\"{y}\" width=\"1\" height=\"1\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{alpha:.9}\"/>\n"));
     }
     let background = context
         .background

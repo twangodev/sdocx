@@ -68,21 +68,29 @@ impl PlacedTextFrame {
     }
 
     pub fn for_shape(shape: &NativeShape) -> Result<Self, ShapeTextFrameIssue> {
-        if matches!(shape.shape_type, 2 | 3 | 5 | 6 | 11) {
-            let rect = NativeRect::new(shape.geometry_bbox)?;
-            let insets = match shape.shape_type {
-                2 | 3 => triangle::insets(shape, &rect)?,
-                5 => rounded::insets(shape, &rect)?,
-                6 | 11 => polygon::insets(shape, &rect)?,
-                _ => unreachable!(),
-            };
-            return Self::from_native_rect(rect, insets, shape.rotation_degrees);
-        }
-        Self::from_shape_geometry(
-            shape.shape_type,
-            shape.geometry_bbox,
-            shape.rotation_degrees,
-        )
+        let rect = || NativeRect::new(shape.geometry_bbox);
+        let (rect, insets) = match shape.shape_type {
+            2 | 3 => {
+                let rect = rect()?;
+                (rect, triangle::insets(shape, &rect)?)
+            }
+            5 => {
+                let rect = rect()?;
+                (rect, rounded::insets(shape, &rect)?)
+            }
+            6 | 11 => {
+                let rect = rect()?;
+                (rect, polygon::insets(shape, &rect)?)
+            }
+            _ => {
+                return Self::from_shape_geometry(
+                    shape.shape_type,
+                    shape.geometry_bbox,
+                    shape.rotation_degrees,
+                );
+            }
+        };
+        Self::from_native_rect(rect, insets, shape.rotation_degrees)
     }
 
     fn from_shape_geometry(
@@ -90,21 +98,14 @@ impl PlacedTextFrame {
         geometry: BoundingBox,
         rotation_degrees: f32,
     ) -> Result<Self, ShapeTextFrameIssue> {
-        if !matches!(template, 1 | 4 | 8) {
-            return Err(ShapeTextFrameIssue::UnsupportedTemplate);
-        }
-        let rect = NativeRect::new(geometry)?;
-        let width = rect.width;
-        let height = rect.height;
-        let [horizontal, vertical] = match template {
-            1 => [(width * 3.0) / 20.0, (height * 3.0) / 20.0],
-            4 => [0.0, 0.0],
-            8 => [
-                width * f32::from_bits(0x3e85_1eb8),
-                height * f32::from_bits(0x3e85_1eb8),
-            ],
-            _ => unreachable!(),
+        let inset: fn(f32) -> f32 = match template {
+            1 => |side| (side * 3.0) / 20.0,
+            4 => |_| 0.0,
+            8 => |side| side * f32::from_bits(0x3e85_1eb8),
+            _ => return Err(ShapeTextFrameIssue::UnsupportedTemplate),
         };
+        let rect = NativeRect::new(geometry)?;
+        let [horizontal, vertical] = [inset(rect.width), inset(rect.height)];
         Self::from_native_rect(
             rect,
             TextInsets::symmetric(horizontal, vertical),

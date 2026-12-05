@@ -672,7 +672,7 @@ fn prepare_with_rainbow_mode(
     }
     let mut output = output?;
     if r.properties.fixed_width {
-        let radius = (r.style.fixed_width.unwrap() * 0.5).max(0.1);
+        let radius = (r.style.fixed_width? * 0.5).max(0.1);
         output.radii.fill(radius as f64);
     }
     Some(output)

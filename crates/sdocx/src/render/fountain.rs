@@ -377,9 +377,9 @@ impl V14Plan {
                         );
                         let mut circle = Circle::new().r(1).fill(Paint::Gradient(gradient));
                         if let Some(inner) = stamp.radial_inner {
-                            let mask = radial_masks
-                                .get(&inner.to_bits())
-                                .expect("scaled V14 stamp has a radial mask");
+                            let Some(mask) = radial_masks.get(&inner.to_bits()) else {
+                                continue;
+                            };
                             circle = circle.masked(mask);
                         }
                         if self.output_scale.is_some() {
@@ -723,15 +723,12 @@ impl V16Plan {
             let alpha = f32::from_bits(key.alpha);
             let inner = f32::from_bits(key.inner);
             let source_alpha = alpha * paint.opacity as f32;
-            let color = if let Some(rgb) = key.rgb {
-                ColorValue::rgb_components(
-                    f64::from(f32::from_bits(rgb[0])),
-                    f64::from(f32::from_bits(rgb[1])),
-                    f64::from(f32::from_bits(rgb[2])),
-                )
-                .expect("prepared Fountain rainbow RGB is finite and normalized")
-            } else {
-                ColorValue::Rgb(self.color)
+            let rainbow = |rgb: [u32; 3]| {
+                let [red, green, blue] = rgb.map(|channel| f64::from(f32::from_bits(channel)));
+                ColorValue::rgb_components(red, green, blue)
+            };
+            let Some(color) = key.rgb.map_or(Some(ColorValue::Rgb(self.color)), rainbow) else {
+                continue;
             };
             let mut gradient = RadialGradient::new(id)
                 .cx(0)

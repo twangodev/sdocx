@@ -250,6 +250,11 @@ fn sample(input: &StrokeInput, pen: PenData) -> Result<Sampled, SampleError> {
     {
         return Err(SampleError::ChannelAlignment);
     }
+    let (Some(&first), Some(&terminal_orientation)) =
+        (input.points.first(), input.orientations.last())
+    else {
+        return Err(SampleError::ChannelAlignment);
+    };
     if !input.curve_enabled || input.tool_type != 2 {
         return Err(SampleError::InputProfile);
     }
@@ -308,12 +313,8 @@ fn sample(input: &StrokeInput, pen: PenData) -> Result<Sampled, SampleError> {
         Ok(())
     };
 
-    emit(
-        input.points[0],
-        pen.size,
-        *input.orientations.last().unwrap(),
-    )?;
-    let mut last_actual = input.points[0];
+    emit(first, pen.size, terminal_orientation)?;
+    let mut last_actual = first;
     let mut path_start = input.points[0];
     let width_scale = pen.size * 0.08;
     let mut carry = width_scale;
@@ -365,11 +366,7 @@ fn sample(input: &StrokeInput, pen: PenData) -> Result<Sampled, SampleError> {
         last_actual = current;
         path_start = midpoint;
     }
-    emit(
-        last_actual,
-        terminal_size,
-        *input.orientations.last().unwrap(),
-    )?;
+    emit(last_actual, terminal_size, terminal_orientation)?;
 
     #[cfg(test)]
     let stream = records

@@ -54,6 +54,10 @@ struct P4State {
     depth_scale: [f32; 2],
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "callers read fixed offsets inside the 96-byte P3 table or one ADDPOINT_STRIDE record"
+)]
 fn read_f32(bytes: &[u8], offset: usize) -> f32 {
     f32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("four-byte F32"))
 }

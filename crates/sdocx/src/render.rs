@@ -58,7 +58,14 @@ mod pencil3;
 pub use pencil3::Pencil3PaperSampler;
 mod paint_diagnostic;
 pub use paint_diagnostic::{PaintDiagnostic, PaintDiagnosticKind, PaintRole};
-#[allow(clippy::all, unexpected_cfgs)]
+// Vendored HarfRust keeps its upstream code and lint profile.
+#[allow(
+    clippy::all,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::unreachable,
+    unexpected_cfgs
+)]
 mod harfrust;
 #[cfg(all(test, feature = "serde"))]
 mod inkpen2;
@@ -1441,7 +1448,7 @@ fn render_object(
                 );
             }
         }
-        PageObjectContent::Descendant(_) => unreachable!("leaf unwraps descendant content"),
+        PageObjectContent::Descendant(_) => {}
     }
     progress.advance(1);
 }
@@ -2163,13 +2170,10 @@ fn render_flow_line(
         |svg| {
             for segment in styled.foreground_segments(range.clone()) {
                 let style = styled.style_at(segment.start, theme, predefined_style);
-                write_styled_tspan(
-                    svg,
-                    styled.index.slice(segment).unwrap(),
-                    &style,
-                    styled.context(),
-                    renderer,
-                );
+                let Some(text) = styled.index.slice(segment) else {
+                    continue;
+                };
+                write_styled_tspan(svg, text, &style, styled.context(), renderer);
             }
         },
     );

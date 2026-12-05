@@ -166,7 +166,7 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
                             .crisp_edges()
                             .data(data),
                     ),
-                    Field::Empty => unreachable!(),
+                    Field::Empty => continue,
                 };
                 svg.scope(group, |svg| {
                     svg.push(black);

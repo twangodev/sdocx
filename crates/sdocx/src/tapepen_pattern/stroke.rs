@@ -98,7 +98,7 @@ pub fn try_stroke(p: [f32; 8], width: f32, scale: f32) -> Result<Vec<Edge>, ()> 
     let (end_right, end_left) = cap(&mut edges, (p[6], p[7]), -dx, -dy, w, n);
     add(&mut edges, right, end_right);
     add(&mut edges, end_left, left);
-    edges.sort_by(|a, b| a.y0.partial_cmp(&b.y0).unwrap());
+    edges.sort_by(|a, b| a.y0.partial_cmp(&b.y0).unwrap_or(std::cmp::Ordering::Equal));
     Ok(edges)
 }
 

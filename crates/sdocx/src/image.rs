@@ -38,8 +38,8 @@ impl DecodedImage {
         match media.resolve(self.image.media_id) {
             Ok((index, inferred)) => {
                 self.image.media_index = Some(index);
-                if inferred {
-                    report.warning(DiagnosticCode::InferredImageMediaReference, Some(archive_entry.to_owned()), format!("{location}: media/mediaInfo.dat is absent; resolved media ID {} using a unique numeric filename prefix", self.image.media_id.unwrap()));
+                if inferred && let Some(media_id) = self.image.media_id {
+                    report.warning(DiagnosticCode::InferredImageMediaReference, Some(archive_entry.to_owned()), format!("{location}: media/mediaInfo.dat is absent; resolved media ID {media_id} using a unique numeric filename prefix"));
                 }
             }
             Err(error) => report.warning(
