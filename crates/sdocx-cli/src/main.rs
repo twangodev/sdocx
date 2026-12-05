@@ -1,3 +1,17 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )
+)]
+
 use clap::{Parser, ValueEnum};
 use sdocx::{Document, LayoutDocument, PageTemplate, PageTemplateSource, RenderOptions};
 use std::fs;
@@ -22,6 +36,10 @@ impl RenderWarnings {
         if !self.pages.insert(page_index) {
             return;
         }
+        let (page, source_page) = (
+            page_index.saturating_add(1),
+            source_page_index.saturating_add(1),
+        );
         for diagnostic in text {
             let codepoints = diagnostic
                 .codepoints
@@ -36,17 +54,13 @@ impl RenderWarnings {
             };
             eprintln!(
                 "Warning [{:?}] visible page {}: font {:?}{affected}",
-                diagnostic.kind,
-                page_index + 1,
-                diagnostic.family,
+                diagnostic.kind, page, diagnostic.family,
             );
         }
         for diagnostic in objects {
             eprintln!(
                 "Warning [{:?}] visible page {}: object at UTF-16 offset {}",
-                diagnostic.kind,
-                page_index + 1,
-                diagnostic.anchor_utf16,
+                diagnostic.kind, page, diagnostic.anchor_utf16,
             );
         }
         for diagnostic in paint {
@@ -56,24 +70,18 @@ impl RenderWarnings {
             };
             eprintln!(
                 "Warning [{:?}] visible page {} (source page {}): {:?} paint object UUID {:?}, {source}",
-                diagnostic.kind,
-                page_index + 1,
-                source_page_index + 1,
-                diagnostic.role,
-                diagnostic.object_uuid,
+                diagnostic.kind, page, source_page, diagnostic.role, diagnostic.object_uuid,
             );
         }
         for diagnostic in backgrounds {
             match diagnostic {
                 sdocx::BackgroundDiagnostic::PdfPaperOmitted { .. } => eprintln!(
                     "Warning [PdfPaperOmitted] visible page {} (source page {}): imported PDF background is omitted from this output",
-                    page_index + 1,
-                    source_page_index + 1,
+                    page, source_page,
                 ),
                 _ => eprintln!(
                     "Warning [{diagnostic:?}] visible page {} (source page {})",
-                    page_index + 1,
-                    source_page_index + 1,
+                    page, source_page,
                 ),
             }
         }
@@ -84,10 +92,7 @@ impl RenderWarnings {
             };
             eprintln!(
                 "Warning [{:?}] visible page {} (source page {}): geometry object UUID {:?}, {source}",
-                diagnostic.kind,
-                page_index + 1,
-                source_page_index + 1,
-                diagnostic.object_uuid,
+                diagnostic.kind, page, source_page, diagnostic.object_uuid,
             );
         }
     }
@@ -500,9 +505,9 @@ fn convert(cli: Cli) -> Result<(), String> {
         .map(|&index| {
             text_cache
                 .render_layout_page_svg(&doc, &layout, index, &render_options, &fonts)
-                .expect("validated visible page index")
+                .ok_or("a selected page is not visible")
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     for (&page_index, page) in page_indices.iter().zip(&rendered_pages) {
         render_warnings.report(
             (page_index, page.source_page_index),
@@ -514,8 +519,8 @@ fn convert(cli: Cli) -> Result<(), String> {
         );
     }
 
-    if rendered_pages.len() == 1 {
-        writer.write(&output_base, &rendered_pages[0].svg)?;
+    if let [page] = rendered_pages.as_slice() {
+        writer.write(&output_base, &page.svg)?;
     } else {
         for (i, rendered_page) in page_indices.iter().zip(&rendered_pages) {
             let stem = output_base

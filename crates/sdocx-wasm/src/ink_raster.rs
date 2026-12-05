@@ -32,7 +32,7 @@ impl InkRasterCanvas {
         let context: sdocx::InkRasterContext =
             serde_wasm_bindgen::from_value(context).map_err(js_error)?;
         let count = context.pixel_count().map_err(js_error)?;
-        if backdrop.length() as usize != count * 4 {
+        if count.checked_mul(4) != Some(backdrop.length() as usize) {
             return Err(js_error(sdocx::InkRasterError::InvalidBackdrop));
         }
         let mut pixels = vec![[0; 4]; count];
@@ -105,7 +105,7 @@ impl InkRasterCanvas {
         let depth: sdocx::InkRasterDepthContext =
             serde_wasm_bindgen::from_value(depth).map_err(js_error)?;
         let count = depth.pixel_count().map_err(js_error)?;
-        if pixels.length() as usize != count * 4 {
+        if count.checked_mul(4) != Some(pixels.length() as usize) {
             return Err(js_error(sdocx::InkRasterError::InvalidDepthMap));
         }
         let bytes = pixels.to_vec();

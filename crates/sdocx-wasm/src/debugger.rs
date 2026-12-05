@@ -91,7 +91,11 @@ impl Source {
         })
     }
     fn archive(&self) -> Result<zip::ZipArchive<Cursor<&[u8]>>, String> {
-        zip::ZipArchive::new(Cursor::new(&self.bytes[..self.zip_length])).map_err(|e| e.to_string())
+        let archive = self
+            .bytes
+            .get(..self.zip_length)
+            .ok_or("archive length exceeds the source")?;
+        zip::ZipArchive::new(Cursor::new(archive)).map_err(|e| e.to_string())
     }
     fn entry_index(&self, name: &str) -> Result<usize, String> {
         let mut archive = self.archive()?;
@@ -122,7 +126,10 @@ impl Source {
             }
             self.cache = Some((index, data));
         }
-        Ok(&self.cache.as_ref().unwrap().1)
+        self.cache
+            .as_ref()
+            .map(|(_, data)| data.as_slice())
+            .ok_or_else(|| "entry cache is empty".into())
     }
     #[cfg(test)]
     pub fn request(
@@ -160,8 +167,9 @@ impl Source {
         text_cache: &mut sdocx::DocumentTextCache,
     ) -> Result<String, String> {
         let r: Value = serde_json::from_str(request).map_err(|e| e.to_string())?;
+        let kind = r.get("kind").and_then(Value::as_str).unwrap_or("");
         let limits = super::browser_parse_options().limits;
-        if r["kind"].as_str() == Some("object") && self.stroke_resources.is_none() {
+        if kind == "object" && self.stroke_resources.is_none() {
             let resources = if let Some(note) = &parsed.note {
                 self.entry_index("note.note")
                     .ok()
@@ -175,7 +183,7 @@ impl Source {
             };
             self.stroke_resources = Some(resources);
         }
-        let mut result = match r["kind"].as_str().unwrap_or("") {
+        let mut result = match kind {
             "index" => {
                 let mut archive = self.archive()?;
                 let mut entries = Vec::new();
@@ -202,7 +210,7 @@ impl Source {
             "bytes" => {
                 let offset = number(&r, "offset")?;
                 let length = number(&r, "length")?.min(4096);
-                let bytes = if r["entry"].is_null() {
+                let bytes = if r.get("entry").is_none_or(Value::is_null) {
                     self.bytes.as_slice()
                 } else {
                     self.entry(number(&r, "entry")?)?
@@ -211,7 +219,8 @@ impl Source {
                     return Err("byte offset out of bounds".into());
                 }
                 let end = offset.saturating_add(length).min(bytes.len());
-                json!({"offset":offset,"total":bytes.len(),"bytes":&bytes[offset..end]})
+                let window = bytes.get(offset..end).ok_or("byte range out of bounds")?;
+                json!({"offset":offset,"total":bytes.len(),"bytes":window})
             }
             "entry" => {
                 let index = number(&r, "entry")?;
@@ -249,11 +258,16 @@ impl Source {
                     .stored_pages
                     .get(page_index)
                     .ok_or("page out of bounds")?;
+                let page = parsed
+                    .document
+                    .pages
+                    .get(page_index)
+                    .ok_or("page out of bounds")?;
                 let entry = self.entry_index(&stored.archive_entry)?;
                 let bytes = self.entry(entry)?;
-                match r["kind"].as_str().unwrap() {
+                match kind {
                     "page" => {
-                        json!({"entry":entry,"header":stored.page.header,"integrityOffset":stored.page.integrity_offset,"semanticObjects":parsed.document.pages[page_index].objects,"template":parsed.document.pages[page_index].template,"backgroundColor":parsed.document.pages[page_index].background_color,"background":parsed.document.pages[page_index].background,"contentBounds":parsed.document.pages[page_index].content_bbox,"currentLayer":stored.page.layers.current_layer_index,
+                        json!({"entry":entry,"header":stored.page.header,"integrityOffset":stored.page.integrity_offset,"semanticObjects":page.objects,"template":page.template,"backgroundColor":page.background_color,"background":page.background,"contentBounds":page.content_bbox,"currentLayer":stored.page.layers.current_layer_index,
                         "layers":stored.page.layers.layers.iter().enumerate().map(|(i,l)| json!({"index":i,"number":l.number,"objects":l.objects.len(),"offset":l.header_offset})).collect::<Vec<_>>() })
                     }
                     "layer" => {
@@ -301,10 +315,9 @@ impl Source {
                         let stroke = if o.object_type == ObjectType::Stroke {
                             let stroke = o.decode_stroke(bytes, &limits);
                             decoded(stroke.map(|mut stroke| {
-                                self.stroke_resources
-                                    .as_ref()
-                                    .expect("object requests initialize stroke resources")
-                                    .resolve(&mut stroke);
+                                if let Some(resources) = &self.stroke_resources {
+                                    resources.resolve(&mut stroke);
+                                }
                                 stroke
                             }))
                         } else {
@@ -314,7 +327,7 @@ impl Source {
                             "integrity":o.integrity_trailer,"base":base,"flexible":flexible,"metadata":metadata,"stroke":stroke,"objects":nodes(&o.children)})
                     }
                     "background" | "replay-svg" => {
-                        let replay = r["kind"] == "replay-svg";
+                        let replay = kind == "replay-svg";
                         let visible_index = layout
                             .pages
                             .iter()
@@ -325,11 +338,11 @@ impl Source {
                                 (layout, index)
                             } else {
                                 let mut preview = visible_index
-                                    .map(|index| layout.pages[index].clone())
+                                    .and_then(|index| layout.pages.get(index).cloned())
                                     .unwrap_or_else(|| sdocx::LayoutPage {
                                         source_page_index: page_index,
                                         body_text: None,
-                                        page: parsed.document.pages[page_index].clone(),
+                                        page: page.clone(),
                                     });
                                 if !replay {
                                     preview.page.clear_strokes();
@@ -342,13 +355,17 @@ impl Source {
                                 (&owned_preview, 0)
                             };
                         let mut options = sdocx::RenderOptions::default();
-                        options.color_mode = match r["colorMode"].as_str() {
+                        options.color_mode = match r.get("colorMode").and_then(Value::as_str) {
                             Some("dark") => sdocx::RenderColorMode::Dark,
                             Some("light") => sdocx::RenderColorMode::Light,
                             _ => sdocx::RenderColorMode::Auto,
                         };
+                        let preview_page = preview_layout
+                            .pages
+                            .get(preview_index)
+                            .ok_or("preview page out of bounds")?;
                         let theme = sdocx::RenderTheme::resolve(
-                            &preview_layout.pages[preview_index].page,
+                            &preview_page.page,
                             &parsed.document.metadata,
                             options.color_mode,
                         );
@@ -374,7 +391,7 @@ impl Source {
                         json!({"svg": background,"defaultInk":theme.default_ink()})
                     }
                     _ => {
-                        let strokes = parsed.document.pages[page_index]
+                        let strokes = page
                             .composed_strokes_with_context()
                             .into_iter()
                             .map(|(object, stroke, native_allowed)| json!({
@@ -389,11 +406,15 @@ impl Source {
                                     rendering.properties.millisecond_timestamps)
                             }))
                             .collect::<Vec<_>>();
-                        let layer = &stored.page.layers.layers
-                            [usize::from(stored.page.layers.current_layer_index)];
+                        let layer = stored
+                            .page
+                            .layers
+                            .layers
+                            .get(usize::from(stored.page.layers.current_layer_index))
+                            .ok_or("current layer out of bounds")?;
                         let mut source_objects = HashMap::new();
                         index_objects(&layer.objects, &mut source_objects);
-                        let objects = parsed.document.pages[page_index]
+                        let objects = page
                             .composed_objects()
                             .filter_map(|object| {
                                 let offset = object.source_offset?;
