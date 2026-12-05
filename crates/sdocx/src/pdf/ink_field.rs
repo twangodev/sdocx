@@ -1947,6 +1947,19 @@ mod tests {
         );
     }
 
+    /// Regression 92048451: 64 accumulated steps of 4.1 from 0.1 stop short of
+    /// the far edge, which once added a 65th column and broke the tile budget.
+    #[test]
+    fn legacy_tiles_keep_rounding_remainders_inside_sixty_four_columns() {
+        let (low, high) = (0.1, 0.1 + 64.0 * 4.1);
+        let triangles = [
+            Triangle([[low, low, 0.0], [high, low, 1.0], [low, high, 1.0]]),
+            Triangle([[high, high, 0.0], [high, low, 1.0], [low, high, 1.0]]),
+        ];
+        let tiles = legacy_tiles(&triangles, BoundingBox::new(low, low, high, high)).unwrap();
+        assert_eq!(tiles.len(), 64 * 64);
+    }
+
     #[test]
     fn thin_high_threshold_region_survives_large_document_offset() {
         let base = 4_000_000.0;
