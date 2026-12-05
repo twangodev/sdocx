@@ -11,6 +11,16 @@ const MAX_POINTS: usize = 65_536;
 const DIAGNOSTIC_MAX_EMISSIONS: usize = 1_000_000;
 const MIN_RADIUS: f32 = f32::from_bits(0x3dcccccd);
 
+/// Stamps native sampling emits along `length` from `residual`, every `spacing`;
+/// `None` when the native `int` count cannot hold them.
+fn stamp_count(length: f32, residual: f32, spacing: f32) -> Option<i32> {
+    let quotient = ((length - residual) / spacing).trunc();
+    if !quotient.is_finite() || quotient < i32::MIN as f32 || quotient > i32::MAX as f32 {
+        return None;
+    }
+    (quotient as i32).checked_add(1)
+}
+
 /// Runtime values read by the saved redraw path, supplied explicitly so this
 /// model does not guess saved settings or drawable state.
 #[derive(Clone, Copy, Debug)]
@@ -233,11 +243,7 @@ impl<'a> Core<'a> {
             old
         };
         let spacing = self.input.runtime.spacing;
-        let quotient = ((length - self.residual) / spacing).trunc();
-        if !quotient.is_finite() || quotient < i32::MIN as f32 || quotient > i32::MAX as f32 {
-            return None;
-        }
-        let count = (quotient as i32).checked_add(1)?;
+        let count = stamp_count(length, self.residual, spacing)?;
         // Native commits the speed/radius and time state even when residual
         // spacing leaves no stamp on this segment. Avoid rejecting that
         // zero-emission transition; its radius increment is unused.
@@ -329,7 +335,7 @@ impl<'a> Core<'a> {
             let endpoint = *self.input.points.last()?;
             let terminal = Quad::new(self.last, self.control, endpoint);
             let mut d = self.residual;
-            let count = ((terminal.length - d) / self.input.runtime.spacing) as i32 + 1;
+            let count = stamp_count(terminal.length, d, self.input.runtime.spacing)?;
             let target = ((self.radius as f64) * 0.6) as f32;
             let increment = (target - self.radius) / count as f32;
             let mut radius = self.radius;
