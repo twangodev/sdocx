@@ -249,7 +249,10 @@ impl StrokeStyle {
                 5 => {
                     let count = partial_rectangle_count(base)?;
                     reserve_entries(&reader, count, &mut entries, limits)?;
-                    let bytes = reader.read_bytes(count * 4, "legacy partial rectangle data")?;
+                    let size = count.checked_mul(4).ok_or_else(|| {
+                        Error::Format("legacy partial rectangle data overflows".into())
+                    })?;
+                    let bytes = reader.read_bytes(size, "legacy partial rectangle data")?;
                     style.legacy_partial_rectangle_data = Some(bytes.as_chunks::<4>().0.to_vec());
                 }
                 7 => style.pen_name_id = Some(reader.read_i32("pen name ID")?),

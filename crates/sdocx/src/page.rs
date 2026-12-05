@@ -41,7 +41,13 @@ pub(crate) fn parse_page(
         limits.max_strokes_per_page,
         stroke_count,
     )?;
-    let current_layer = &stored.layers.layers[usize::from(stored.layers.current_layer_index)];
+    let current_layer = stored
+        .layers
+        .layers
+        .get(usize::from(stored.layers.current_layer_index))
+        .ok_or_else(|| {
+            Error::Format("page layers: current layer index is outside the layers".into())
+        })?;
     let mut page = Page {
         uuid: header.uuid.clone(),
         width: header.width,
@@ -85,8 +91,8 @@ fn count_strokes(objects: &[StoredObject], data: &[u8], limits: &ParseLimits) ->
 fn count_objects(objects: &[StoredObject]) -> usize {
     objects
         .iter()
-        .map(|object| 1 + count_objects(&object.children))
-        .sum()
+        .map(|object| count_objects(&object.children).saturating_add(1))
+        .fold(0, usize::saturating_add)
 }
 
 struct PageDecoder<'a, 'p> {
@@ -219,7 +225,8 @@ impl PageDecoder<'_, '_> {
             if !matches!(object.object_type, ObjectType::Other(_))
                 && base.as_ref().is_some_and(|base| !base.is_visible())
             {
-                self.progress.advance(1 + count_objects(&object.children));
+                self.progress
+                    .advance(count_objects(&object.children).saturating_add(1));
                 continue;
             }
             let mut content = None;
@@ -268,7 +275,7 @@ impl PageDecoder<'_, '_> {
                 check_limit(
                     "objects per page",
                     self.limits.max_objects_per_page,
-                    decoded_objects.len() + 1,
+                    decoded_objects.len().saturating_add(1),
                 )?;
                 content = Some(PageObjectContent::Element(PageElement::TextBox(
                     decoded.text_box,
@@ -449,15 +456,14 @@ fn parse_page_properties(data: &[u8], stored: &StoredPage, page: &mut Page) -> R
                     let media_id = records.read_i32("PDF media ID")?;
                     let page_index = records.read_i32("PDF page index")?;
                     let raw: [u8; 16] = records.read_array("PDF rectangle")?;
-                    let words = raw.as_chunks::<4>().0;
+                    let &[w0, w1, w2, w3] = raw.as_chunks::<4>().0 else {
+                        return Err(Error::Format("PDF rectangle is not four words".into()));
+                    };
+                    let words = [w0, w1, w2, w3];
                     let rectangle = match header.format_version {
-                        Some(2034..) => PdfPaperRectangle::Integer(std::array::from_fn(|index| {
-                            i32::from_le_bytes(words[index])
-                        })),
+                        Some(2034..) => PdfPaperRectangle::Integer(words.map(i32::from_le_bytes)),
                         Some(_) => {
-                            PdfPaperRectangle::LegacyFloatBits(std::array::from_fn(|index| {
-                                u32::from_le_bytes(words[index])
-                            }))
+                            PdfPaperRectangle::LegacyFloatBits(words.map(u32::from_le_bytes))
                         }
                         None => PdfPaperRectangle::Unspecified(raw),
                     };

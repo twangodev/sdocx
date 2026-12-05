@@ -254,7 +254,7 @@ fn parse_archive_from_reader<R: Read + Seek>(
         });
         observer(Progress::new(
             ProgressStage::Pages,
-            page_index + 1,
+            page_index.saturating_add(1),
             Some(page_names.len()),
         ));
     }
@@ -312,7 +312,7 @@ fn order_page_records(
     let mut ordered = Vec::with_capacity(remaining.len());
     for page_id in page_ids {
         if let Some(index) = indexes_by_id.get_mut(page_id).and_then(VecDeque::pop_front) {
-            if let Some(record) = remaining[index].take() {
+            if let Some(record) = remaining.get_mut(index).and_then(Option::take) {
                 ordered.push(record);
             }
         } else {

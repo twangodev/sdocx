@@ -43,10 +43,18 @@ impl TextSource {
             return None;
         }
         Some(Self {
-            characters: self.characters.start - container.characters.start
-                ..self.characters.end - container.characters.start,
-            bytes: self.bytes.start - container.bytes.start..self.bytes.end - container.bytes.start,
-            utf16: self.utf16.start - container.utf16.start..self.utf16.end - container.utf16.start,
+            characters: self
+                .characters
+                .start
+                .checked_sub(container.characters.start)?
+                ..self
+                    .characters
+                    .end
+                    .checked_sub(container.characters.start)?,
+            bytes: self.bytes.start.checked_sub(container.bytes.start)?
+                ..self.bytes.end.checked_sub(container.bytes.start)?,
+            utf16: self.utf16.start.checked_sub(container.utf16.start)?
+                ..self.utf16.end.checked_sub(container.utf16.start)?,
         })
     }
 }
@@ -59,17 +67,17 @@ pub(crate) struct Paragraph {
 
 impl<'a> TextIndex<'a> {
     pub fn new(text: &'a str) -> Self {
-        let boundary_count = text.chars().count() + 1;
+        let boundary_count = text.chars().count().saturating_add(1);
         let mut byte_offsets = Vec::with_capacity(boundary_count);
         let mut utf16_offsets = Vec::with_capacity(boundary_count);
         let mut native_paragraph_starts = vec![0];
-        let mut utf16_offset = 0;
+        let mut utf16_offset = 0_usize;
         for (character_index, (byte_offset, character)) in text.char_indices().enumerate() {
             byte_offsets.push(byte_offset);
             utf16_offsets.push(utf16_offset);
-            utf16_offset += character.len_utf16();
+            utf16_offset = utf16_offset.saturating_add(character.len_utf16());
             if matches!(character, '\r' | '\n') {
-                native_paragraph_starts.push(character_index + 1);
+                native_paragraph_starts.push(character_index.saturating_add(1));
             }
         }
         byte_offsets.push(text.len());
@@ -83,7 +91,7 @@ impl<'a> TextIndex<'a> {
     }
 
     pub fn len(&self) -> usize {
-        self.byte_offsets.len() - 1
+        self.byte_offsets.len().saturating_sub(1)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -139,8 +147,8 @@ impl<'a> TextIndex<'a> {
             .map(|(ordinal, &content_start)| {
                 let end = self
                     .native_paragraph_starts
-                    .get(ordinal + 1)
-                    .map_or(self.len(), |next| next - 1);
+                    .get(ordinal.saturating_add(1))
+                    .map_or(self.len(), |next| next.saturating_sub(1));
                 Paragraph {
                     physical: content_start.saturating_sub(usize::from(ordinal != 0))..end,
                     content: content_start..end,
@@ -153,7 +161,7 @@ impl<'a> TextIndex<'a> {
         let ordinal = self
             .native_paragraph_starts
             .partition_point(|start| *start <= character_index)
-            - 1;
+            .checked_sub(1)?;
         u32::try_from(ordinal).ok()
     }
 
@@ -162,10 +170,10 @@ impl<'a> TextIndex<'a> {
             .iter()
             .enumerate()
             .map(|(ordinal, &start)| {
-                let next = self.native_paragraph_starts.get(ordinal + 1);
+                let next = self.native_paragraph_starts.get(ordinal.saturating_add(1));
                 Paragraph {
                     physical: start..next.copied().unwrap_or(self.len()),
-                    content: start..next.map_or(self.len(), |end| end - 1),
+                    content: start..next.map_or(self.len(), |end| end.saturating_sub(1)),
                 }
             })
     }

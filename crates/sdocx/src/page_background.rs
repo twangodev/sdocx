@@ -69,8 +69,11 @@ pub(crate) fn template_pattern(
     // Use native f32 arithmetic before expanding to SVG coordinates.
     let density = axis as f32 / 360.0;
     let ruled = matches!(template.id, 1..=3);
-    let variant = template.id - if ruled { 1 } else { 7 };
-    let size = [12.0_f32, 17.0, 28.0][variant as usize];
+    let size = match template.id {
+        1 | 7 => 12.0_f32,
+        2 | 8 => 17.0,
+        _ => 28.0,
+    };
     let pitch_y = size * 1.35 * density;
     let tile_height = pitch_y.ceil();
     let scale_y = pitch_y / tile_height;

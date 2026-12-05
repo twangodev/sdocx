@@ -6,6 +6,15 @@ use crate::{Error, Result};
 #[derive(Clone, Copy)]
 pub(crate) struct Mask<'a>(&'a [u8]);
 
+/// Indices of the set bits in a little-endian bit mask, lowest first.
+pub(crate) fn set_bits(bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    bytes
+        .iter()
+        .flat_map(|byte| (0..8).map(move |bit| byte.checked_shr(bit).is_some_and(|b| b & 1 == 1)))
+        .enumerate()
+        .filter_map(|(index, set)| set.then_some(index))
+}
+
 impl<'a> Mask<'a> {
     pub(crate) fn read(reader: &mut Reader<'a>) -> Result<Self> {
         let size = usize::from(reader.read_u8("mask byte count")?);
@@ -20,8 +29,9 @@ impl<'a> Mask<'a> {
 
     pub(crate) fn low_u32(self) -> u32 {
         let mut bytes = [0; 4];
-        let count = self.0.len().min(bytes.len());
-        bytes[..count].copy_from_slice(&self.0[..count]);
+        for (target, source) in bytes.iter_mut().zip(self.0) {
+            *target = *source;
+        }
         u32::from_le_bytes(bytes)
     }
 
@@ -56,10 +66,11 @@ impl<'a> Frame<'a> {
     pub(crate) fn read(reader: &mut Reader<'a>) -> Result<Self> {
         let size = usize::try_from(reader.read_u32("frame size")?)
             .map_err(|_| Error::Format("frame size does not fit in memory".into()))?;
-        if size < 12 {
-            return Err(Error::Format(format!("invalid frame size {size}")));
-        }
-        let data = reader.read_bytes(size - 4, "frame data")?;
+        let data_size = size
+            .checked_sub(4)
+            .filter(|&data_size| data_size >= 8)
+            .ok_or_else(|| Error::Format(format!("invalid frame size {size}")))?;
+        let data = reader.read_bytes(data_size, "frame data")?;
         let mut header = Reader::new(data, "frame header");
         let kind = header.read_i16("frame type")?;
         let flexible_offset = header.read_u32("flexible-data offset")? as usize;
@@ -70,17 +81,21 @@ impl<'a> Frame<'a> {
         } else {
             flexible_offset
         };
-        if fixed_end < header.position() + 4 || fixed_end > size {
+        let split = fixed_end
+            .checked_sub(4)
+            .filter(|&end| end >= header.position() && fixed_end <= size)
+            .and_then(|end| data.split_at_checked(end));
+        let Some((fixed, flexible)) = split else {
             return Err(Error::Format(format!(
                 "frame type {kind}: flexible-data offset {flexible_offset} is outside its data"
             )));
-        }
+        };
         Ok(Self {
             kind,
             properties,
             fields,
-            fixed: &data[header.position()..fixed_end - 4],
-            flexible: &data[fixed_end - 4..],
+            fixed: fixed.get(header.position()..).unwrap_or_default(),
+            flexible,
         })
     }
 

@@ -746,8 +746,8 @@ impl RichTextSpan {
     /// Decode the on/off value used by boolean style spans.
     pub fn boolean_value(&self) -> Option<bool> {
         self.payload
-            .get(..2)
-            .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]) == 1)
+            .first_chunk::<2>()
+            .map(|bytes| u16::from_le_bytes(*bytes) == 1)
     }
 
     /// Decode a color span's BGRA payload while retaining alpha.
@@ -773,7 +773,7 @@ impl RichTextSpan {
         ) {
             return None;
         }
-        Some(self.payload.get(..8)?[0] != 0)
+        Some(*self.payload.get(..8)?.first()? != 0)
     }
 
     /// Decode composing-background ARGB from its modern eight-byte payload.

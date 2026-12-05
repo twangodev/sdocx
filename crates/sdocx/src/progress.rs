@@ -61,7 +61,7 @@ impl<'a> WorkProgress<'a> {
     }
 
     pub(crate) fn advance(&mut self, count: usize) {
-        self.completed += count;
+        self.completed = self.completed.saturating_add(count);
         (self.observer)(Progress::new(self.stage, self.completed, Some(self.total)));
     }
 }

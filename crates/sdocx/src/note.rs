@@ -36,9 +36,9 @@ impl StoredNote {
     /// Optional native default page dimensions following the title/body objects.
     /// Raw bytes remain in `fixed_trailing_data`, including unknown extensions.
     pub fn default_page_dimensions(&self) -> Option<(u32, u32)> {
-        let bytes = self.fixed_trailing_data.get(..8)?;
-        let width = u32::from_le_bytes(bytes[..4].try_into().ok()?);
-        let height = u32::from_le_bytes(bytes[4..].try_into().ok()?);
+        let &[w0, w1, w2, w3, h0, h1, h2, h3] = self.fixed_trailing_data.first_chunk::<8>()?;
+        let width = u32::from_le_bytes([w0, w1, w2, w3]);
+        let height = u32::from_le_bytes([h0, h1, h2, h3]);
         (width > 0 && height > 0).then_some((width, height))
     }
 }
@@ -114,7 +114,10 @@ pub fn parse_note_bytes_with_limits(data: &[u8], limits: &ParseLimits) -> Result
             "note flexible-data offset is outside the record".into(),
         ));
     }
-    let mut reader = Reader::at(&data[..fixed_end], reader.position(), "note fixed data")?;
+    let fixed = data
+        .get(..fixed_end)
+        .ok_or_else(|| Error::Format("note flexible-data offset is outside the record".into()))?;
+    let mut reader = Reader::at(fixed, reader.position(), "note fixed data")?;
     let properties = Mask::read(&mut reader)?;
     let fields = Mask::read(&mut reader)?;
     let format_version = reader.read_u32("format version")?;
@@ -638,7 +641,7 @@ fn parse_object_spans(
         let mut span = Reader::new(span_bytes, context);
         let object_size = usize::try_from(span.read_u32("object span object size")?)
             .map_err(|_| Error::Format(format!("{context}: embedded object size is too large")))?;
-        if object_size > span_size - 20 {
+        if object_size > span_size.saturating_sub(20) {
             return Err(Error::Format(format!(
                 "{context}: embedded object size {object_size} exceeds its {span_size}-byte span"
             )));

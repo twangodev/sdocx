@@ -9,6 +9,7 @@ use crate::{BoundingBox, Error, ObjectMetadata, ParseLimits, Result, RichTextBox
 
 pub(crate) mod model_arc;
 mod model_quad_arc;
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod native_arc;
 #[cfg(test)]
 mod native_normalize;
@@ -402,7 +403,7 @@ pub(crate) fn decode_line(data: &[u8]) -> Result<Decoded<NativeLine>> {
         .transpose()?;
     let mut path_data = Vec::new();
     if frame.fields.contains(3) {
-        let bytes = &frame.flexible[fields.position()..];
+        let bytes = frame.flexible.get(fields.position()..).unwrap_or_default();
         let (size, supported) = native_path::visit_drawing_path(bytes, |_| {})?;
         path_data = fields.read_bytes(size, "line path")?.to_vec();
         if !supported {

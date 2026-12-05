@@ -239,10 +239,11 @@ impl IntegrityVerifier {
         stored: [u8; 32],
         computed: [u8; 32],
     ) {
+        let counts = self.counts(scope);
         if stored == computed {
-            self.counts(scope).matched += 1;
+            counts.matched = counts.matched.saturating_add(1);
         } else {
-            self.counts(scope).mismatched += 1;
+            counts.mismatched = counts.mismatched.saturating_add(1);
             self.diagnostics.warning(
                 DiagnosticCode::IntegrityMismatch,
                 Some(entry.into()),
@@ -256,7 +257,8 @@ impl IntegrityVerifier {
     }
 
     fn unavailable(&mut self, scope: Scope, entry: &str, message: impl Into<String>) {
-        self.counts(scope).unavailable += 1;
+        let counts = self.counts(scope);
+        counts.unavailable = counts.unavailable.saturating_add(1);
         self.diagnostics.warning(
             DiagnosticCode::IntegrityUnavailable,
             Some(entry.into()),

@@ -54,12 +54,16 @@ pub(crate) fn parse_layer_metadata(
             "layer metadata: flexible offset is outside the header".into(),
         ));
     }
+    let (fixed_fields, flexible_fields) =
+        header.split_at_checked(flexible_offset).ok_or_else(|| {
+            Error::Format("layer metadata: flexible offset is outside the header".into())
+        })?;
     let mut fixed = Reader::new(
-        &header[reader.position()..flexible_offset],
+        fixed_fields.get(reader.position()..).unwrap_or_default(),
         "layer fixed fields",
     );
     let number = fixed.read_u32("number")?;
-    let mut flexible = Reader::new(&header[flexible_offset..], "layer flexible fields");
+    let mut flexible = Reader::new(flexible_fields, "layer flexible fields");
     Ok(LayerMetadata {
         number,
         visible: !properties.contains(0),

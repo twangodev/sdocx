@@ -38,7 +38,7 @@ impl<'a> Reader<'a> {
     }
 
     pub(crate) fn remaining_bytes(&self) -> &'a [u8] {
-        &self.data[self.position..]
+        self.data.get(self.position..).unwrap_or_default()
     }
 
     pub(crate) fn read_u8(&mut self, field: &'static str) -> Result<u8> {

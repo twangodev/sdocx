@@ -48,7 +48,7 @@ pub fn parse_page_selection(
         if start > end {
             return Err(PageSelectionError::Reversed { start, end });
         }
-        selected.extend((start - 1)..end);
+        selected.extend(start.saturating_sub(1)..end);
     }
     Ok(selected.into_iter().collect())
 }

@@ -314,12 +314,14 @@ fn is_placement_rectangle(data: &[u8], bbox: BoundingBox, rotation: f64) -> Resu
     let (consumed, supported) = visit_path(data, |command| {
         match (commands, command) {
             (0, NativePathCommand::Move(point)) | (1..=3, NativePathCommand::Line(point)) => {
-                points[commands] = point;
+                if let Some(slot) = points.get_mut(commands) {
+                    *slot = point;
+                }
             }
             (4, NativePathCommand::Close) => {}
             _ => rectangular = false,
         }
-        commands += 1;
+        commands = commands.saturating_add(1);
     })?;
     if !supported || !rectangular || commands != 5 || consumed != data.len() {
         return Ok(false);

@@ -249,7 +249,7 @@ pub(crate) fn visit_drawing_path(
     let mut supported = true;
     let mut emit = |command| visitor(command);
     let (consumed, _) = visit_path(data, |command| {
-        visited += 1;
+        visited = visited.saturating_add(1);
         match command {
             NativePathCommand::Oval(bounds) => {
                 if let Some(commands) = oval_commands(bounds) {

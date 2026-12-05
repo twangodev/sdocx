@@ -10,7 +10,7 @@ pub(crate) struct DashPattern {
 #[cfg(feature = "render")]
 impl DashPattern {
     pub fn intervals(&self) -> &[f32] {
-        &self.intervals[..self.count]
+        self.intervals.get(..self.count).unwrap_or(&self.intervals)
     }
 }
 
@@ -24,11 +24,15 @@ impl ShapeStyle {
         if lengths.iter().any(|value| *value >= f64::from(i32::MAX)) {
             return None;
         }
-        Some([
-            (3.0 * width).trunc() as i32 + 10,
-            (2.5 * width).trunc() as i32 + 5,
-            (4.0 * width).trunc() as i32 + 15,
-        ])
+        // Integer-valued doubles below i32::MAX add exactly, so adding before the cast matches.
+        Some(
+            [
+                (3.0 * width).trunc() + 10.0,
+                (2.5 * width).trunc() + 5.0,
+                (4.0 * width).trunc() + 15.0,
+            ]
+            .map(|length| length as i32),
+        )
     }
 
     pub(crate) fn has_supported_arrow_settings(&self) -> bool {
@@ -56,8 +60,9 @@ impl ShapeStyle {
         };
         if !w.is_finite()
             || w <= 0.0
-            || intervals[..count]
+            || intervals
                 .iter()
+                .take(count)
                 .any(|v| !v.is_finite() || *v <= 0.0)
         {
             return Err(());

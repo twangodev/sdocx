@@ -18,7 +18,9 @@
         clippy::panic,
         clippy::unreachable,
         clippy::todo,
-        clippy::unimplemented
+        clippy::unimplemented,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
     )
 )]
 
@@ -37,12 +39,17 @@ mod error;
 mod formula;
 mod frame;
 mod image;
+// Rendering modules still index prepared buffers directly; parsing and the
+// rest of the crate are held to checked indexing and arithmetic.
 #[cfg(feature = "render")]
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod ink;
 #[cfg(feature = "render")]
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod ink_raster;
 mod integrity;
 mod layer;
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod layout;
 mod math;
 mod media;
@@ -55,9 +62,11 @@ mod page_background;
 mod page_objects;
 mod page_selection;
 #[cfg(feature = "pdf")]
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod pdf;
 mod progress;
 #[cfg(feature = "render")]
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod render;
 mod report;
 mod shape;
@@ -66,6 +75,7 @@ mod storage;
 mod stroke_metadata;
 mod table;
 /// Restricted source-driven TapePen pattern rasterization.
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod tapepen_pattern;
 mod text_index;
 mod types;

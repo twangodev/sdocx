@@ -166,10 +166,12 @@ impl StoredNote {
             ));
         }
         let mut decoder = NoteMetadataDecoder { limits, entries: 0 };
-        decoder.parse(
-            &note_bytes[flexible_offset..payload_end],
-            &self.header.field_mask,
-        )
+        let flexible = note_bytes
+            .get(flexible_offset..payload_end)
+            .ok_or_else(|| {
+                Error::Format("note metadata: flexible data is outside the note payload".into())
+            })?;
+        decoder.parse(flexible, &self.header.field_mask)
     }
 }
 
@@ -188,10 +190,7 @@ impl NoteMetadataDecoder<'_> {
     fn parse(&mut self, data: &[u8], fields: &[u8]) -> Result<NoteMetadata> {
         let mut reader = Reader::new(data, "note flexible data");
         let mut metadata = NoteMetadata::default();
-        for bit in 0..fields.len() * 8 {
-            if fields[bit / 8] & (1 << (bit % 8)) == 0 {
-                continue;
-            }
+        for bit in crate::frame::set_bits(fields) {
             match bit {
                 0 => {
                     metadata.application_name = Some(self.string(&mut reader, "application name")?)
@@ -305,7 +304,12 @@ impl NoteMetadataDecoder<'_> {
                 actual: total as u64,
             });
         }
-        if count > reader.remaining() / minimum_size {
+        if count
+            > reader
+                .remaining()
+                .checked_div(minimum_size)
+                .unwrap_or(usize::MAX)
+        {
             return Err(Error::Format(
                 "note metadata: entry count exceeds its bounded payload".into(),
             ));

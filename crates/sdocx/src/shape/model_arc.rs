@@ -32,14 +32,14 @@ fn normalize_angle(mut angle: f32) -> Option<f32> {
             return None;
         }
         angle += 360.0;
-        steps += 1;
+        steps = steps.saturating_add(1);
     }
     while angle >= 360.0 {
         if steps == MAX_NORMALIZATION_STEPS {
             return None;
         }
         angle -= 360.0;
-        steps += 1;
+        steps = steps.saturating_add(1);
     }
     Some(angle)
 }

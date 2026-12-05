@@ -206,7 +206,7 @@ pub(crate) fn read_count(
     limits: &ParseLimits,
 ) -> Result<usize> {
     let count = reader.read_u32("math entry count")? as usize;
-    *entries += count as u64;
+    *entries = entries.saturating_add(count as u64);
     if *entries > limits.max_objects_per_page as u64 {
         return Err(Error::LimitExceeded {
             resource: "math entries",
@@ -214,7 +214,12 @@ pub(crate) fn read_count(
             actual: *entries,
         });
     }
-    if count > reader.remaining() / minimum_record_size {
+    if count
+        > reader
+            .remaining()
+            .checked_div(minimum_record_size)
+            .unwrap_or(usize::MAX)
+    {
         return Err(Error::Format(
             "math entry count exceeds its bounded payload".into(),
         ));

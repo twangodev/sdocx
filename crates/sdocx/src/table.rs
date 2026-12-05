@@ -100,16 +100,19 @@ impl<'a> TableRecord<'a> {
         } else {
             flexible_offset
         };
-        if fixed_end < reader.position() || fixed_end > data.len() {
+        let split = data
+            .split_at_checked(fixed_end)
+            .filter(|_| fixed_end >= reader.position());
+        let Some((fixed, flexible)) = split else {
             return Err(Error::Format(format!(
                 "{context}: table flexible-data offset is outside its record"
             )));
-        }
+        };
         Ok(Self {
             properties,
             fields,
-            fixed: Reader::at(&data[..fixed_end], reader.position(), context)?,
-            flexible: Reader::new(&data[fixed_end..], context),
+            fixed: Reader::at(fixed, reader.position(), context)?,
+            flexible: Reader::new(flexible, context),
         })
     }
 

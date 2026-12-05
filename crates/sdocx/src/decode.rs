@@ -58,7 +58,7 @@ pub(crate) fn decode_stroke_after_base(
         for _ in 1..count {
             timestamp = match encoding {
                 StrokeEncoding::DeltaCompressed => {
-                    timestamp + i64::from(fixed.read_u16("timestamp delta")?)
+                    timestamp.saturating_add(i64::from(fixed.read_u16("timestamp delta")?))
                 }
                 StrokeEncoding::AbsoluteSamples => i64::from(fixed.read_i32("timestamp")?),
             };
@@ -146,25 +146,22 @@ enum StrokeEncoding {
 }
 
 impl StrokeEncoding {
-    fn channel_data_size(self, point_count: usize, stylus: bool) -> usize {
-        if point_count == 0 {
-            return 0;
-        }
+    /// Bytes the sample channels occupy; `None` when the count overflows.
+    fn channel_data_size(self, point_count: usize, stylus: bool) -> Option<usize> {
+        let Some(deltas) = point_count.checked_sub(1) else {
+            return Some(0);
+        };
         // Pressure and timestamp channels are always present; tilt and orientation
         // add two scalar channels when the stylus property is set.
-        let scalar_channel_count = 2 + usize::from(stylus) * 2;
-        match self {
-            Self::DeltaCompressed => {
-                let coordinate_bytes = 16 + (point_count - 1) * 4;
-                let scalar_channel_bytes = 4 + (point_count - 1) * 2;
-                coordinate_bytes + scalar_channel_count * scalar_channel_bytes
-            }
-            Self::AbsoluteSamples => {
-                let coordinate_bytes = point_count * 16;
-                let scalar_channel_bytes = point_count * 4;
-                coordinate_bytes + scalar_channel_count * scalar_channel_bytes
-            }
-        }
+        let scalar_channel_count = if stylus { 4 } else { 2 };
+        let (coordinate_bytes, scalar_channel_bytes) = match self {
+            Self::DeltaCompressed => (
+                deltas.checked_mul(4)?.checked_add(16)?,
+                deltas.checked_mul(2)?.checked_add(4)?,
+            ),
+            Self::AbsoluteSamples => (point_count.checked_mul(16)?, point_count.checked_mul(4)?),
+        };
+        coordinate_bytes.checked_add(scalar_channel_bytes.checked_mul(scalar_channel_count)?)
     }
 }
 
@@ -194,11 +191,18 @@ impl<'a> StrokeChannels<'a> {
             StrokeEncoding::AbsoluteSamples
         };
         let stylus = frame.properties.contains(2);
-        let channel_bytes = encoding.channel_data_size(count, stylus);
-        if fixed.remaining() != channel_bytes + 2 {
+        let overflow = || {
+            Error::Format(format!(
+                "stroke channels: {count} points overflow their size"
+            ))
+        };
+        let channel_bytes = encoding
+            .channel_data_size(count, stylus)
+            .ok_or_else(overflow)?;
+        let required = channel_bytes.checked_add(2).ok_or_else(overflow)?;
+        if fixed.remaining() != required {
             return Err(Error::Format(format!(
-                "stroke channels: {count} points require {} fixed bytes, found {}",
-                channel_bytes + 2,
+                "stroke channels: {count} points require {required} fixed bytes, found {}",
                 fixed.remaining()
             )));
         }

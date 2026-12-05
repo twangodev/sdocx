@@ -287,7 +287,10 @@ pub fn parse_stored_page_bytes_with_limits(
             "page header offsets are outside the page".into(),
         ));
     }
-    let mut reader = Reader::at(&data[..header_end], reader.position(), "page header")?;
+    let header_data = data
+        .get(..header_end)
+        .ok_or_else(|| Error::Format("page header offsets are outside the page".into()))?;
+    let mut reader = Reader::at(header_data, reader.position(), "page header")?;
     let properties = Mask::read(&mut reader)?;
     let property_mask_byte_count = properties.byte_count();
     let property_mask_bits = properties.low_u32();
@@ -446,7 +449,7 @@ fn parse_layer(
         )));
     }
 
-    let header = reader.read_bytes(header_size - 4, "layer header")?;
+    let header = reader.read_bytes(header_size.saturating_sub(4), "layer header")?;
     let mut fields = Reader::new(header, "layer header");
     let metadata_offset = fields.read_u32("layer metadata offset")?;
     let flags_1 = Mask::read(&mut fields)?.low_u32() as u8;
@@ -501,14 +504,15 @@ fn parse_object(
     let declared_size = reader.read_u32("object size")?;
     let declared_size_usize = usize::try_from(declared_size)
         .map_err(|_| Error::Format("object size does not fit in memory".into()))?;
-    if declared_size_usize < INTEGRITY_TRAILER_SIZE {
-        return Err(Error::Format(format!(
-            "page layers: object size {declared_size} is smaller than its integrity trailer"
-        )));
-    }
+    let payload_size = declared_size_usize
+        .checked_sub(INTEGRITY_TRAILER_SIZE)
+        .ok_or_else(|| {
+            Error::Format(format!(
+                "page layers: object size {declared_size} is smaller than its integrity trailer"
+            ))
+        })?;
 
     let payload_offset = reader.position();
-    let payload_size = declared_size_usize - INTEGRITY_TRAILER_SIZE;
     reader.skip(payload_size, "object payload")?;
     let integrity_trailer = reader
         .read_bytes(INTEGRITY_TRAILER_SIZE, "object integrity trailer")?

@@ -34,11 +34,13 @@ impl ObjectFlexibleMetadata {
     }
 
     pub fn saved_span_snapshot(&self) -> Option<ObjectSpanSnapshot> {
-        self.saved_span_data.map(|data| {
-            let components = data.as_chunks::<4>().0;
+        self.saved_span_data.and_then(|data| {
+            let &[left, top, right, bottom, rotation_degrees] = data.as_chunks::<4>().0 else {
+                return None;
+            };
             let [left, top, right, bottom, rotation_degrees] =
-                std::array::from_fn(|index| f32::from_le_bytes(components[index]));
-            ObjectSpanSnapshot {
+                [left, top, right, bottom, rotation_degrees].map(f32::from_le_bytes);
+            Some(ObjectSpanSnapshot {
                 bbox: BoundingBox::new(
                     f64::from(left),
                     f64::from(top),
@@ -46,7 +48,7 @@ impl ObjectFlexibleMetadata {
                     f64::from(bottom),
                 ),
                 rotation_degrees,
-            }
+            })
         })
     }
 }
@@ -208,10 +210,7 @@ impl ObjectFlexibleDecoder<'_> {
     fn parse(&mut self, base: &ObjectFlexibleSource<'_>) -> Result<ObjectFlexibleMetadata> {
         let mut reader = Reader::new(base.trailing_data, "object flexible data");
         let mut metadata = ObjectFlexibleMetadata::default();
-        for bit in 1..base.field_mask.len() * 8 {
-            if base.field_mask[bit / 8] & (1 << (bit % 8)) == 0 {
-                continue;
-            }
+        for bit in crate::frame::set_bits(base.field_mask).filter(|&bit| bit != 0) {
             match bit {
                 1 => {
                     let count = usize::from(reader.read_u16("partial rectangle count")?);
@@ -338,7 +337,7 @@ impl ObjectFlexibleDecoder<'_> {
         Ok(Some(ObjectBundle {
             category_mask,
             entries,
-            data: data[..length].to_vec(),
+            data: data.get(..length).unwrap_or_default().to_vec(),
         }))
     }
 
@@ -404,7 +403,12 @@ impl ObjectFlexibleDecoder<'_> {
                 actual: total as u64,
             });
         }
-        if count > reader.remaining() / minimum_size {
+        if count
+            > reader
+                .remaining()
+                .checked_div(minimum_size)
+                .unwrap_or(usize::MAX)
+        {
             return Err(Error::Format(
                 "object metadata: entry count exceeds its bounded payload".into(),
             ));

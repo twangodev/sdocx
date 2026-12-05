@@ -4,6 +4,7 @@ use crate::end_tag::END_TAG_SIGNATURE;
 
 const ZIP_END_RECORD_SIZE: usize = 22;
 const MAX_TAIL_SIZE: usize = ZIP_END_RECORD_SIZE + u16::MAX as usize + 2 + u16::MAX as usize;
+const MIN_END_TAG_SIZE: usize = 2 + END_TAG_SIGNATURE.len();
 
 pub(crate) struct ArchiveTail {
     pub archive_length: u64,
@@ -14,7 +15,7 @@ impl ArchiveTail {
     pub(crate) fn read(reader: &mut (impl Read + Seek)) -> io::Result<Self> {
         let file_length = reader.seek(SeekFrom::End(0))?;
         let tail_length = file_length.min(MAX_TAIL_SIZE as u64) as usize;
-        let tail_start = file_length - tail_length as u64;
+        let tail_start = file_length.saturating_sub(tail_length as u64);
         reader.seek(SeekFrom::Start(tail_start))?;
         let mut tail = vec![0; tail_length];
         reader.read_exact(&mut tail)?;
@@ -56,13 +57,15 @@ impl ArchiveTail {
             let directory_offset = u32::from_le_bytes([o0, o1, o2, o3]);
             if directory_size != u32::MAX
                 && directory_offset != u32::MAX
-                && u64::from(directory_size) + u64::from(directory_offset)
-                    > tail_start + offset as u64
+                && u64::from(directory_size).saturating_add(u64::from(directory_offset))
+                    > tail_start.saturating_add(offset as u64)
             {
                 continue;
             }
             let comment_length = usize::from(u16::from_le_bytes([c0, c1]));
-            let tag_start = offset + ZIP_END_RECORD_SIZE + comment_length;
+            let tag_start = offset
+                .saturating_add(ZIP_END_RECORD_SIZE)
+                .saturating_add(comment_length);
             let Some(tag) = tail.get(tag_start..) else {
                 continue;
             };
@@ -72,7 +75,7 @@ impl ArchiveTail {
                     end_tag: None,
                 });
             }
-            if tag.len() < 2 + END_TAG_SIGNATURE.len() {
+            if tag.len() < MIN_END_TAG_SIZE {
                 continue;
             }
             let &[l0, l1, ..] = tag else {
@@ -83,7 +86,7 @@ impl ArchiveTail {
                 continue;
             }
             return Ok(Self {
-                archive_length: tail_start + tag_start as u64,
+                archive_length: tail_start.saturating_add(tag_start as u64),
                 end_tag: Some(tag.to_vec()),
             });
         }
@@ -114,8 +117,10 @@ impl<R: Read + Seek> ArchiveReader<R> {
 impl<R: Read> Read for ArchiveReader<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let length = (self.length.saturating_sub(self.position)).min(buffer.len() as u64) as usize;
-        let read = self.reader.read(&mut buffer[..length])?;
-        self.position += read as u64;
+        let read = self
+            .reader
+            .read(buffer.get_mut(..length).unwrap_or_default())?;
+        self.position = self.position.saturating_add(read as u64);
         Ok(read)
     }
 }
