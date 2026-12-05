@@ -22,12 +22,17 @@ pub(super) fn convert_spread_method(spread_method: &usvg::SpreadMethod) -> Sprea
     }
 }
 
+/// `value` clamped into `0..=1`, NaN as zero; usvg already keeps opacities and offsets there.
+pub(super) fn unit_interval(value: f32) -> NormalizedF32 {
+    NormalizedF32::new(value.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ZERO)
+}
+
 /// Convert a usvg `Stop` into a krilla `Stop`.
 pub(super) fn convert_stop(stop: &usvg::Stop) -> Stop {
     Stop {
-        offset: NormalizedF32::new(stop.offset().get()).unwrap(),
+        offset: unit_interval(stop.offset().get()),
         color: rgb::Color::new(stop.color().red, stop.color().green, stop.color().blue).into(),
-        opacity: NormalizedF32::new(stop.opacity().get()).unwrap(),
+        opacity: unit_interval(stop.opacity().get()),
     }
 }
 
@@ -136,7 +141,7 @@ pub(super) fn convert_fill(
             process_context,
             additional_transform,
         ),
-        opacity: NormalizedF32::new(fill.opacity().get()).unwrap(),
+        opacity: unit_interval(fill.opacity().get()),
         rule: convert_fill_rule(&fill.rule()),
     }
 }
@@ -164,7 +169,7 @@ pub(super) fn convert_stroke(
         miter_limit: stroke.miterlimit().get(),
         line_cap: convert_line_cap(&stroke.linecap()),
         line_join: convert_line_join(&stroke.linejoin()),
-        opacity: NormalizedF32::new(stroke.opacity().get()).unwrap(),
+        opacity: unit_interval(stroke.opacity().get()),
         dash,
     }
 }
@@ -204,6 +209,10 @@ pub(super) trait RectExt {
 }
 
 impl RectExt for Rect {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "the corners of a valid rect bound the same valid rect"
+    )]
     fn to_clip_path(&self) -> Path {
         let mut path_builder = PathBuilder::new();
         path_builder.move_to(self.left(), self.top());
@@ -247,6 +256,10 @@ pub(super) trait PathExt {
 }
 
 impl PathExt for usvg::Path {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "a usvg path's own segments rebuild a path with its valid bounds"
+    )]
     fn to_krilla(&self) -> Path {
         let mut pb = PathBuilder::new();
 

@@ -307,14 +307,13 @@ impl NativePaintDispatcher {
                 .family(FontFamily::Named(&group.run.face.svg_family()))
                 .preserve_space();
             #[cfg(feature = "pdf")]
-            let node = if let Some(block) = group.retained.take() {
-                match svg
-                    .native_text()
-                    .register(group.run.source.characters().start, block)
-                {
+            let node = if let (Some(block), Some(native_text)) =
+                (group.retained.take(), svg.native_text())
+            {
+                match native_text.register(group.run.source.characters().start, block) {
                     Ok(id) => {
                         if let Some(line) = group.paper_line {
-                            svg.native_text().set_paper_line(id, line);
+                            native_text.set_paper_line(id, line);
                         }
                         node.native_id(id)
                     }

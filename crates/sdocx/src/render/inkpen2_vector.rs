@@ -84,8 +84,8 @@ fn render_per_stamp_rgb(svg: &mut Scene, ink: &PreparedInkPen2V9, replay: bool) 
     };
 
     #[cfg(feature = "pdf")]
-    let native_ink_id = if svg.retains_text() {
-        match svg.native_ink().register_radial(
+    let native_ink_id = if let Some(native_ink) = svg.native_ink() {
+        match native_ink.register_radial(
             &ink.records,
             ink.bounds,
             ink.opacity as f32,

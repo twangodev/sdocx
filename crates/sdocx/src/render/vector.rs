@@ -238,17 +238,19 @@ impl Scene {
             text.leave_marker();
         }
     }
+    /// The text registry of a scene that retains text for PDF.
     #[cfg(feature = "pdf")]
-    pub fn native_text(&mut self) -> &mut super::text::native::NativeTextRegistry {
-        self.native_text.as_mut().expect("retained text scene")
+    pub fn native_text(&mut self) -> Option<&mut super::text::native::NativeTextRegistry> {
+        self.native_text.as_mut()
     }
     #[cfg(all(test, feature = "pdf"))]
     pub fn take_native_text(&mut self) -> super::text::native::NativeTextRegistry {
         self.native_text.take().expect("retained text scene")
     }
+    /// The ink registry of a scene that retains text for PDF.
     #[cfg(feature = "pdf")]
-    pub fn native_ink(&mut self) -> &mut super::native_ink::NativeInkRegistry {
-        self.native_ink.as_mut().expect("retained PDF scene")
+    pub fn native_ink(&mut self) -> Option<&mut super::native_ink::NativeInkRegistry> {
+        self.native_ink.as_mut()
     }
     #[cfg(all(test, feature = "pdf"))]
     pub fn take_native_ink(&mut self) -> super::native_ink::NativeInkRegistry {
@@ -267,13 +269,13 @@ impl Scene {
         if !node.valid {
             return;
         }
-        if self.elements.len() == 1 {
+        match self.elements.as_mut_slice() {
             // Only serialized nodes enter Blob; release completed subtrees without retaining a page DOM.
-            self.elements[0]
+            [root] => root
                 .element
-                .append(svg::node::Blob::new(node.element.to_string()));
-        } else {
-            self.elements.last_mut().unwrap().append(node);
+                .append(svg::node::Blob::new(node.element.to_string())),
+            [.., parent] => parent.append(node),
+            [] => {}
         }
     }
     pub(super) fn claim_shared_definition(&mut self, key: &'static str) -> bool {
@@ -308,8 +310,9 @@ impl Scene {
         }
         self.elements.push(element);
         draw(self);
-        let element = self.elements.pop().unwrap();
-        self.push(element);
+        if let Some(element) = self.elements.pop() {
+            self.push(element);
+        }
     }
     pub fn definition<K>(&mut self) -> Definition<K> {
         let id = self.next_id;
@@ -319,10 +322,11 @@ impl Scene {
             kind: PhantomData,
         }
     }
+    /// Splits off the retained registries; a scene that retained nothing yields empty ones.
     #[cfg(feature = "pdf")]
     pub fn finish_retained(mut self) -> FinishedRetainedScene {
-        let text = self.native_text.take().expect("retained text scene");
-        let ink = self.native_ink.take().expect("retained PDF scene");
+        let text = self.native_text.take().unwrap_or_default();
+        let ink = self.native_ink.take().unwrap_or_default();
         let text_error = self.native_text_error.take();
         let svg = self.finish();
         FinishedRetainedScene {
@@ -812,8 +816,7 @@ impl EmbeddedFont {
         } else {
             ("font/ttf", "truetype")
         };
-        let mut name = String::new();
-        cssparser::serialize_string(family, &mut name).expect("writing a CSS string");
+        let name = css_string(family);
         let bytes = base64::engine::general_purpose::STANDARD.encode(data);
         let slant = match style {
             fontdb::Style::Normal => "normal",
@@ -983,11 +986,7 @@ impl FilterRedByteMap {
     pub fn new(input: FilterInput, table: &[u8; 256]) -> Self {
         let values = table
             .iter()
-            .map(|byte| {
-                Number::new(f64::from(*byte) / 255.0)
-                    .expect("normalized byte values are finite")
-                    .text()
-            })
+            .map(|byte| Number::normalized_byte(*byte).text())
             .collect::<Vec<_>>()
             .join(" ");
         let mut node =

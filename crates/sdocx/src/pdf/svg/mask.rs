@@ -20,15 +20,11 @@ pub(super) fn render(
         pop_count += render(sub_mask, &mut sub_surface, process_context)
     }
 
-    let clip_path = {
-        let rect = mask.rect().to_rect();
-        Rect::from_ltrb(rect.left(), rect.top(), rect.right(), rect.bottom())
-            .unwrap()
-            .to_clip_path()
-    };
-
-    sub_surface.push_clip_path(&clip_path, &FillRule::NonZero);
-    pop_count += 1;
+    let rect = mask.rect().to_rect();
+    if let Some(clip) = Rect::from_ltrb(rect.left(), rect.top(), rect.right(), rect.bottom()) {
+        sub_surface.push_clip_path(&clip.to_clip_path(), &FillRule::NonZero);
+        pop_count += 1;
+    }
     group::render(mask.root(), &mut sub_surface, process_context);
 
     for _ in 0..pop_count {

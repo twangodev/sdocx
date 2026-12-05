@@ -1,7 +1,10 @@
 use crate::{Progress, ProgressStage};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use self::svg::{SurfaceExt, SvgError, SvgSettings};
@@ -529,8 +532,8 @@ impl<'a> PdfPageParser<'a> {
         page_index: usize,
     ) -> Result<PreparedPdfPage<'p>, PdfError> {
         let options = self.options;
-        let image_error = Mutex::new(None);
-        let font_error = Mutex::new(false);
+        let image_error = OnceLock::new();
+        let font_error = AtomicBool::new(false);
         let physical_families = &self.physical_families;
         let usvg::FontResolver {
             select_font,
@@ -558,7 +561,7 @@ impl<'a> PdfPageParser<'a> {
                     if let Some(usvg::FontFamily::Named(family)) = font.families().first()
                         && physical_families.is_unavailable(family)
                     {
-                        *font_error.lock().unwrap() = true;
+                        font_error.store(true, Ordering::Relaxed);
                     }
                     select_font(font, database)
                 }),
@@ -570,16 +573,15 @@ impl<'a> PdfPageParser<'a> {
                 resolve_data: Box::new(|mime, data, options| {
                     let Some(image) = data_resolver(mime, data, options) else {
                         if strict_images {
-                            image_error.lock().unwrap().get_or_insert_with(|| {
-                                format!("cannot resolve embedded {mime} image")
-                            });
+                            image_error
+                                .get_or_init(|| format!("cannot resolve embedded {mime} image"));
                         }
                         return None;
                     };
                     if let usvg::ImageKind::PNG(bytes) = &image
                         && let Err(error) = validate_png(bytes)
                     {
-                        image_error.lock().unwrap().get_or_insert(error);
+                        let _ = image_error.set(error);
                         return None;
                     }
                     if strict_images {
@@ -593,7 +595,7 @@ impl<'a> PdfPageParser<'a> {
                             Ok(())
                         });
                         if let Err(error) = admission {
-                            image_error.lock().unwrap().get_or_insert(error);
+                            let _ = image_error.set(error);
                             return None;
                         }
                     }
@@ -609,17 +611,17 @@ impl<'a> PdfPageParser<'a> {
                 message: error.to_string(),
             }
         })?;
-        if matches!(source.content, PdfPageContent::Svg) && *font_error.lock().unwrap() {
+        if matches!(source.content, PdfPageContent::Svg) && font_error.load(Ordering::Relaxed) {
             return Err(PdfError::UnsupportedText {
                 page_index,
                 message: "the SVG's selected physical font is absent from the supplied database"
                     .into(),
             });
         }
-        if let Some(message) = image_error.lock().unwrap().take() {
+        if let Some(message) = image_error.get() {
             return Err(PdfError::InvalidImage {
                 page_index,
-                message,
+                message: message.clone(),
             });
         }
         if tree.size().width() != rendered.width as f32
@@ -917,11 +919,12 @@ fn flatten_nested_actual_text_content(
                     .operands
                     .get(1)
                     .and_then(|properties| content_properties(document, page_id, properties));
-                let has_actual_text = resolved
-                    .as_ref()
-                    .is_some_and(|properties| properties.has(b"ActualText"));
-                if has_actual_text && active_actual_text > 0 {
-                    let mut dictionary = resolved.unwrap().clone();
+                let actual_text = resolved.filter(|properties| properties.has(b"ActualText"));
+                let has_actual_text = actual_text.is_some();
+                if let Some(properties) = actual_text
+                    && active_actual_text > 0
+                {
+                    let mut dictionary = properties.clone();
                     let operand = operation
                         .operands
                         .get_mut(1)

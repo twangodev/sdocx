@@ -84,12 +84,7 @@ fn create_clip_path(
     extend_segments_from_group(clip_path.root(), &base_transform, &mut path_builder);
 
     clips.push((
-        path_builder.finish().unwrap_or_else(|| {
-            let mut builder = PathBuilder::new();
-            builder.move_to(0.0, 0.0);
-            builder.line_to(0.0, 0.0);
-            builder.finish().unwrap()
-        }),
+        path_builder.finish().unwrap_or_else(empty_clip),
         convert_fill_rule(&clip_rule),
     ));
     clips
@@ -215,6 +210,18 @@ fn render_complex(
 
     surface.push_mask(Mask::new(stream, MaskType::Alpha));
     1
+}
+
+/// A zero-area path: an empty clip hides everything it applies to.
+#[expect(
+    clippy::unwrap_used,
+    reason = "a move and a line to the same point bound a zero-size rect"
+)]
+fn empty_clip() -> Path {
+    let mut builder = PathBuilder::new();
+    builder.move_to(0.0, 0.0);
+    builder.line_to(0.0, 0.0);
+    builder.finish().unwrap()
 }
 
 #[cfg(test)]

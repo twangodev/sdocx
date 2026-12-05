@@ -92,7 +92,7 @@ pub(crate) fn prepare_source_v1(stroke: &Stroke) -> Option<PreparedMagicPenV1> {
         .map(|pressure| *pressure as f32)
         .collect();
     let emission = if rendering.properties.compressed {
-        let emission = source_glv1_curve_trace(&points, &pressure, size);
+        let emission = source_glv1_curve_trace(&points, &pressure, size)?;
         (
             emission.records,
             emission
@@ -103,7 +103,7 @@ pub(crate) fn prepare_source_v1(stroke: &Stroke) -> Option<PreparedMagicPenV1> {
             emission.terminal_range,
         )
     } else {
-        let emission = source_glv1_no_curve_trace(&points, &pressure, size);
+        let emission = source_glv1_no_curve_trace(&points, &pressure, size)?;
         (
             emission.records,
             emission.sample_ends,
@@ -405,18 +405,15 @@ fn admit_source_events(
     points: &[[f32; 2]],
     pressure: &[f32],
 ) -> (Vec<[f32; 2]>, Vec<f32>, Vec<usize>) {
-    assert_eq!(points.len(), pressure.len());
-    if points.is_empty() {
-        return (Vec::new(), Vec::new(), Vec::new());
-    }
-    let mut admitted_points = vec![points[0]];
-    let mut admitted_pressure = vec![pressure[0]];
-    let mut source_indices = vec![0];
-    for (source_index, (point, &point_pressure)) in points.iter().zip(pressure).enumerate().skip(1)
-    {
-        let previous = *admitted_points.last().unwrap();
+    let mut admitted_points: Vec<[f32; 2]> = Vec::new();
+    let mut admitted_pressure = Vec::new();
+    let mut source_indices = Vec::new();
+    for (source_index, (point, &point_pressure)) in points.iter().zip(pressure).enumerate() {
         // Native source admission skips an event only when both axes are below 1.5.
-        if (point[0] - previous[0]).abs() < 1.5 && (point[1] - previous[1]).abs() < 1.5 {
+        if let Some(previous) = admitted_points.last()
+            && (point[0] - previous[0]).abs() < 1.5
+            && (point[1] - previous[1]).abs() < 1.5
+        {
             continue;
         }
         admitted_points.push(*point);
@@ -439,40 +436,39 @@ pub struct CurveEmission {
 
 #[cfg(test)]
 fn source_glv1_curve(points: &[[f32; 2]], pressure: &[f32], source_size: f32) -> Vec<[u32; 3]> {
-    source_glv1_curve_trace(points, pressure, source_size).records
+    source_glv1_curve_trace(points, pressure, source_size)
+        .expect("two or more samples")
+        .records
 }
 
+/// `None` unless there are at least two samples with one pressure each.
 fn source_glv1_curve_trace(
     points: &[[f32; 2]],
     pressure: &[f32],
     source_size: f32,
-) -> CurveEmission {
-    assert!(points.len() >= 2 && points.len() == pressure.len());
+) -> Option<CurveEmission> {
+    let (&[_, .., raw_terminal], &[.., raw_terminal_pressure]) = (points, pressure) else {
+        return None;
+    };
+    if points.len() != pressure.len() {
+        return None;
+    }
     let raw_point_count = points.len();
-    let raw_terminal = *points.last().unwrap();
-    let raw_terminal_pressure = *pressure.last().unwrap();
     let (points, pressure, source_indices) = admit_source_events(points, pressure);
-    if points.len() == 1 {
+    if let [only] = points.as_slice() {
         // With no admitted move, native endPen emits a dot at the retained
         // initial point using the raw terminal pressure.
         let size = source_size.clamp(0.4, 800.0);
         let width = size * raw_terminal_pressure.mul_add(0.5, 0.5);
-        return CurveEmission {
+        return Some(CurveEmission {
             records: vec![[
-                points[0][0].to_bits(),
-                points[0][1].to_bits(),
+                only[0].to_bits(),
+                only[1].to_bits(),
                 (width * 0.5 + 0.5).to_bits(),
             ]],
             source_event_ranges: vec![0..0; raw_point_count],
             terminal_range: 0..1,
-        };
-    }
-    if points.is_empty() {
-        return CurveEmission {
-            records: Vec::new(),
-            source_event_ranges: vec![0..0; raw_point_count],
-            terminal_range: 0..0,
-        };
+        });
     }
     let raw_terminal_rejected = source_indices.last().copied() != Some(raw_point_count - 1);
     let size = source_size.clamp(0.4, 800.0);
@@ -680,11 +676,11 @@ fn source_glv1_curve_trace(
             }
         })
         .collect();
-    CurveEmission {
+    Some(CurveEmission {
         records: output,
         source_event_ranges,
         terminal_range,
-    }
+    })
 }
 
 struct NoCurveEmission {
@@ -734,21 +730,25 @@ fn source_glv1_no_curve_trace(
     points: &[[f32; 2]],
     pressure: &[f32],
     source_size: f32,
-) -> NoCurveEmission {
-    assert!(points.len() >= 2 && points.len() == pressure.len());
+) -> Option<NoCurveEmission> {
+    let ([first, .., terminal], [.., terminal_pressure]) = (points, pressure) else {
+        return None;
+    };
+    if points.len() != pressure.len() {
+        return None;
+    }
     let size = source_size.clamp(0.4, 800.0);
     let mut output = Vec::new();
     let mut sample_ends = vec![0];
-    let mut accepted = points[0];
+    let mut accepted = *first;
     // The first visible width is determined by the first moved point.
     let mut width = 0.0_f32;
     let mut started = false;
-    for edge in 1..points.len() {
-        let candidate = points[edge];
+    for (&candidate, edge_pressure) in points.iter().zip(pressure).skip(1) {
         let dx = (candidate[0] - accepted[0]).abs();
         let dy = (candidate[1] - accepted[1]).abs();
         if dx >= 1.5 || dy >= 1.5 {
-            let target = size * pressure[edge].min(1.0);
+            let target = size * edge_pressure.min(1.0);
             if !started {
                 width = target;
                 started = true;
@@ -761,31 +761,32 @@ fn source_glv1_no_curve_trace(
     }
 
     let terminal_start = output.len();
-    let terminal = *points.last().unwrap();
     if !started {
         // Native endPen's pending-init branch emits one point at the original
         // start coordinate, using terminal pressure for size * pressure * 0.5.
-        let radius = (size * pressure.last().unwrap().min(1.0)) * 0.5;
+        let radius = (size * terminal_pressure.min(1.0)) * 0.5;
         output.push([
-            points[0][0].to_bits(),
-            points[0][1].to_bits(),
+            first[0].to_bits(),
+            first[1].to_bits(),
             (radius + 0.5).to_bits(),
         ]);
-    } else if terminal != accepted {
-        let target = size * pressure.last().unwrap().min(1.0);
-        emit_no_curve_segment(&mut output, accepted, terminal, width, target);
+    } else if *terminal != accepted {
+        let target = size * terminal_pressure.min(1.0);
+        emit_no_curve_segment(&mut output, accepted, *terminal, width, target);
     }
     let terminal_end = output.len();
-    NoCurveEmission {
+    Some(NoCurveEmission {
         records: output,
         sample_ends,
         terminal_range: terminal_start..terminal_end,
-    }
+    })
 }
 
 #[cfg(test)]
 fn source_glv1_no_curve(points: &[[f32; 2]], pressure: &[f32], source_size: f32) -> Vec<[u32; 3]> {
-    source_glv1_no_curve_trace(points, pressure, source_size).records
+    source_glv1_no_curve_trace(points, pressure, source_size)
+        .expect("two or more samples")
+        .records
 }
 
 #[cfg(test)]
@@ -1004,7 +1005,8 @@ mod tests {
 
     #[test]
     fn terminal_pressure_and_rejected_raw_tail_match_native_words_and_ranges() {
-        let two_point = source_glv1_curve_trace(&[[0.0, 0.0], [1.5, 0.0]], &[1.0, 0.0], 4.0);
+        let two_point =
+            source_glv1_curve_trace(&[[0.0, 0.0], [1.5, 0.0]], &[1.0, 0.0], 4.0).unwrap();
         assert_eq!(
             two_point.records,
             vec![
@@ -1022,7 +1024,8 @@ mod tests {
             &[[0.0, 0.0], [3.0, 0.0], [6.0, 0.0], [6.5, 0.75]],
             &[0.1, 0.8, 0.2, 1.0],
             4.0,
-        );
+        )
+        .unwrap();
         assert_eq!(
             rejected_tail.records,
             vec![
@@ -1128,7 +1131,7 @@ mod tests {
             let size = f32::from_bits(
                 fixture_bits(&Value::Array(vec![input["size_f32_u32_hex"].clone()]))[0],
             );
-            let emission = source_glv1_curve_trace(&points, &pressure, size);
+            let emission = source_glv1_curve_trace(&points, &pressure, size).unwrap();
 
             let capture = &case["capture"];
             let getters = &capture["source_getters"];
@@ -1372,7 +1375,7 @@ mod tests {
             assert_eq!(line_calls.len(), points.len() - 1, "{id}");
             assert_eq!(terminal_calls.len(), 1, "{id}");
 
-            let emission = source_glv1_no_curve_trace(&points, &pressure, size);
+            let emission = source_glv1_no_curve_trace(&points, &pressure, size).unwrap();
             assert_eq!(emission.sample_ends.len(), points.len(), "{id}");
             assert_eq!(emission.sample_ends[0], 0, "{id}");
             let mut accepted = points[0];

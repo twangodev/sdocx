@@ -318,14 +318,14 @@ fn draw_svg<'h, 'o>(
         size.height() / tree.size().height(),
     );
     surface.push_transform(&transform);
-    surface.push_clip_path(
-        &Rect::from_xywh(0.0, 0.0, tree.size().width(), tree.size().height())
-            .unwrap()
-            .to_clip_path(),
-        &FillRule::NonZero,
-    );
+    let clip = Rect::from_xywh(0.0, 0.0, tree.size().width(), tree.size().height());
+    if let Some(clip) = clip {
+        surface.push_clip_path(&clip.to_clip_path(), &FillRule::NonZero);
+    }
     let result = render_tree_with_text(tree, svg_settings, surface, hook, native_ink);
-    surface.pop();
+    if clip.is_some() {
+        surface.pop();
+    }
     surface.pop();
 
     surface.set_fill(old_fill);

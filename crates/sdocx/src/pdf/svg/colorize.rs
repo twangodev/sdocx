@@ -14,7 +14,7 @@ use krilla::surface::Surface;
 use usvg::filter::{ColorInterpolation, ColorMatrixKind, Input, Kind};
 use usvg::{BlendMode, Color, Node, Paint};
 
-use super::util::{RectExt, UsvgTransformExt};
+use super::util::{RectExt, UsvgTransformExt, unit_interval};
 use super::{ProcessContext, group};
 
 /// Lower the recognized source-graphic colorizer directly to vector PDF.
@@ -54,7 +54,7 @@ pub(super) fn try_render(
     surface.push_isolated();
     surface.push_transform(&source_group.transform().to_krilla());
     surface.push_clip_path(&filter_path, &FillRule::NonZero);
-    surface.push_opacity(NormalizedF32::new(opacity).unwrap());
+    surface.push_opacity(unit_interval(opacity));
     surface.push_mask(Mask::new(mask_stream, MaskType::Luminosity));
     surface.set_fill(Some(Fill {
         paint: rgb::Color::new(color[0], color[1], color[2]).into(),

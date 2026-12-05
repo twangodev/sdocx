@@ -1,10 +1,9 @@
 use std::{collections::HashMap, collections::hash_map::Entry, sync::Arc};
 
-use krilla::num::NormalizedF32;
 use krilla::surface::Surface;
 use usvg::{BlendMode, Node, Opacity};
 
-use super::util::{UsvgTransformExt, convert_blend_mode};
+use super::util::{UsvgTransformExt, convert_blend_mode, unit_interval};
 use super::{ProcessContext, SvgError, clip_path, filter, image, mask, path};
 
 // Only producer-marked, effect-free solid path blocks are eligible. The key is
@@ -60,37 +59,26 @@ fn reuse_key(group: &usvg::Group, budget: usize) -> Option<Vec<u32>> {
                             return None;
                         }
                         use tiny_skia::PathSegment::*;
-                        let (op, points): (u32, &[tiny_skia::Point]) = match &segment {
-                            MoveTo(p) => (1, std::slice::from_ref(p)),
-                            LineTo(p) => (2, std::slice::from_ref(p)),
-                            QuadTo(..) | CubicTo(..) | Close => (0, &[]),
-                        };
-                        if op != 0 {
-                            key.push(op);
-                            for p in points {
-                                key.extend([p.x.to_bits(), p.y.to_bits()]);
-                            }
-                        } else {
-                            match segment {
-                                QuadTo(a, b) => key.extend([
-                                    3,
-                                    a.x.to_bits(),
-                                    a.y.to_bits(),
-                                    b.x.to_bits(),
-                                    b.y.to_bits(),
-                                ]),
-                                CubicTo(a, b, c) => key.extend([
-                                    4,
-                                    a.x.to_bits(),
-                                    a.y.to_bits(),
-                                    b.x.to_bits(),
-                                    b.y.to_bits(),
-                                    c.x.to_bits(),
-                                    c.y.to_bits(),
-                                ]),
-                                Close => key.push(5),
-                                _ => unreachable!(),
-                            }
+                        match segment {
+                            MoveTo(p) => key.extend([1, p.x.to_bits(), p.y.to_bits()]),
+                            LineTo(p) => key.extend([2, p.x.to_bits(), p.y.to_bits()]),
+                            QuadTo(a, b) => key.extend([
+                                3,
+                                a.x.to_bits(),
+                                a.y.to_bits(),
+                                b.x.to_bits(),
+                                b.y.to_bits(),
+                            ]),
+                            CubicTo(a, b, c) => key.extend([
+                                4,
+                                a.x.to_bits(),
+                                a.y.to_bits(),
+                                b.x.to_bits(),
+                                b.y.to_bits(),
+                                c.x.to_bits(),
+                                c.y.to_bits(),
+                            ]),
+                            Close => key.push(5),
                         }
                     }
                     key.push(6);
@@ -258,7 +246,7 @@ pub(super) fn render(
     }
 
     surface.push_blend_mode(convert_blend_mode(&group.blend_mode()));
-    surface.push_opacity(NormalizedF32::new(group.opacity().get()).unwrap());
+    surface.push_opacity(unit_interval(group.opacity().get()));
     pop_count += 2;
 
     // There is the `group.should_isolate` method which also returns true if

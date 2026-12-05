@@ -872,6 +872,7 @@ fn retained_scene_with_direct_type4_ink(
     scene.retain_text();
     let id = scene
         .native_ink()
+        .expect("retained scene")
         .register_radial(records, bounds, saved_alpha, false)
         .expect("source-joined thin records pass existing Type 4 validation");
     scene.scope(

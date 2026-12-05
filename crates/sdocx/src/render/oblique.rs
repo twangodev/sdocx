@@ -103,11 +103,8 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
     }
 
     #[cfg(feature = "pdf")]
-    let native_ink_id = if svg.retains_text() {
-        match svg
-            .native_ink()
-            .register(mesh, [color.0, color.1, color.2], paint.opacity)
-        {
+    let native_ink_id = if let Some(native_ink) = svg.native_ink() {
+        match native_ink.register(mesh, [color.0, color.1, color.2], paint.opacity) {
             Ok(id) => Some(id),
             Err(_) => return false,
         }

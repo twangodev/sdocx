@@ -13,6 +13,13 @@ impl Number {
             places: None,
         })
     }
+    /// `byte / 255`, finite for every byte.
+    pub fn normalized_byte(byte: u8) -> Self {
+        Self {
+            value: f64::from(byte) / 255.0,
+            places: None,
+        }
+    }
     pub(super) fn value(self) -> f64 {
         self.value
     }
@@ -174,16 +181,18 @@ pub enum FontFamily<'a> {
     Named(&'a str),
 }
 
+/// `value` as a quoted CSS string; writing into a `String` cannot fail.
+pub fn css_string(value: &str) -> String {
+    let mut text = String::new();
+    let _ = cssparser::serialize_string(value, &mut text);
+    text
+}
+
 impl FontFamily<'_> {
     pub(super) fn text(self) -> String {
         match self {
             Self::Roboto => "Roboto, Arial, sans-serif".into(),
-            Self::Named(name) => {
-                let mut text = String::new();
-                cssparser::serialize_string(name, &mut text).expect("writing a CSS string");
-                text.push_str(", sans-serif");
-                text
-            }
+            Self::Named(name) => css_string(name) + ", sans-serif",
         }
     }
 }

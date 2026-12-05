@@ -651,15 +651,15 @@ fn render_retained_fragment(
                 .is_ok_and(|bounds| bounds.is_none())
         })
     });
-    let id = svg
-        .native_text()
+    let native_text = svg.native_text().ok_or("scene does not retain text")?;
+    let id = native_text
         .register_with_visual_transform(
             source_start,
             NativeTextBlock { source, runs },
             retained_visual_shear(&line.placements[first_cluster..last_cluster], baseline),
         )
         .map_err(|error| error.to_string())?;
-    let visual_shear = svg.native_text().visual_transform(id);
+    let visual_shear = native_text.visual_transform(id);
     let text = Text::new("")
         .native_id(id)
         .x(decimal(x, 5))

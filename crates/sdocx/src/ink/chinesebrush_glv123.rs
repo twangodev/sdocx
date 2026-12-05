@@ -343,7 +343,12 @@ fn model_line(
     accepted
         .try_reserve_exact(points.len())
         .map_err(|_| SampleError::AllocationFailed)?;
-    let mut previous = points[0];
+    let (Some((&first, rest)), Some(&last_pressure)) = (points.split_first(), pressure.last())
+    else {
+        return Err(SampleError::InvalidSource);
+    };
+    let last = rest.last().copied().unwrap_or(first);
+    let mut previous = first;
     for (i, point) in points.iter().enumerate().skip(1) {
         let d = point.sub(previous);
         if d.x.abs() < gate && d.y.abs() < gate {
@@ -352,24 +357,20 @@ fn model_line(
         accepted.push(i);
         previous = *point;
     }
-    if accepted.is_empty() {
+    let Some(&accepted_last) = accepted.last() else {
         if record_limit == 0 {
             return Err(SampleError::OutputBudgetExceeded);
         }
-        if let Some(ends) = sample_ends.as_deref_mut() {
-            ends.fill(0);
-            *ends.last_mut().expect("validated nonempty source") = 1;
-        }
+        attribute_to_final_event(sample_ends.as_deref_mut());
         return single_record([
-            points.last().unwrap().x,
-            points.last().unwrap().y,
-            size * effective_pressure(*pressure.last().unwrap(), tool) * 0.5,
+            last.x,
+            last.y,
+            size * effective_pressure(last_pressure, tool) * 0.5,
             0.0,
             0.0,
         ]);
-    }
-    let terminal = points.len() - 1;
-    let accepted_last = *accepted.last().unwrap();
+    };
+    let terminal = rest.len();
     if accepted_last != terminal
         && (points[accepted_last].x != points[terminal].x
             || points[accepted_last].y != points[terminal].y)
@@ -475,8 +476,12 @@ fn model_event_loop_inner(
         .try_reserve_exact(xy.len())
         .map_err(|_| SampleError::AllocationFailed)?;
     points.extend(xy.iter().map(|p| P { x: p[0], y: p[1] }));
-    assert_eq!(points.len(), pressure.len());
-    assert_eq!(points.len(), times.len());
+    let (Some(&first), Some(&last_pressure)) = (points.first(), pressure.last()) else {
+        return Err(SampleError::InvalidSource);
+    };
+    if pressure.len() != points.len() || times.len() != points.len() {
+        return Err(SampleError::InvalidSource);
+    }
     if !curve {
         return model_line(
             &points,
@@ -524,24 +529,20 @@ fn model_event_loop_inner(
         accepted.push(i);
         previous = i;
     }
-    if accepted.is_empty() {
-        let p = effective_pressure(*pressure.last().unwrap(), tool);
+    let Some(&seed) = accepted.first() else {
+        let p = effective_pressure(last_pressure, tool);
         if record_limit == 0 {
             return Err(SampleError::OutputBudgetExceeded);
         }
-        if let Some(ends) = sample_ends.as_deref_mut() {
-            ends.fill(0);
-            *ends.last_mut().expect("validated nonempty source") = 1;
-        }
+        attribute_to_final_event(sample_ends.as_deref_mut());
         return single_record([
-            points[0].x,
-            points[0].y,
+            first.x,
+            first.y,
             size * 0.25,
             0.0,
             (50.0 + p * 100.0) as i32 as f32,
         ]);
-    }
-    let seed = accepted[0];
+    };
     let seed_pressure = effective_pressure(pressure[seed], tool);
     let mut prior = size * seed_pressure;
     let mut index = f32_trunc(20.0 + seed_pressure * 100.0);
@@ -811,15 +812,28 @@ fn validate_bounded_source(
         || pressure
             .iter()
             .any(|v| !v.is_finite() || *v < MIN_SOURCE_PRESSURE)
-        || (i64::from(*times.iter().max().expect("nonempty timestamps"))
-            - i64::from(*times.iter().min().expect("nonempty timestamps")))
-            > i64::from(i32::MAX)
+        || time_span(times) > i32::MAX.unsigned_abs()
     {
         return Err(SampleError::InvalidSource);
     }
     let limit = record_limit.min(MAX_OUTPUT_RECORDS);
     let safe_size = size.clamp(0.4, 800.0);
     Ok((safe_size, limit))
+}
+
+/// A lone record belongs to the final source event.
+fn attribute_to_final_event(ends: Option<&mut [usize]>) {
+    if let Some((last, earlier)) = ends.and_then(<[usize]>::split_last_mut) {
+        earlier.fill(0);
+        *last = 1;
+    }
+}
+
+/// Distance between the earliest and latest timestamp.
+fn time_span(times: &[i32]) -> u32 {
+    let earliest = times.iter().min().copied().unwrap_or_default();
+    let latest = times.iter().max().copied().unwrap_or_default();
+    latest.abs_diff(earliest)
 }
 
 #[cfg(test)]

@@ -701,7 +701,7 @@ impl V16Plan {
             .flatten()
             .zip(self.bounds)
             .and_then(|(records, bounds)| {
-                svg.native_ink()
+                svg.native_ink()?
                     .register_radial_circles(&records, bounds, paint.opacity as f32)
                     .ok()
             })

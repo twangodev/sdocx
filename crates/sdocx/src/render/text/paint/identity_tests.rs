@@ -91,7 +91,11 @@ fn observe_with_fonts(content: &RichTextBox, fonts: &FontBook) -> RetainedLine {
         &renderer,
     )
     .unwrap();
-    let blocks: Vec<_> = scene.native_text().iter().collect();
+    let blocks: Vec<_> = scene
+        .native_text()
+        .expect("retained scene")
+        .iter()
+        .collect();
     assert_eq!(
         blocks.len(),
         1,

@@ -88,6 +88,7 @@ fn carrier_with_shear(
         .then(|| crate::render::text::NativeTextVisualTransform::new(skew_x, origin[1]).unwrap());
     let retained = scene
         .native_text()
+        .expect("retained scene")
         .register_with_visual_transform(0, block, visual)
         .unwrap();
     let family = face.svg_family();

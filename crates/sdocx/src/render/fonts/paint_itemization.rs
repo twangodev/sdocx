@@ -98,7 +98,8 @@ impl PaintItemization {
         let end = index
             .utf16_to_char(range_utf16.end)
             .ok_or(PaintItemizationError::InvalidRange)?;
-        let selected = index.slice(start..end).unwrap();
+        let invalid = PaintItemizationError::InvalidRange;
+        let selected = index.slice(start..end).ok_or(invalid)?;
         let mut owner_utf16 = range_utf16.start;
         let infos: Vec<_> = selected
             .chars()
@@ -115,31 +116,24 @@ impl PaintItemization {
             .into_iter()
             .map(|(range, script)| {
                 let scalar_range = start + range.start..start + range.end;
-                let byte_range = index.char_to_byte(scalar_range.start).unwrap()
-                    ..index.char_to_byte(scalar_range.end).unwrap();
-                let source_range_utf16 = index.char_to_utf16(scalar_range.start).unwrap()
-                    ..index.char_to_utf16(scalar_range.end).unwrap();
-                PaintScriptChunk {
+                let byte = |scalar| index.char_to_byte(scalar).ok_or(invalid);
+                let utf16 = |scalar| index.char_to_utf16(scalar).ok_or(invalid);
+                let context = |scalars| index.slice(scalars).map(str::to_owned).ok_or(invalid);
+                Ok(PaintScriptChunk {
                     script,
-                    byte_range,
-                    pre_context: index
-                        .slice(
-                            scalar_range.start.saturating_sub(CONTEXT_SCALARS)..scalar_range.start,
-                        )
-                        .unwrap()
-                        .to_owned(),
-                    post_context: index
-                        .slice(
-                            scalar_range.end..(scalar_range.end + CONTEXT_SCALARS).min(index.len()),
-                        )
-                        .unwrap()
-                        .to_owned(),
+                    byte_range: byte(scalar_range.start)?..byte(scalar_range.end)?,
+                    pre_context: context(
+                        scalar_range.start.saturating_sub(CONTEXT_SCALARS)..scalar_range.start,
+                    )?,
+                    post_context: context(
+                        scalar_range.end..(scalar_range.end + CONTEXT_SCALARS).min(index.len()),
+                    )?,
+                    source_range_utf16: utf16(scalar_range.start)?..utf16(scalar_range.end)?,
+                    infos: infos.get(range).ok_or(invalid)?.to_vec(),
                     scalar_range,
-                    source_range_utf16,
-                    infos: infos[range].to_vec(),
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             source: Arc::from(source),
             source_range_utf16: range_utf16,

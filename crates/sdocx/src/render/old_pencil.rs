@@ -250,9 +250,6 @@ pub(super) fn render_pdf(
     {
         return false;
     }
-    if !svg.retains_text() {
-        return false;
-    }
     let previous_budget = budget.get();
     let Some((records, argb)) = prepare(stroke, theme, budget, point_budget) else {
         return false;
@@ -273,7 +270,11 @@ pub(super) fn render_pdf(
         budget.set(previous_budget);
         return false;
     };
-    let id = svg.native_ink().register_legacy_marker(form, bounds);
+    let Some(native_ink) = svg.native_ink() else {
+        budget.set(previous_budget);
+        return false;
+    };
+    let id = native_ink.register_legacy_marker(form, bounds);
     svg.scope(Group::new().native_ink_id(id), |svg| {
         emit_records(svg, &records, argb)
     });

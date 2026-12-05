@@ -1950,8 +1950,11 @@ fn paint_text_foreground(
                     native.paint_line(svg, styled, index, line, theme, renderer);
                 } else {
                     #[cfg(feature = "pdf")]
-                    let first_block = (target.is_paper_body() && svg.retains_text())
-                        .then(|| svg.native_text().len());
+                    let first_block = if target.is_paper_body() {
+                        svg.native_text().map(|text| text.len())
+                    } else {
+                        None
+                    };
                     target.paint_conservative(svg, |svg| {
                         render_measured_line(
                             svg,
@@ -1967,13 +1970,8 @@ fn paint_text_foreground(
                         );
                     });
                     #[cfg(feature = "pdf")]
-                    if let Some(first_block) = first_block {
-                        svg.native_text().set_new_paper_lines(
-                            first_block,
-                            index,
-                            line.top,
-                            line.bottom,
-                        );
+                    if let (Some(first_block), Some(text)) = (first_block, svg.native_text()) {
+                        text.set_new_paper_lines(first_block, index, line.top, line.bottom);
                     }
                 }
             }

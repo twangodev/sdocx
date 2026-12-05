@@ -5,7 +5,6 @@
 //! transparency Form; smaller stamps stay on the original SVG radial field.
 
 use super::pdf_number;
-use std::fmt::Write as _;
 
 pub(crate) type PdfRadialCircleRecord = [f32; 9];
 
@@ -76,14 +75,12 @@ pub(crate) fn compile(
             let cy = 1.0 - (f64::from(cy) - y_min) / height;
             let rx = f64::from(rx) / width;
             let ry = f64::from(ry) / height;
-            writeln!(
-                content,
-                "q /GS0 gs {} {} {} rg",
-                pdf_number(f64::from(red)),
-                pdf_number(f64::from(green)),
-                pdf_number(f64::from(blue)),
-            )
-            .expect("writing to String cannot fail");
+            content.push_str("q /GS0 gs ");
+            for channel in [red, green, blue] {
+                content.push_str(&pdf_number(f64::from(channel)));
+                content.push(' ');
+            }
+            content.push_str("rg\n");
             write_ellipse(&mut content, cx, cy, rx, ry);
             content.push_str("f Q\n");
             if content.len() > MAX_STREAM_BYTES {
@@ -100,55 +97,39 @@ pub(crate) fn compile(
     })
 }
 
+/// Appends `numbers` and the path `operator`, each followed by a space.
+fn path_segment(content: &mut String, numbers: &[f64], operator: &str) {
+    for &number in numbers {
+        content.push_str(&pdf_number(number));
+        content.push(' ');
+    }
+    content.push_str(operator);
+    content.push(' ');
+}
+
 fn write_ellipse(content: &mut String, cx: f64, cy: f64, rx: f64, ry: f64) {
-    let kx = rx * KAPPA;
-    let ky = ry * KAPPA;
-    write!(content, "{} {} m ", pdf_number(cx + rx), pdf_number(cy))
-        .expect("writing to String cannot fail");
-    write!(
+    let (kx, ky) = (rx * KAPPA, ry * KAPPA);
+    path_segment(content, &[cx + rx, cy], "m");
+    path_segment(
         content,
-        "{} {} {} {} {} {} c ",
-        pdf_number(cx + rx),
-        pdf_number(cy + ky),
-        pdf_number(cx + kx),
-        pdf_number(cy + ry),
-        pdf_number(cx),
-        pdf_number(cy + ry),
-    )
-    .expect("writing to String cannot fail");
-    write!(
+        &[cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry],
+        "c",
+    );
+    path_segment(
         content,
-        "{} {} {} {} {} {} c ",
-        pdf_number(cx - kx),
-        pdf_number(cy + ry),
-        pdf_number(cx - rx),
-        pdf_number(cy + ky),
-        pdf_number(cx - rx),
-        pdf_number(cy),
-    )
-    .expect("writing to String cannot fail");
-    write!(
+        &[cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy],
+        "c",
+    );
+    path_segment(
         content,
-        "{} {} {} {} {} {} c ",
-        pdf_number(cx - rx),
-        pdf_number(cy - ky),
-        pdf_number(cx - kx),
-        pdf_number(cy - ry),
-        pdf_number(cx),
-        pdf_number(cy - ry),
-    )
-    .expect("writing to String cannot fail");
-    write!(
+        &[cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry],
+        "c",
+    );
+    path_segment(
         content,
-        "{} {} {} {} {} {} c ",
-        pdf_number(cx + kx),
-        pdf_number(cy - ry),
-        pdf_number(cx + rx),
-        pdf_number(cy - ky),
-        pdf_number(cx + rx),
-        pdf_number(cy),
-    )
-    .expect("writing to String cannot fail");
+        &[cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy],
+        "c",
+    );
     content.push_str("h\n");
 }
 

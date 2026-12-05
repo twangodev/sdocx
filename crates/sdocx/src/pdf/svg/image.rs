@@ -18,7 +18,8 @@ pub(super) fn render(
         return Ok(());
     }
 
-    let size = Size::from_wh(image.size().width(), image.size().height()).unwrap();
+    let size = Size::from_wh(image.size().width(), image.size().height())
+        .ok_or("invalid embedded image dimensions")?;
 
     if let Some(image) = raster_image(image.kind())? {
         surface.draw_image(image, size);
