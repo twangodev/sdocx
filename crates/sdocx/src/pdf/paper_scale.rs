@@ -53,8 +53,10 @@ pub(super) fn normalize_for_fixed_axis(
         || source_height == 0
         || source_width > i32::MAX as u32
         || source_height > i32::MAX as u32
-        || document.pages[0].width != source_width
-        || document.pages[0].height != source_height
+        || document
+            .pages
+            .first()
+            .is_none_or(|page| page.width != source_width || page.height != source_height)
         || selected.page.width != source_width
         || selected.page.height != source_height
     {
@@ -83,7 +85,10 @@ pub(super) fn normalize_for_fixed_axis(
     let mut normalized_document = document.clone();
     normalized_document.metadata.page_dimensions = Some((normalized_width, note_height));
     normalize_page(
-        &mut normalized_document.pages[0],
+        normalized_document
+            .pages
+            .first_mut()
+            .ok_or_else(unsupported)?,
         normalized_width,
         note_height,
         scale,
@@ -91,7 +96,11 @@ pub(super) fn normalize_for_fixed_axis(
 
     let mut normalized_layout = layout.clone();
     normalize_page(
-        &mut normalized_layout.pages[0].page,
+        &mut normalized_layout
+            .pages
+            .first_mut()
+            .ok_or_else(unsupported)?
+            .page,
         normalized_width,
         note_height,
         scale,

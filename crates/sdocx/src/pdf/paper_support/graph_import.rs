@@ -231,7 +231,9 @@ impl<'a> GraphCloner<'a> {
             Object::Array(items) => Ok(Object::Array(
                 items
                     .iter()
-                    .map(|item| self.clone_annotation_list(item, current_page, depth + 1))
+                    .map(|item| {
+                        self.clone_annotation_list(item, current_page, depth.saturating_add(1))
+                    })
                     .collect::<Result<_, _>>()?,
             )),
             Object::Reference(id) => {
@@ -248,15 +250,18 @@ impl<'a> GraphCloner<'a> {
                     self.annotation_objects
                         .insert((Some(current_page), *id), target_id);
                     self.target.objects.insert(target_id, Object::Null);
-                    let cloned =
-                        self.clone_annotation_list(source_object, current_page, depth + 1)?;
+                    let cloned = self.clone_annotation_list(
+                        source_object,
+                        current_page,
+                        depth.saturating_add(1),
+                    )?;
                     self.target.objects.insert(target_id, cloned);
                     Ok(Object::Reference(target_id))
                 } else {
-                    self.clone_object_at(object, Some(current_page), depth + 1)
+                    self.clone_object_at(object, Some(current_page), depth.saturating_add(1))
                 }
             }
-            _ => self.clone_object_at(object, Some(current_page), depth + 1),
+            _ => self.clone_object_at(object, Some(current_page), depth.saturating_add(1)),
         }
     }
 
@@ -289,7 +294,10 @@ impl<'a> GraphCloner<'a> {
                         .or_else(|| plan.canonical.get(id).copied());
                     if let Some(target_id) = mapped {
                         if plan.initialized.insert(target_id) {
-                            let annotation_page = plan.pages[&target_id];
+                            let annotation_page = *plan
+                                .pages
+                                .get(&target_id)
+                                .ok_or("annotation target has no planned page")?;
                             self.target.objects.insert(target_id, Object::Null);
                             let source = self.source;
                             let source_object =
@@ -297,7 +305,7 @@ impl<'a> GraphCloner<'a> {
                             let copied = self.clone_object_at(
                                 source_object,
                                 Some(annotation_page),
-                                depth + 1,
+                                depth.saturating_add(1),
                             )?;
                             self.target.objects.insert(target_id, copied);
                         }
@@ -344,7 +352,7 @@ impl<'a> GraphCloner<'a> {
                 {
                     return Ok(Object::Reference(*mapped));
                 }
-                self.cloned_count += 1;
+                self.cloned_count = self.cloned_count.saturating_add(1);
                 if self.cloned_count > 1_000_000 {
                     return Err("reachable PDF object graph exceeds 1,000,000 objects".into());
                 }
@@ -363,7 +371,8 @@ impl<'a> GraphCloner<'a> {
                     .objects
                     .get(id)
                     .ok_or_else(|| format!("missing PDF object {id:?}"))?;
-                let copied = self.clone_object_at(source_object, current_page, depth + 1)?;
+                let copied =
+                    self.clone_object_at(source_object, current_page, depth.saturating_add(1))?;
                 self.target.objects.insert(target_id, copied);
                 Ok(Object::Reference(target_id))
             }
@@ -376,7 +385,7 @@ impl<'a> GraphCloner<'a> {
                     }
                     copied.set(
                         key.clone(),
-                        self.clone_object_at(value, current_page, depth + 1)?,
+                        self.clone_object_at(value, current_page, depth.saturating_add(1))?,
                     );
                 }
                 if is_annotation && let Some(page) = current_page {
@@ -390,7 +399,7 @@ impl<'a> GraphCloner<'a> {
                 for (key, value) in stream.dict.iter() {
                     dict.set(
                         key.clone(),
-                        self.clone_object_at(value, current_page, depth + 1)?,
+                        self.clone_object_at(value, current_page, depth.saturating_add(1))?,
                     );
                 }
                 copied.dict = dict;
@@ -399,7 +408,7 @@ impl<'a> GraphCloner<'a> {
             Object::Array(items) => Ok(Object::Array(
                 items
                     .iter()
-                    .map(|item| self.clone_object_at(item, current_page, depth + 1))
+                    .map(|item| self.clone_object_at(item, current_page, depth.saturating_add(1)))
                     .collect::<Result<_, _>>()?,
             )),
             other => Ok(other.clone()),

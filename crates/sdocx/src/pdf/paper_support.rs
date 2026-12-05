@@ -85,8 +85,13 @@ fn rect_value(doc: &Document, value: &Object) -> Result<[f64; 4], String> {
         *dst = match value {
             Object::Integer(number) => {
                 let magnitude = number.unsigned_abs();
-                let discarded = (u64::BITS - magnitude.leading_zeros()).saturating_sub(53);
-                if discarded > 0 && magnitude & ((1_u64 << discarded) - 1) != 0 {
+                let discarded = u64::BITS
+                    .saturating_sub(magnitude.leading_zeros())
+                    .saturating_sub(53);
+                let low_bits = 1_u64
+                    .checked_shl(discarded)
+                    .map_or(u64::MAX, |bit| bit.wrapping_sub(1));
+                if discarded > 0 && magnitude & low_bits != 0 {
                     return Err("page box integer cannot be represented exactly as f64".into());
                 }
                 *number as f64
@@ -186,11 +191,11 @@ fn contents_bytes(doc: &Document, page: &Dictionary) -> Result<Vec<u8>, String> 
                 doc,
                 doc.get_object(*id).map_err(|e| e.to_string())?,
                 out,
-                depth + 1,
+                depth.saturating_add(1),
             ),
             Object::Array(items) => {
                 for item in items {
-                    append(doc, item, out, depth + 1)?;
+                    append(doc, item, out, depth.saturating_add(1))?;
                     out.push(b'\n');
                 }
                 Ok(())
@@ -262,7 +267,10 @@ fn contents_bytes(doc: &Document, page: &Dictionary) -> Result<Vec<u8>, String> 
                                 match params {
                                     Object::Null => {}
                                     Object::Array(items) if items.len() == 2 => {
-                                        match deref(doc, &items[0])? {
+                                        let [first, second] = items.as_slice() else {
+                                            return Err("unsupported ASCIIHex DecodeParms".into());
+                                        };
+                                        match deref(doc, first)? {
                                             Object::Null => {}
                                             Object::Dictionary(dict) if dict.is_empty() => {}
                                             _ => {
@@ -271,7 +279,7 @@ fn contents_bytes(doc: &Document, page: &Dictionary) -> Result<Vec<u8>, String> 
                                                 );
                                             }
                                         }
-                                        match deref(doc, &items[1])? {
+                                        match deref(doc, second)? {
                                             Object::Null => {}
                                             Object::Dictionary(dict) => {
                                                 if let Ok(predictor) = dict.get(b"Predictor")
@@ -299,12 +307,13 @@ fn contents_bytes(doc: &Document, page: &Dictionary) -> Result<Vec<u8>, String> 
                                 let previous_out = decoder.total_out();
                                 let status = decoder
                                     .decompress(
-                                        &decoded[input_offset..],
+                                        decoded.get(input_offset..).unwrap_or_default(),
                                         &mut buffer,
                                         flate2::FlushDecompress::Finish,
                                     )
                                     .map_err(|e| e.to_string())?;
-                                let produced = (decoder.total_out() - previous_out) as usize;
+                                let produced =
+                                    decoder.total_out().saturating_sub(previous_out) as usize;
                                 if out
                                     .len()
                                     .saturating_add(plain.len())
@@ -313,7 +322,7 @@ fn contents_bytes(doc: &Document, page: &Dictionary) -> Result<Vec<u8>, String> 
                                 {
                                     return Err("decoded page content exceeds 64 MiB".into());
                                 }
-                                plain.extend_from_slice(&buffer[..produced]);
+                                plain.extend_from_slice(buffer.get(..produced).unwrap_or_default());
                                 if status == flate2::Status::StreamEnd {
                                     break;
                                 }
@@ -408,7 +417,7 @@ fn source_graphics_state_depth(bytes: &[u8]) -> Result<usize, String> {
                     .ok_or("graphics-state depth overflow")?
             }
             "Q" if depth == 0 => return Err("source page content has unmatched Q".into()),
-            "Q" => depth -= 1,
+            "Q" => depth = depth.saturating_sub(1),
             _ => {}
         }
     }
@@ -424,13 +433,13 @@ fn content_items(doc: &Document, object: &Object) -> Result<Vec<Object>, String>
             Object::Reference(id) => match doc.get_object(*id).map_err(|e| e.to_string())? {
                 Object::Stream(_) => Ok(vec![Object::Reference(*id)]),
                 Object::Array(items) => items.iter().try_fold(Vec::new(), |mut out, item| {
-                    out.extend(flatten(doc, item, depth + 1)?);
+                    out.extend(flatten(doc, item, depth.saturating_add(1))?);
                     Ok(out)
                 }),
                 _ => Err("Contents reference is not a stream or array".into()),
             },
             Object::Array(items) => items.iter().try_fold(Vec::new(), |mut out, item| {
-                out.extend(flatten(doc, item, depth + 1)?);
+                out.extend(flatten(doc, item, depth.saturating_add(1))?);
                 Ok(out)
             }),
             Object::Stream(_) => Err("page Contents stream must be indirect".into()),
@@ -584,9 +593,9 @@ fn graft_overlay_page(
         .transpose()?
         .unwrap_or_default();
     let mut name = b"SDOCXOverlay".to_vec();
-    let mut suffix = 0;
+    let mut suffix = 0_usize;
     while xobjects.has(&name) {
-        suffix += 1;
+        suffix = suffix.saturating_add(1);
         name = format!("SDOCXOverlay{suffix}").into_bytes();
     }
     xobjects.set(name.clone(), form_id);
@@ -904,7 +913,9 @@ fn admit_singlex_pdf_paper<'a>(
     let native_default_color = |color: Option<crate::Color>| {
         color.is_none_or(|color| color == (crate::Color::rgb(252, 252, 252)))
     };
-    let first_source_page = u32::try_from(records[0].page_index).ok();
+    let first_source_page = records
+        .first()
+        .and_then(|record| u32::try_from(record.page_index).ok());
     let supported_template = match selected.page.template {
         None => true,
         Some(crate::PageTemplate {
@@ -983,7 +994,9 @@ fn admit_singlex_pdf_paper<'a>(
                 "PDF-paper media binding must be authoritative",
             ));
         }
-        if prepared_record.source_page_index != records[record_index].page_index {
+        if Some(prepared_record.source_page_index)
+            != records.get(record_index).map(|record| record.page_index)
+        {
             return Err(reject(
                 record_index,
                 "resolved PDF-paper source page differs from its saved record",
@@ -1162,7 +1175,11 @@ fn plan_admitted_singlex_pdf_paper(
         .enumerate()
         .map(|(record_index, record)| {
             Ok(paper_segments::ResolvedRecord {
-                source_key: &prepared.records[record_index].source_key,
+                source_key: &prepared
+                    .records
+                    .get(record_index)
+                    .ok_or_else(|| reject(record_index, "PDF-paper record was not prepared"))?
+                    .source_key,
                 page_index: record.page_index,
                 rectangle: {
                     let rectangle = paper_segments::RuntimeRect::from_saved(record.rectangle)
@@ -1217,7 +1234,10 @@ fn plan_admitted_singlex_pdf_paper(
                         "PDF-paper segment records are not in source order",
                     ));
                 }
-                let rect = paper_segments::RuntimeRect::from_saved(records[record_index].rectangle)
+                let record = records
+                    .get(record_index)
+                    .ok_or_else(|| reject(record_index, "PDF-paper record is missing"))?;
+                let rect = paper_segments::RuntimeRect::from_saved(record.rectangle)
                     .and_then(|rect| match fixed_axis_profile {
                         Some(profile) => rect.scaled(profile.scale),
                         None => Ok(rect),
@@ -1227,9 +1247,9 @@ fn plan_admitted_singlex_pdf_paper(
                     if fixed_axis_profile.is_some_and(|profile| profile.scale != 1.0) {
                         rect.matches_native_slice(slice.y, slice.height, default_height_i32)
                     } else {
-                        match records[record_index].rectangle {
+                        match record.rectangle {
                             PdfPaperRectangle::Integer([0, top, _, bottom]) => {
-                                slice.y == top && slice.height == bottom - top
+                                slice.y == top && Some(slice.height) == bottom.checked_sub(top)
                             }
                             _ => false,
                         }
@@ -1240,8 +1260,8 @@ fn plan_admitted_singlex_pdf_paper(
                         "native imported slice does not match its saved PDF-paper rectangle",
                     ));
                 }
-                imported_record_count += 1;
-                Some(imported_sources[record_index].clone())
+                imported_record_count = imported_record_count.saturating_add(1);
+                imported_sources.get(record_index).cloned()
             } else {
                 None
             };
@@ -1484,16 +1504,20 @@ pub(super) fn render_singlex_pdf_paper_plan(
     for output in &plan.output_pages {
         let mut page = scene_page.clone();
         page.page.objects = Vec::with_capacity(
-            output.selected_objects.len() + usize::from(inspection_object_index.is_some()),
+            output
+                .selected_objects
+                .len()
+                .saturating_add(usize::from(inspection_object_index.is_some())),
         );
-        if let Some(index) = inspection_object_index {
-            page.page.objects.push(original_objects[index].clone());
+        if let Some(object) = inspection_object_index.and_then(|index| original_objects.get(index))
+        {
+            page.page.objects.push(object.clone());
         }
         page.page.objects.extend(
             output
                 .selected_objects
                 .iter()
-                .map(|index| original_objects[*index].clone()),
+                .filter_map(|index| original_objects.get(*index).cloned()),
         );
         scene_pages.push(page);
     }
@@ -1570,8 +1594,10 @@ pub(super) fn render_singlex_pdf_paper_plan(
         if output.imported_source.is_some() {
             continue;
         }
-        let page_number = u32::try_from(index + 1)
-            .map_err(|_| super::PdfError::InvalidPageSize { page_index: index })?;
+        let page_number = index
+            .checked_add(1)
+            .and_then(|number| u32::try_from(number).ok())
+            .ok_or(super::PdfError::InvalidPageSize { page_index: index })?;
         constrain_overlay_page_in_document(
             &mut output_overlay,
             page_number,
@@ -1591,8 +1617,10 @@ pub(super) fn render_singlex_pdf_paper_plan(
         .map_err(|_| super::PdfError::InvalidPageSize { page_index: 0 })?;
     let mut outputs = Vec::with_capacity(plan.output_pages.len());
     for (index, output) in plan.output_pages.iter().enumerate() {
-        let overlay_page_number = u32::try_from(index + 1)
-            .map_err(|_| super::PdfError::InvalidPageSize { page_index: index })?;
+        let overlay_page_number = index
+            .checked_add(1)
+            .and_then(|number| u32::try_from(number).ok())
+            .ok_or(super::PdfError::InvalidPageSize { page_index: index })?;
         if let Some(imported_source) = &output.imported_source {
             let (display_to_source, clip) = imported_overlay_placement(
                 imported_source.source_to_display,
@@ -1814,19 +1842,19 @@ fn validate_assembly_inputs<'a>(
                     .ok()
                     .and_then(|v| v.checked_add(1))
                     .ok_or("source page index must be a nonnegative 32-bit index")?;
-                if !source.pages.contains_key(&number) {
+                let Some(&source_page_id) = source.pages.get(&number) else {
                     return Err(format!(
                         "source page index {} is out of range for {:?}",
                         source_page_index, source_key
                     ));
-                }
+                };
                 selected_sources.insert((*source_key).to_owned());
                 (
                     overlay_bytes,
                     *overlay_page_number,
                     Some(ValidatedImportedPage {
                         source_key,
-                        source_page_id: source.pages[&number],
+                        source_page_id,
                         display_to_source: *display_to_source,
                         clip: *clip,
                     }),
@@ -1850,7 +1878,9 @@ fn validate_assembly_inputs<'a>(
             overlay_by_buffer.insert(buffer_key, index);
             index
         };
-        let overlay = &overlays[overlay_index];
+        let overlay = overlays
+            .get(overlay_index)
+            .ok_or("overlay index out of range")?;
         let overlay_page_id = overlay
             .get_pages()
             .get(&number)
@@ -1923,7 +1953,9 @@ fn reserve_assembly_identities(
         .collect::<Vec<_>>();
     let mut tagged = TaggedOutput::new(output);
     for page in pages {
-        let overlay = &overlays[page.overlay_index];
+        let overlay = overlays
+            .get(page.overlay_index)
+            .ok_or("overlay index out of range")?;
         tagged.reserve_page_keys(overlay, page.overlay_page_id)?;
         if let Some(imported) = &page.imported {
             let source = &parsed[imported.source_key];
@@ -2027,7 +2059,9 @@ fn assemble_prepared_output_pages(
     let catalog_id = output.add_object(catalog);
 
     for (page, output_id) in pages.iter().zip(&output_page_ids) {
-        let overlay = &overlays[page.overlay_index];
+        let overlay = overlays
+            .get(page.overlay_index)
+            .ok_or("overlay index out of range")?;
         let overlay_page_id = page.overlay_page_id;
         match &page.imported {
             Some(imported) => {
@@ -2296,7 +2330,7 @@ fn validate_destination_name_tree(
             .as_array()
             .map_err(|e| format!("source PDF destination name-tree /Kids is not an array: {e}"))?;
         for child in kids {
-            validate_destination_name_tree(doc, child, seen, depth + 1)?;
+            validate_destination_name_tree(doc, child, seen, depth.saturating_add(1))?;
         }
     }
     if let Ok(limits) = node.get(b"Limits") {
@@ -2396,7 +2430,9 @@ fn assemble_overlay_only(
     let mut tagged = TaggedOutput::new(&mut output);
     for (page, page_id) in pages.iter().zip(&page_ids) {
         debug_assert!(page.imported.is_none());
-        let overlay = &overlays[page.overlay_index];
+        let overlay = overlays
+            .get(page.overlay_index)
+            .ok_or("overlay index out of range")?;
         let source_page_id = page.overlay_page_id;
         let source_page = overlay
             .get_dictionary(source_page_id)
@@ -2490,9 +2526,9 @@ fn add_overlay_form(
         .transpose()?
         .unwrap_or_default();
     let mut name = b"SDOCXOverlay".to_vec();
-    let mut suffix = 0;
+    let mut suffix = 0_usize;
     while xobjects.has(&name) {
-        suffix += 1;
+        suffix = suffix.saturating_add(1);
         name = format!("SDOCXOverlay{suffix}").into_bytes();
     }
     xobjects.set(name.clone(), form_id);
@@ -2518,7 +2554,7 @@ fn add_overlay_form(
         Err(_) => Vec::new(),
     };
     let prefix_id = target.add_object(Stream::new(Dictionary::new(), b"q\n".to_vec()));
-    let mut balance = Vec::with_capacity((depth + 2) * 2);
+    let mut balance = Vec::with_capacity(depth.saturating_add(2).saturating_mul(2));
     balance.extend_from_slice(b"n\n");
     for _ in 0..=depth {
         balance.extend_from_slice(b"Q\n");
@@ -2548,8 +2584,8 @@ fn native_surface_height(
     }
     let height = output_width
         .checked_mul(query_height)
-        .ok_or("native output page height overflow")?
-        / note_width;
+        .and_then(|area| area.checked_div(note_width))
+        .ok_or("native output page height overflow")?;
     if height <= 0 {
         return Err("native output page height is empty".into());
     }
@@ -3460,11 +3496,16 @@ mod tests {
         assert!(depth < 128);
         match object {
             Object::Reference(id) => {
-                collect_mcrs(doc, doc.get_object(*id).unwrap(), output, depth + 1);
+                collect_mcrs(
+                    doc,
+                    doc.get_object(*id).unwrap(),
+                    output,
+                    depth.saturating_add(1),
+                );
             }
             Object::Array(items) => {
                 for item in items {
-                    collect_mcrs(doc, item, output, depth + 1);
+                    collect_mcrs(doc, item, output, depth.saturating_add(1));
                 }
             }
             Object::Dictionary(dict)
@@ -3477,7 +3518,7 @@ mod tests {
             }
             Object::Dictionary(dict) => {
                 if let Ok(kids) = dict.get(b"K") {
-                    collect_mcrs(doc, kids, output, depth + 1);
+                    collect_mcrs(doc, kids, output, depth.saturating_add(1));
                 }
             }
             _ => {}
@@ -5300,17 +5341,20 @@ mod tests {
         fn collect_mcids(doc: &Document, object: &Object, out: &mut Vec<i64>, depth: usize) {
             assert!(depth < 128);
             match object {
-                Object::Reference(id) => {
-                    collect_mcids(doc, doc.get_object(*id).unwrap(), out, depth + 1)
-                }
+                Object::Reference(id) => collect_mcids(
+                    doc,
+                    doc.get_object(*id).unwrap(),
+                    out,
+                    depth.saturating_add(1),
+                ),
                 Object::Array(items) => {
                     for item in items {
-                        collect_mcids(doc, item, out, depth + 1);
+                        collect_mcids(doc, item, out, depth.saturating_add(1));
                     }
                 }
                 Object::Dictionary(dict) => {
                     if let Ok(k) = dict.get(b"K") {
-                        collect_mcids(doc, k, out, depth + 1);
+                        collect_mcids(doc, k, out, depth.saturating_add(1));
                     }
                 }
                 Object::Integer(mcid) => out.push(*mcid),

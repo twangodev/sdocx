@@ -58,10 +58,10 @@ impl TaggedOutput {
         while self.reserved_keys.contains(&self.next_key)
             || self.parent_entries.contains_key(&self.next_key)
         {
-            self.next_key += 1;
+            self.next_key = self.next_key.saturating_add(1);
         }
         let key = self.next_key;
-        self.next_key += 1;
+        self.next_key = self.next_key.saturating_add(1);
         key
     }
 
@@ -197,7 +197,7 @@ impl TaggedOutput {
         if self.parent_entries.is_empty() {
             return None;
         }
-        let mut nums = Vec::with_capacity(self.parent_entries.len() * 2);
+        let mut nums = Vec::with_capacity(self.parent_entries.len().saturating_mul(2));
         for (key, values) in self.parent_entries {
             nums.push(Object::Integer(key));
             nums.push(output.add_object(Object::Array(values)).into());
@@ -293,7 +293,7 @@ pub(super) fn struct_parent_tree(
             }
         } else if let Some(kids) = kids {
             for child in deref(doc, kids)?.as_array().map_err(|e| e.to_string())? {
-                visit(doc, child, output, seen, depth + 1)?;
+                visit(doc, child, output, seen, depth.saturating_add(1))?;
             }
         }
         Ok(())
@@ -450,7 +450,7 @@ fn clone_structure_item(
                     source_parent_element,
                     inherited_page,
                     state,
-                    depth + 1,
+                    depth.saturating_add(1),
                 )? {
                     copied.push(child);
                 }
@@ -471,7 +471,7 @@ fn clone_structure_item(
                 source_parent_element,
                 inherited_page,
                 state,
-                depth + 1,
+                depth.saturating_add(1),
             )
         }
         Object::Dictionary(dict) => clone_structure_dictionary(
@@ -483,7 +483,7 @@ fn clone_structure_item(
             source_parent_element,
             inherited_page,
             state,
-            depth + 1,
+            depth.saturating_add(1),
         ),
         Object::Null => Ok(None),
         other => Err(format!("unsupported StructElem K item: {other:?}")),
@@ -571,7 +571,7 @@ fn clone_structure_dictionary(
                         source_id,
                         page,
                         state,
-                        depth + 1,
+                        depth.saturating_add(1),
                     )? {
                         copied.push(child);
                     }
@@ -652,7 +652,9 @@ fn parent_slot_mut(array: &mut Vec<Object>, mcid: i64) -> Result<&mut Object, St
         return Err("MCID exceeds 1,000,000".into());
     }
     if array.len() <= index {
-        array.resize(index + 1, Object::Null);
+        array.resize(index.saturating_add(1), Object::Null);
     }
-    Ok(&mut array[index])
+    array
+        .get_mut(index)
+        .ok_or_else(|| "MCID slot is missing".into())
 }

@@ -71,8 +71,9 @@ pub(super) fn admit_stroke(stroke: &Stroke, query: [f32; 4]) -> StrokeAdmission 
         return StrokeAdmission::Unsupported(UnsupportedReason::InvalidGeometry);
     }
     let Some(segment_rects) = points
-        .windows(2)
-        .map(|segment| expanded_segment(segment[0], segment[1], half_size))
+        .iter()
+        .zip(points.iter().skip(1))
+        .map(|(&start, &end)| expanded_segment(start, end, half_size))
         .collect::<Option<Vec<_>>>()
     else {
         return StrokeAdmission::Unsupported(UnsupportedReason::InvalidGeometry);

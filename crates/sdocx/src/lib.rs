@@ -60,7 +60,6 @@ mod page_background;
 mod page_objects;
 mod page_selection;
 #[cfg(feature = "pdf")]
-#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod pdf;
 mod progress;
 #[cfg(feature = "render")]

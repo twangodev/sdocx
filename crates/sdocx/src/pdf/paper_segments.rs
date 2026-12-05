@@ -228,7 +228,7 @@ impl<Q: SegmentQueries> Planner<'_, Q> {
             } else {
                 segments.push(Segment::Ordinary(vec![slice]));
             }
-            planned_slices += 1;
+            planned_slices = planned_slices.saturating_add(1);
 
             // Native appends before isLastPageBlank. At the note end, that check either breaks
             // immediately or returns false before the outer y < noteHeight test exits. Its
@@ -261,7 +261,7 @@ impl<Q: SegmentQueries> Planner<'_, Q> {
         let mut adjusted_by_body = false;
         if observation.visible {
             validate_body(observation)?;
-            let last_line = observation.line_count - 1;
+            let last_line = observation.line_count.saturating_sub(1);
             if let Some(index) = observation.line_index {
                 if index == last_line {
                     let cut = nominal_bottom as f32;

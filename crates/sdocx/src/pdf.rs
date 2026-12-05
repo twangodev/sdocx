@@ -15,11 +15,13 @@ use krilla::{
     tagging::{TagGroup, TagTree},
 };
 
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod ink_field;
 mod paper_scale;
 mod paper_segments;
 mod paper_selection;
 mod paper_support;
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod svg;
 
 #[cfg(test)]
@@ -653,7 +655,7 @@ fn render_pages_pdf_with_progress<'a>(
     });
     let mut painter = NativePdfPainter::new(options.dpi);
     let mut tags = TagTree::default();
-    let mut page_count = 0;
+    let mut page_count = 0_usize;
     let mut retained_text = false;
     let mut has_airbrush = false;
     let mut ink_fields: Vec<(u64, &'a NativeInkPayload, crate::BoundingBox)> = Vec::new();
@@ -662,7 +664,7 @@ fn render_pages_pdf_with_progress<'a>(
     let total = (upper == Some(lower)).then_some(lower);
     observer(Progress::new(ProgressStage::WritingPdf, 0, total));
     for (page_index, source) in pages.enumerate() {
-        page_count += 1;
+        page_count = page_count.saturating_add(1);
         let PreparedPdfPage {
             tree,
             size,
@@ -876,7 +878,7 @@ fn flatten_nested_actual_text(bytes: &[u8]) -> Result<Vec<u8>, String> {
 
     let mut document = Document::load_mem(bytes).map_err(|error| error.to_string())?;
     let pages = document.get_pages().values().copied().collect::<Vec<_>>();
-    let mut replacements_removed = 0;
+    let mut replacements_removed = 0_usize;
     for page_id in pages {
         let raw_content = document
             .get_page_content(page_id)
@@ -884,7 +886,7 @@ fn flatten_nested_actual_text(bytes: &[u8]) -> Result<Vec<u8>, String> {
         let mut content = Content::decode(&raw_content).map_err(|error| error.to_string())?;
         let page_replacements_removed =
             flatten_nested_actual_text_content(&document, page_id, &mut content)?;
-        replacements_removed += page_replacements_removed;
+        replacements_removed = replacements_removed.saturating_add(page_replacements_removed);
         if page_replacements_removed > 0 {
             let encoded = content.encode().map_err(|error| error.to_string())?;
             document
@@ -911,7 +913,7 @@ fn flatten_nested_actual_text_content(
 
     let mut stack = Vec::new();
     let mut active_actual_text = 0usize;
-    let mut replacements_removed = 0;
+    let mut replacements_removed = 0_usize;
     for operation in &mut content.operations {
         match operation.operator.as_str() {
             "BDC" => {
@@ -931,11 +933,11 @@ fn flatten_nested_actual_text_content(
                         .ok_or_else(|| "BDC has no property operand".to_owned())?;
                     dictionary.remove(b"ActualText");
                     *operand = Object::Dictionary(dictionary);
-                    replacements_removed += 1;
+                    replacements_removed = replacements_removed.saturating_add(1);
                     stack.push(false);
                 } else {
                     if has_actual_text {
-                        active_actual_text += 1;
+                        active_actual_text = active_actual_text.saturating_add(1);
                     }
                     stack.push(has_actual_text);
                 }
@@ -946,7 +948,7 @@ fn flatten_nested_actual_text_content(
                     return Err("unbalanced EMC in page content".into());
                 };
                 if owns_actual_text {
-                    active_actual_text -= 1;
+                    active_actual_text = active_actual_text.saturating_sub(1);
                 }
             }
             _ => {}
@@ -1134,7 +1136,7 @@ impl<'a> SvgNodeIndex<'a> {
             for child in group.children() {
                 if !child.id().is_empty() {
                     let occurrence = index.occurrences.entry(child.id()).or_default();
-                    occurrence.count += 1;
+                    occurrence.count = occurrence.count.saturating_add(1);
                     occurrence.first.get_or_insert(child);
                 }
                 if let usvg::Node::Group(group) = child {
