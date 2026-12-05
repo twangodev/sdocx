@@ -10,7 +10,7 @@ use std::io::{Error, ErrorKind};
 use serde_json::{Value, json};
 
 use crate::Result;
-use crate::image::{MetricsOptions, RgbImage, measure_metrics};
+use crate::image::{MetricsOptions, RgbImage, chroma, is_ink, measure_metrics};
 
 const PADDING: i64 = 3;
 const INK_THRESHOLD: u8 = 32;
@@ -40,8 +40,9 @@ pub fn stroke_regions(
         .into());
     }
 
-    let mut mask = vec![false; size.0 as usize * size.1 as usize];
-    let mut count = 0;
+    let row_width = (size.0 as usize).max(1);
+    let mut mask = vec![false; (size.0 as usize).saturating_mul(size.1 as usize)];
+    let mut count = 0_usize;
     for item in rows {
         let geometry = item.get("geometry").ok_or_else(|| {
             Error::new(ErrorKind::InvalidData, "geometry row has no geometry field")
@@ -111,13 +112,20 @@ pub fn stroke_regions(
             .into());
         }
 
-        for y in y0.max(0)..y1.min(height) {
-            let row_start = y as usize * size.0 as usize;
-            for x in x0.max(0)..x1.min(width) {
-                mask[row_start + x as usize] = true;
+        let span = |start: i64, end: i64| {
+            usize::try_from(start.max(0)).unwrap_or(0)..usize::try_from(end).unwrap_or(0)
+        };
+        let (rows, columns) = (span(y0, y1.min(height)), span(x0, x1.min(width)));
+        for row in mask
+            .chunks_exact_mut(row_width)
+            .take(rows.end)
+            .skip(rows.start)
+        {
+            if let Some(cells) = row.get_mut(columns.clone()) {
+                cells.fill(true);
             }
         }
-        count += 1;
+        count = count.saturating_add(1);
     }
 
     if count == 0 {
@@ -146,9 +154,8 @@ pub fn masked_ink(
         .into());
     }
     let mut selected = image.clone();
-    for (index, pixel) in selected.pixels.iter_mut().enumerate() {
-        let chroma = *pixel.iter().max().unwrap() - *pixel.iter().min().unwrap();
-        if !mask[index] || chroma_threshold.is_some_and(|threshold| chroma <= threshold) {
+    for (pixel, &inside) in selected.pixels.iter_mut().zip(mask) {
+        if !inside || chroma_threshold.is_some_and(|threshold| chroma(*pixel) <= threshold) {
             *pixel = [255; 3];
         }
     }
@@ -189,16 +196,18 @@ pub fn compare(
     let mut common_channel_error = 0u64;
     for (reference_pixel, candidate_pixel) in reference_ink.pixels.iter().zip(&candidate_ink.pixels)
     {
-        let reference_is_ink = reference_pixel.iter().min().unwrap() < &(255 - INK_THRESHOLD);
-        let candidate_is_ink = candidate_pixel.iter().min().unwrap() < &(255 - INK_THRESHOLD);
-        common += usize::from(reference_is_ink && candidate_is_ink);
-        union += usize::from(reference_is_ink || candidate_is_ink);
+        let reference_is_ink = is_ink(*reference_pixel, INK_THRESHOLD);
+        let candidate_is_ink = is_ink(*candidate_pixel, INK_THRESHOLD);
+        common = common.saturating_add(usize::from(reference_is_ink && candidate_is_ink));
+        union = union.saturating_add(usize::from(reference_is_ink || candidate_is_ink));
         if reference_is_ink && candidate_is_ink {
-            common_channel_error += reference_pixel
-                .iter()
-                .zip(candidate_pixel)
-                .map(|(left, right)| u64::from(left.abs_diff(*right)))
-                .sum::<u64>();
+            common_channel_error = common_channel_error.saturating_add(
+                reference_pixel
+                    .iter()
+                    .zip(candidate_pixel)
+                    .map(|(left, right)| u64::from(left.abs_diff(*right)))
+                    .sum::<u64>(),
+            );
         }
     }
     Ok(json!({

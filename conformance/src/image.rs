@@ -16,7 +16,7 @@ impl RgbImage {
         Self {
             width,
             height,
-            pixels: vec![color; width as usize * height as usize],
+            pixels: vec![color; (width as usize).saturating_mul(height as usize)],
         }
     }
 
@@ -31,7 +31,9 @@ impl RgbImage {
                 .ok_or("PNG output buffer size overflow")?
         ];
         let info = reader.next_frame(&mut data)?;
-        let bytes = &data[..info.buffer_size()];
+        let bytes = data
+            .get(..info.buffer_size())
+            .ok_or("PNG frame exceeds its buffer")?;
         let mut image = Self::blank(info.width, info.height, [255; 3]);
         let channels = match info.color_type {
             png::ColorType::Grayscale => 1,
@@ -40,15 +42,15 @@ impl RgbImage {
             png::ColorType::Rgba => 4,
             png::ColorType::Indexed => return Err("indexed PNG was not expanded by decoder".into()),
         };
-        for (index, chunk) in bytes.chunks_exact(channels).enumerate() {
-            let (rgb, alpha) = match channels {
-                1 => ([chunk[0]; 3], 255),
-                2 => ([chunk[0]; 3], chunk[1]),
-                3 => ([chunk[0], chunk[1], chunk[2]], 255),
-                4 => ([chunk[0], chunk[1], chunk[2]], chunk[3]),
-                _ => unreachable!(),
+        for (pixel, chunk) in image.pixels.iter_mut().zip(bytes.chunks_exact(channels)) {
+            let (rgb, alpha) = match *chunk {
+                [gray] => ([gray; 3], 255),
+                [gray, alpha] => ([gray; 3], alpha),
+                [red, green, blue] => ([red, green, blue], 255),
+                [red, green, blue, alpha] => ([red, green, blue], alpha),
+                _ => ([255; 3], 0),
             };
-            image.pixels[index] = composite_white(rgb, alpha);
+            *pixel = composite_white(rgb, alpha);
         }
         Ok(image)
     }
@@ -68,18 +70,45 @@ impl RgbImage {
         Ok(())
     }
 
+    /// Rows of `width` pixels, top to bottom.
+    pub fn rows(&self) -> std::slice::ChunksExact<'_, [u8; 3]> {
+        self.pixels.chunks_exact(self.width.max(1) as usize)
+    }
+    pub fn rows_mut(&mut self) -> std::slice::ChunksExactMut<'_, [u8; 3]> {
+        self.pixels.chunks_exact_mut(self.width.max(1) as usize)
+    }
+    #[cfg(test)]
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 3] {
         self.pixels[(y * self.width + x) as usize]
     }
+    #[cfg(test)]
     pub fn set_pixel(&mut self, x: u32, y: u32, rgb: [u8; 3]) {
         self.pixels[(y * self.width + x) as usize] = rgb;
     }
 }
 
+/// The darkest channel of a pixel.
+pub fn darkest([red, green, blue]: [u8; 3]) -> u8 {
+    red.min(green).min(blue)
+}
+
+/// The spread between a pixel's brightest and darkest channels.
+pub fn chroma([red, green, blue]: [u8; 3]) -> u8 {
+    red.max(green).max(blue).abs_diff(red.min(green).min(blue))
+}
+
+/// Whether a pixel is darker than `threshold` below white.
+pub fn is_ink(pixel: [u8; 3], threshold: u8) -> bool {
+    darkest(pixel).saturating_add(threshold) < 255
+}
+
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "rgb * alpha + 255 * (255 - alpha) + 127 peaks at 65,152, inside u16"
+)]
 pub fn composite_white(rgb: [u8; 3], alpha: u8) -> [u8; 3] {
-    std::array::from_fn(|i| {
-        ((u16::from(rgb[i]) * u16::from(alpha) + 255 * (255 - u16::from(alpha)) + 127) / 255) as u8
-    })
+    let alpha = u16::from(alpha);
+    rgb.map(|channel| ((u16::from(channel) * alpha + 255 * (255 - alpha) + 127) / 255) as u8)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -140,56 +169,48 @@ fn measure_pixels(
     reference: &RgbImage,
     candidate: &RgbImage,
     options: MetricsOptions,
-    mut difference: Option<&mut RgbImage>,
+    difference: Option<&mut RgbImage>,
 ) -> PixelMetrics {
     let mut sum = 0u64;
     let mut changed = 0usize;
-    let mut ref_ink = vec![false; reference.pixels.len()];
-    let mut sdk_ink = vec![false; candidate.pixels.len()];
-    for i in 0..reference.pixels.len() {
-        let mut pixel_changed = false;
-        for channel in 0..3 {
-            let d = reference.pixels[i][channel].abs_diff(candidate.pixels[i][channel]);
-            sum += u64::from(d);
-            pixel_changed |= d > options.channel_threshold;
-            if let Some(image) = difference.as_deref_mut() {
-                image.pixels[i][channel] = d.saturating_mul(4);
-            }
+    let mut differences = difference.map(|image| image.pixels.iter_mut());
+    for (reference_pixel, candidate_pixel) in reference.pixels.iter().zip(&candidate.pixels) {
+        let channels = channel_differences(*reference_pixel, *candidate_pixel);
+        sum = sum.saturating_add(channels.iter().map(|&d| u64::from(d)).sum::<u64>());
+        changed = changed.saturating_add(usize::from(
+            channels.iter().any(|&d| d > options.channel_threshold),
+        ));
+        if let Some(pixel) = differences.as_mut().and_then(Iterator::next) {
+            *pixel = channels.map(|d| d.saturating_mul(4));
         }
-        changed += usize::from(pixel_changed);
-        ref_ink[i] = reference.pixels[i].into_iter().min().unwrap() < 255 - options.ink_threshold;
-        sdk_ink[i] = candidate.pixels[i].into_iter().min().unwrap() < 255 - options.ink_threshold;
     }
+    let ref_ink: Vec<bool> = reference
+        .pixels
+        .iter()
+        .map(|&p| is_ink(p, options.ink_threshold))
+        .collect();
+    let sdk_ink: Vec<bool> = candidate
+        .pixels
+        .iter()
+        .map(|&p| is_ink(p, options.ink_threshold))
+        .collect();
     let ref_count = ref_ink.iter().filter(|&&v| v).count();
     let sdk_count = sdk_ink.iter().filter(|&&v| v).count();
-    let mut missing = 0;
-    let mut extra = 0;
-    for y in 0..reference.height as i32 {
-        for x in 0..reference.width as i32 {
-            let i = (y as u32 * reference.width + x as u32) as usize;
-            if ref_ink[i]
-                && !dilated_contains(
-                    &sdk_ink,
-                    reference.width as i32,
-                    reference.height as i32,
-                    x,
-                    y,
-                    options.tolerance as i32,
-                )
-            {
-                missing += 1;
+    let width = reference.width as usize;
+    let radius = usize::from(options.tolerance);
+    let (mut missing, mut extra) = (0usize, 0usize);
+    let rows = ref_ink
+        .chunks_exact(width.max(1))
+        .zip(sdk_ink.chunks_exact(width.max(1)));
+    for (y, (reference_row, candidate_row)) in rows.enumerate() {
+        for (x, (&reference_cell, &candidate_cell)) in
+            reference_row.iter().zip(candidate_row).enumerate()
+        {
+            if reference_cell && !dilated_contains(&sdk_ink, width, (x, y), radius) {
+                missing = missing.saturating_add(1);
             }
-            if sdk_ink[i]
-                && !dilated_contains(
-                    &ref_ink,
-                    reference.width as i32,
-                    reference.height as i32,
-                    x,
-                    y,
-                    options.tolerance as i32,
-                )
-            {
-                extra += 1;
+            if candidate_cell && !dilated_contains(&ref_ink, width, (x, y), radius) {
+                extra = extra.saturating_add(1);
             }
         }
     }
@@ -212,17 +233,21 @@ fn measure_pixels(
     }
 }
 
-fn dilated_contains(mask: &[bool], width: i32, height: i32, x: i32, y: i32, radius: i32) -> bool {
-    for dy in -radius..=radius {
-        for dx in -radius..=radius {
-            let xx = x + dx;
-            let yy = y + dy;
-            if xx >= 0 && yy >= 0 && xx < width && yy < height && mask[(yy * width + xx) as usize] {
-                return true;
-            }
-        }
-    }
-    false
+fn channel_differences([ar, ag, ab]: [u8; 3], [br, bg, bb]: [u8; 3]) -> [u8; 3] {
+    [ar.abs_diff(br), ag.abs_diff(bg), ab.abs_diff(bb)]
+}
+
+/// Whether a row-major mask sets any cell within `radius` of `(x, y)` on both axes.
+fn dilated_contains(mask: &[bool], width: usize, (x, y): (usize, usize), radius: usize) -> bool {
+    let reach = radius.saturating_add(1);
+    let columns = x.saturating_sub(radius)..x.saturating_add(reach);
+    mask.chunks_exact(width.max(1))
+        .skip(y.saturating_sub(radius))
+        .take(y.min(radius).saturating_add(reach))
+        .any(|row| {
+            row.get(columns.start..columns.end.min(row.len()))
+                .is_some_and(|cells| cells.contains(&true))
+        })
 }
 
 #[cfg(test)]

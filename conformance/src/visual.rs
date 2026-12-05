@@ -65,7 +65,7 @@ pub fn sha256(path: impl AsRef<Path>) -> Result<String> {
         if n == 0 {
             break;
         }
-        hasher.update(&buffer[..n]);
+        hasher.update(buffer.get(..n).unwrap_or_default());
     }
     let digest = hasher.finalize();
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
@@ -230,9 +230,19 @@ struct PdfRasterMetadata {
 fn pdf_raster_metadata(stdout: &[u8]) -> Result<PdfRasterMetadata> {
     let info: serde_json::Value = serde_json::from_slice(stdout)?;
     Ok(PdfRasterMetadata {
-        width: info["width"].as_f64().ok_or("bad PDF width")?,
-        height: info["height"].as_f64().ok_or("bad PDF height")?,
-        version: info["version"].as_str().unwrap_or("unknown").to_owned(),
+        width: info
+            .get("width")
+            .and_then(serde_json::Value::as_f64)
+            .ok_or("bad PDF width")?,
+        height: info
+            .get("height")
+            .and_then(serde_json::Value::as_f64)
+            .ok_or("bad PDF height")?,
+        version: info
+            .get("version")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned(),
     })
 }
 
@@ -295,16 +305,16 @@ fn normalize_raster(raster: RgbImage, size: (u32, u32), points: [f64; 2]) -> Res
         .into());
     }
     if raster.width < size.0
-        || raster.width > size.0 + 1
+        || raster.width > size.0.saturating_add(1)
         || raster.height < expected_h.floor() as u32
-        || raster.height > expected_h.ceil() as u32 + 1
+        || raster.height > (expected_h.ceil() as u32).saturating_add(1)
     {
         return Err("unexpected PDF raster dimensions".into());
     }
     let mut canvas = RgbImage::blank(size.0, size.1, [255; 3]);
-    for y in 0..raster.height.min(size.1) {
-        for x in 0..raster.width.min(size.0) {
-            canvas.set_pixel(x, y, raster.pixel(x, y));
+    for (canvas_row, raster_row) in canvas.rows_mut().zip(raster.rows()) {
+        for (target, source) in canvas_row.iter_mut().zip(raster_row) {
+            *target = *source;
         }
     }
     Ok(canvas)
@@ -507,15 +517,15 @@ pub fn run_visual(
                 None
             };
             pages.push(PageReport {
-                page: i + 1,
+                page: i.saturating_add(1),
                 size: [candidate.width, candidate.height],
                 pdf_size_points: pdf_points,
                 metrics,
                 reference: relative(&ref_path, &config.output)?,
-                sdk: relative(&candidates[i], &config.output)?,
+                sdk: relative(candidate_path, &config.output)?,
                 difference: relative(&diff_path, &config.output)?,
                 reference_png_sha256: sha256(&ref_path)?,
-                sdk_png_sha256: sha256(&candidates[i])?,
+                sdk_png_sha256: sha256(candidate_path)?,
                 sdk_pdf_details,
             });
         }
@@ -583,12 +593,14 @@ fn python_environment(python: &Path) -> Result<PythonEnvironment> {
     let out = command(Command::new(python).arg("-c").arg(CODE))?;
     let value: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     Ok(PythonEnvironment {
-        version: value["version"]
-            .as_str()
+        version: value
+            .get("version")
+            .and_then(serde_json::Value::as_str)
             .ok_or("missing Python version")?
             .to_owned(),
-        platform: value["platform"]
-            .as_str()
+        platform: value
+            .get("platform")
+            .and_then(serde_json::Value::as_str)
             .ok_or("missing Python platform")?
             .to_owned(),
     })
@@ -610,15 +622,21 @@ fn pdf_page_info(python: &Path, pdf: &Path, page: usize) -> Result<PdfPageInfo> 
     let v: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     Ok(PdfPageInfo {
         points: [
-            v["width"].as_f64().ok_or("bad width")?,
-            v["height"].as_f64().ok_or("bad height")?,
+            v.get("width")
+                .and_then(serde_json::Value::as_f64)
+                .ok_or("bad width")?,
+            v.get("height")
+                .and_then(serde_json::Value::as_f64)
+                .ok_or("bad height")?,
         ],
-        text: v["text"]
-            .as_str()
+        text: v
+            .get("text")
+            .and_then(serde_json::Value::as_str)
             .ok_or("missing PDF page text")?
             .to_owned(),
-        version: v["version"]
-            .as_str()
+        version: v
+            .get("version")
+            .and_then(serde_json::Value::as_str)
             .ok_or("missing PyMuPDF version")?
             .to_owned(),
     })
@@ -651,31 +669,51 @@ pub fn write_html(report: &serde_json::Value) -> String {
     // Preserve the public JSON helper's permissive field fallbacks. Generated
     // reports enter through write_report_html and keep their required metrics typed.
     let view = HtmlReport {
-        fixtures: report["fixtures"]
-            .as_array()
+        fixtures: report
+            .get("fixtures")
+            .and_then(serde_json::Value::as_array)
             .into_iter()
             .flatten()
             .map(|fixture| HtmlFixture {
-                id: fixture["id"].as_str().unwrap_or(""),
-                sdk_pdf: fixture["sdk_pdf"].as_str(),
-                pages: fixture["pages"]
-                    .as_array()
+                id: fixture
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(""),
+                sdk_pdf: fixture.get("sdk_pdf").and_then(serde_json::Value::as_str),
+                pages: fixture
+                    .get("pages")
+                    .and_then(serde_json::Value::as_array)
                     .into_iter()
                     .flatten()
                     .map(|page| HtmlPage {
-                        page: page["page"].as_u64().unwrap_or(0),
-                        reference: page["reference"].as_str().unwrap_or(""),
-                        sdk: page["sdk"].as_str().unwrap_or(""),
-                        difference: page["difference"].as_str().unwrap_or(""),
+                        page: page
+                            .get("page")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0),
+                        reference: page
+                            .get("reference")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or(""),
+                        sdk: page
+                            .get("sdk")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or(""),
+                        difference: page
+                            .get("difference")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or(""),
                         metrics: HtmlMetrics {
-                            changed_pixel_fraction: page["metrics"]["changed_pixel_fraction"]
-                                .as_f64()
+                            changed_pixel_fraction: page
+                                .pointer("/metrics/changed_pixel_fraction")
+                                .and_then(serde_json::Value::as_f64)
                                 .unwrap_or(0.0),
-                            missing_ink_fraction: page["metrics"]["missing_ink_fraction"]
-                                .as_f64()
+                            missing_ink_fraction: page
+                                .pointer("/metrics/missing_ink_fraction")
+                                .and_then(serde_json::Value::as_f64)
                                 .unwrap_or(0.0),
-                            extra_ink_fraction: page["metrics"]["extra_ink_fraction"]
-                                .as_f64()
+                            extra_ink_fraction: page
+                                .pointer("/metrics/extra_ink_fraction")
+                                .and_then(serde_json::Value::as_f64)
                                 .unwrap_or(0.0),
                         },
                     })
