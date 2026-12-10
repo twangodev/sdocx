@@ -3750,6 +3750,7 @@ fn allows_only_safe_svg_hyperlink_targets() {
         "file:///tmp/note",
         "blob:https://example.com/id",
         "//example.com/note",
+        "/\\",
         r"\\example.com\note",
         "https://example.com/line\nfeed",
     ] {
