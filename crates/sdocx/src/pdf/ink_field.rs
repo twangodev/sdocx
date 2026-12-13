@@ -1746,10 +1746,13 @@ mod tests {
         let (mantissa, exponent) = unsigned.split_once('e').unwrap_or((unsigned, "0"));
         let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
         let digits = format!("{integer}{fraction}");
+        let significant = digits.trim_matches('0');
+        if significant.is_empty() {
+            return (false, String::new(), 0);
+        }
         let leading = digits.len() - digits.trim_start_matches('0').len();
-        let significant = digits.trim_matches('0').to_owned();
         let exponent = exponent.parse::<i64>().unwrap() + integer.len() as i64 - leading as i64;
-        (negative && !significant.is_empty(), significant, exponent)
+        (negative, significant.to_owned(), exponent)
     }
 
     proptest! {
@@ -1766,8 +1769,14 @@ mod tests {
 
     #[test]
     fn pdf_numbers_keep_zero_unsigned_and_integers_exact() {
-        assert_eq!(radial_pdf_number(0.0), "0");
-        assert_eq!(radial_pdf_number(-0.0), "0");
+        for zero in [0.0, -0.0] {
+            let number = radial_pdf_number(zero);
+            assert_eq!(number, "0");
+            assert_eq!(
+                decimal_value(&number),
+                decimal_value(&format!("{zero:.17e}"))
+            );
+        }
         assert_eq!(radial_pdf_number(1e20), "100000000000000000000");
         assert_eq!(radial_pdf_number(-0.5), "-0.5");
         assert_eq!(
