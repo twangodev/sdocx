@@ -1,18 +1,6 @@
+use super::Pencil3PaperSampler;
+use super::RenderColorMode;
 use super::marker::PointMarkerTarget;
-use super::pencil3::Pencil3PaperSampler;
-
-/// Color treatment to use while rendering a document.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum RenderColorMode {
-    /// Infer the color treatment from the page or document background.
-    #[default]
-    Auto,
-    /// Use light-canvas defaults.
-    Light,
-    /// Use dark-canvas defaults.
-    Dark,
-}
 
 /// Host display dimensions for the opt-in saved InkPen V4 reconstruction.
 /// This profile assumes fresh drawable state and an identity page transform.

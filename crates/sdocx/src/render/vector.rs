@@ -8,6 +8,7 @@ use svg::{
 mod font;
 mod path;
 mod values;
+pub(super) use crate::theme::color_hex;
 pub(super) use path::{BoundedContours, Data, ReplayPath, coordinate, polyline};
 pub(super) use values::*;
 

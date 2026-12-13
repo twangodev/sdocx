@@ -14,8 +14,8 @@ mod oblique;
 mod pencil3;
 
 use super::{
-    RenderColorMode, RenderOptions, RenderTheme, is_dark_background, normalized_stroke_width,
-    render_document_svg, render_layout_page_svg, sanitize_hyperlink_target,
+    RenderColorMode, RenderOptions, RenderTheme, normalized_stroke_width, render_document_svg,
+    render_layout_page_svg, sanitize_hyperlink_target,
 };
 use crate::{
     BoundingBox, Color, Document, DocumentMetadata, Page, PageElement, Point, RichTextBox,
@@ -1590,18 +1590,6 @@ fn normalizes_and_clamps_stroke_widths() {
     assert_eq!(normalized_stroke_width(0.1), 0.4);
     assert_eq!(normalized_stroke_width(10_000.0), 12.0);
     assert_eq!(normalized_stroke_width(5.0), 2.0);
-}
-
-#[test]
-fn detects_the_active_theme_from_canvas_color() {
-    for (intensity, dark) in [(0x25, true), (127, true), (128, false), (0xfc, false)] {
-        let color = Color {
-            r: intensity,
-            g: intensity,
-            b: intensity,
-        };
-        assert_eq!(is_dark_background(color), dark);
-    }
 }
 
 #[test]

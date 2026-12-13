@@ -82,15 +82,13 @@ mod text;
 pub(crate) use native_ink::{NativeInkPayload, NativeInkRegistry};
 #[cfg(feature = "pdf")]
 pub(crate) use text::native::{NativePdfPainter, NativeTextRegistry};
-mod theme;
 mod viewport;
+use crate::theme::argb_rgb;
+pub(crate) use crate::theme::{RenderColorMode, RenderTheme};
 #[cfg(test)]
 use text::sanitize_hyperlink_target;
 pub use text::{ObjectDiagnostic, ObjectDiagnosticKind, TextDiagnostic, TextDiagnosticKind};
 use text::{StyledText, TextContext, TextRenderer, TextSettings, TextStyle, render_measured_line};
-pub use theme::RenderTheme;
-#[cfg(test)]
-use theme::is_dark_background;
 use viewport::Viewport;
 mod chinesebrush;
 #[cfg(test)]
@@ -109,7 +107,7 @@ pub use options::{
     FountainV16OutputScaleProfile, FountainV17OutputScaleProfile, FountainV17RainbowRenderProfile,
     InkPen2HalfGridViewport, InkPen2RenderProfile, InkPen2V1OutputScale, InkPenRenderProfile,
     LegacyMarkerCenterlineProfile, Marker3OutputScale, MontblancRenderProfile,
-    Pencil3RenderProfile, RenderColorMode, RenderOptions, SimpleBrushRenderProfile,
+    Pencil3RenderProfile, RenderOptions, SimpleBrushRenderProfile,
 };
 
 /// A page background retained in the document but omitted from SVG rendering.
@@ -1076,9 +1074,6 @@ impl VisibleTextSources {
     }
 }
 
-// Default ink for uncolored strokes, by canvas: light on dark, dark on light.
-const DEFAULT_INK_DARK_MODE: &str = "#ffffff";
-const DEFAULT_INK_LIGHT_MODE: &str = "#1a1a1a";
 // Pressure channel on v4.4.x files can be present but all-zero; treat as absent.
 const PRESSURE_PRESENT_EPSILON: f64 = 0.01;
 
@@ -3503,14 +3498,6 @@ fn parse_hex_rgb(text: &str) -> Option<Color> {
         return None;
     }
     u32::from_str_radix(hex, 16).ok().map(argb_rgb)
-}
-
-fn argb_rgb(argb: u32) -> Color {
-    Color {
-        r: (argb >> 16) as u8,
-        g: (argb >> 8) as u8,
-        b: argb as u8,
-    }
 }
 
 /// Recover ObjectStroke's omitted-color default only for canonical parsed

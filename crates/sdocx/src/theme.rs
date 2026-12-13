@@ -1,6 +1,23 @@
+//! Canvas color selection shared by stroke preparation and page rendering.
+
 use crate::{Color, DocumentMetadata, Page, Stroke};
 
-use super::{DEFAULT_INK_DARK_MODE, DEFAULT_INK_LIGHT_MODE, RenderColorMode};
+/// Color treatment to use while rendering a document.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum RenderColorMode {
+    /// Infer the color treatment from the page or document background.
+    #[default]
+    Auto,
+    /// Use light-canvas defaults.
+    Light,
+    /// Use dark-canvas defaults.
+    Dark,
+}
+
+// Default ink for uncolored strokes, by canvas: light on dark, dark on light.
+const DEFAULT_INK_DARK_MODE: &str = "#ffffff";
+const DEFAULT_INK_LIGHT_MODE: &str = "#1a1a1a";
 
 /// Resolved paper and foreground defaults shared by rendering and inspection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,7 +29,7 @@ pub struct RenderTheme {
 }
 
 impl RenderTheme {
-    pub(super) fn for_canvas(dark: bool) -> Self {
+    pub(crate) fn for_canvas(dark: bool) -> Self {
         let value = if dark { 37 } else { 252 };
         Self {
             background: Color {
@@ -80,7 +97,7 @@ impl RenderTheme {
         }
     }
 
-    pub(super) fn on_background(self, background: Color) -> Self {
+    pub(crate) fn on_background(self, background: Color) -> Self {
         Self {
             background,
             adapt_colors: self.compatible,
@@ -88,7 +105,7 @@ impl RenderTheme {
         }
     }
 
-    pub(super) fn foreground_color(self, color: Color) -> Color {
+    pub(crate) fn foreground_color(self, color: Color) -> Color {
         let reversed = reverse_color(color);
         if self.adapt_colors
             && contrast(reversed, self.background) > contrast(color, self.background)
@@ -99,7 +116,7 @@ impl RenderTheme {
         }
     }
 
-    pub(super) fn span_color(self, color: Color) -> Color {
+    pub(crate) fn span_color(self, color: Color) -> Color {
         if self.dark_span_colors {
             reverse_color(color)
         } else {
@@ -107,19 +124,19 @@ impl RenderTheme {
         }
     }
 
-    pub(super) fn stroke_foreground(self, stroke: &Stroke, saved_argb: u32) -> String {
-        let color = stroke.color.unwrap_or_else(|| super::argb_rgb(saved_argb));
+    pub(crate) fn stroke_foreground(self, stroke: &Stroke, saved_argb: u32) -> String {
+        let color = stroke.color.unwrap_or_else(|| argb_rgb(saved_argb));
         self.foreground(Some(color))
     }
 
-    pub(super) fn foreground(self, color: Option<Color>) -> String {
+    pub(crate) fn foreground(self, color: Option<Color>) -> String {
         color.map_or_else(
             || self.default_ink().into(),
-            |color| super::vector::color_hex(&self.foreground_color(color)),
+            |color| color_hex(&self.foreground_color(color)),
         )
     }
 
-    pub(super) fn on_surface(self, color: Color, opacity: f64) -> Self {
+    pub(crate) fn on_surface(self, color: Color, opacity: f64) -> Self {
         let blend =
             |fg, bg| (f64::from(fg) * opacity + f64::from(bg) * (1.0 - opacity)).round() as u8;
         self.on_background(Color {
@@ -146,7 +163,19 @@ impl RenderTheme {
     }
 }
 
-pub(super) fn is_dark_background(color: Color) -> bool {
+pub(crate) fn argb_rgb(argb: u32) -> Color {
+    Color {
+        r: (argb >> 16) as u8,
+        g: (argb >> 8) as u8,
+        b: argb as u8,
+    }
+}
+
+pub(crate) fn color_hex(color: &Color) -> String {
+    format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
+}
+
+fn is_dark_background(color: Color) -> bool {
     299 * u32::from(color.r) + 587 * u32::from(color.g) + 114 * u32::from(color.b) < 128_000
 }
 
@@ -167,7 +196,7 @@ fn contrast(a: Color, b: Color) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-pub(super) fn reverse_color(color: Color) -> Color {
+fn reverse_color(color: Color) -> Color {
     let min = color.r.min(color.g).min(color.b);
     let max = color.r.max(color.g).max(color.b);
     let lightness = (f32::from(max) / 255.0 + f32::from(min) / 255.0) * 0.5;
@@ -187,6 +216,18 @@ pub(super) fn reverse_color(color: Color) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_the_active_theme_from_canvas_color() {
+        for (intensity, dark) in [(0x25, true), (127, true), (128, false), (0xfc, false)] {
+            let color = Color {
+                r: intensity,
+                g: intensity,
+                b: intensity,
+            };
+            assert_eq!(is_dark_background(color), dark);
+        }
+    }
 
     #[test]
     fn page_resolution_selects_background_span_reversal_with_compatibility() {

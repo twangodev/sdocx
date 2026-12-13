@@ -30,6 +30,8 @@ mod render;
 mod report;
 /// Restricted source-driven TapePen pattern rasterization.
 pub mod tapepen_pattern;
+#[cfg(feature = "render")]
+mod theme;
 
 pub use archive::{
     ArchiveResource, ArchiveResourceContent, ArchiveResourceError, ArchiveResourceResolver,
@@ -70,14 +72,16 @@ pub use render::{
     GeometryDiagnosticKind, InkPen2HalfGridViewport, InkPen2RenderProfile, InkPen2V1OutputScale,
     InkPenRenderProfile, LegacyMarkerCenterlineProfile, Marker3OutputScale, MontblancRenderProfile,
     ObjectDiagnostic, ObjectDiagnosticKind, PaintDiagnostic, PaintDiagnosticKind, PaintRole,
-    Pencil3PaperSampler, Pencil3RenderProfile, PointMarkerTarget, RenderColorMode, RenderOptions,
-    RenderTheme, RenderedPage, SimpleBrushRenderProfile, StrokePaint, TextDiagnostic,
-    TextDiagnosticKind, fonts, prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
+    Pencil3PaperSampler, Pencil3RenderProfile, PointMarkerTarget, RenderOptions, RenderedPage,
+    SimpleBrushRenderProfile, StrokePaint, TextDiagnostic, TextDiagnosticKind, fonts,
+    prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
     prepare_stroke_for_viewport_with_theme, render_document_svg, render_document_svg_with_fonts,
     render_layout_page_replay_svg, render_layout_page_replay_svg_with_fonts,
     render_layout_page_svg, render_layout_page_svg_with_fonts, render_page_svg, stroke_paint,
 };
 pub use report::{DiagnosticCode, DiagnosticSeverity, ParseDiagnostic, ParseReport};
+#[cfg(feature = "render")]
+pub use theme::{RenderColorMode, RenderTheme};
 
 use std::fs::File;
 use std::io::Cursor;

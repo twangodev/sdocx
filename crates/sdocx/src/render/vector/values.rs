@@ -1,4 +1,5 @@
 use super::{Definition, Gradient};
+use crate::theme::color_hex;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Number {
@@ -127,10 +128,6 @@ impl Paint {
             Self::Gradient(id) => id.url(),
         }
     }
-}
-
-pub fn color_hex(color: &crate::Color) -> String {
-    format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
 }
 
 #[cfg(test)]

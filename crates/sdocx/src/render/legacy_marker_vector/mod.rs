@@ -598,7 +598,7 @@ pub(super) fn emit(scene: &mut super::vector::Scene, prepared: PreparedStroke) -
 pub(super) fn render(
     scene: &mut super::vector::Scene,
     stroke: &crate::Stroke,
-    theme: super::theme::RenderTheme,
+    theme: super::RenderTheme,
     page: [u32; 2],
     profile: super::LegacyMarkerCenterlineProfile,
     budget: &mut SourcePageBudget,
