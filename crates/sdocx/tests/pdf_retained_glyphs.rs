@@ -86,6 +86,28 @@ fn export(content: RichTextBox) -> Vec<u8> {
     sdocx::render_document_pdf(&document(content), &Default::default(), &options()).unwrap()
 }
 
+#[test]
+fn saturated_native_indent_preserves_pdf_text() {
+    let source = "Indented text";
+    for styled in [false, true] {
+        let mut content = text(source);
+        content.font_size = Some(120.0);
+        content.paragraphs.push(sdocx::RichTextParagraph {
+            kind: sdocx::RichTextParagraphType::IndentLevel,
+            start_paragraph: 0,
+            end_paragraph: 1,
+            payload: [i32::MIN.to_le_bytes(), 0_i32.to_le_bytes()].concat(),
+        });
+        if styled {
+            synthesize(&mut content, 0, source.len() as u32);
+        }
+        let geometry = pdf_geometry::read(&export(content), 96.0);
+        assert_eq!(geometry.source, source);
+        assert_eq!(geometry.extracted_text.trim(), source);
+        assert_eq!(geometry.text[0].1, f64::from(i32::MIN));
+    }
+}
+
 #[derive(Default, Debug, PartialEq)]
 struct Outline(Vec<(u8, Vec<u32>)>);
 

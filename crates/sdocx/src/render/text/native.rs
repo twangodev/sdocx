@@ -25,7 +25,7 @@ impl NativeTextId {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct NativeGlyph {
     pub glyph_id: u32,
     pub origin: [f64; 2],
@@ -47,7 +47,7 @@ impl NativeTextPaint {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct NativeGlyphRun {
     pub face: ResolvedFace,
     pub font_size: f64,
@@ -56,7 +56,7 @@ pub(crate) struct NativeGlyphRun {
     pub variable: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct NativeTextBlock {
     pub source: Arc<str>,
     pub runs: Vec<NativeGlyphRun>,
@@ -474,7 +474,56 @@ impl NativePdfPainter {
         block: &NativeTextBlock,
         surface: &mut Surface<'_>,
     ) -> Result<TagGroup, NativeTextError> {
+        self.with_pdf_units(block, surface, Self::paint_text)
+    }
+
+    fn with_pdf_units<T>(
+        &mut self,
+        block: &NativeTextBlock,
+        surface: &mut Surface<'_>,
+        paint: impl FnOnce(
+            &mut Self,
+            &NativeTextBlock,
+            &mut Surface<'_>,
+            f32,
+        ) -> Result<T, NativeTextError>,
+    ) -> Result<T, NativeTextError> {
         self.validate_block(block)?;
+        let stroke_width = self.stroke_width as f32;
+        // A saturated indent can put a glyph at i32::MIN. pdf-writer 0.15
+        // takes that integer's absolute value while recording PDF limits.
+        let saturated = block.runs.iter().flat_map(|run| &run.glyphs).any(|glyph| {
+            glyph
+                .origin
+                .into_iter()
+                .any(|value| value as f32 == i32::MIN as f32)
+        });
+        if !saturated {
+            return paint(self, block, surface, stroke_width);
+        }
+
+        // Change units by an exact power of two for both selectable text and
+        // outlines. Restore page coordinates without moving or clipping text.
+        let mut local = block.clone();
+        for run in &mut local.runs {
+            run.font_size *= 0.5;
+            for glyph in &mut run.glyphs {
+                glyph.origin = glyph.origin.map(|value| value * 0.5);
+                glyph.advance = glyph.advance.map(|value| value * 0.5);
+            }
+        }
+        surface.push_transform(&Transform::from_scale(2.0, 2.0));
+        let result = paint(self, &local, surface, stroke_width * 0.5);
+        surface.pop();
+        result
+    }
+
+    fn paint_text(
+        &mut self,
+        block: &NativeTextBlock,
+        surface: &mut Surface<'_>,
+        stroke_width: f32,
+    ) -> Result<TagGroup, NativeTextError> {
         let prepared = block
             .runs
             .iter()
@@ -498,7 +547,7 @@ impl NativePdfPainter {
             SpanTag::empty().with_actual_text(Some(&block.source)),
         ));
         for (run, font, start, glyphs, transform, paths, opacity) in prepared {
-            self.stroke_bold_and_set_fill(surface, run.paint, opacity, &paths);
+            Self::stroke_bold_and_set_fill(surface, run.paint, opacity, &paths, stroke_width);
             drop(paths);
             if let Some(transform) = &transform {
                 surface.push_transform(transform);
@@ -526,19 +575,19 @@ impl NativePdfPainter {
         block: &NativeTextBlock,
         surface: &mut Surface<'_>,
     ) -> Result<Option<TagGroup>, NativeTextError> {
-        match self.paint_visual_only(block, surface) {
+        match self.with_pdf_units(block, surface, Self::paint_visual_only) {
             Ok(()) => Ok(None),
             Err(NativeTextError::UnsupportedOutline(_)) => self.paint(block, surface).map(Some),
             Err(error) => Err(error),
         }
     }
 
-    pub fn paint_visual_only(
+    fn paint_visual_only(
         &mut self,
         block: &NativeTextBlock,
         surface: &mut Surface<'_>,
+        stroke_width: f32,
     ) -> Result<(), NativeTextError> {
-        self.validate_block(block)?;
         let prepared = block
             .runs
             .iter()
@@ -552,7 +601,7 @@ impl NativePdfPainter {
         let old_fill = surface.get_fill().cloned();
         let old_stroke = surface.get_stroke().cloned();
         for (run, paths, opacity) in prepared {
-            self.stroke_bold_and_set_fill(surface, run.paint, opacity, &paths);
+            Self::stroke_bold_and_set_fill(surface, run.paint, opacity, &paths, stroke_width);
             for path in &paths {
                 surface.draw_path(path);
             }
@@ -582,11 +631,11 @@ impl NativePdfPainter {
     }
 
     fn stroke_bold_and_set_fill(
-        &self,
         surface: &mut Surface<'_>,
         paint: NativeTextPaint,
         opacity: NormalizedF32,
         paths: &[Path],
+        stroke_width: f32,
     ) {
         let color = rgb::Color::new(paint.color.r, paint.color.g, paint.color.b);
         if paint.bold {
@@ -594,7 +643,7 @@ impl NativePdfPainter {
             surface.set_stroke(Some(Stroke {
                 paint: color.into(),
                 opacity,
-                width: self.stroke_width as f32,
+                width: stroke_width,
                 miter_limit: 4.0,
                 ..Stroke::default()
             }));
