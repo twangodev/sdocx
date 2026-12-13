@@ -1,15 +1,16 @@
 use std::collections::BTreeSet;
 
+use super::binary::Reader;
+use super::formula::bounds::formula_drawn_bounds;
+use super::formula::{FormulaRenderSelection, FormulaResources};
+use super::image::{decode_image, decode_text_images};
+use super::note::parse_page_text_box;
+use super::object::{ObjectBaseSource, read_bbox};
+use super::shape::{decode_line, decode_shape};
+use super::storage::{StoredObject, StoredPage};
+use super::stroke::{decode_stroke, decode_stroke_after_base};
 use crate::archive::MediaResolver;
-use crate::decode::binary::Reader;
-use crate::decode::formula::FormulaResources;
-use crate::decode::note::parse_page_text_box;
-use crate::decode::object::read_bbox;
-use crate::decode::shape::{decode_line, decode_shape};
-use crate::decode::storage::{StoredObject, StoredPage};
-use crate::decode::{decode_stroke, decode_stroke_after_base};
 use crate::error::{Error, Result, check_limit};
-use crate::image::{decode_image, decode_text_images};
 use crate::progress::WorkProgress;
 use crate::report::{DiagnosticCode, ParseWarnings};
 use crate::{
@@ -144,7 +145,7 @@ impl PageDecoder<'_, '_, '_> {
                     error => error,
                 })?;
         match formula.select_render_source(self.formula_resources, false, None) {
-            crate::decode::formula::FormulaRenderSelection::StrokeFallback => {
+            FormulaRenderSelection::StrokeFallback => {
                 content = Some(PageObjectContent::Container(
                     formula
                         .into_fallback_strokes()
@@ -156,16 +157,13 @@ impl PageDecoder<'_, '_, '_> {
                         .collect(),
                 ));
             }
-            crate::decode::formula::FormulaRenderSelection::Hidden => {}
-            crate::decode::formula::FormulaRenderSelection::ImageSelected {
+            FormulaRenderSelection::Hidden => {}
+            FormulaRenderSelection::ImageSelected {
                 result_rect: Some(result_rect),
                 ..
             } => {
                 self.stroke_resources.resolve_formula(&mut formula);
-                let bounds = crate::decode::formula::bounds::formula_drawn_bounds(
-                    &formula,
-                    self.stroke_resources.is_complete(),
-                );
+                let bounds = formula_drawn_bounds(&formula, self.stroke_resources.is_complete());
                 let media_id = formula
                     .latex_image_media_id
                     .and_then(|id| u32::try_from(id).ok());
@@ -213,9 +211,9 @@ impl PageDecoder<'_, '_, '_> {
                     );
                 }
             }
-            crate::decode::formula::FormulaRenderSelection::ImageSelected { .. }
-            | crate::decode::formula::FormulaRenderSelection::CachedImageSelected { .. }
-            | crate::decode::formula::FormulaRenderSelection::Unsupported(_) => {
+            FormulaRenderSelection::ImageSelected { .. }
+            | FormulaRenderSelection::CachedImageSelected { .. }
+            | FormulaRenderSelection::Unsupported(_) => {
                 self.report.warning(
                     DiagnosticCode::UnsupportedObjectType,
                     Some(self.archive_entry),
@@ -241,7 +239,7 @@ impl PageDecoder<'_, '_, '_> {
                 .payload(data)
                 .ok_or_else(|| Error::Format("object payload is outside its page".into()))?;
             let mut base_reader = Reader::new(payload, "object payload");
-            let mut base = crate::decode::object::ObjectBaseSource::read(&mut base_reader).ok();
+            let mut base = ObjectBaseSource::read(&mut base_reader).ok();
             if !matches!(object.object_type, ObjectType::Other(_))
                 && base.as_ref().is_some_and(|base| !base.is_visible())
             {

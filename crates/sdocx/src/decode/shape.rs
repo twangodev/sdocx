@@ -186,9 +186,9 @@ pub struct NativeLine {
     pub style: ShapeStyle,
 }
 
-pub(crate) struct Decoded<T> {
-    pub(crate) value: T,
-    pub(crate) unsupported: Vec<&'static str>,
+pub(super) struct Decoded<T> {
+    pub(super) value: T,
+    pub(super) unsupported: Vec<&'static str>,
 }
 
 struct DecodedShapeBase {
@@ -196,7 +196,7 @@ struct DecodedShapeBase {
     source: ShapeBaseSource,
 }
 
-pub(crate) fn decode_shape(data: &[u8], limits: &ParseLimits) -> Result<Decoded<NativeShape>> {
+pub(super) fn decode_shape(data: &[u8], limits: &ParseLimits) -> Result<Decoded<NativeShape>> {
     let mut reader = Reader::new(data, "shape object");
     let metadata = ObjectMetadata::read(&mut reader)?;
     let mut unsupported = Vec::new();
@@ -343,7 +343,7 @@ pub(crate) fn decode_shape(data: &[u8], limits: &ParseLimits) -> Result<Decoded<
     })
 }
 
-pub(crate) fn decode_line(data: &[u8]) -> Result<Decoded<NativeLine>> {
+pub(super) fn decode_line(data: &[u8]) -> Result<Decoded<NativeLine>> {
     let mut reader = Reader::new(data, "line object");
     let metadata = ObjectMetadata::read(&mut reader)?;
     let mut unsupported = Vec::new();
@@ -435,7 +435,7 @@ fn read_shape_base(
     Ok(DecodedShapeBase { style, source })
 }
 
-pub(crate) fn read_shape_style(
+pub(super) fn read_shape_style(
     frame: &Frame<'_>,
     unsupported: &mut Vec<&'static str>,
 ) -> Result<ShapeStyle> {

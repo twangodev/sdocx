@@ -16,14 +16,12 @@ extern crate alloc;
 mod archive;
 mod decode;
 mod error;
-mod image;
 #[cfg(feature = "render")]
 mod ink;
 #[cfg(feature = "render")]
 mod ink_raster;
 mod layout;
 mod model;
-mod page;
 #[cfg(feature = "pdf")]
 pub mod pdf;
 mod progress;

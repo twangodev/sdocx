@@ -9,7 +9,7 @@ use crate::{
     Result, StoredObject, Stroke,
 };
 
-pub(crate) mod bounds;
+pub(super) mod bounds;
 #[cfg(feature = "render")]
 mod image;
 

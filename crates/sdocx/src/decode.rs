@@ -1,23 +1,29 @@
 //! Binary records and their conversion into the document model.
 
-pub(crate) mod binary;
-pub(crate) mod formula;
-pub(crate) mod frame;
-pub(crate) mod layer;
-pub(crate) mod math;
-pub(crate) mod note;
-pub(crate) mod note_metadata;
-pub(crate) mod object;
-pub(crate) mod object_flexible;
+mod binary;
+mod formula;
+mod frame;
+mod image;
+mod layer;
+mod math;
+mod note;
+mod note_metadata;
+mod object;
+mod object_flexible;
+mod page;
 pub(crate) mod shape;
-pub(crate) mod shape_paint_source;
-pub(crate) mod storage;
-pub(crate) mod stroke;
-pub(crate) mod stroke_metadata;
-pub(crate) mod table;
+mod shape_paint_source;
+mod storage;
+mod stroke;
+mod stroke_metadata;
+mod table;
 
 pub(crate) use binary::Reader;
-pub(crate) use stroke::{decode_stroke, decode_stroke_after_base};
+pub(crate) use formula::FormulaResources;
+pub(crate) use image::decode_text_images;
+pub(crate) use page::parse_page;
+#[cfg(all(test, feature = "render"))]
+pub(crate) use stroke::decode_stroke;
 
 pub use formula::{
     FormulaLabel, FormulaLabelGraph, FormulaLabelRelation, FormulaLabelRelationKind,

@@ -1,8 +1,8 @@
+use super::binary::Reader;
+use super::frame::Frame;
+use super::object::{ObjectBaseSource, read_bbox};
+use super::shape::{NativePathCommand, read_shape_style, visit_path};
 use crate::archive::MediaResolver;
-use crate::decode::binary::Reader;
-use crate::decode::frame::Frame;
-use crate::decode::object::{ObjectBaseSource, read_bbox};
-use crate::decode::shape::{NativePathCommand, read_shape_style, visit_path};
 use crate::report::ParseWarnings;
 use crate::{
     BoundingBox, DiagnosticCode, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType,
@@ -61,7 +61,18 @@ pub(crate) fn decode_text_images(
     archive_entry: &str,
     report: &mut ParseWarnings,
 ) -> Result<()> {
-    decode_text_images_in_context(text, media, archive_entry, report, false)
+    decode_text_images_in_context(
+        text,
+        media,
+        archive_entry,
+        report,
+        TextImageContext::TopLevel,
+    )
+}
+
+enum TextImageContext {
+    TopLevel,
+    Nested,
 }
 
 fn decode_text_images_in_context(
@@ -69,13 +80,13 @@ fn decode_text_images_in_context(
     media: &MediaResolver,
     archive_entry: &str,
     report: &mut ParseWarnings,
-    nested: bool,
+    context: TextImageContext,
 ) -> Result<()> {
     for span in &mut text.object_spans {
         if span.object_type == ObjectType::Image {
             let location = format_args!("embedded image at UTF-16 index {}", span.text_index_utf16);
             let mut decoded = decode_image(&span.object_data)?;
-            if nested {
+            if matches!(context, TextImageContext::Nested) {
                 decoded
                     .unsupported
                     .push("image layout inside another embedded text object");
@@ -101,14 +112,20 @@ fn decode_text_images_in_context(
                             media,
                             archive_entry,
                             report,
-                            true,
+                            TextImageContext::Nested,
                         )?;
                     }
                 }
             }
             Some(RichTextObjectContent::CodeBlock(code)) => {
                 for text in code.title.iter_mut().chain(code.body.iter_mut()) {
-                    decode_text_images_in_context(text, media, archive_entry, report, true)?;
+                    decode_text_images_in_context(
+                        text,
+                        media,
+                        archive_entry,
+                        report,
+                        TextImageContext::Nested,
+                    )?;
                 }
             }
             _ => {}
@@ -422,8 +439,7 @@ fn skip_sized(reader: &mut Reader<'_>, field: &'static str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::read_original_bbox;
-    use crate::decode::binary::Reader;
+    use super::{Reader, read_original_bbox};
 
     #[test]
     fn original_bbox_rejects_nonfinite_coordinates() {
