@@ -1,7 +1,8 @@
-use crate::decode::binary::Reader;
-use crate::decode::frame::Frame;
-use crate::decode::object::ObjectBaseSource;
-use crate::math::{checked_payload, read_count, read_latex};
+use super::binary::Reader;
+use super::frame::Frame;
+use super::math::{checked_payload, read_count, read_latex};
+use super::object::{ObjectBaseSource, read_bbox};
+use super::stroke::{decode_stroke_after_base, validate_stroke_after_base};
 use crate::{
     ArchiveResource, ArchiveResourceContent, ArchiveResourceError, ArchiveResourceResolver,
     BoundingBox, DocumentMetadata, Error, MathAngleType, ObjectMetadata, ObjectType, ParseLimits,
@@ -406,7 +407,7 @@ impl<'a> FormulaDecoder<'a> {
         };
         let latex_result_rect = frame
             .fields
-            .read_if_present(1, || crate::decode::object::read_bbox(&mut flexible))?;
+            .read_if_present(1, || read_bbox(&mut flexible))?;
         let nine_patch_rect = frame.fields.read_if_present(3, || {
             Ok([
                 flexible.read_i32("nine-patch left")?,
@@ -450,10 +451,10 @@ impl<'a> FormulaDecoder<'a> {
             .read_if_present(10, || flexible.read_u32("formula answer stroke color"))?;
         let relative_original_formula_rect = frame
             .fields
-            .read_if_present(11, || crate::decode::object::read_bbox(&mut flexible))?;
+            .read_if_present(11, || read_bbox(&mut flexible))?;
         let relative_original_answer_rect = frame
             .fields
-            .read_if_present(12, || crate::decode::object::read_bbox(&mut flexible))?;
+            .read_if_present(12, || read_bbox(&mut flexible))?;
         let expression_type_raw = frame
             .fields
             .read_if_present(13, || flexible.read_u32("formula expression type"))?;
@@ -544,19 +545,14 @@ impl<'a> FormulaDecoder<'a> {
             let frames = Reader::at(data, base_reader.position(), "stroke object")?;
             if retain_strokes {
                 let base = base.into_owned();
-                let stroke =
-                    crate::decode::decode_stroke_after_base(base.clone(), frames, self.limits)?;
+                let stroke = decode_stroke_after_base(base.clone(), frames, self.limits)?;
                 strokes.push(FormulaStroke {
                     base,
                     stroke,
                     object_data: self.inspection_bytes(data),
                 });
             } else {
-                crate::decode::validate_stroke_after_base(
-                    base.flexible_source(),
-                    frames,
-                    self.limits,
-                )?;
+                validate_stroke_after_base(base.flexible_source(), frames, self.limits)?;
             }
         }
         Ok(strokes)
@@ -581,7 +577,7 @@ impl<'a> FormulaDecoder<'a> {
                         actual: units as u64,
                     });
                 }
-                let bbox = crate::decode::object::read_bbox(reader)?;
+                let bbox = read_bbox(reader)?;
                 let count = self.count(reader, 4)?;
                 let mut stroke_indices = Vec::with_capacity(count);
                 for _ in 0..count {
@@ -618,7 +614,7 @@ mod tests {
     use super::*;
     use crate::{ArchiveResource, MediaAsset, MediaManifest, MediaManifestEntry};
 
-    const PNG: &[u8] = include_bytes!("../tests/assets/crop-quadrants.png");
+    const PNG: &[u8] = include_bytes!("../../tests/assets/crop-quadrants.png");
 
     fn object_base(visible: bool, uuid: &str) -> ObjectMetadata {
         ObjectMetadata {

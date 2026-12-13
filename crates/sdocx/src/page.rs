@@ -2,12 +2,12 @@ use std::collections::BTreeSet;
 
 use crate::archive::MediaResolver;
 use crate::decode::binary::Reader;
+use crate::decode::formula::FormulaResources;
 use crate::decode::note::parse_page_text_box;
 use crate::decode::object::read_bbox;
 use crate::decode::storage::{StoredObject, StoredPage};
 use crate::decode::{decode_stroke, decode_stroke_after_base};
 use crate::error::{Error, Result, check_limit};
-use crate::formula::FormulaResources;
 use crate::image::{decode_image, decode_text_images};
 use crate::progress::WorkProgress;
 use crate::report::{DiagnosticCode, ParseWarnings};
@@ -144,7 +144,7 @@ impl PageDecoder<'_, '_, '_> {
                     error => error,
                 })?;
         match formula.select_render_source(self.formula_resources, false, None) {
-            crate::formula::FormulaRenderSelection::StrokeFallback => {
+            crate::decode::formula::FormulaRenderSelection::StrokeFallback => {
                 content = Some(PageObjectContent::Container(
                     formula
                         .into_fallback_strokes()
@@ -156,13 +156,13 @@ impl PageDecoder<'_, '_, '_> {
                         .collect(),
                 ));
             }
-            crate::formula::FormulaRenderSelection::Hidden => {}
-            crate::formula::FormulaRenderSelection::ImageSelected {
+            crate::decode::formula::FormulaRenderSelection::Hidden => {}
+            crate::decode::formula::FormulaRenderSelection::ImageSelected {
                 result_rect: Some(result_rect),
                 ..
             } => {
                 self.stroke_resources.resolve_formula(&mut formula);
-                let bounds = crate::formula::bounds::formula_drawn_bounds(
+                let bounds = crate::decode::formula::bounds::formula_drawn_bounds(
                     &formula,
                     self.stroke_resources.is_complete(),
                 );
@@ -213,9 +213,9 @@ impl PageDecoder<'_, '_, '_> {
                     );
                 }
             }
-            crate::formula::FormulaRenderSelection::ImageSelected { .. }
-            | crate::formula::FormulaRenderSelection::CachedImageSelected { .. }
-            | crate::formula::FormulaRenderSelection::Unsupported(_) => {
+            crate::decode::formula::FormulaRenderSelection::ImageSelected { .. }
+            | crate::decode::formula::FormulaRenderSelection::CachedImageSelected { .. }
+            | crate::decode::formula::FormulaRenderSelection::Unsupported(_) => {
                 self.report.warning(
                     DiagnosticCode::UnsupportedObjectType,
                     Some(self.archive_entry),

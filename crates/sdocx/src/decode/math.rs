@@ -1,5 +1,6 @@
-use crate::decode::binary::Reader;
-use crate::decode::frame::Frame;
+use super::binary::Reader;
+use super::frame::Frame;
+use super::object::read_bbox;
 use crate::error::check_limit;
 use crate::{BoundingBox, Error, ObjectMetadata, ObjectType, ParseLimits, Result, StoredObject};
 
@@ -154,7 +155,7 @@ fn parse_math_metadata(payload: &[u8], limits: &ParseLimits) -> Result<MathMetad
         }
     }
     let margins = frame.fields.read_if_present(1, || {
-        let values = crate::decode::object::read_bbox(&mut flexible)?;
+        let values = read_bbox(&mut flexible)?;
         Ok(MathMargins {
             left: values.x_min,
             top: values.y_min,
@@ -216,7 +217,7 @@ fn parse_plot_metadata(payload: &[u8], limits: &ParseLimits) -> Result<PlotMetad
         .read_if_present(0, || flexible.read_u32("legacy plot field 0"))?;
     let coordinate_rect = frame
         .fields
-        .read_if_present(1, || crate::decode::object::read_bbox(&mut flexible))?;
+        .read_if_present(1, || read_bbox(&mut flexible))?;
     let coordinate_color = frame
         .fields
         .read_if_present(2, || flexible.read_u32("plot coordinate color"))?;

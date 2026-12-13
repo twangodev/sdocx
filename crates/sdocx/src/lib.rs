@@ -16,14 +16,12 @@ extern crate alloc;
 mod archive;
 mod decode;
 mod error;
-mod formula;
 mod image;
 #[cfg(feature = "render")]
 mod ink;
 #[cfg(feature = "render")]
 mod ink_raster;
 mod layout;
-mod math;
 mod model;
 mod page;
 #[cfg(feature = "pdf")]
@@ -46,10 +44,6 @@ pub use archive::{
 };
 pub use decode::*;
 pub use error::{Error, Result};
-pub use formula::{
-    FormulaLabel, FormulaLabelGraph, FormulaLabelRelation, FormulaLabelRelationKind,
-    FormulaMetadata, FormulaStroke,
-};
 #[cfg(feature = "render")]
 pub use ink::{
     CoverageMesh, CoverageTriangle, CoverageVertex, Crayon2HostGrid, Crayon2HostMaterial,
@@ -61,7 +55,6 @@ pub use layout::{
     BodyTextCaptureWindow, BodyTextReflow, BodyTextSlice, LayoutDocument, LayoutPage,
     PageSelectionError, layout_document, layout_document_with_progress, parse_page_selection,
 };
-pub use math::{MathAngleType, MathMargins, MathMetadata, PlotGraph, PlotMetadata};
 pub use model::*;
 #[cfg(feature = "pdf")]
 pub use pdf::{
