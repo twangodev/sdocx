@@ -20,6 +20,9 @@ pub fn white_rgb_error(svg: &str, native_png: &[u8]) -> u64 {
         .iter()
         .zip(native.as_chunks::<4>().0)
         .map(|(actual, native)| {
+            if actual[3] == 0 && native[3] == 0 {
+                return 0;
+            }
             let actual = over_white(actual);
             let native = over_white(native);
             if actual.iter().chain(&native).any(|&c| c < 250) {

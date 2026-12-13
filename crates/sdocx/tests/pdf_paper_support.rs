@@ -2959,3 +2959,121 @@ fn public_pdf_paper_long_indented_paragraphs_cross_pages() {
     );
     assert_eq!(distinct.iter().map(Vec::len).sum::<usize>(), 24);
 }
+
+mod source_page_properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn number(value: f64, as_integer: bool) -> Object {
+        if as_integer && value.fract() == 0.0 && value.abs() < 9e15 {
+            Object::Integer(value as i64)
+        } else {
+            Object::Real(value as f32)
+        }
+    }
+
+    /// The saved source size at any origin, corner order and number spelling,
+    /// plus occasional arbitrary boxes that admission must reject cleanly.
+    fn page_box() -> impl Strategy<Value = Object> {
+        let origin = prop_oneof![
+            Just(0.0),
+            (-500_i32..500).prop_map(f64::from),
+            Just(16_777_216.0),
+            Just(2_147_483_000.0),
+            Just(-4_294_967_296.0),
+        ];
+        let saved = (origin.clone(), origin, 0_usize..4, any::<bool>()).prop_map(
+            |(x0, y0, order, as_integer)| {
+                let (x1, y1) = (x0 + f64::from(SOURCE_WIDTH), y0 + f64::from(SOURCE_HEIGHT));
+                let corners = [
+                    [x0, y0, x1, y1],
+                    [x1, y1, x0, y0],
+                    [x0, y1, x1, y0],
+                    [x1, y0, x0, y1],
+                ];
+                Object::Array(
+                    corners[order]
+                        .iter()
+                        .map(|&v| number(v, as_integer))
+                        .collect(),
+                )
+            },
+        );
+        let arbitrary = proptest::collection::vec(
+            prop_oneof![
+                (-2000_i64..2000).prop_map(Object::Integer),
+                any::<f32>().prop_map(Object::Real),
+                Just(Object::Null),
+            ],
+            0..6,
+        )
+        .prop_map(Object::Array);
+        prop_oneof![9 => saved, 1 => arbitrary]
+    }
+
+    fn ascii_hex(bytes: &[u8], spaced: bool, terminated: bool) -> Vec<u8> {
+        let separator = if spaced { " \n" } else { "" };
+        let mut encoded: String = bytes
+            .iter()
+            .map(|b| format!("{b:02X}{separator}"))
+            .collect();
+        if terminated {
+            encoded.push('>');
+        }
+        encoded.into_bytes()
+    }
+
+    fn contents() -> impl Strategy<Value = Option<(Vec<u8>, Option<&'static [u8]>)>> {
+        let plain = b"0 0 1 rg 30 30 300 300 re f\n";
+        prop_oneof![
+            4 => Just(Some((plain.to_vec(), None))),
+            4 => (any::<bool>(), any::<bool>())
+                .prop_map(|(spaced, terminated)| Some((ascii_hex(plain, spaced, terminated), Some(b"ASCIIHexDecode".as_slice())))),
+            2 => Just(None),
+            1 => proptest::collection::vec(any::<u8>(), 0..40).prop_map(|bytes| Some((bytes, Some(b"ASCIIHexDecode".as_slice())))),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn arbitrary_source_pages_export_or_report_why(
+            media in page_box(),
+            crop in proptest::option::weighted(0.3, page_box()),
+            rotate in prop_oneof![8 => Just(0_i64), 1 => Just(90), 1 => Just(180), 1 => Just(270), 1 => any::<i64>()],
+            user_unit in prop_oneof![8 => Just(Object::Integer(1)), 1 => Just(Object::Real(2.0)), 1 => any::<f32>().prop_map(Object::Real)],
+            contents in contents(),
+        ) {
+            let mut note = document(true, None, 0, 1);
+            let ArchiveResourceContent::Opaque { data } = &mut note.metadata.archive_resources[0].content
+            else {
+                panic!("expected source PDF");
+            };
+            let mut source = PdfDocument::load_mem(data).unwrap();
+            let page_id = *source.get_pages().get(&1).unwrap();
+            let content = contents.map(|(bytes, filter)| {
+                let mut dict = Dictionary::new();
+                if let Some(filter) = filter {
+                    dict.set("Filter", Object::Name(filter.to_vec()));
+                }
+                source.add_object(Stream::new(dict, bytes))
+            });
+            let page = source.get_dictionary_mut(page_id).unwrap();
+            page.set("MediaBox", media);
+            if let Some(crop) = crop {
+                page.set("CropBox", crop);
+            }
+            page.set("Rotate", rotate);
+            page.set("UserUnit", user_unit);
+            page.set("Contents", content.map_or(Object::Null, Object::Reference));
+            data.clear();
+            source.save_to(data).unwrap();
+            if let Ok(output) = export(&note, &[0], 96.0) {
+                prop_assert!(PdfDocument::load_mem(&output.bytes).is_ok());
+            }
+            let rendered = sdocx::render_page_svg(&note, 0, &sdocx::RenderOptions::default());
+            prop_assert!(rendered.is_some());
+        }
+    }
+}

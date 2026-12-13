@@ -17,3 +17,4 @@ resvg = "0.47.0"
 base64 = "0.22.1"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 lopdf = { version = "0.42.0", default-features = false }
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }

@@ -838,6 +838,56 @@ pub(super) fn sanitize_hyperlink_target(target: String) -> Option<String> {
 mod tests {
     use super::*;
 
+    use proptest::prelude::*;
+
+    /// The scheme a WHATWG URL parser reads, if any.
+    fn browser_scheme(target: &str) -> Option<String> {
+        let (scheme, _) = target.split_once(':')?;
+        let mut characters = scheme.chars();
+        (characters.next()?.is_ascii_alphabetic()
+            && characters.all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)))
+        .then(|| scheme.to_ascii_lowercase())
+    }
+
+    fn hyperlink_target() -> impl Strategy<Value = String> {
+        let prefix = prop_oneof![
+            Just(""),
+            Just(" "),
+            Just("javascript:"),
+            Just("JaVaScRiPt:"),
+            Just("data:"),
+            Just("file:"),
+            Just("https:"),
+            Just("mailto:"),
+            Just("//"),
+            Just("\\\\"),
+            Just("/\\"),
+            Just("\\/"),
+            Just("/"),
+            Just("./"),
+            Just("#"),
+            Just("?"),
+        ];
+        (prefix, "[a-z:/\\\\?#. \t]{0,12}|\\PC{0,8}")
+            .prop_map(|(prefix, rest)| format!("{prefix}{rest}"))
+    }
+
+    proptest! {
+        #[test]
+        fn sanitized_links_are_web_or_document_relative(target in hyperlink_target()) {
+            if let Some(link) = sanitize_hyperlink_target(target.clone()) {
+                prop_assert_eq!(link.as_str(), target.trim());
+                prop_assert!(!link.chars().any(char::is_control));
+                let scheme = browser_scheme(&link);
+                prop_assert!(scheme.as_deref().is_none_or(|scheme| {
+                    ["http", "https", "mailto", "tel"].contains(&scheme)
+                }), "{link:?}");
+                let leading_slashes = link.chars().take(2).filter(|c| matches!(c, '/' | '\\')).count();
+                prop_assert!(scheme.is_some() || leading_slashes < 2, "protocol-relative {link:?}");
+            }
+        }
+    }
+
     #[test]
     fn native_visibility_scans_utf16_and_ignores_only_space_cr_and_lf() {
         let ignored = [0x0020, 0x000d, 0x000a];

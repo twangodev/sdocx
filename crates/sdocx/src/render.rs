@@ -3633,6 +3633,8 @@ fn normalized_stroke_width(pen_width: f32) -> f64 {
 }
 
 #[cfg(test)]
+mod ink_properties;
+#[cfg(test)]
 mod tests;
 
 mod montblanc_candidate;

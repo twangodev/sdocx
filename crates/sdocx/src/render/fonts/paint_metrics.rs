@@ -45,7 +45,7 @@ pub struct PaintGlyphMetrics {
     pub ink: PaintInkBounds,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum PaintMetricError {
     #[error("paint size must be finite and in [1, 8388608)")]
     InvalidSize,
