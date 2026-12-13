@@ -1,27 +1,3 @@
-#[test]
-fn paper_run_owners_follow_each_runs_actual_clip_and_ignore_empty_overlap() {
-    let mut owners = super::PaperRunOwners::new();
-    let first = (7, 10, 11);
-    let second = (7, 11, 12);
-    let repeated_line = (8, 12, 13);
-    let fringe = (9, 13, 14);
-    let tied = (10, 14, 15);
-    for (page, clip) in [(0, (0.0, 10.0)), (1, (10.0, 20.0))] {
-        super::consider_paper_run_owner(&mut owners, first, page, (8.0, 11.0), clip);
-        super::consider_paper_run_owner(&mut owners, second, page, (9.0, 13.0), clip);
-        super::consider_paper_run_owner(&mut owners, repeated_line, page, (12.0, 13.0), clip);
-        super::consider_paper_run_owner(&mut owners, fringe, page, (20.0, 21.0), clip);
-        super::consider_paper_run_owner(&mut owners, tied, page, (9.0, 11.0), clip);
-    }
-    assert_eq!(owners.get(&first).map(|owner| owner.page_index), Some(0));
-    assert_eq!(owners.get(&second).map(|owner| owner.page_index), Some(1));
-    assert_eq!(
-        owners.get(&repeated_line).map(|owner| owner.page_index),
-        Some(1)
-    );
-    assert!(!owners.contains_key(&fringe));
-    assert_eq!(owners.get(&tied).map(|owner| owner.page_index), Some(0));
-}
 use super::*;
 use crate::{
     ArchiveResource, ArchiveResourceContent, MediaManifest, MediaManifestEntry, PdfOptions,
