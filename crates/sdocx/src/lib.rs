@@ -16,8 +16,6 @@ extern crate alloc;
 mod archive_resource;
 mod archive_tail;
 mod binary;
-#[cfg(feature = "render")]
-mod composition;
 mod container;
 mod decode;
 mod end_tag;
@@ -40,7 +38,6 @@ mod note_metadata;
 mod object;
 mod object_flexible;
 mod page;
-mod page_objects;
 #[cfg(feature = "pdf")]
 pub mod pdf;
 mod progress;
@@ -97,7 +94,6 @@ pub use object_flexible::{
     ObjectBundle, ObjectBundleEntry, ObjectBundleValue, ObjectFlexibleMetadata, ObjectLayoutType,
     ObjectPageSize, ObjectRenderLayer, ObjectSize, ObjectSpanSnapshot,
 };
-pub use page_objects::{PageObject, PageObjectContent};
 #[cfg(feature = "pdf")]
 pub use pdf::{
     PdfError, PdfOptions, PdfOutput, PdfPageDiagnostics, render_document_pdf,

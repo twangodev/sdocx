@@ -1,6 +1,9 @@
+#[cfg(feature = "render")]
+pub(crate) mod composition;
 mod document;
 mod page;
 pub(crate) mod page_background;
+mod page_objects;
 mod paragraph;
 mod spans;
 mod stroke;
@@ -15,6 +18,7 @@ pub use page::{
     ObjectType, Page, PageBackground, PageElement, PageTemplate, PageTemplateSource,
     PdfPaperRecord, PdfPaperRectangle, PlacedImage,
 };
+pub use page_objects::{PageObject, PageObjectContent};
 pub use paragraph::{
     BulletType, LineSpacingType, ParagraphAlignment, ParagraphBullet, ParagraphDirection,
     ParagraphIndent, ParagraphLineSpacing, ParagraphPredefinedStyle, PredefinedTextStyle,

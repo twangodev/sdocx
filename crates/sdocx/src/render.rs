@@ -7,7 +7,7 @@ use crate::{
     BoundingBox, Color, Document, LayoutDocument, MediaAsset, Page, PageElement,
     ParagraphAlignment, PredefinedTextStyle, RichTextBox, Stroke, layout_document,
 };
-use crate::{PageObject, PageObjectContent, composition::RenderPass};
+use crate::{PageObject, PageObjectContent, model::composition::RenderPass};
 use std::borrow::Cow;
 use std::cell::{Cell, LazyCell};
 use std::ops::Range;

@@ -149,7 +149,7 @@ impl Page {
     }
 
     fn composed_in_paint_order(&self) -> impl Iterator<Item = ContextualObject<'_>> {
-        use crate::composition::RenderPass;
+        use crate::model::composition::RenderPass;
         let roots = [RenderPass::Base, RenderPass::Top, RenderPass::Masking]
             .into_iter()
             .flat_map(|pass| {

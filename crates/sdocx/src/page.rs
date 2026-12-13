@@ -622,7 +622,7 @@ mod provenance_tests {
         #[cfg(feature = "render")]
         assert_eq!(
             direct[0].standard_batch_boundary(),
-            Some(crate::composition::StandardBatchBoundary::Image)
+            Some(crate::model::composition::StandardBatchBoundary::Image)
         );
 
         let parent = object(ObjectType::Other(250), 0, vec![image]);
