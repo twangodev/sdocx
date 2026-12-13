@@ -1,5 +1,5 @@
 //! Verified built-in template geometry, shared by diagnostics and SVG output.
-use crate::{DocumentMetadata, Page, PageTemplateSource};
+use crate::{DocumentMetadata, DocumentOrientation, Page, PageTemplateSource};
 
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(not(feature = "render"), allow(dead_code))]
@@ -56,9 +56,9 @@ pub(crate) fn template_pattern(
     let Some((width, height)) = metadata.default_page_dimensions else {
         return Err("page template requires native default page dimensions");
     };
-    let axis = match metadata.orientation {
-        Some(0) => width,
-        Some(1) => height,
+    let axis = match metadata.orientation() {
+        Some(DocumentOrientation::Portrait) => width,
+        Some(DocumentOrientation::Landscape) => height,
         _ => return Err("page template requires a known document orientation"),
     };
     if axis == 0 || page.width == 0 || page.height == 0 {

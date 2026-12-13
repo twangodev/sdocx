@@ -281,7 +281,7 @@ fn parse_archive_from_reader<R: Read + Seek>(
     for record in page_records {
         if report.is_enabled()
             && let Err(reason) =
-                crate::page_background::template_pattern(&record.semantic, &metadata)
+                crate::model::page_background::template_pattern(&record.semantic, &metadata)
         {
             report.warning(
                 DiagnosticCode::UnsupportedPageTemplate,

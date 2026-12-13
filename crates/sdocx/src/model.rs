@@ -1,5 +1,6 @@
 mod document;
 mod page;
+pub(crate) mod page_background;
 mod paragraph;
 mod spans;
 mod stroke;

@@ -1127,13 +1127,13 @@ fn render_page_contents_svg(
     }
 
     if include_canvas
-        && let Ok(Some(pattern)) = crate::page_background::template_pattern(page, metadata)
+        && let Ok(Some(pattern)) = crate::model::page_background::template_pattern(page, metadata)
     {
         match pattern {
-            crate::page_background::TemplatePattern::Dots(dots) => {
+            crate::model::page_background::TemplatePattern::Dots(dots) => {
                 render_dot_background(&mut svg, page, dots, theme)
             }
-            crate::page_background::TemplatePattern::Lines(lines) => {
+            crate::model::page_background::TemplatePattern::Lines(lines) => {
                 render_line_background(&mut svg, page, lines, theme)
             }
         }
@@ -1542,7 +1542,7 @@ fn try_render_full_page_stroke(
 fn render_line_background(
     svg: &mut Scene,
     page: &Page,
-    lines: crate::page_background::LinePattern,
+    lines: crate::model::page_background::LinePattern,
     theme: RenderTheme,
 ) {
     let color = if theme.is_dark() {
@@ -1572,10 +1572,10 @@ fn render_line_background(
 fn render_dot_background(
     svg: &mut Scene,
     page: &Page,
-    dots: crate::page_background::DotPattern,
+    dots: crate::model::page_background::DotPattern,
     theme: RenderTheme,
 ) {
-    let crate::page_background::DotPattern {
+    let crate::model::page_background::DotPattern {
         pitch_x,
         pitch_y,
         top,

@@ -40,7 +40,6 @@ mod note_metadata;
 mod object;
 mod object_flexible;
 mod page;
-mod page_background;
 mod page_objects;
 #[cfg(feature = "pdf")]
 pub mod pdf;
