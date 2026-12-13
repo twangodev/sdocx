@@ -149,7 +149,16 @@ impl Source {
     fn entry_index(&mut self, name: &str) -> Result<usize, String> {
         let checked = self.checked_entries;
         let archive = self.archive()?;
-        let index = archive.index_for_name(name);
+        let mut index = archive.index_for_name(name);
+        // A legacy filename can decode to Unicode without matching its raw ZIP key.
+        if index.is_none() && !name.is_ascii() {
+            for (i, decoded) in archive.file_names().enumerate() {
+                if decoded.map_err(|e| e.to_string())? == name {
+                    index = Some(i);
+                    break;
+                }
+            }
+        }
         let end = index.map_or(archive.len(), |i| i + 1);
         // Preserve the first entry-open error in file order, including for missing names.
         for i in checked..end {
@@ -237,7 +246,8 @@ impl Source {
                 let mut entries = Vec::new();
                 for i in 0..archive.len() {
                     let e = archive.by_index(i).map_err(|e| e.to_string())?;
-                    entries.push(json!({"index":i,"name":e.name(),"size":e.size(),"compressedSize":e.compressed_size(),"crc32":e.crc32()}));
+                    let name = e.name().map_err(|e| e.to_string())?;
+                    entries.push(json!({"index":i,"name":name,"size":e.size(),"compressedSize":e.compressed_size(),"crc32":e.crc32()}));
                 }
                 self.checked_entries = archive.len();
                 Value::from_iter([
@@ -274,7 +284,8 @@ impl Source {
                     .by_index(index)
                     .map_err(|e| e.to_string())?
                     .name()
-                    .to_owned();
+                    .map_err(|e| e.to_string())?
+                    .into_owned();
                 let bytes = self.entry(index)?;
                 match name.as_str() {
                     "note.note" => decoded(
@@ -533,6 +544,27 @@ mod source_tests {
         }
         writer.finish().unwrap().into_inner()
     }
+    #[test]
+    fn legacy_page_name_roundtrips_from_the_index_to_the_debugger() {
+        let mut bytes = fixture();
+        // CP437 é in the local header and the central directory.
+        for _ in 0..2 {
+            let start = bytes.windows(9).position(|w| w == b"page.page").unwrap();
+            bytes[start] = 0x82;
+        }
+        let parsed = sdocx::parse_bytes_detailed(&bytes).unwrap();
+        let layout = sdocx::layout_document(&parsed.document);
+        let mut source = Source::new(&bytes).unwrap();
+        let mut ask = |request: &str| -> Value {
+            serde_json::from_str(&source.request(&parsed, &layout, request).unwrap()).unwrap()
+        };
+        let index = ask(r#"{"kind":"index"}"#);
+        assert_eq!(index["entries"][0]["name"], "éage.page");
+        assert_eq!(index["pages"][0]["name"], "éage.page");
+        assert_eq!(ask(r#"{"kind":"entry","entry":0}"#)["name"], "éage.page");
+        assert_eq!(ask(r#"{"kind":"page","page":0}"#)["entry"], 0);
+    }
+
     #[test]
     fn replay_and_exports_share_resolved_pen_inputs_and_prepared_geometry() {
         let bytes = include_bytes!("../../sdocx-cli/tests/fixtures/marker2-scale.sdocx");
