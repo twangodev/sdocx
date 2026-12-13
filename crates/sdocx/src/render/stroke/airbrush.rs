@@ -76,6 +76,7 @@ pub(super) fn try_render(scene: &mut Scene, request: StrokeRequest<'_>) -> Strok
         // Native stationary V1 controls leave the target unchanged.
         // Applying that result to other admitted empty V1 streams is an extrapolation.
         if version == airbrush::SavedVersion::V1 {
+            scene.empty_replay_stroke(replay_index);
             return StrokeDispatch::Handled;
         }
         return StrokeDispatch::Fallback;

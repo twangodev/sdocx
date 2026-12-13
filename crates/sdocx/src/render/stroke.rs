@@ -74,7 +74,10 @@ impl<'a> StrokeRenderer<'a> {
         {
             return;
         }
+        // Saved ObjectDrawing requires two source samples. A skipped stroke still
+        // has a position in the debugger's stored-order timeline.
         if stroke.points.len() < 2 {
+            svg.empty_replay_stroke(replay_index);
             return;
         }
         match placement {

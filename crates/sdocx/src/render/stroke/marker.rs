@@ -41,13 +41,18 @@ pub(super) fn try_render_prepared(
     request: StrokeRequest<'_>,
     paint: &PreparedStroke<'_>,
 ) -> StrokeDispatch {
-    let StrokeRequest { page, stroke, .. } = request;
+    let StrokeRequest {
+        page,
+        stroke,
+        replay_index,
+    } = request;
     if paint.profile == Some("Marker3")
         && paint
             .dot_radii
             .as_ref()
             .is_some_and(|radii| !radii.is_empty() && radii.iter().all(|&radius| radius == 0.0))
     {
+        svg.empty_replay_stroke(replay_index);
         return StrokeDispatch::Handled;
     }
     if !request.is_full_page() {

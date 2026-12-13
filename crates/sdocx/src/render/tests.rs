@@ -26,6 +26,19 @@ pub(super) use stroke_fixtures::{
     inkpen_v1_stroke, inkpen2_color_stroke, marker, oblique_saved_stroke,
 };
 
+pub(super) fn assert_empty_replay_stroke(svg: &str) {
+    let tree = roxmltree::Document::parse(svg).unwrap();
+    let mut groups = tree
+        .descendants()
+        .filter(|node| node.has_attribute("data-replay-stroke"));
+    let group = groups
+        .next()
+        .expect("a skipped stroke keeps its timeline entry");
+    assert_eq!(group.attribute("data-replay-stroke"), Some("0"));
+    assert!(!group.has_children());
+    assert!(groups.next().is_none());
+}
+
 pub(super) fn document(page: Page) -> Document {
     Document {
         pages: vec![page],
@@ -188,6 +201,7 @@ fn saved_singleton_strokes_are_not_admitted_to_page_paint_or_replay() {
         assert!(!normal.contains("<circle"), "singleton page export painted");
         assert!(!replay.contains("<path"), "singleton replay painted");
         assert!(!replay.contains("<circle"), "singleton replay painted");
+        assert_empty_replay_stroke(&replay);
 
         #[cfg(feature = "pdf")]
         {

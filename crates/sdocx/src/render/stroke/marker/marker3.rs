@@ -288,6 +288,7 @@ mod tests {
                     "replay tool {tool} size {size}"
                 );
                 if empty {
+                    crate::render::tests::assert_empty_replay_stroke(&replay);
                     assert!(
                         !replay.contains("data-replay-part"),
                         "empty replay prefix tool {tool} size {size}"

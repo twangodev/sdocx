@@ -240,6 +240,7 @@ fn saved_v1_profile_keeps_unsupported_fallbacks() {
         assert_ne!(svg(&document, &options), svg(&document, &default));
         let layout = layout_document(&document);
         let replay = render_layout_page_replay_svg(&document, &layout, 0, &options).unwrap();
+        crate::render::tests::assert_empty_replay_stroke(&replay.svg);
         assert!(!replay.svg.contains("data-replay-part"));
         assert!(!replay.svg.contains("data:image/png;base64,"));
     }
