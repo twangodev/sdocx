@@ -3,15 +3,14 @@
 //! Each sample is already in the scene's coordinate system. The opaque disc
 //! fades to zero over its outermost scene unit, matching the source-derived
 //! radial-gradient approximation used by the native paint comparison.
-use super::vector::{
-    Circle, ColorValue, Definitions, Gradient, Group, Paint, RadialGradient, Scene, Stop, Styled,
-};
-use super::{
-    PageSlice, RenderBudgets, RenderOptions, RenderTheme, SimpleBrushRenderProfile, StrokeDispatch,
-};
+use super::{StrokeDispatch, StrokeRequest};
 use crate::Stroke;
 pub(super) use crate::ink::simplebrush::Profile;
 use crate::ink::simplebrush::prepare_native_stroke;
+use crate::render::vector::{
+    Circle, ColorValue, Definitions, Gradient, Group, Paint, RadialGradient, Scene, Stop, Styled,
+};
+use crate::render::{RenderOptions, SimpleBrushRenderProfile};
 
 const MAX_STAMPS: usize = 32_768;
 const MAX_ESTIMATED_MARKUP_BYTES: usize = 32 * 1024 * 1024;
@@ -46,32 +45,30 @@ fn supports_two_pixels_per_page_unit(stroke: &Stroke) -> bool {
         })
 }
 
-pub(super) fn try_render(
-    scene: &mut Scene,
-    stroke: &Stroke,
-    theme: RenderTheme,
-    viewport: [u32; 2],
-    slice: Option<PageSlice>,
-    profile: Option<Profile>,
-    budgets: &RenderBudgets,
-) -> StrokeDispatch {
-    let Some(profile) = profile else {
-        return StrokeDispatch::Fallback;
-    };
-    if viewport.contains(&0) {
+pub(super) fn try_render(scene: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
+    let StrokeRequest {
+        page,
+        stroke,
+        replay_index,
+    } = request;
+    // SimpleBrush stamps lack source-sample and terminal boundaries for replay.
+    if replay_index.is_some() || page.viewport.contains(&0) {
         return StrokeDispatch::Fallback;
     }
+    let Some(profile) = page.simplebrush_profile else {
+        return StrokeDispatch::Fallback;
+    };
 
     let (scale, remaining_stamps) = match profile {
-        Profile::HostV25 => (1.0, &budgets.simplebrush_remaining_stamps),
+        Profile::HostV25 => (1.0, &page.budgets.simplebrush_remaining_stamps),
         Profile::TwoPixelsPerPageUnit => {
-            if slice.is_some() || !supports_two_pixels_per_page_unit(stroke) {
+            if page.slice.is_some() || !supports_two_pixels_per_page_unit(stroke) {
                 return StrokeDispatch::Fallback;
             }
             let remaining_stamps = if stroke.points.len() > 128 {
-                &budgets.simplebrush_long_remaining_stamps
+                &page.budgets.simplebrush_long_remaining_stamps
             } else {
-                &budgets.simplebrush_remaining_stamps
+                &page.budgets.simplebrush_remaining_stamps
             };
             (2.0, remaining_stamps)
         }
@@ -79,14 +76,14 @@ pub(super) fn try_render(
     let Ok(paint) = prepare_native_stroke(stroke, profile, remaining_stamps.get()) else {
         return StrokeDispatch::Fallback;
     };
-    let page_y_range = slice.map(|slice| {
+    let page_y_range = page.slice.map(|slice| {
         let top = f64::from(slice.y());
         (top, top + f64::from(slice.height()))
     });
     if !render_at_scale(
         scene,
         &paint.samples,
-        &theme.foreground(Some(paint.color)),
+        &page.theme.foreground(Some(paint.color)),
         scale,
         page_y_range,
     ) {
@@ -175,8 +172,8 @@ fn render_at_scale(
 
 #[cfg(test)]
 mod tests {
-    use super::super::vector::Svg;
     use super::*;
+    use crate::render::vector::Svg;
 
     #[test]
     fn slice_keeps_intersecting_and_touching_discs() {
@@ -316,3 +313,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod export_tests;

@@ -37,9 +37,6 @@ pub(crate) use ink_canvas::raster_scene as raster_canvas_scene;
 mod legacy_marker_alpha_tests;
 mod marker2_scale;
 mod marker3_scale;
-mod simplebrush;
-#[cfg(test)]
-mod simplebrush_tests;
 pub use geometry::{GeometryDiagnostic, GeometryDiagnosticKind};
 mod old_pencil;
 #[cfg(all(test, feature = "serde", feature = "pdf"))]

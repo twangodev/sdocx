@@ -1,9 +1,12 @@
-use super::{
-    RenderOptions, SimpleBrushRenderProfile, render_document_svg, render_layout_page_replay_svg,
-};
 use crate::ink::simplebrush::{
     Profile::{HostV25, TwoPixelsPerPageUnit},
     prepare_native_stroke,
+};
+#[cfg(feature = "pdf")]
+use crate::render::{DocumentTextCache, PageSceneRequest, fonts::FontBook};
+use crate::render::{
+    RenderOptions, RenderTheme, SimpleBrushRenderProfile, render_document_svg,
+    render_layout_page_replay_svg,
 };
 use crate::{
     BoundingBox, Color, Document, Page, Point, Stroke, StrokeProperties, StrokeRendering,
@@ -101,7 +104,7 @@ fn compressed_frame_reaches_opted_in_dispatch() {
     }
     let size = 14 + fixed.len();
     let mut payload =
-        include_bytes!("../../tests/fixtures/native/render_brush/stroke_channels_prefix.bin")
+        include_bytes!("../../../../tests/fixtures/native/render_brush/stroke_channels_prefix.bin")
             .to_vec();
     payload.extend_from_slice(&(size as u32).to_le_bytes());
     payload.extend_from_slice(&1_i16.to_le_bytes());
@@ -376,65 +379,35 @@ fn stamp_extent_rejection_keeps_fallback_and_following_gradient_ids() {
 
 #[test]
 fn rejected_vector_samples_do_not_mutate_scene_or_consume_definition_ids() {
-    use super::vector::{Scene, Svg};
+    use crate::render::vector::{Scene, Svg};
 
     let mut expected = Scene::new(Svg::new());
     let mut actual = Scene::new(Svg::new());
     let valid = [[10.0, 20.0, 3.0]];
-    assert!(super::simplebrush::render(
-        &mut expected,
-        &valid,
-        "#123456",
-        None
-    ));
-    assert!(super::simplebrush::render(
-        &mut actual,
-        &valid,
-        "#123456",
-        None
-    ));
+    assert!(super::render(&mut expected, &valid, "#123456", None));
+    assert!(super::render(&mut actual, &valid, "#123456", None));
     for invalid in [
         vec![],
         vec![[f32::NAN, 20.0, 3.0]],
         vec![[10.0, 20.0, 0.0]],
         vec![[10.0, 20.0, 3.0]; 32_769],
     ] {
-        assert!(!super::simplebrush::render(
-            &mut actual,
-            &invalid,
-            "#123456",
-            None
-        ));
+        assert!(!super::render(&mut actual, &invalid, "#123456", None));
     }
-    assert!(!super::simplebrush::render(
-        &mut actual,
-        &valid,
-        "invalid-color",
-        None
-    ));
-    assert!(super::simplebrush::render(
-        &mut expected,
-        &valid,
-        "#123456",
-        None
-    ));
-    assert!(super::simplebrush::render(
-        &mut actual,
-        &valid,
-        "#123456",
-        None
-    ));
+    assert!(!super::render(&mut actual, &valid, "invalid-color", None));
+    assert!(super::render(&mut expected, &valid, "#123456", None));
+    assert!(super::render(&mut actual, &valid, "#123456", None));
     assert_eq!(actual.finish(), expected.finish());
 }
 
 #[test]
 fn stamp_budget_is_cumulative_and_rejection_is_atomic() {
-    use super::vector::{Scene, Svg};
+    use crate::render::vector::{Scene, Svg};
     use std::cell::Cell;
 
     fn render_one(source: &Stroke, remaining: &Cell<usize>, profile: bool, scaled: bool) -> String {
         let doc = document(source.clone());
-        let theme = super::RenderTheme::resolve(
+        let theme = RenderTheme::resolve(
             &doc.pages[0],
             &doc.metadata,
             RenderOptions::default().color_mode,
@@ -446,8 +419,7 @@ fn stamp_budget_is_cumulative_and_rejection_is_atomic() {
             simplebrush_two_pixels_per_page_unit: scaled,
             ..RenderOptions::default()
         };
-        let renderer =
-            crate::render::stroke::StrokeRenderer::new(theme, [100, 100], None, &options);
+        let renderer = super::super::StrokeRenderer::new(theme, [100, 100], None, &options);
         let budgets = &renderer.budgets;
         budgets.simplebrush_remaining_stamps.set(remaining.get());
         budgets
@@ -456,7 +428,7 @@ fn stamp_budget_is_cumulative_and_rejection_is_atomic() {
         renderer.render(
             &mut scene,
             source,
-            crate::model::ObjectPlacement::Native,
+            super::super::ObjectPlacement::Native,
             None,
             &mut session,
         );
@@ -587,16 +559,16 @@ fn simplebrush_pdf_slice_scene_matches_full_page_across_stamp() {
     let layout = layout_document(&doc);
     let page = &layout.pages[0];
     let requests = [
-        super::PageSceneRequest::full_page(page),
-        super::PageSceneRequest::sliced(page, 0, 50, true).unwrap(),
-        super::PageSceneRequest::sliced(page, 50, 50, true).unwrap(),
+        PageSceneRequest::full_page(page),
+        PageSceneRequest::sliced(page, 0, 50, true).unwrap(),
+        PageSceneRequest::sliced(page, 50, 50, true).unwrap(),
     ];
-    let mut cache = super::DocumentTextCache::default();
+    let mut cache = DocumentTextCache::default();
     let scenes = cache.render_layout_page_scene_requests(
         &doc,
         &requests,
         &options(),
-        &super::fonts::FontBook::default(),
+        &FontBook::default(),
         &mut |_| {},
     );
     for scene in &scenes {
@@ -685,7 +657,7 @@ fn tool_zero_large_curve_svg_improves_against_native_frame() {
         (
             20.0,
             include_bytes!(
-                "../../tests/fixtures/native/render_brush/simplebrush-tool0-multi-large-crop.alpha"
+                "../../../../tests/fixtures/native/render_brush/simplebrush-tool0-multi-large-crop.alpha"
             ),
             1_200,
             462,
@@ -693,7 +665,7 @@ fn tool_zero_large_curve_svg_improves_against_native_frame() {
         (
             32.0,
             include_bytes!(
-                "../../tests/fixtures/native/render_brush/simplebrush-tool0-size32-crop.alpha"
+                "../../../../tests/fixtures/native/render_brush/simplebrush-tool0-size32-crop.alpha"
             ),
             1_500,
             698,
@@ -718,14 +690,13 @@ fn tool_zero_large_curve_svg_improves_against_native_frame() {
         doc.pages[0].height = 256;
         let metrics = |options: &RenderOptions| {
             let layout = crate::layout_document(&doc);
-            let request =
-                crate::render::PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
-            let svg = crate::render::DocumentTextCache::default()
+            let request = PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
+            let svg = DocumentTextCache::default()
                 .render_layout_page_scene_requests(
                     &doc,
                     &[request],
                     options,
-                    &crate::render::fonts::FontBook::default(),
+                    &FontBook::default(),
                     &mut |_| {},
                 )
                 .remove(0)
@@ -772,7 +743,7 @@ fn tool_zero_short_terminal_svg_improves_against_native_frame() {
             20.5,
             10.5,
             include_bytes!(
-                "../../tests/fixtures/native/render_brush/simplebrush-tool0-short-terminal-crop.alpha"
+                "../../../../tests/fixtures/native/render_brush/simplebrush-tool0-short-terminal-crop.alpha"
             ),
         ),
         (
@@ -780,7 +751,7 @@ fn tool_zero_short_terminal_svg_improves_against_native_frame() {
             12.0,
             10.0,
             include_bytes!(
-                "../../tests/fixtures/native/render_brush/simplebrush-tool0-boundary-crop.alpha"
+                "../../../../tests/fixtures/native/render_brush/simplebrush-tool0-boundary-crop.alpha"
             ),
         ),
     ] {
@@ -801,14 +772,13 @@ fn tool_zero_short_terminal_svg_improves_against_native_frame() {
         doc.pages[0].height = 256;
         let error = |options: &RenderOptions| {
             let layout = crate::layout_document(&doc);
-            let request =
-                crate::render::PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
-            let svg = crate::render::DocumentTextCache::default()
+            let request = PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
+            let svg = DocumentTextCache::default()
                 .render_layout_page_scene_requests(
                     &doc,
                     &[request],
                     options,
-                    &crate::render::fonts::FontBook::default(),
+                    &FontBook::default(),
                     &mut |_| {},
                 )
                 .remove(0)
@@ -1072,14 +1042,14 @@ fn two_pixel_profile_falls_back_for_replay_and_slices() {
         assert_eq!(replay(&two), replay(&baseline));
         #[cfg(feature = "pdf")]
         {
-            let request = super::PageSceneRequest::sliced(&layout.pages[0], 0, 50, true).unwrap();
+            let request = PageSceneRequest::sliced(&layout.pages[0], 0, 50, true).unwrap();
             let scene = |options: &RenderOptions| {
-                super::DocumentTextCache::default()
+                DocumentTextCache::default()
                     .render_layout_page_scene_requests(
                         &doc,
                         &[request],
                         options,
-                        &super::fonts::FontBook::default(),
+                        &FontBook::default(),
                         &mut |_| {},
                     )
                     .remove(0)
@@ -1600,15 +1570,14 @@ fn long_two_pixel_route_preserves_guards_and_one_pixel_limits() {
             );
             #[cfg(feature = "pdf")]
             {
-                let request =
-                    super::PageSceneRequest::sliced(&layout.pages[0], 0, 50, true).unwrap();
+                let request = PageSceneRequest::sliced(&layout.pages[0], 0, 50, true).unwrap();
                 let scene = |o: &RenderOptions| {
-                    super::DocumentTextCache::default()
+                    DocumentTextCache::default()
                         .render_layout_page_scene_requests(
                             &doc,
                             &[request],
                             o,
-                            &super::fonts::FontBook::default(),
+                            &FontBook::default(),
                             &mut |_| {},
                         )
                         .remove(0)

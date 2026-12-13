@@ -5,6 +5,7 @@ mod chinesebrush;
 mod crayon2;
 mod defaultpen;
 mod montblanc;
+mod simplebrush;
 
 use super::*;
 use crate::PageObject;
@@ -244,18 +245,7 @@ impl StrokeRequest<'_> {
         if montblanc::try_render(svg, self) == StrokeDispatch::Handled {
             return;
         }
-        // SimpleBrush stamps lack source-sample and terminal boundaries for replay.
-        if replay_index.is_none()
-            && simplebrush::try_render(
-                svg,
-                stroke,
-                theme,
-                viewport,
-                slice,
-                self.page.simplebrush_profile,
-                budgets,
-            ) == StrokeDispatch::Handled
-        {
+        if simplebrush::try_render(svg, self) == StrokeDispatch::Handled {
             return;
         }
         if replay_index.is_none()
