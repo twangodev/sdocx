@@ -1,3 +1,5 @@
+use std::sync::{Arc, OnceLock};
+
 use read_fonts::tables::gpos::{
     AnchorTable, ExtensionSubtable, Gpos, MarkArray, PositionLookup, ValueRecord,
 };
@@ -9,14 +11,22 @@ use crate::render::harfrust::{FontRef, Tag};
 const MAX_RECORDS: usize = 100_000;
 const MAX_ATTACHMENT_GLYPHS: usize = i16::MAX as usize;
 
-pub(super) struct PositioningDomain {
+/// GPOS lookups and device tables are properties of a face, independent of paint size.
+#[derive(Default)]
+pub(in crate::render::fonts) struct FacePositioningCache(
+    OnceLock<Result<Arc<FacePositioning>, PaintShapeError>>,
+);
+
+struct FacePositioning {
     lookups: Vec<Bounds>,
-    scale: PaintShapeScale,
     upem: u64,
 }
 
-impl PositioningDomain {
-    pub(super) fn new(font: &FontRef<'_>, scale: PaintShapeScale) -> Result<Self, PaintShapeError> {
+impl FacePositioning {
+    fn scan(font: &FontRef<'_>) -> Result<Self, PaintShapeError> {
+        if super::device_tables::requires_device_positioning(font).map_err(invalid_font)? {
+            return Err(PaintShapeError::UnsupportedPositioningTables);
+        }
         if [b"kern", b"kerx", b"trak"]
             .into_iter()
             .any(|tag| font.table_data(Tag::new(tag)).is_some())
@@ -35,11 +45,27 @@ impl PositioningDomain {
             Err(ReadError::TableIsMissing(_)) => Vec::new(),
             Err(error) => return Err(invalid_font(error)),
         };
-        Ok(Self {
-            lookups,
-            scale,
-            upem,
-        })
+        Ok(Self { lookups, upem })
+    }
+}
+
+pub(super) struct PositioningDomain {
+    face: Arc<FacePositioning>,
+    scale: PaintShapeScale,
+}
+
+impl PositioningDomain {
+    pub(super) fn new(
+        font: &FontRef<'_>,
+        scale: PaintShapeScale,
+        cache: Option<&FacePositioningCache>,
+    ) -> Result<Self, PaintShapeError> {
+        let scan = || FacePositioning::scan(font).map(Arc::new);
+        let face = match cache {
+            Some(cache) => cache.0.get_or_init(scan).clone()?,
+            None => scan()?,
+        };
+        Ok(Self { face, scale })
     }
 
     pub(super) fn scale(&self) -> PaintShapeScale {
@@ -80,15 +106,15 @@ impl PositioningDomain {
                 self.scale.y
             };
             let mut adjustment = 0_u64;
-            for lookup in &self.lookups {
-                adjustment += scaled_bound(lookup.placements[axis], scale, self.upem)?;
-                adjustment += scaled_bound(lookup.advances[axis], scale, self.upem)?;
+            for lookup in &self.face.lookups {
+                adjustment += scaled_bound(lookup.placements[axis], scale, self.face.upem)?;
+                adjustment += scaled_bound(lookup.advances[axis], scale, self.face.upem)?;
                 if lookup
                     .mark_coverage
                     .iter()
                     .any(|glyph| glyphs.contains(glyph))
                 {
-                    adjustment += scaled_bound(lookup.anchors[axis], scale, self.upem)?;
+                    adjustment += scaled_bound(lookup.anchors[axis], scale, self.face.upem)?;
                 }
                 adjustment += lookup.rounding_steps;
             }
@@ -435,6 +461,27 @@ mod tests {
         PaintSourceInfo,
     };
 
+    #[test]
+    fn shapers_share_face_bounds_but_keep_their_own_scale() {
+        let face = FontBook::default().resolve("Roboto", false, false).unwrap();
+        let same = face.clone();
+        let paint = PaintMetricInput {
+            size: 16.0,
+            scale_x: 1.0,
+            skew_x: 0.0,
+            mode: PaintMetricMode::Normal,
+        };
+        let small = face.paint_shaper(paint).unwrap();
+        let large = same
+            .paint_shaper(PaintMetricInput {
+                size: 72.0,
+                ..paint
+            })
+            .unwrap();
+        assert!(Arc::ptr_eq(&small.domain.face, &large.domain.face));
+        assert_ne!(small.scale(), large.scale());
+    }
+
     fn with_gpos(value: i16, count: u16) -> Vec<u8> {
         let face = FontBook::default().resolve("Roboto", false, false).unwrap();
         let mut bytes = face.bytes().to_vec();
@@ -540,7 +587,7 @@ mod tests {
                 mode: PaintMetricMode::Normal,
             };
             assert!(matches!(
-                PositioningDomain::new(&font, PaintShapeScale::new(paint).unwrap()),
+                PositioningDomain::new(&font, PaintShapeScale::new(paint).unwrap(), None),
                 Err(PaintShapeError::UnsupportedPositioningDomain)
             ));
         }

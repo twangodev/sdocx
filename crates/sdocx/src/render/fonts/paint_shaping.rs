@@ -18,6 +18,7 @@ mod positioning_domain;
 
 pub use pieces::{PaintFeatureProfile, PaintMeasuredPiece, PaintPieceError, PaintTextRequest};
 
+pub(super) use positioning_domain::FacePositioningCache;
 use positioning_domain::PositioningDomain;
 
 const MAX_INPUT_SCALARS: usize = 16_384;
@@ -184,7 +185,7 @@ impl PaintShapedRun {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum PaintShapeError {
     #[error(transparent)]
     Metrics(#[from] PaintMetricError),
@@ -232,7 +233,7 @@ impl<'font> PaintShaper<'font> {
         index: u32,
         input: PaintMetricInput,
     ) -> Result<Self, PaintShapeError> {
-        Self::with_font_digest(bytes, index, input, Sha256::digest(bytes).into())
+        Self::with_font_digest(bytes, index, input, Sha256::digest(bytes).into(), None)
     }
 
     pub(super) fn with_font_digest(
@@ -240,16 +241,12 @@ impl<'font> PaintShaper<'font> {
         index: u32,
         input: PaintMetricInput,
         font_digest: [u8; 32],
+        cache: Option<&FacePositioningCache>,
     ) -> Result<Self, PaintShapeError> {
         let metrics = PaintMetrics::new(bytes, index, input)?;
         let font = FontRef::from_index(bytes, index).map_err(|_| PaintMetricError::InvalidFont)?;
-        if device_tables::requires_device_positioning(&font)
-            .map_err(|_| PaintMetricError::InvalidFont)?
-        {
-            return Err(PaintShapeError::UnsupportedPositioningTables);
-        }
         let scale = PaintShapeScale::new(input)?;
-        let domain = PositioningDomain::new(&font, scale)?;
+        let domain = PositioningDomain::new(&font, scale, cache)?;
         let data = ShaperData::new(&font);
         Ok(Self {
             font_identity: PaintFontIdentity {

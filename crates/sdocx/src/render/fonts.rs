@@ -89,6 +89,7 @@ pub struct ResolvedFace {
     font_digest: [u8; 32],
     svg_family: Arc<str>,
     cached_face_index: u32,
+    positioning: Arc<paint_shaping::FacePositioningCache>,
     ink_bounds: Arc<Mutex<HashMap<GlyphInkKey, Option<rustybuzz::ttf_parser::Rect>>>>,
     has_cbdt_table: bool,
     pub index: u32,
@@ -376,6 +377,7 @@ impl FontBook {
             font_digest,
             svg_family,
             cached_face_index: index,
+            positioning: Arc::default(),
             data,
             ink_bounds: Arc::new(Mutex::new(HashMap::new())),
             index,
@@ -449,7 +451,9 @@ impl ResolvedFace {
         &self,
         input: PaintMetricInput,
     ) -> Result<PaintShaper<'_>, PaintShapeError> {
-        PaintShaper::with_font_digest(self.bytes(), self.index, input, self.font_digest)
+        // A caller can retarget a collection face by changing its public index.
+        let cache = (self.index == self.cached_face_index).then_some(self.positioning.as_ref());
+        PaintShaper::with_font_digest(self.bytes(), self.index, input, self.font_digest, cache)
     }
 
     /// Matches the native bitmap-font gate: the selected face declares a CBDT table.
