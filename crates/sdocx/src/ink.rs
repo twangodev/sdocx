@@ -453,35 +453,8 @@ pub(crate) fn prepare_stroke_for_context_with_fountain_v17_rainbow<'a>(
     prepared
 }
 
-/// Reconstruct the typed Oblique V4 geometry for an explicit saved/runtime
-/// input. The context-free public `prepare_stroke` API does not call this.
-pub(crate) fn prepare_oblique_mesh(
-    points: &[crate::Point],
-    size: f32,
-    curve_enabled: bool,
-    tool_type: u32,
-    inverse_scale: [f32; 2],
-) -> Option<CoverageMesh> {
-    // Match the numeric core's defensive MAX_INPUT_POINTS allocation budget.
-    if points.len() > 65_536 {
-        return None;
-    }
-    let input_points = points
-        .iter()
-        .copied()
-        .map(path::P::from)
-        .collect::<Vec<_>>();
-    oblique::prepare(oblique::ObliqueInput::new(
-        &input_points,
-        size,
-        curve_enabled,
-        if tool_type <= 4 { tool_type } else { 0 },
-        oblique::ObliqueRuntime {
-            k: oblique::DEFAULT_K,
-            inverse_scale,
-        },
-    ))
-}
+#[cfg(test)]
+pub(crate) use oblique::prepare_oblique_mesh;
 
 /// Geometry and paint shared by SVG and Canvas adapters. The compatibility
 /// profile references original samples; it never changes the stored channels.
@@ -791,7 +764,9 @@ fn prepare_stroke_inner<'a>(
             terminal_start: ink.terminal_start,
             terminal_part: stroke.points.len(),
         });
-    } else if let Some(ink) = context.and_then(|context| prepare_oblique_stroke(stroke, context)) {
+    } else if let Some(ink) =
+        context.and_then(|context| oblique::prepare_oblique_stroke(stroke, context))
+    {
         prepared.coverage_mesh = Some(ink.mesh);
         prepared.segment_widths = None;
         prepared.color = ink.color;
@@ -1013,186 +988,6 @@ pub(crate) fn saved_inkpen_argb(stroke: &Stroke) -> Option<u32> {
         )
         .then_some(0xff00_0000)
     })
-}
-
-struct PreparedObliqueInk {
-    mesh: CoverageMesh,
-    opacity: f64,
-    color: String,
-}
-
-fn prepare_oblique_stroke(
-    stroke: &Stroke,
-    context: InkRenderContext,
-) -> Option<PreparedObliqueInk> {
-    let rendering = stroke.rendering.as_ref()?;
-    let name = rendering.pen_name.as_deref()?;
-    if name.strip_prefix("com.samsung.android.sdk.pen.pen.preload.") != Some("ObliquePen") {
-        return None;
-    }
-    let version = effective_oblique_version(rendering.advanced_settings.as_deref())?;
-    if !matches!(version, 1 | 4)
-        || effective_oblique_stroke_type(rendering.style.stroke_type_raw) != 0
-        || !matches!(rendering.style.color_type_raw, None | Some(0))
-        || rendering.properties.fixed_width
-        || rendering.properties.replay_only
-        || rendering.properties.eraser
-        || rendering.properties.alpha_lock
-        || rendering.properties.fixed_opacity
-        || rendering.properties.rainbow_effect
-        || rendering.properties.straighten
-        || rendering.properties.reveal_mode
-    {
-        return None;
-    }
-    // ObjectStroke getters return size 0 and opaque black when these style
-    // setters are omitted. Drawing passes size through Pen::SetSize, which
-    // clamps it to 0.4; the color getter remains opaque black.
-    let requested_size = rendering.style.pen_size.unwrap_or(0.0);
-    if !requested_size.is_finite() || requested_size < 0.0 {
-        return None;
-    }
-    let size = oblique_native_size(requested_size)?;
-    let argb = rendering.style.color_argb.unwrap_or(0xff00_0000);
-    let tool_type = u32::from(rendering.tool_type_raw);
-    if version == 1
-        && (tool_type > 3
-            || rendering.properties.top_layer_pen
-            || rendering.style.fixed_width.is_some())
-    {
-        return None;
-    }
-    let mesh = match (context, version) {
-        // Standard ObjectPDFWriter mode 0 passes identity to DrawObjectList;
-        // the SVG scene also keeps page coordinates in its unzoomed viewBox.
-        (InkRenderContext::CanonicalPage, 4) => prepare_oblique_mesh(
-            &stroke.points,
-            size,
-            rendering.properties.compressed,
-            tool_type,
-            [1.0, 1.0],
-        )?,
-        (InkRenderContext::CanonicalPage, 1) => prepare_oblique_v1_mesh(
-            &stroke.points,
-            size,
-            rendering.properties.compressed,
-            tool_type,
-        )?,
-        _ => return None,
-    };
-    let opacity = f64::from((argb >> 24) as u8) / 255.0;
-    Some(PreparedObliqueInk {
-        mesh,
-        opacity,
-        color: format!(
-            "#{:02x}{:02x}{:02x}",
-            (argb >> 16) & 0xff,
-            (argb >> 8) & 0xff,
-            argb & 0xff,
-        ),
-    })
-}
-
-fn prepare_oblique_v1_mesh(
-    points: &[crate::Point],
-    size: f32,
-    curve_enabled: bool,
-    tool_type: u32,
-) -> Option<CoverageMesh> {
-    if points.len() > 65_536
-        || points
-            .iter()
-            .any(|point| !point.x.is_finite() || !point.y.is_finite())
-    {
-        return None;
-    }
-    let input_points = points
-        .iter()
-        .map(|point| path::P::from(*point))
-        .collect::<Vec<_>>();
-    if input_points
-        .iter()
-        .any(|point| !point.x.is_finite() || !point.y.is_finite())
-    {
-        return None;
-    }
-    let callbacks =
-        oblique_v1::prepare_selected_v1_stream(&input_points, size, curve_enabled, tool_type)?;
-    let runtime = oblique::ObliqueRuntime {
-        k: oblique::DEFAULT_K,
-        inverse_scale: [1.0, 1.0],
-    };
-    let native = oblique::prepare_addpoint_stream_with_boundaries(
-        &callbacks.pairs,
-        size as u32,
-        runtime,
-        &callbacks.redraw_line_ends,
-        callbacks.terminal_start,
-    )?;
-    if native.triangles.is_empty() {
-        return None;
-    }
-    Some(native)
-}
-
-/// ObjectStroke defaults missing StrokeType to zero and maps stored values >=3
-/// to zero in GetStrokeType. Type zero is the only Drawing GL path that assigns
-/// the ISPPenCanvas consumed by Oblique V4's inverse-scale lookup.
-fn effective_oblique_stroke_type(raw: Option<u16>) -> u16 {
-    let raw = raw.unwrap_or(0);
-    if raw >= 3 { 0 } else { raw }
-}
-
-/// Model `Pen::SetSize` before V4's `FCVTZU` conversion. The setter clamps
-/// finite values to this range; mesh traversal has separate work budgets.
-fn oblique_native_size(size: f32) -> Option<f32> {
-    size.is_finite().then_some(size.clamp(0.4, 800.0))
-}
-
-fn effective_oblique_version(setting: Option<&str>) -> Option<i32> {
-    // Drawing applies the saved setting to the ObliquePen instance before
-    // selecting its drawable. The plugin starts at V4; the inherited setter
-    // resets null to V1, leaves an empty token stream unchanged, and parses
-    // only the first nonempty semicolon token with C atoi semantics.
-    // ObliquePen::GetStrokeDrawableGL clamps the signed version to 1..=4;
-    // Pen::getVersion itself only reads the stored member.
-    let Some(setting) = setting else {
-        return Some(1);
-    };
-    let Some(token) = setting.split(';').find(|token| !token.is_empty()) else {
-        return Some(4);
-    };
-    let parsed = native_atoi(token)?;
-    if parsed == -1 {
-        return Some(4);
-    }
-    Some(if parsed == 0 { 1 } else { parsed }.clamp(1, 4))
-}
-
-fn native_atoi(token: &str) -> Option<i32> {
-    let bytes = token.as_bytes();
-    let mut index = 0;
-    while bytes
-        .get(index)
-        .is_some_and(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c))
-    {
-        index += 1;
-    }
-    let number_start = index;
-    if bytes
-        .get(index)
-        .is_some_and(|byte| matches!(byte, b'+' | b'-'))
-    {
-        index += 1;
-    }
-    let digits_start = index;
-    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-        index += 1;
-    }
-    if index == digits_start {
-        return Some(0);
-    }
-    token[number_start..index].parse().ok()
 }
 
 #[cfg(test)]

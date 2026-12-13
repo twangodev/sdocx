@@ -1,4 +1,4 @@
-use super::super::{effective_oblique_version, oblique_native_size, prepare_oblique_mesh};
+use super::{effective_oblique_version, oblique_native_size, prepare_oblique_mesh};
 use crate::Stroke;
 use crate::ink::tests::oblique_stroke;
 use crate::ink::{
