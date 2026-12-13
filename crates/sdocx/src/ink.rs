@@ -907,44 +907,9 @@ pub(crate) fn saved_airbrush_argb_with_extra_tools(
     Some(rendering.style.color_argb.unwrap_or(0xff00_0000))
 }
 
-// The captured Marker controls use saved ARGB alpha; absent color resolves to
-// the native Model's opaque-black default. Geometry remains approximate.
-pub(crate) fn saved_legacy_marker_argb(stroke: &Stroke) -> Option<u32> {
-    legacy_marker_argb(stroke, false)
-}
-
-pub(crate) fn legacy_marker_profile_argb(stroke: &Stroke) -> Option<u32> {
-    legacy_marker_argb(stroke, true)
-}
-
-fn legacy_marker_argb(stroke: &Stroke, allow_profile_settings: bool) -> Option<u32> {
-    let rendering = stroke.rendering.as_ref()?;
-    let properties = &rendering.properties;
-    if rendering.pen_name.as_deref() != Some("com.samsung.android.sdk.pen.pen.preload.Marker")
-        || !matches!(
-            rendering.advanced_settings.as_deref(),
-            None | Some("" | "1;")
-        )
-        || (rendering.advanced_settings.is_some() && !allow_profile_settings)
-        || rendering.tool_type_raw != 2
-        || !properties.compressed
-        || properties.replay_only
-        || properties.eraser
-        || properties.fixed_width
-        || properties.alpha_lock
-        || properties.fixed_opacity
-        || properties.rainbow_effect
-        || properties.straighten
-        || properties.reveal_mode
-        || rendering
-            .style
-            .stroke_type_raw
-            .is_some_and(|value| value != 0)
-    {
-        return None;
-    }
-    Some(rendering.style.color_argb.unwrap_or(0xff00_0000))
-}
+#[cfg(feature = "pdf")]
+pub(crate) use legacy_marker_mesh::legacy_marker_profile_argb;
+pub(crate) use legacy_marker_mesh::saved_legacy_marker_argb;
 
 // V1 and V4 use RTV1's MAX coverage pass followed by one source-color
 // composite. That paint contract does not depend on V4's display-dependent
