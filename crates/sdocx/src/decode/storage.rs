@@ -1,11 +1,13 @@
+use super::binary::Reader;
+use super::frame::Mask;
+use super::layer::parse_layer_metadata;
+use super::note::StoredNote;
+use super::object::ObjectBaseSource;
+use super::stroke::decode_stroke;
 use crate::ParseLimits;
-use crate::decode::binary::Reader;
-use crate::decode::frame::Mask;
-use crate::decode::note::StoredNote;
 use crate::error::{Error, Result, check_limit};
 use crate::report::ParseReport;
-use crate::{Document, ObjectType};
-use crate::{EndTagSource, StoredEndTag};
+use crate::{Document, EndTagSource, ObjectType, StoredEndTag};
 
 const LAYER_HEADER_MIN_SIZE: usize = 14;
 const LAYER_HEADER_MAX_SIZE: usize = 16 * 1024;
@@ -205,7 +207,7 @@ impl StoredLayer {
         let header = page_bytes
             .get(self.header_offset..end)
             .ok_or_else(|| Error::Format("layer header is outside its page".into()))?;
-        crate::layer::parse_layer_metadata(header, self.header_offset, limits)
+        parse_layer_metadata(header, self.header_offset, limits)
     }
 }
 
@@ -233,7 +235,7 @@ impl StoredObject {
         if self.object_type != ObjectType::Stroke {
             return Err(Error::Format("object is not a stroke".into()));
         }
-        crate::decode::decode_stroke(
+        decode_stroke(
             self.payload(page_bytes)
                 .ok_or_else(|| Error::Format("object payload is outside its page".into()))?,
             limits,
@@ -244,17 +246,14 @@ impl StoredObject {
     /// Unknown objects without a supported base frame return a format error.
     pub fn base_metadata(&self, page_bytes: &[u8]) -> Result<crate::ObjectMetadata> {
         self.base_source(page_bytes)
-            .map(crate::decode::object::ObjectBaseSource::into_owned)
+            .map(ObjectBaseSource::into_owned)
     }
 
-    pub(crate) fn base_source<'a>(
-        &self,
-        page_bytes: &'a [u8],
-    ) -> Result<crate::decode::object::ObjectBaseSource<'a>> {
+    pub(crate) fn base_source<'a>(&self, page_bytes: &'a [u8]) -> Result<ObjectBaseSource<'a>> {
         let payload = self
             .payload(page_bytes)
             .ok_or_else(|| Error::Format("object payload is outside its page".into()))?;
-        crate::decode::object::ObjectBaseSource::read(&mut Reader::new(payload, "object payload"))
+        ObjectBaseSource::read(&mut Reader::new(payload, "object payload"))
     }
 
     /// Borrow this object's payload from its original uncompressed `.page` bytes.

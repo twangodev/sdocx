@@ -1,5 +1,5 @@
-use crate::decode::binary::Reader;
-use crate::decode::frame::Mask;
+use super::binary::Reader;
+use super::frame::Mask;
 use crate::{Error, ParseLimits, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

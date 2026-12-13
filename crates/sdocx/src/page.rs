@@ -4,6 +4,7 @@ use crate::archive::MediaResolver;
 use crate::decode::binary::Reader;
 use crate::decode::note::parse_page_text_box;
 use crate::decode::object::read_bbox;
+use crate::decode::storage::{StoredObject, StoredPage};
 use crate::decode::{decode_stroke, decode_stroke_after_base};
 use crate::error::{Error, Result, check_limit};
 use crate::formula::FormulaResources;
@@ -11,7 +12,6 @@ use crate::image::{decode_image, decode_text_images};
 use crate::progress::WorkProgress;
 use crate::report::{DiagnosticCode, ParseWarnings};
 use crate::shape::{decode_line, decode_shape};
-use crate::storage::{StoredObject, StoredPage};
 use crate::{
     BoundingBox, Color, ObjectType, Page, PageElement, PageTemplate, PageTemplateSource,
     PdfPaperRecord, PdfPaperRectangle,

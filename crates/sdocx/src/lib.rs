@@ -22,7 +22,6 @@ mod image;
 mod ink;
 #[cfg(feature = "render")]
 mod ink_raster;
-mod layer;
 mod layout;
 mod math;
 mod model;
@@ -35,7 +34,6 @@ mod render;
 mod report;
 mod shape;
 mod shape_paint_source;
-mod storage;
 /// Restricted source-driven TapePen pattern rasterization.
 pub mod tapepen_pattern;
 
@@ -59,7 +57,6 @@ pub use ink::{
     RectStamp, prepare_stroke, render_crayon2_host_grid_svg, render_crayon2_host_svg,
     sample_brushpen_glv10_host,
 };
-pub use layer::LayerMetadata;
 pub use layout::{
     BodyTextCaptureWindow, BodyTextReflow, BodyTextSlice, LayoutDocument, LayoutPage,
     PageSelectionError, layout_document, layout_document_with_progress, parse_page_selection,
@@ -98,12 +95,6 @@ pub use shape::{
 pub use shape_paint_source::{
     ColorPaintSource, GradientStopSource, ImagePaintSource, NinePatchSource, PaintFloat32,
     PatternPaintSource, ShapePaintSource,
-};
-pub use storage::{
-    PageManifest, PageManifestEntry, ParsedDocument, StoredArchivePage, StoredLayer, StoredObject,
-    StoredPage, StoredPageHeader, StoredPageLayers, parse_page_manifest_bytes,
-    parse_page_manifest_bytes_with_limits, parse_stored_page_bytes,
-    parse_stored_page_bytes_with_limits,
 };
 
 use std::fs::File;
