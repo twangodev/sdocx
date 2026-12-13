@@ -79,6 +79,13 @@ struct GlyphInkKey {
     glyph_id: u16,
 }
 
+// The default font book survives across documents. Bound both the number
+// of entries and the size of each standalone cluster retained by a face.
+const MAX_CACHED_CLUSTERS: usize = 512;
+const MAX_CLUSTER_BYTES: usize = 32;
+const MAX_CLUSTER_GLYPHS: usize = 32;
+type ClusterCache = Mutex<HashMap<Box<str>, Arc<[ShapedGlyph]>>>;
+
 #[derive(Clone)]
 pub struct ResolvedFace {
     pub id: ID,
@@ -90,6 +97,7 @@ pub struct ResolvedFace {
     svg_family: Arc<str>,
     cached_face_index: u32,
     positioning: Arc<paint_shaping::FacePositioningCache>,
+    standalone_shapes: Arc<ClusterCache>,
     ink_bounds: Arc<Mutex<HashMap<GlyphInkKey, Option<rustybuzz::ttf_parser::Rect>>>>,
     has_cbdt_table: bool,
     pub index: u32,
@@ -378,6 +386,7 @@ impl FontBook {
             svg_family,
             cached_face_index: index,
             positioning: Arc::default(),
+            standalone_shapes: Arc::default(),
             data,
             ink_bounds: Arc::new(Mutex::new(HashMap::new())),
             index,
@@ -534,6 +543,36 @@ impl ResolvedFace {
         Ok(ink)
     }
 
+    /// Shape one cluster in isolation, with the browser's left-to-right defaults.
+    pub(crate) fn standalone_ltr_shape(&self, text: &str) -> Result<Arc<[ShapedGlyph]>, FontError> {
+        let cacheable = self.index == self.cached_face_index && text.len() <= MAX_CLUSTER_BYTES;
+        if cacheable
+            && let Some(hit) = self
+                .standalone_shapes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(text)
+        {
+            return Ok(Arc::clone(hit));
+        }
+        // Shape outside the lock so independent renderers can use the same face.
+        let mut buffer = UnicodeBuffer::new();
+        buffer.push_str(text);
+        buffer.set_direction(Direction::LeftToRight);
+        let glyphs: Arc<[ShapedGlyph]> = self.shape(buffer, &[])?.glyphs.into();
+        if cacheable && glyphs.len() <= MAX_CLUSTER_GLYPHS {
+            let mut cache = self
+                .standalone_shapes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if cache.len() == MAX_CACHED_CLUSTERS {
+                cache.clear();
+            }
+            cache.insert(text.into(), Arc::clone(&glyphs));
+        }
+        Ok(glyphs)
+    }
+
     pub fn shape(
         &self,
         mut buffer: UnicodeBuffer,
@@ -652,6 +691,36 @@ mod tests {
             );
             assert_eq!(face.clone().is_bitmap_font(), face.is_bitmap_font());
         }
+    }
+
+    #[test]
+    fn standalone_shapes_follow_the_current_collection_face() {
+        let book = font_book(super::collection_fixture::roboto_dejavu());
+        let original = book.resolve("Roboto", false, false).unwrap();
+        let target = book.resolve("DejaVu Sans", false, false).unwrap();
+        let first = original.standalone_ltr_shape("A").unwrap();
+        let hit = original.clone().standalone_ltr_shape("A").unwrap();
+        assert!(Arc::ptr_eq(&first, &hit));
+        let mut retargeted = original.clone();
+        retargeted.index = target.index;
+        let expected = target.standalone_ltr_shape("A").unwrap();
+        assert_ne!(first, expected);
+        assert_eq!(retargeted.standalone_ltr_shape("A").unwrap(), expected);
+        assert_eq!(original.standalone_ltr_shape("A").unwrap(), first);
+    }
+
+    #[test]
+    fn standalone_cluster_cache_has_bounded_entries() {
+        let book = font_book(super::collection_fixture::roboto_dejavu());
+        let face = book.resolve("Roboto", false, false).unwrap();
+        let long = "A".repeat(MAX_CLUSTER_BYTES + 1);
+        let uncached = face.standalone_ltr_shape(&long).unwrap();
+        assert_eq!(uncached.len(), long.len());
+        assert!(face.standalone_shapes.lock().unwrap().is_empty());
+        for i in 0..=MAX_CACHED_CLUSTERS {
+            face.standalone_ltr_shape(&i.to_string()).unwrap();
+        }
+        assert!(face.standalone_shapes.lock().unwrap().len() <= MAX_CACHED_CLUSTERS);
     }
 
     #[test]
