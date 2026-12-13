@@ -12,7 +12,7 @@ use crate::progress::WorkProgress;
 use crate::report::{DiagnosticCode, ParseWarnings};
 use crate::shape::{decode_line, decode_shape};
 use crate::storage::{StoredObject, StoredPage};
-use crate::types::{
+use crate::{
     BoundingBox, Color, ObjectType, Page, PageElement, PageTemplate, PageTemplateSource,
     PdfPaperRecord, PdfPaperRectangle,
 };

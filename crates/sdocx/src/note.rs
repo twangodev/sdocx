@@ -3,7 +3,7 @@ use crate::error::{Error, Result, check_limit};
 use crate::frame::{Frame, Mask};
 use crate::object::ObjectPlacement;
 use crate::table::{TableRecord, read_column_widths, read_sized_border};
-use crate::types::{
+use crate::{
     BoundingBox, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType, RichTextBox,
     RichTextCodeBlock, RichTextObjectContent, RichTextObjectSpan, RichTextParagraph,
     RichTextParagraphType, RichTextRun, RichTextSection, RichTextSpan, RichTextSpanType,

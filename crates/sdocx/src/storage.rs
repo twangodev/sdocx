@@ -5,7 +5,7 @@ use crate::error::{Error, Result, check_limit};
 use crate::frame::Mask;
 use crate::note::StoredNote;
 use crate::report::ParseReport;
-use crate::types::{Document, ObjectType};
+use crate::{Document, ObjectType};
 
 const LAYER_HEADER_MIN_SIZE: usize = 14;
 const LAYER_HEADER_MAX_SIZE: usize = 16 * 1024;

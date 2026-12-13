@@ -34,6 +34,7 @@ mod layer;
 mod layout;
 mod math;
 mod media;
+mod model;
 mod note;
 mod note_metadata;
 mod object;
@@ -55,7 +56,6 @@ mod table;
 /// Restricted source-driven TapePen pattern rasterization.
 pub mod tapepen_pattern;
 mod text_index;
-mod types;
 
 pub use archive_resource::{
     ArchiveResource, ArchiveResourceContent, ArchiveResourceError, ArchiveResourceResolver,
@@ -88,6 +88,7 @@ pub use media::{
     MediaManifest, MediaManifestEntry, parse_media_manifest_bytes,
     parse_media_manifest_bytes_with_limits,
 };
+pub use model::*;
 pub use note::{StoredNote, StoredNoteHeader, parse_note_bytes, parse_note_bytes_with_limits};
 pub use note_metadata::{
     NoteApplicationVersion, NoteAttachment, NoteAuthor, NoteLocation, NoteMetadata, NotePageEdit,
@@ -142,7 +143,6 @@ pub use stroke_metadata::{
     StrokeMetadata, StrokeProperties, StrokeRendering, StrokeResources, StrokeStyle,
 };
 pub use table::{TableAutoFit, TableBorder, TableEdgeStyle, TableRecordMetadata, TableStyle};
-pub use types::*;
 
 use std::fs::File;
 use std::io::Cursor;

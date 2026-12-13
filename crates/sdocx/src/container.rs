@@ -18,8 +18,8 @@ use crate::storage::{
     ParsedDocument, StoredArchivePage, parse_page_manifest_bytes_with_limits,
     parse_stored_page_bytes_with_limits,
 };
-use crate::types::{Document, DocumentMetadata, FormatVersion, MediaAsset, Page};
 use crate::{ArchiveResource, ArchiveResourceContent};
+use crate::{Document, DocumentMetadata, FormatVersion, MediaAsset, Page};
 use crate::{ParseLimits, ParseOptions, Progress, ProgressStage};
 
 const PROTECTED_DOCUMENT_MARKER: &[u8] = b"Document for S-Pen SDK";
@@ -595,7 +595,7 @@ mod tests {
     use std::io::Cursor;
 
     use super::{ParsedPageRecord, media_archive_id, order_page_records, parse_from_reader};
-    use crate::types::{BoundingBox, Page};
+    use crate::{BoundingBox, Page};
     use crate::{Error, ParseOptions};
 
     fn page(uuid: &str) -> Page {
