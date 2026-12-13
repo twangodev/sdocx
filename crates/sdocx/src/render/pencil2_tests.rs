@@ -1,6 +1,8 @@
 //! Paired scene transport controls for the fixed-resolution Pencil2 hypothesis.
+use super::vector::color_hex;
 use super::vector::{FinishedRetainedScene, Image};
 use super::*;
+use crate::Page;
 use crate::ink::pencil2::device_raster;
 
 fn png(image: &[[u8; 4]]) -> Vec<u8> {

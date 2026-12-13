@@ -1,23 +1,19 @@
 //! Presentation-oriented Svg rendering for parsed Samsung Notes documents.
 
-use crate::model::ObjectPlacement;
-use crate::progress::WorkProgress;
 use crate::{Progress, ProgressStage};
 
-use crate::{
-    BoundingBox, Color, Document, LayoutDocument, MediaAsset, Page, PageElement, Stroke,
-    layout_document,
-};
-use crate::{PageObject, PageObjectContent, model::composition::RenderPass};
+use crate::{BoundingBox, Color, Document, LayoutDocument, Stroke, layout_document};
+
 use std::cell::Cell;
 use std::ops::Range;
 use vector::{
-    Blend, BoundedContours, Circle, Data, Group, Line, LineCap, LineJoin, PageTemplate, Paint,
-    Path, Rectangle, ReplayPart, ReplayPath, Scene, Styled, Svg, Transform, ViewBox, color_hex,
-    coordinate, decimal,
+    BoundedContours, Circle, Data, Group, Line, LineCap, LineJoin, Paint, Path, Rectangle,
+    ReplayPart, ReplayPath, Scene, Styled, Transform, coordinate, decimal,
 };
 
 mod airbrush;
+#[cfg(test)]
+use vector::{Svg, ViewBox};
 mod arrows;
 mod calligraphy;
 mod code;
@@ -66,7 +62,6 @@ mod body;
 pub use body::DocumentTextCache;
 #[cfg(feature = "pdf")]
 pub(crate) use body::{BodyQueryObservation, ContinuousBodyQuerySnapshot};
-use body::{PreparedBodyText, page_text_renderer};
 #[cfg(feature = "pdf")]
 mod native_ink;
 mod page;
@@ -75,25 +70,26 @@ mod placed;
 mod shapes;
 #[cfg(test)]
 use shapes::{native_svg_path, shape_paint};
+mod stroke;
+use stroke::StrokeDispatch;
 mod table;
 mod text;
 #[cfg(feature = "pdf")]
 pub(crate) use native_ink::{NativeInkPayload, NativeInkRegistry};
 #[cfg(feature = "pdf")]
 pub(crate) use text::native::{NativePdfPainter, NativeTextRegistry};
-use text::{render_placed_text, render_text_box};
 mod viewport;
 #[cfg(test)]
 use crate::ink::stroke_paint;
 use crate::ink::{normalized_stroke_width, stroke_source_color};
 use crate::theme::argb_rgb;
 pub(crate) use crate::theme::{RenderColorMode, RenderTheme};
+use text::TextSettings;
 #[cfg(test)]
 use text::sanitize_hyperlink_target;
 pub use text::{ObjectDiagnostic, ObjectDiagnosticKind, TextDiagnostic, TextDiagnosticKind};
 #[cfg(test)]
 use text::{StyledText, TextContext};
-use text::{TextRenderer, TextSettings};
 use viewport::Viewport;
 mod chinesebrush;
 #[cfg(test)]
@@ -111,6 +107,7 @@ pub use options::{
     Pencil3RenderProfile, RenderOptions, SimpleBrushRenderProfile,
 };
 
+pub(crate) use pdf_slice::{PageSceneRequest, PageSlice};
 /// A page background retained in the document but omitted from SVG rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -165,72 +162,6 @@ impl RenderedPage {
             paint_diagnostics: Vec::new(),
             background_diagnostics: Vec::new(),
         }
-    }
-}
-
-impl DocumentTextCache {
-    /// Render a visible page, sharing compatible body measurements with prior calls.
-    pub fn render_layout_page_svg(
-        &mut self,
-        document: &Document,
-        layout: &LayoutDocument,
-        page_index: usize,
-        options: &RenderOptions,
-        fonts: &fonts::FontBook,
-    ) -> Option<RenderedPage> {
-        self.render_layout_page_svg_with_progress(
-            document,
-            layout,
-            page_index,
-            options,
-            fonts,
-            &mut |_| {},
-        )
-    }
-
-    /// Render the same vector scene while observing preparation and object composition.
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_layout_page_svg_with_progress(
-        &mut self,
-        document: &Document,
-        layout: &LayoutDocument,
-        page_index: usize,
-        options: &RenderOptions,
-        fonts: &fonts::FontBook,
-        observer: &mut dyn FnMut(Progress),
-    ) -> Option<RenderedPage> {
-        let page = layout.pages.get(page_index)?;
-        observer(Progress::pending(ProgressStage::Preparing));
-        self.bind(document, options, fonts);
-        Some(self.render_bound_svg(
-            document,
-            PageSceneRequest::full_page(page),
-            options,
-            fonts,
-            PageRenderMode::Svg,
-            observer,
-        ))
-    }
-
-    /// Render sample-addressable replay using the same retained body measurements.
-    pub fn render_layout_page_replay_svg(
-        &mut self,
-        document: &Document,
-        layout: &LayoutDocument,
-        page_index: usize,
-        options: &RenderOptions,
-        fonts: &fonts::FontBook,
-    ) -> Option<RenderedPage> {
-        let page = layout.pages.get(page_index)?;
-        self.bind(document, options, fonts);
-        Some(self.render_bound_svg(
-            document,
-            PageSceneRequest::full_page(page),
-            options,
-            fonts,
-            PageRenderMode::Replay,
-            &mut |_| {},
-        ))
     }
 }
 
@@ -340,8 +271,6 @@ pub(crate) struct RenderedScene {
     pub text_error: Option<String>,
 }
 
-pub(crate) use pdf_slice::{PageSceneRequest, PageSlice};
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PageRenderMode {
     Svg,
@@ -351,6 +280,70 @@ enum PageRenderMode {
 }
 
 impl DocumentTextCache {
+    /// Render a visible page, sharing compatible body measurements with prior calls.
+    pub fn render_layout_page_svg(
+        &mut self,
+        document: &Document,
+        layout: &LayoutDocument,
+        page_index: usize,
+        options: &RenderOptions,
+        fonts: &fonts::FontBook,
+    ) -> Option<RenderedPage> {
+        self.render_layout_page_svg_with_progress(
+            document,
+            layout,
+            page_index,
+            options,
+            fonts,
+            &mut |_| {},
+        )
+    }
+
+    /// Render the same vector scene while observing preparation and object composition.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_layout_page_svg_with_progress(
+        &mut self,
+        document: &Document,
+        layout: &LayoutDocument,
+        page_index: usize,
+        options: &RenderOptions,
+        fonts: &fonts::FontBook,
+        observer: &mut dyn FnMut(Progress),
+    ) -> Option<RenderedPage> {
+        let page = layout.pages.get(page_index)?;
+        observer(Progress::pending(ProgressStage::Preparing));
+        self.bind(document, options, fonts);
+        Some(self.render_bound_svg(
+            document,
+            PageSceneRequest::full_page(page),
+            options,
+            fonts,
+            PageRenderMode::Svg,
+            observer,
+        ))
+    }
+
+    /// Render sample-addressable replay using the same retained body measurements.
+    pub fn render_layout_page_replay_svg(
+        &mut self,
+        document: &Document,
+        layout: &LayoutDocument,
+        page_index: usize,
+        options: &RenderOptions,
+        fonts: &fonts::FontBook,
+    ) -> Option<RenderedPage> {
+        let page = layout.pages.get(page_index)?;
+        self.bind(document, options, fonts);
+        Some(self.render_bound_svg(
+            document,
+            PageSceneRequest::full_page(page),
+            options,
+            fonts,
+            PageRenderMode::Replay,
+            &mut |_| {},
+        ))
+    }
+
     fn render_bound_svg(
         &mut self,
         document: &Document,
@@ -461,22 +454,6 @@ impl MontblancMode {
     }
 }
 
-struct BrushPolicy<'a> {
-    options: &'a RenderOptions,
-    simplebrush_profile: Option<simplebrush::Profile>,
-    montblanc_mode: MontblancMode,
-}
-
-impl<'a> BrushPolicy<'a> {
-    fn new(options: &'a RenderOptions) -> Self {
-        Self {
-            options,
-            simplebrush_profile: simplebrush::resolve_profile(options),
-            montblanc_mode: MontblancMode::from_options(options),
-        }
-    }
-}
-
 struct RenderBudgets {
     inkpen2_half_grid_budget: Cell<inkpen2_half_grid::Budget>,
     marker2_remaining_vertices: Cell<usize>,
@@ -538,30 +515,6 @@ impl RenderBudgets {
             simplebrush_long_remaining_stamps: Cell::new(4_096),
             montblanc_remaining_patches: Cell::new(32_768),
         }
-    }
-}
-
-enum PageStrokeTarget {
-    Canonical {
-        page_size: [u32; 2],
-        replay_index: Option<usize>,
-        slice: Option<PageSlice>,
-    },
-    Compatibility {
-        replay_index: Option<usize>,
-    },
-}
-
-impl PageStrokeTarget {
-    fn is_canonical_full_page(&self) -> bool {
-        matches!(
-            self,
-            Self::Canonical {
-                replay_index: None,
-                slice: None,
-                ..
-            }
-        )
     }
 }
 
@@ -704,12 +657,6 @@ fn magicpen_v1_contours(
     Some(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StrokeDispatch {
-    Handled,
-    Fallback,
-}
-
 fn try_render_fountain_profile(
     svg: &mut Scene,
     stroke: &Stroke,
@@ -808,11 +755,11 @@ fn try_render_marker_output_profile(
     svg: &mut Scene,
     stroke: &Stroke,
     paint: &crate::PreparedStroke<'_>,
-    policy: &BrushPolicy<'_>,
+    options: &RenderOptions,
     budgets: &RenderBudgets,
 ) -> StrokeDispatch {
-    let marker3_output_scale = policy.options.marker3_output_scale;
-    let marker2_output_scale = policy.options.marker2_output_scale;
+    let marker3_output_scale = options.marker3_output_scale;
+    let marker2_output_scale = options.marker2_output_scale;
     let marker2_remaining_vertices = &budgets.marker2_remaining_vertices;
     if marker2_output_scale == Some(2)
         && paint.profile == Some("Marker2")
@@ -861,270 +808,6 @@ fn try_render_marker_output_profile(
         return StrokeDispatch::Handled;
     }
     StrokeDispatch::Fallback
-}
-
-fn render_stroke(
-    svg: &mut Scene,
-    stroke: &Stroke,
-    theme: RenderTheme,
-    target: PageStrokeTarget,
-    calligraphy_session: &mut crate::ink::calligraphy::CalligraphySession,
-    policy: &BrushPolicy<'_>,
-    budgets: &RenderBudgets,
-) {
-    // Saved ObjectDrawing admission requires at least two source points before
-    // pen-name dispatch. Keep the context-free prepare_stroke compatibility
-    // path unchanged; this renderer only paints persisted page objects.
-    if stroke.points.len() <= 1 {
-        return;
-    }
-
-    let full_page = target.is_canonical_full_page();
-    let (viewport, replay_index, slice) = match target {
-        PageStrokeTarget::Canonical {
-            page_size,
-            replay_index,
-            slice,
-        } => (page_size, replay_index, slice),
-        PageStrokeTarget::Compatibility { replay_index } => {
-            let mut paint = crate::prepare_stroke(stroke, false);
-            apply_context_stroke_theme(stroke, theme, &mut paint);
-            render_page_stroke_paint(svg, &paint, replay_index, None);
-            return;
-        }
-    };
-
-    let options = policy.options;
-    if try_render_fountain_profile(svg, stroke, theme, replay_index, slice, options)
-        == StrokeDispatch::Handled
-    {
-        return;
-    }
-    if let Some(profile) = options.chinesebrush_profile
-        && (options
-            .chinesebrush_fwidth_output_profile
-            .is_none_or(|output| {
-                output.pixels_per_page_unit.is_finite() && output.pixels_per_page_unit > 0.0
-            }))
-        && let Some(ink) =
-            chinesebrush::prepare(stroke, profile, options.chinesebrush_fwidth_output_profile)
-    {
-        chinesebrush::render(svg, &ink, replay_index);
-        return;
-    }
-    if options.old_pencil_svg_profile
-        && full_page
-        && viewport == [1920, 1080]
-        && old_pencil::render(
-            svg,
-            stroke,
-            theme,
-            &budgets.old_pencil_remaining_stamps,
-            &budgets.old_pencil_remaining_points,
-        )
-    {
-        return;
-    }
-    if let Some(profile) = options.pencil3_profile
-        && let Some(ink) = prepare_pencil3_v3(stroke, profile, theme, viewport)
-    {
-        let context = pencil3_paint_context(profile);
-        let page_y_range = slice.map(|slice| {
-            let top = f64::from(slice.y());
-            (top, top + f64::from(slice.height()))
-        });
-        if pencil3::render_slice(svg, &ink, context, replay_index, page_y_range) {
-            return;
-        }
-    }
-    if let Some(profile) = options.airbrush_profile
-        && airbrush::try_render(svg, stroke, theme, viewport, profile, replay_index)
-    {
-        return;
-    }
-    if full_page
-        && try_render_montblanc_profile(
-            svg,
-            stroke,
-            theme,
-            viewport,
-            policy.montblanc_mode,
-            &budgets.montblanc_remaining_patches,
-        ) == StrokeDispatch::Handled
-    {
-        return;
-    }
-    // SimpleBrush stamps lack source-sample and terminal boundaries for replay.
-    if replay_index.is_none()
-        && simplebrush::try_render(
-            svg,
-            stroke,
-            theme,
-            viewport,
-            slice,
-            policy.simplebrush_profile,
-            budgets,
-        ) == StrokeDispatch::Handled
-    {
-        return;
-    }
-    if replay_index.is_none()
-        && let Some(scale) = options.inkpen2_v1_output_scale
-        && let Some(ink) = prepare_inkpen2_v1(stroke, options.inkpen2_profile, theme, scale)
-    {
-        render_inkpen2_v9(svg, &ink, None);
-        return;
-    }
-    if let Some(ink) = prepare_inkpen2_v9(stroke, options.inkpen2_profile, theme) {
-        render_inkpen2_v9(svg, &ink, replay_index);
-        return;
-    }
-    if viewport.iter().all(|dimension| *dimension > 0)
-        && let Some(ink) = crate::ink::prepare_magicpen_v1_source(stroke)
-        && let Some(path) = magicpen_v1_vector_path(
-            &ink,
-            replay_index.is_some(),
-            options
-                .magicpen_output_scale
-                .filter(|scale| matches!(scale, 1 | 2 | 4))
-                .filter(|_| full_page)
-                .unwrap_or(1),
-        )
-    {
-        let color = theme.stroke_foreground(stroke, ink.argb);
-        let opacity = f64::from((ink.argb >> 24) as u8) / 255.0;
-        if options.magicpen_host_minimum_dot_grid
-            && options.magicpen_output_scale == Some(1)
-            && full_page
-            && let Some(cell) = magicpen_minimum_dot_cell(&ink.records, viewport)
-        {
-            if let MagicPenMinimumDot::Cell { x, y, alpha } = cell {
-                svg.push(
-                    Rectangle::new()
-                        .x(f64::from(x))
-                        .y(f64::from(y))
-                        .width(1.0)
-                        .height(1.0)
-                        .fill(Paint::from_hex(&color))
-                        .fill_opacity(alpha * opacity),
-                );
-            }
-            return;
-        }
-        svg.with_replay_stroke(replay_index, |svg, _| {
-            let path = path.fill(Paint::from_hex(&color));
-            if opacity == 1.0 {
-                svg.push(path);
-            } else {
-                svg.push(Group::new().opacity(opacity).add(path));
-            }
-        });
-        return;
-    }
-    if viewport.iter().all(|dimension| *dimension > 0)
-        && let Some((path, argb)) = page_inkpen_vector_path(stroke, options, replay_index.is_some())
-    {
-        let color = theme.stroke_foreground(stroke, argb);
-        let opacity = f64::from((argb >> 24) as u8) / 255.0;
-        svg.with_replay_stroke(replay_index, |svg, _| {
-            let path = path.fill(Paint::from_hex(&color));
-            svg.push(Group::new().opacity(opacity).add(path));
-        });
-        return;
-    }
-    match crate::ink::calligraphy::prepare_model_stroke(calligraphy_session, stroke) {
-        crate::ink::calligraphy::CalligraphyAdmission::Mesh(mesh) => {
-            let outcome = svg.with_replay_stroke(replay_index, |svg, replay| {
-                calligraphy::render_model(svg, &mesh, replay)
-            });
-            if outcome.is_ok() {
-                return;
-            }
-        }
-        crate::ink::calligraphy::CalligraphyAdmission::NotCalligraphy
-        | crate::ink::calligraphy::CalligraphyAdmission::Unsupported(_) => {}
-    }
-    let mut paint = if let Some(scale) = options.fountain_v16_output_scale() {
-        prepare_context_stroke_with_fountain_v16_scale(stroke, theme, scale)
-    } else {
-        prepare_context_stroke_with_theme(stroke, theme)
-    };
-    if full_page
-        && let Some(profile) = options.defaultpen_output_scale
-        && paint.ordered_disk_replay.is_some()
-        && let Some(radii) = paint.dot_radii.as_mut()
-    {
-        let scale = match profile {
-            DefaultPenOutputScale::Half => 0.5,
-            DefaultPenOutputScale::One => 1.0,
-            DefaultPenOutputScale::Two => 2.0,
-            DefaultPenOutputScale::Four => 4.0,
-            DefaultPenOutputScale::Eight => 8.0,
-        };
-        for radius in radii {
-            *radius = (*radius - 0.2 / scale).max(0.0);
-        }
-    }
-    if paint.profile == Some("Marker3")
-        && paint
-            .dot_radii
-            .as_ref()
-            .is_some_and(|radii| !radii.is_empty() && radii.iter().all(|&radius| radius == 0.0))
-    {
-        return;
-    }
-    if full_page
-        && try_render_marker_output_profile(svg, stroke, &paint, policy, budgets)
-            == StrokeDispatch::Handled
-    {
-        return;
-    }
-    if full_page
-        && matches!(options.marker4_v7_finger_output_scale, Some(1 | 2 | 4))
-        && let Some(ink) = crate::ink::marker4::prepare_v7_finger_bounded(
-            stroke,
-            &budgets.marker4_v7_remaining_stamps,
-        )
-    {
-        paint.replace_geometry(crate::ink::PreparedGeometry::RectangularStamps {
-            points: ink.points,
-            sample_ends: ink.sample_ends,
-            stamp: ink.stamp,
-        });
-        paint.opacity = ink.opacity;
-    }
-    if replay_index.is_none()
-        && let Some(profile) = options.legacy_marker_centerline_profile
-        && let Some(points) = crate::ink::legacy_marker_mesh::prepare(
-            stroke,
-            [profile.screen_width, profile.screen_height],
-        )
-    {
-        paint.replace_geometry(crate::ink::PreparedGeometry::UnindexedPolyline { points });
-        if let Some((argb, size)) = stroke.rendering.as_ref().and_then(|r| {
-            if matches!(r.advanced_settings.as_deref(), Some("" | "1;")) {
-                Some((r.style.color_argb.unwrap_or(0xff00_0000), r.style.pen_size?))
-            } else {
-                None
-            }
-        }) {
-            paint.width = f64::from(size.clamp(0.4, 800.0).trunc());
-            paint.opacity = f64::from(argb >> 24) / 255.0;
-            paint.color = theme.stroke_foreground(stroke, argb);
-        }
-    }
-    if paint.profile == Some("FountainPen")
-        && paint.dot_directions.is_some()
-        && let Some(profile) = options.fountain_v14_output_scale_profile
-        && fountain::valid_v14_scale(profile.pixels_per_page_unit)
-    {
-        crate::ink::apply_fountain_v14_output_scale(
-            &mut paint,
-            stroke,
-            profile.pixels_per_page_unit,
-        );
-    }
-    render_page_stroke_paint(svg, &paint, replay_index, slice);
 }
 
 fn render_page_stroke_paint(

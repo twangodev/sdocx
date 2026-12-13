@@ -85,21 +85,23 @@ fn legacy_marker_argb_alpha_survives_svg_and_pdf() {
         stroke.orientations = [0.0_f32, 0.2, 0.4, 0.6].map(f64::from).to_vec();
         let mut scene = Scene::new(Svg::new().width(1920).height(1080));
         let options = RenderOptions::default();
-        let budgets = RenderBudgets::new(&options);
-        budgets.simplebrush_remaining_stamps.set(usize::MAX);
-        budgets.montblanc_remaining_patches.set(usize::MAX);
-        render_stroke(
+        let renderer = crate::render::stroke::StrokeRenderer::new(
+            RenderTheme::for_canvas(false),
+            [1920, 1080],
+            None,
+            &options,
+        );
+        renderer
+            .budgets
+            .simplebrush_remaining_stamps
+            .set(usize::MAX);
+        renderer.budgets.montblanc_remaining_patches.set(usize::MAX);
+        renderer.render(
             &mut scene,
             &stroke,
-            RenderTheme::for_canvas(false),
-            PageStrokeTarget::Canonical {
-                page_size: [1920, 1080],
-                replay_index: None,
-                slice: None,
-            },
+            crate::model::ObjectPlacement::Native,
+            None,
             &mut crate::ink::calligraphy::CalligraphySession::new(),
-            &BrushPolicy::new(&options),
-            &budgets,
         );
         let svg = scene.finish();
         let expected_alpha = f64::from(alpha) / 255.0;

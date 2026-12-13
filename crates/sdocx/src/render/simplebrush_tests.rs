@@ -446,23 +446,19 @@ fn stamp_budget_is_cumulative_and_rejection_is_atomic() {
             simplebrush_two_pixels_per_page_unit: scaled,
             ..RenderOptions::default()
         };
-        let budgets = super::RenderBudgets::new(&options);
+        let renderer =
+            crate::render::stroke::StrokeRenderer::new(theme, [100, 100], None, &options);
+        let budgets = &renderer.budgets;
         budgets.simplebrush_remaining_stamps.set(remaining.get());
         budgets
             .simplebrush_long_remaining_stamps
             .set(remaining.get());
-        super::render_stroke(
+        renderer.render(
             &mut scene,
             source,
-            theme,
-            super::PageStrokeTarget::Canonical {
-                page_size: [100, 100],
-                replay_index: None,
-                slice: None,
-            },
+            crate::model::ObjectPlacement::Native,
+            None,
             &mut session,
-            &super::BrushPolicy::new(&options),
-            &budgets,
         );
         remaining.set(if scaled && !profile && source.points.len() > 128 {
             budgets.simplebrush_long_remaining_stamps.get()

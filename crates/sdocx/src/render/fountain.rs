@@ -2388,19 +2388,18 @@ mod tests {
             let mut svg = Scene::new(Svg::new().width(64).height(64));
             let mut calligraphy_session = crate::ink::calligraphy::CalligraphySession::new();
             let options = crate::render::RenderOptions::default();
-            let budgets = crate::render::RenderBudgets::new(&options);
-            crate::render::render_stroke(
+            let renderer = crate::render::stroke::StrokeRenderer::new(
+                crate::RenderTheme::for_canvas(false),
+                [64, 64],
+                None,
+                &options,
+            );
+            renderer.render(
                 &mut svg,
                 stroke,
-                crate::RenderTheme::for_canvas(false),
-                crate::render::PageStrokeTarget::Canonical {
-                    page_size: [64, 64],
-                    replay_index: None,
-                    slice: None,
-                },
+                crate::model::ObjectPlacement::Native,
+                None,
                 &mut calligraphy_session,
-                &crate::render::BrushPolicy::new(&options),
-                &budgets,
             );
             let svg = svg.finish();
             assert!(!svg.contains("<image"));
