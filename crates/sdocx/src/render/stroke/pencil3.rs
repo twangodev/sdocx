@@ -7,15 +7,20 @@
 //! bounded image, avoiding pattern resampling and internal image-edge seams.
 //! Brush geometry and replay remain vector primitives.
 
-use super::vector::{
-    ColorValue, Definitions, Group, Image, Paint, Rectangle, ReplayPart, Scene, StrokeIndex,
-    Styled, Svg, SvgMask, Transform, Use, ViewBox,
+use super::{StrokeDispatch, StrokeRequest};
+use crate::ink::pencil_source::{PreparedPencil3V3, prepare_pencil3_v3_source};
+use crate::render::{
+    Pencil3RenderProfile, RenderTheme, prepare_stroke_for_page,
+    vector::{
+        ColorValue, Definitions, Group, Image, Paint, Rectangle, ReplayPart, Scene, StrokeIndex,
+        Styled, Svg, SvgMask, Transform, Use, ViewBox, color_hex,
+    },
 };
-use crate::{BoundingBox, ink::pencil_source::PreparedPencil3V3};
+use crate::{BoundingBox, InkSupport, Point, PreparedStroke, Stroke};
 use std::io::Cursor;
 
-const PAPER_PNG: &[u8] = include_bytes!("pencil3_assets/paper.png");
-const BRUSH_PNG: &[u8] = include_bytes!("pencil3_assets/brush-atlas.png");
+const PAPER_PNG: &[u8] = include_bytes!("pencil3/assets/paper.png");
+const BRUSH_PNG: &[u8] = include_bytes!("pencil3/assets/brush-atlas.png");
 const BRUSH_IMAGE_ID: &str = "sdocx-pencil3-brush-atlas";
 const MAX_RECORDS: usize = 2_048;
 const MAX_PAPER_RGBA_BYTES: usize = 64 * 1024 * 1024;
@@ -33,7 +38,7 @@ pub enum Pencil3PaperSampler {
 /// Explicit recovered projection inputs. `background_scale` controls the
 /// document-space period of the 150 texel paper image.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Pencil3PaintContext {
+struct Pencil3PaintContext {
     pub canvas_width: u32,
     pub canvas_height: u32,
     pub background_scale: f32,
@@ -43,10 +48,89 @@ pub(super) struct Pencil3PaintContext {
     pub y_up: bool,
 }
 
+pub(super) fn try_render(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
+    let StrokeRequest {
+        page,
+        stroke,
+        replay_index,
+    } = request;
+    if let Some(profile) = page.options.pencil3_profile
+        && let Some(ink) = prepare_source(stroke, profile, page.theme, page.viewport)
+    {
+        let context = paint_context(profile);
+        let page_y_range = page.slice.map(|slice| {
+            let top = f64::from(slice.y());
+            (top, top + f64::from(slice.height()))
+        });
+        if render_slice(svg, &ink, context, replay_index, page_y_range) {
+            return StrokeDispatch::Handled;
+        }
+    }
+    StrokeDispatch::Fallback
+}
+
+pub(super) fn prepare_replay(
+    stroke: &Stroke,
+    theme: RenderTheme,
+    viewport: [u32; 2],
+    profile: Option<Pencil3RenderProfile>,
+) -> Option<PreparedStroke<'_>> {
+    let profile = profile?;
+    let ink = prepare_source(stroke, profile, theme, viewport)?;
+    if !eligible(&ink, paint_context(profile)) {
+        return None;
+    }
+    let mut prepared = prepare_stroke_for_page(stroke, theme.is_dark());
+    prepared.replace_geometry(crate::ink::PreparedGeometry::SampledPolyline {
+        points: ink
+            .records
+            .iter()
+            .map(|r| Point {
+                x: f64::from(r[0]),
+                y: f64::from(r[1]),
+            })
+            .collect(),
+        sample_ends: ink.sample_ends,
+    });
+    prepared.bounds = Some(ink.bounds);
+    prepared.color = color_hex(&ink.color);
+    prepared.opacity = f64::from(ink.opacity);
+    prepared.profile = Some("Pencil3V3");
+    prepared.support = InkSupport::Reconstructed;
+    Some(prepared)
+}
+
+fn paint_context(profile: Pencil3RenderProfile) -> Pencil3PaintContext {
+    Pencil3PaintContext {
+        canvas_width: profile.canvas_width,
+        canvas_height: profile.canvas_height,
+        background_scale: profile.screen_width.min(profile.screen_height) as f32 / 1440.0,
+        paper_sampler: profile.paper_sampler,
+        y_up: false,
+    }
+}
+
+fn prepare_source(
+    stroke: &Stroke,
+    profile: Pencil3RenderProfile,
+    theme: RenderTheme,
+    viewport: [u32; 2],
+) -> Option<PreparedPencil3V3> {
+    if [profile.canvas_width, profile.canvas_height] != viewport
+        || viewport.contains(&0)
+        || viewport.iter().any(|&size| size > i32::MAX as u32)
+    {
+        return None;
+    }
+    let mut ink = prepare_pencil3_v3_source(stroke, profile.screen_width, profile.screen_height)?;
+    ink.color = theme.foreground_color(stroke.color.unwrap_or(ink.color));
+    Some(ink)
+}
+
 /// Add one prepared stroke to a vector scene. Invalid dimensions, records, or
 /// work budgets return `false` before emitting any nodes.
 #[cfg(test)]
-pub(super) fn render(
+fn render(
     scene: &mut Scene,
     source: &PreparedPencil3V3,
     context: Pencil3PaintContext,
@@ -57,7 +141,7 @@ pub(super) fn render(
 
 /// Render only particles intersecting an optional page-space vertical range.
 /// Replay parts retain their original particle indices when particles are culled.
-pub(super) fn render_slice(
+fn render_slice(
     scene: &mut Scene,
     source: &PreparedPencil3V3,
     context: Pencil3PaintContext,
@@ -122,7 +206,7 @@ pub(super) fn render_slice(
             None => return false,
         }
     };
-    let instance_id = scene.definition::<super::vector::Mask>().id_text();
+    let instance_id = scene.definition::<crate::render::vector::Mask>().id_text();
     let paper_mask_id = format!("sdocx-pencil3-paper-mask-{instance_id}");
 
     let mut definitions = Definitions::new();
@@ -242,7 +326,7 @@ struct PaperPlane {
 }
 
 /// Check paint constraints without allocating the paper image or changing the scene.
-pub(super) fn eligible(source: &PreparedPencil3V3, context: Pencil3PaintContext) -> bool {
+fn eligible(source: &PreparedPencil3V3, context: Pencil3PaintContext) -> bool {
     preflight(source, context).is_some()
 }
 
@@ -733,3 +817,6 @@ mod paper_sampling_tests {
         assert!(!svg.contains("<pattern"));
     }
 }
+
+#[cfg(test)]
+mod export_tests;

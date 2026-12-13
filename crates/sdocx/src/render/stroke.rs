@@ -10,6 +10,7 @@ mod montblanc;
 mod old_pencil;
 #[cfg(all(test, feature = "serde", feature = "pdf"))]
 mod pencil2_tests;
+mod pencil3;
 mod replay;
 mod simplebrush;
 
@@ -18,6 +19,7 @@ use crate::PageObject;
 use crate::ink::calligraphy::CalligraphySession;
 use crate::model::ObjectPlacement;
 use montblanc::MontblancMode;
+pub use pencil3::Pencil3PaperSampler;
 pub use replay::{
     prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
     prepare_stroke_for_viewport_with_theme,
@@ -207,17 +209,8 @@ impl StrokeRequest<'_> {
         if old_pencil::try_render(svg, self) == StrokeDispatch::Handled {
             return;
         }
-        if let Some(profile) = options.pencil3_profile
-            && let Some(ink) = prepare_pencil3_v3(stroke, profile, theme, viewport)
-        {
-            let context = pencil3_paint_context(profile);
-            let page_y_range = slice.map(|slice| {
-                let top = f64::from(slice.y());
-                (top, top + f64::from(slice.height()))
-            });
-            if pencil3::render_slice(svg, &ink, context, replay_index, page_y_range) {
-                return;
-            }
+        if pencil3::try_render(svg, self) == StrokeDispatch::Handled {
+            return;
         }
         if airbrush::try_render(svg, self) == StrokeDispatch::Handled {
             return;

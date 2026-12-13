@@ -32,8 +32,7 @@ mod object_drawing;
 pub use geometry::{GeometryDiagnostic, GeometryDiagnosticKind};
 #[cfg(feature = "pdf")]
 pub(crate) use ink_canvas::raster_scene as raster_canvas_scene;
-mod pencil3;
-pub use pencil3::Pencil3PaperSampler;
+pub use stroke::Pencil3PaperSampler;
 pub use stroke::{
     prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
     prepare_stroke_for_viewport_with_theme,
@@ -993,37 +992,6 @@ fn render_inkpen2_v9(
     replay_index: Option<usize>,
 ) {
     inkpen2_vector::render(svg, ink, replay_index);
-}
-
-fn pencil3_paint_context(profile: Pencil3RenderProfile) -> pencil3::Pencil3PaintContext {
-    pencil3::Pencil3PaintContext {
-        canvas_width: profile.canvas_width,
-        canvas_height: profile.canvas_height,
-        background_scale: profile.screen_width.min(profile.screen_height) as f32 / 1440.0,
-        paper_sampler: profile.paper_sampler,
-        y_up: false,
-    }
-}
-
-fn prepare_pencil3_v3(
-    stroke: &Stroke,
-    profile: Pencil3RenderProfile,
-    theme: RenderTheme,
-    viewport: [u32; 2],
-) -> Option<crate::ink::pencil_source::PreparedPencil3V3> {
-    if [profile.canvas_width, profile.canvas_height] != viewport
-        || viewport.contains(&0)
-        || viewport.iter().any(|&size| size > i32::MAX as u32)
-    {
-        return None;
-    }
-    let mut ink = crate::ink::pencil_source::prepare_pencil3_v3_source(
-        stroke,
-        profile.screen_width,
-        profile.screen_height,
-    )?;
-    ink.color = theme.foreground_color(stroke.color.unwrap_or(ink.color));
-    Some(ink)
 }
 
 fn render_prepared_stroke(

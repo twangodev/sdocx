@@ -133,30 +133,8 @@ pub fn prepare_stroke_for_viewport_with_theme<'a>(
             crate::ink::InkRenderContext::CanonicalPage,
         );
     }
-    let Some(ink) = options.pencil3_profile.and_then(|profile| {
-        let ink = prepare_pencil3_v3(stroke, profile, theme, viewport)?;
-        pencil3::eligible(&ink, pencil3_paint_context(profile)).then_some(ink)
-    }) else {
-        return prepare_stroke_for_page_with_theme(stroke, theme, options);
-    };
-    let mut prepared = prepare_stroke_for_page(stroke, theme.is_dark());
-    prepared.replace_geometry(crate::ink::PreparedGeometry::SampledPolyline {
-        points: ink
-            .records
-            .iter()
-            .map(|r| crate::Point {
-                x: f64::from(r[0]),
-                y: f64::from(r[1]),
-            })
-            .collect(),
-        sample_ends: ink.sample_ends,
-    });
-    prepared.bounds = Some(ink.bounds);
-    prepared.color = vector::color_hex(&ink.color);
-    prepared.opacity = f64::from(ink.opacity);
-    prepared.profile = Some("Pencil3V3");
-    prepared.support = crate::InkSupport::Reconstructed;
-    prepared
+    pencil3::prepare_replay(stroke, theme, viewport, options.pencil3_profile)
+        .unwrap_or_else(|| prepare_stroke_for_page_with_theme(stroke, theme, options))
 }
 
 #[cfg(test)]

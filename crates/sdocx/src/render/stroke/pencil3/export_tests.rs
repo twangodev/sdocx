@@ -1,6 +1,6 @@
 #[cfg(feature = "pdf")]
-use super::pdf_object_dictionary;
-use super::{document, inkpen2_color_stroke, page_with_uncolored_stroke};
+use crate::render::tests::pdf_object_dictionary;
+use crate::render::tests::{document, inkpen2_color_stroke, page_with_uncolored_stroke};
 use crate::render::{
     self, RenderOptions, RenderTheme, render_document_svg, render_layout_page_replay_svg,
 };
@@ -37,7 +37,7 @@ fn pencil3_native_profile_stroke() -> Stroke {
 fn pencil3_fallback_preserves_supported_saved_rgb() {
     let mut stroke = pencil3_native_profile_stroke();
     stroke.rendering.as_mut().unwrap().style.color_argb = Some(0x8012_3456);
-    assert_eq!(render::stroke_paint(&stroke, false).color, "#123456");
+    assert_eq!(crate::stroke_paint(&stroke, false).color, "#123456");
     assert_eq!(render::prepare_stroke_for_page(&stroke, false).opacity, 1.0);
     let mut page = page_with_uncolored_stroke();
     page.objects = vec![stroke.clone().into()];
@@ -51,10 +51,10 @@ fn pencil3_fallback_preserves_supported_saved_rgb() {
         g: 0xcd,
         b: 0xef,
     });
-    assert_eq!(render::stroke_paint(&stroke, false).color, "#abcdef");
+    assert_eq!(crate::stroke_paint(&stroke, false).color, "#abcdef");
     stroke.color = None;
     stroke.rendering.as_mut().unwrap().advanced_settings = Some("3;".into());
-    assert_eq!(render::stroke_paint(&stroke, false).color, "#1a1a1a");
+    assert_eq!(crate::stroke_paint(&stroke, false).color, "#1a1a1a");
 }
 
 #[cfg(feature = "pdf")]
@@ -538,18 +538,18 @@ fn pencil3_replay_metadata_falls_back_when_paper_exceeds_budget() {
         }),
         ..RenderOptions::default()
     };
-    let ink = render::prepare_pencil3_v3(
+    let ink = super::prepare_source(
         &stroke,
         options.pencil3_profile.unwrap(),
         RenderTheme::for_canvas(false),
         [4096, 4096],
     )
     .unwrap();
-    let mut context = render::pencil3_paint_context(options.pencil3_profile.unwrap());
-    assert!(!render::pencil3::eligible(&ink, context));
+    let mut context = super::paint_context(options.pencil3_profile.unwrap());
+    assert!(!super::eligible(&ink, context));
     context.canvas_width = 128;
     context.canvas_height = 128;
-    assert!(render::pencil3::eligible(&ink, context));
+    assert!(super::eligible(&ink, context));
     assert_eq!(
         render_document_svg(&doc, &options).remove(0).svg,
         render_document_svg(&doc, &RenderOptions::default())
@@ -649,7 +649,7 @@ fn pencil3_generated_serialized_frame_reaches_native_v3_records() {
     payload.extend_from_slice(&fixed);
     payload.extend_from_slice(&[0; 16]);
     payload.extend_from_slice(include_bytes!(
-        "../../../tests/fixtures/native/render_pens/pencil3-stroke-frame.bin"
+        "../../../../tests/fixtures/native/render_pens/pencil3-stroke-frame.bin"
     ));
     let mut stroke =
         crate::decode::decode_stroke(&payload, &crate::ParseLimits::default()).unwrap();
@@ -738,8 +738,9 @@ fn public_svg_tracks_translated_native_host_crop() {
         resvg::tiny_skia::Transform::identity(),
         &mut pixels.as_mut(),
     );
-    let native =
-        include_bytes!("../../../tests/fixtures/native/render_pens/pencil3-shift-native-crop.rgba");
+    let native = include_bytes!(
+        "../../../../tests/fixtures/native/render_pens/pencil3-shift-native-crop.rgba"
+    );
     let mut error = 0_u64;
     let mut visible = 0_usize;
     for y in 0..31 {

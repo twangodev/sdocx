@@ -8,7 +8,6 @@ mod inkpen2_v1;
 mod line_gradients;
 mod magicpen;
 mod oblique;
-mod pencil3;
 mod radial_line_gradients;
 mod stroke_fixtures;
 mod svg_pages;
