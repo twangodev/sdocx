@@ -10,6 +10,7 @@ mod montblanc;
 mod old_pencil;
 #[cfg(all(test, feature = "serde", feature = "pdf"))]
 mod pencil2_tests;
+mod replay;
 mod simplebrush;
 
 use super::*;
@@ -17,6 +18,10 @@ use crate::PageObject;
 use crate::ink::calligraphy::CalligraphySession;
 use crate::model::ObjectPlacement;
 use montblanc::MontblancMode;
+pub use replay::{
+    prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
+    prepare_stroke_for_viewport_with_theme,
+};
 use std::cell::Cell;
 /// One scene owns its pen profiles and shares its budgets across all paint passes.
 pub(super) struct StrokeRenderer<'a> {
