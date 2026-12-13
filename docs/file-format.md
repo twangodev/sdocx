@@ -1020,13 +1020,17 @@ ZIP directory
   -> renderer-facing document model
 ```
 
-Structural traversal and channel decoding are implemented in
-`storage.rs`, `frame.rs`, `page.rs` and `decode.rs`. Page/layer masks are
-length-prefixed; existing public header field names are retained for API
-compatibility. Color and pen size are read in field-mask order, with later
-unexposed style bytes safely left inside their frame. Current object decoding,
-end-tag handling and optional integrity checks are documented in
-parser findings (`parser-findings.md`).
+The [archive reader](../crates/sdocx/src/archive.rs) orders pages, resolves
+resources and handles the [end tag](../crates/sdocx/src/archive/end_tag.rs)
+and optional [integrity checks](../crates/sdocx/src/archive/integrity.rs).
+The [binary decoders](../crates/sdocx/src/decode.rs) read stored records and
+traverse their frames to build the [document model](../crates/sdocx/src/model.rs).
+
+Page and layer masks are length-prefixed. Public header fields retain their
+original names for API compatibility. The [stroke decoder](../crates/sdocx/src/decode/stroke.rs)
+combines packed sample channels with [style metadata](../crates/sdocx/src/decode/stroke_metadata.rs).
+It decodes color and pen size in field-mask order and leaves any remaining
+style bytes inside their frame.
 
 ## Still unresolved
 

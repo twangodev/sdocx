@@ -18,7 +18,7 @@ those original resources does not introduce new rasterization.
 
 ## Current Rust boundaries
 
-The [page decoder](../crates/sdocx/src/page.rs) retains all ordered signed records
+The [page decoder](../crates/sdocx/src/decode/page.rs) retains all ordered signed records
 and version-dependent rectangles in `PageBackground.pdf_paper`, independently of
 raw `template_type`. `PageTemplateSource::CustomPdf` remains a first-record
 compatibility summary. Document metadata retains modern manifest bindings and
@@ -61,8 +61,9 @@ Imported pages retain their physical boxes. Continuation pages use the native
 600-point width and integer-truncated height. The
 `PdfOptions::pdf_paper_fixed_axis_size` option normalizes saved page and stroke
 geometry. Original PDF boxes and body coordinates remain in their respective
-coordinate systems. The [paper planner and admission checks](../crates/sdocx/src/pdf/paper_support.rs)
-define the supported cases.
+coordinate systems. The [admission checks](../crates/sdocx/src/pdf/paper/admission.rs)
+determine eligibility. The [paper planner](../crates/sdocx/src/pdf/paper/plan.rs)
+maps accepted records to output pages.
 
 SVG lacks a general representation for imported PDF text, shading and page
 resources. Source PDFs are preserved by the document PDF route. SVG previews
