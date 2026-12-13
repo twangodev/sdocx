@@ -91,9 +91,6 @@ pub use text::{ObjectDiagnostic, ObjectDiagnosticKind, TextDiagnostic, TextDiagn
 #[cfg(test)]
 use text::{StyledText, TextContext};
 use viewport::Viewport;
-mod chinesebrush;
-#[cfg(test)]
-mod chinesebrush_native_fringe_test;
 mod vector;
 pub(crate) use vector::embed_data_uri;
 

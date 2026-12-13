@@ -1,6 +1,5 @@
 mod airbrush;
 mod calligraphy;
-mod chinesebrush;
 #[cfg(feature = "serde")]
 mod fountain;
 mod highlighter_composition;

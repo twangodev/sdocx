@@ -1,12 +1,14 @@
 //! Approximate ChineseBrush vector paint from parsed source records and the
 //! native intrinsic atlas. Optional output-scale masks approximate native
 //! screen-space `fwidth` coverage.
-use super::vector::{
+use super::{StrokeDispatch, StrokeRequest};
+use crate::Stroke;
+use crate::render::vector::{
     Circle, Clip, ClipPath, ColorValue, Data, Definition, Definitions, Gradient, Group, Image,
     ImageId, Mask, Paint, Path, RadialGradient, ReplayPart, Scene, Stop, Styled, SvgMask,
     Transform, Use,
 };
-use crate::Stroke;
+use crate::render::{ChineseBrushFwidthOutputProfile, ChineseBrushRenderProfile};
 use std::collections::HashMap;
 
 const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
@@ -25,7 +27,26 @@ const TILE_COUNT: usize = 7;
 // zero-filled row-major 3x3 texture. The shader uses its alpha only and gets
 // stroke RGB from a separate uniform; retaining the full image pins that split.
 const SOURCE_ATLAS: &[u8; ATLAS_WIDTH * ATLAS_WIDTH * 4] =
-    include_bytes!("chinesebrush_atlas_rgba_144x144.bin");
+    include_bytes!("chinesebrush/assets/chinesebrush_atlas_rgba_144x144.bin");
+
+pub(super) fn try_render(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
+    let StrokeRequest {
+        page,
+        stroke,
+        replay_index,
+    } = request;
+    if let Some(profile) = page.options.chinesebrush_profile
+        && let Some(ink) = prepare(
+            stroke,
+            profile,
+            page.options.chinesebrush_fwidth_output_profile,
+        )
+    {
+        render(svg, &ink, replay_index);
+        return StrokeDispatch::Handled;
+    }
+    StrokeDispatch::Fallback
+}
 
 fn estimated_markup_bytes(
     stamp_count: usize,
@@ -69,7 +90,7 @@ struct FringeMask {
 }
 
 #[derive(Debug)]
-pub(crate) struct Prepared {
+struct Prepared {
     sample_ends: Vec<usize>,
     stamps: Vec<Stamp>,
     tiles: Vec<(usize, Vec<u8>)>,
@@ -136,10 +157,10 @@ fn tile_opacity(phase: f32, scalar: f32) -> Option<(usize, f32)> {
 
 /// Build all source geometry and every raster payload before the caller emits
 /// SVG. Returning None means the whole stroke must use generic rendering.
-pub(crate) fn prepare(
+fn prepare(
     stroke: &Stroke,
-    profile: super::ChineseBrushRenderProfile,
-    output_profile: Option<super::ChineseBrushFwidthOutputProfile>,
+    profile: ChineseBrushRenderProfile,
+    output_profile: Option<ChineseBrushFwidthOutputProfile>,
 ) -> Option<Prepared> {
     let pixels_per_page_unit =
         output_profile.map(|profile| f64::from(profile.pixels_per_page_unit));
@@ -309,7 +330,7 @@ pub(crate) fn prepare(
 
 /// Emit only after `prepare` has validated every record, tile and budget. Sibling
 /// stamp groups retain native VBO order and therefore source-over overlap order.
-pub(crate) fn render(svg: &mut Scene, prepared: &Prepared, replay_index: Option<usize>) {
+fn render(svg: &mut Scene, prepared: &Prepared, replay_index: Option<usize>) {
     svg.with_replay_stroke(replay_index, |svg, replay| {
         render_stamps(svg, prepared, replay)
     });
@@ -878,3 +899,9 @@ mod tests {
         assert!(estimated_markup_bytes(usize::MAX, &tiles, 1).is_none());
     }
 }
+
+#[cfg(test)]
+mod export_tests;
+
+#[cfg(test)]
+mod fringe_tests;

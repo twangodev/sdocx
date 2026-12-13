@@ -1,5 +1,6 @@
 //! Dispatch saved strokes in the same order for SVG, replay and retained PDF scenes.
 
+mod chinesebrush;
 mod crayon2;
 mod defaultpen;
 
@@ -206,16 +207,7 @@ impl StrokeRequest<'_> {
         {
             return;
         }
-        if let Some(profile) = options.chinesebrush_profile
-            && (options
-                .chinesebrush_fwidth_output_profile
-                .is_none_or(|output| {
-                    output.pixels_per_page_unit.is_finite() && output.pixels_per_page_unit > 0.0
-                }))
-            && let Some(ink) =
-                chinesebrush::prepare(stroke, profile, options.chinesebrush_fwidth_output_profile)
-        {
-            chinesebrush::render(svg, &ink, replay_index);
+        if chinesebrush::try_render(svg, self) == StrokeDispatch::Handled {
             return;
         }
         if options.old_pencil_svg_profile

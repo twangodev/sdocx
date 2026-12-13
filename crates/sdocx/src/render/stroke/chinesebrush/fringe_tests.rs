@@ -32,7 +32,7 @@ fn native_alpha_roi() -> Vec<u8> {
     // includes the real framebuffer's top-edge clipping of the first dab.
     // Full framebuffer SHA-256: 134585a69be07760817b3becc526dfdbb11c4fa930f5fb7fb1dd12dd7fe81ca3.
     let decoder = png::Decoder::new(Cursor::new(include_bytes!(
-        "../../tests/assets/chinesebrush/native_identity_alpha_roi.png"
+        "../../../../tests/assets/chinesebrush/native_identity_alpha_roi.png"
     )));
     let mut reader = decoder.read_info().unwrap();
     assert_eq!(
@@ -164,8 +164,8 @@ fn compare_alpha(reference: &[u8], candidate: &[u8]) -> AlphaMetrics {
 
 #[test]
 fn captured_native_fringe_is_better_matched_by_explicit_fwidth_than_hard_circle() {
-    let archive = include_bytes!("../../tests/assets/chinesebrush/synthetic_v3.sdocx");
-    let packed = include_bytes!("../../tests/assets/chinesebrush/native_packed.bin");
+    let archive = include_bytes!("../../../../tests/assets/chinesebrush/synthetic_v3.sdocx");
+    let packed = include_bytes!("../../../../tests/assets/chinesebrush/native_packed.bin");
     assert_eq!(
         format!("{:x}", sha2::Sha256::digest(archive)),
         "bdefbc3d23005761dc912f65cc0309d33e07ed6769b9c984c76699312fa5a729"

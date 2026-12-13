@@ -7,7 +7,7 @@ use crate::{Color, Point, layout_document};
 #[test]
 fn parsed_chinesebrush_missing_color_uses_native_objectstroke_default() {
     let document = crate::parse_bytes(include_bytes!(
-        "../../../tests/assets/chinesebrush/synthetic_v3.sdocx"
+        "../../../../tests/assets/chinesebrush/synthetic_v3.sdocx"
     ))
     .unwrap();
     let stroke = document.pages[0].strokes().next().unwrap();
@@ -22,11 +22,11 @@ fn parsed_chinesebrush_missing_color_uses_native_objectstroke_default() {
     assert_eq!(stroke.color, None);
 
     assert_eq!(
-        render::stroke_source_color(stroke),
+        crate::ink::stroke_source_color(stroke),
         Some(Color { r: 0, g: 0, b: 0 })
     );
-    assert_eq!(render::stroke_paint(stroke, false).color, "#000000");
-    assert_eq!(render::stroke_paint(stroke, true).color, "#ffffff");
+    assert_eq!(crate::stroke_paint(stroke, false).color, "#000000");
+    assert_eq!(crate::stroke_paint(stroke, true).color, "#ffffff");
     assert_eq!(crate::prepare_stroke(stroke, false).color, "#000000");
     assert_eq!(
         render::prepare_stroke_for_page(stroke, false).color,
@@ -61,7 +61,7 @@ fn parsed_chinesebrush_missing_color_uses_native_objectstroke_default() {
         b: 0x99,
     });
     assert_eq!(
-        render::stroke_paint(&public_override, false).color,
+        crate::stroke_paint(&public_override, false).color,
         "#336699"
     );
     assert_eq!(
@@ -73,7 +73,7 @@ fn parsed_chinesebrush_missing_color_uses_native_objectstroke_default() {
     saved_override.color = None;
     saved_override.rendering.as_mut().unwrap().style.color_argb = Some(0xff12_3456);
     assert_eq!(
-        render::stroke_source_color(&saved_override),
+        crate::ink::stroke_source_color(&saved_override),
         Some(Color {
             r: 0x12,
             g: 0x34,
@@ -83,15 +83,12 @@ fn parsed_chinesebrush_missing_color_uses_native_objectstroke_default() {
 
     let mut generic = stroke.clone();
     generic.rendering.as_mut().unwrap().metadata = None;
-    assert_eq!(render::stroke_paint(&generic, false).color, "#1a1a1a");
+    assert_eq!(crate::stroke_paint(&generic, false).color, "#1a1a1a");
 
     let mut captured_alias = stroke.clone();
     captured_alias.rendering.as_mut().unwrap().advanced_settings = Some("4;".into());
-    assert_eq!(
-        render::stroke_paint(&captured_alias, false).color,
-        "#000000"
-    );
-    assert_eq!(render::stroke_paint(&captured_alias, true).color, "#ffffff");
+    assert_eq!(crate::stroke_paint(&captured_alias, false).color, "#000000");
+    assert_eq!(crate::stroke_paint(&captured_alias, true).color, "#ffffff");
 
     let mut unknown_version = stroke.clone();
     unknown_version
@@ -100,7 +97,7 @@ fn parsed_chinesebrush_missing_color_uses_native_objectstroke_default() {
         .unwrap()
         .advanced_settings = Some("5;".into());
     assert_eq!(
-        render::stroke_paint(&unknown_version, false).color,
+        crate::stroke_paint(&unknown_version, false).color,
         "#1a1a1a"
     );
 }
@@ -108,7 +105,7 @@ fn parsed_chinesebrush_missing_color_uses_native_objectstroke_default() {
 #[test]
 fn chinesebrush_v1_saved_aliases_match_public_svg_and_pdf() {
     let mut one = crate::parse_bytes(include_bytes!(
-        "../../../tests/assets/chinesebrush/synthetic_v3.sdocx"
+        "../../../../tests/assets/chinesebrush/synthetic_v3.sdocx"
     ))
     .unwrap();
     let options = RenderOptions {
@@ -154,7 +151,7 @@ fn chinesebrush_v1_saved_aliases_match_public_svg_and_pdf() {
 #[test]
 fn chinesebrush_v1_captured_color_alpha_matches_public_svg_and_pdf() {
     let mut document = crate::parse_bytes(include_bytes!(
-        "../../../tests/assets/chinesebrush/synthetic_v3.sdocx"
+        "../../../../tests/assets/chinesebrush/synthetic_v3.sdocx"
     ))
     .unwrap();
     let options = RenderOptions {
@@ -197,7 +194,7 @@ fn chinesebrush_v1_captured_color_alpha_matches_public_svg_and_pdf() {
 #[test]
 fn opt_in_chinesebrush_paints_parsed_records_and_keeps_atomic_fallback() {
     let document = crate::parse_bytes(include_bytes!(
-        "../../../tests/assets/chinesebrush/synthetic_v3.sdocx"
+        "../../../../tests/assets/chinesebrush/synthetic_v3.sdocx"
     ))
     .unwrap();
     let profile = ChineseBrushRenderProfile {
@@ -231,7 +228,7 @@ fn opt_in_chinesebrush_paints_parsed_records_and_keeps_atomic_fallback() {
         .filter(|node| node.has_tag_name("use"))
         .collect::<Vec<_>>();
     assert_eq!(stamps.len(), 33, "one ordered reference per native dab");
-    let oracle = include_bytes!("../../../tests/assets/chinesebrush/native_packed.bin");
+    let oracle = include_bytes!("../../../../tests/assets/chinesebrush/native_packed.bin");
     assert_eq!(oracle.len(), stamps.len() * 16);
     let definition_ids = images
         .iter()
@@ -485,7 +482,7 @@ fn opt_in_chinesebrush_paints_parsed_records_and_keeps_atomic_fallback() {
         "fixture exercises unique-mask budget"
     );
     assert!(
-        render::chinesebrush::prepare(
+        super::prepare(
             budget_case.pages[0].strokes().next().unwrap(),
             profile,
             None,
@@ -494,7 +491,7 @@ fn opt_in_chinesebrush_paints_parsed_records_and_keeps_atomic_fallback() {
         "the hard-circle control admits this otherwise-supported stroke"
     );
     assert!(
-        render::chinesebrush::prepare(
+        super::prepare(
             budget_case.pages[0].strokes().next().unwrap(),
             profile,
             fwidth_options.chinesebrush_fwidth_output_profile,
