@@ -1,5 +1,61 @@
+use super::{StrokeDispatch, StrokeRequest};
+use crate::render::vector::{Data, Definitions, Group, Paint, Path, Scene, Styled, Use};
+use crate::render::{MontblancRenderProfile, RenderOptions};
+use std::cell::Cell;
+
+#[derive(Clone, Copy)]
+pub(super) enum MontblancMode {
+    Disabled,
+    HostUnitScale,
+    TwoPixelsPerPageUnit,
+}
+
+impl MontblancMode {
+    pub(super) fn from_options(options: &RenderOptions) -> Self {
+        match (
+            options.montblanc_profile,
+            options.montblanc_two_pixels_per_page_unit,
+        ) {
+            (Some(MontblancRenderProfile::HostUnitScale), false) => Self::HostUnitScale,
+            (None, true) => Self::TwoPixelsPerPageUnit,
+            _ => Self::Disabled,
+        }
+    }
+
+    fn output_scale_for_stroke(self, point_count: usize, pen_width: f32) -> Option<f64> {
+        // The sampler checks the stroke format and model-specific limits at either scale.
+        match (self, point_count) {
+            (Self::HostUnitScale, _) => Some(1.0),
+            (Self::TwoPixelsPerPageUnit, ..=9) => Some(2.0),
+            (Self::TwoPixelsPerPageUnit, 10..=24) if (0.5..=2.5).contains(&pen_width) => Some(2.0),
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn try_render(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
+    let StrokeRequest { page, stroke, .. } = request;
+    if request.is_full_page()
+        && let Some(pixels_per_page_unit) = page
+            .montblanc_mode
+            .output_scale_for_stroke(stroke.points.len(), stroke.pen_width)
+        && !page.viewport.contains(&0)
+        && let Some((buffers, color)) = crate::ink::montblanc::prepare(stroke)
+        && render(
+            svg,
+            &buffers,
+            &page.theme.foreground(Some(color)),
+            &page.budgets.montblanc_remaining_patches,
+            pixels_per_page_unit,
+        )
+    {
+        return StrokeDispatch::Handled;
+    }
+    StrokeDispatch::Fallback
+}
+
 // Analytic shader approximation for the three observed draw programs.
-pub fn pieces(buffers: &[Vec<[f32; 5]>; 3], n: usize, scale: f64) -> Vec<(Vec<[f64; 2]>, f64)> {
+fn pieces(buffers: &[Vec<[f32; 5]>; 3], n: usize, scale: f64) -> Vec<(Vec<[f64; 2]>, f64)> {
     pieces_with_interior_fast_path(buffers, n, scale, true)
 }
 
@@ -187,14 +243,13 @@ fn interior_fast_path_matches_clipping_at_cutoff() {
     }
 }
 
-pub(super) fn render(
-    scene: &mut super::vector::Scene,
+fn render(
+    scene: &mut Scene,
     buffers: &[Vec<[f32; 5]>; 3],
     color: &str,
-    remaining: &std::cell::Cell<usize>,
+    remaining: &Cell<usize>,
     scale: f64,
 ) -> bool {
-    use super::vector::{Data, Definitions, Group, Paint, Path, Styled, Use};
     let Some(count) = buffers
         .iter()
         .map(|b| b.len() / 3)
@@ -272,7 +327,7 @@ pub(super) fn render(
 
 #[test]
 fn shared_fill_preserves_individual_patch_opacity() {
-    use super::vector::{Scene, Svg};
+    use crate::render::vector::Svg;
     let triangle = vec![
         [0., 0., 0.3, 0.3, 0.8],
         [8., 0., 0.7, 0.3, 0.8],
@@ -302,7 +357,8 @@ fn shared_fill_preserves_individual_patch_opacity() {
 #[cfg(feature = "pdf")]
 #[test]
 fn repeated_prefix_matches_unshared_transformed_svg_and_native_pdf() {
-    use super::vector::{Data, FinishedRetainedScene, Paint, Path, Scene, Styled, Svg};
+    use crate::render::vector::{FinishedRetainedScene, Svg};
+    use crate::render::{RenderedPage, RenderedScene};
     let triangle = vec![
         [1., -1., 0.3, 0.3, 0.8],
         [9., -1., 0.7, 0.3, 0.8],
@@ -350,8 +406,8 @@ fn repeated_prefix_matches_unshared_transformed_svg_and_native_pdf() {
         let svg = svg
             .replacen('>', "><g transform=\"translate(5 4) scale(1.4)\">", 1)
             .replace("</svg>", "</g></svg>");
-        super::RenderedScene {
-            page: super::RenderedPage::new(0, 32, 32, svg),
+        RenderedScene {
+            page: RenderedPage::new(0, 32, 32, svg),
             text,
             ink,
             text_error,
@@ -359,7 +415,7 @@ fn repeated_prefix_matches_unshared_transformed_svg_and_native_pdf() {
     };
     let grouped = retained(grouped);
     let separate = retained(separate);
-    let pdf = |scene: &super::RenderedScene| {
+    let pdf = |scene: &RenderedScene| {
         crate::pdf::render_native_scene_pdf_for_test(scene, &crate::PdfOptions::default()).unwrap()
     };
     let form_count = |bytes: &[u8]| {
@@ -398,15 +454,15 @@ fn cutoff_clips_to_circle_and_keeps_inside_triangle() {
         [8., 0., 0.6, 0.4, 0.8],
         [0., 8., 0.4, 0.6, 0.8],
     ];
-    let pieces = pieces(&[inside.clone(), vec![], vec![]], 1, 1.0);
-    assert_eq!(pieces.len(), 1);
-    assert_eq!(pieces[0].0, vec![[0., 0.], [8., 0.], [0., -8.]]);
+    let inside_pieces = pieces(&[inside.clone(), vec![], vec![]], 1, 1.0);
+    assert_eq!(inside_pieces.len(), 1);
+    assert_eq!(inside_pieces[0].0, vec![[0., 0.], [8., 0.], [0., -8.]]);
     let crossing = vec![
         [0., 0., 0.5, 0.5, 0.8],
         [8., 0., 1.2, 0.5, 0.8],
         [0., 8., 0.5, 1.2, 0.8],
     ];
-    let clipped = super::montblanc_candidate::pieces(&[crossing, vec![], vec![]], 1, 1.0);
+    let clipped = pieces(&[crossing, vec![], vec![]], 1, 1.0);
     assert_eq!(clipped.len(), 1);
     assert!(clipped[0].0.len() > 3 && clipped[0].0.len() <= 35);
     for p in &clipped[0].0 {
@@ -415,3 +471,6 @@ fn cutoff_clips_to_circle_and_keeps_inside_triangle() {
         assert!((u - 0.5).hypot(v - 0.5) <= 0.50000001);
     }
 }
+
+#[cfg(test)]
+mod tests;

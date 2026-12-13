@@ -4,11 +4,13 @@ mod airbrush;
 mod chinesebrush;
 mod crayon2;
 mod defaultpen;
+mod montblanc;
 
 use super::*;
 use crate::PageObject;
 use crate::ink::calligraphy::CalligraphySession;
 use crate::model::ObjectPlacement;
+use montblanc::MontblancMode;
 /// One scene owns its pen profiles and shares its budgets across all paint passes.
 pub(super) struct StrokeRenderer<'a> {
     theme: RenderTheme,
@@ -239,16 +241,7 @@ impl StrokeRequest<'_> {
         if airbrush::try_render(svg, self) == StrokeDispatch::Handled {
             return;
         }
-        if full_page
-            && try_render_montblanc_profile(
-                svg,
-                stroke,
-                theme,
-                viewport,
-                self.page.montblanc_mode,
-                &budgets.montblanc_remaining_patches,
-            ) == StrokeDispatch::Handled
-        {
+        if montblanc::try_render(svg, self) == StrokeDispatch::Handled {
             return;
         }
         // SimpleBrush stamps lack source-sample and terminal boundaries for replay.

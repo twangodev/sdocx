@@ -1,4 +1,6 @@
-use super::{
+#[cfg(feature = "pdf")]
+use crate::render::{DocumentTextCache, PageSceneRequest, fonts::FontBook};
+use crate::render::{
     MontblancRenderProfile, RenderOptions, render_document_svg, render_layout_page_replay_svg,
 };
 use crate::{
@@ -285,13 +287,13 @@ fn two_pixel_profile_sliced_output_falls_back() {
     let doc = document(source(&[[0., 0.], [10., 0.], [20., 2.]], &[0.3, 0.6, 1.]));
     let layout = crate::layout_document(&doc);
     let render = |options: &RenderOptions| {
-        let request = super::PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
-        super::DocumentTextCache::default()
+        let request = PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
+        DocumentTextCache::default()
             .render_layout_page_scene_requests(
                 &doc,
                 &[request],
                 options,
-                &super::fonts::FontBook::default(),
+                &FontBook::default(),
                 &mut |_| {},
             )
             .remove(0)
@@ -363,14 +365,13 @@ fn two_pixel_profile_admits_bounded_four_and_five_point_strokes() {
         #[cfg(feature = "pdf")]
         {
             let render_slice = |options: &RenderOptions| {
-                let request =
-                    super::PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
-                super::DocumentTextCache::default()
+                let request = PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
+                DocumentTextCache::default()
                     .render_layout_page_scene_requests(
                         &doc,
                         &[request],
                         options,
-                        &super::fonts::FontBook::default(),
+                        &FontBook::default(),
                         &mut |_| {},
                     )
                     .remove(0)
@@ -592,14 +593,13 @@ fn six_and_seven_point_profiles_and_boundaries() {
         {
             let layout = crate::layout_document(&doc);
             let render = |opts: &RenderOptions| {
-                let request =
-                    super::PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
-                super::DocumentTextCache::default()
+                let request = PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
+                DocumentTextCache::default()
                     .render_layout_page_scene_requests(
                         &doc,
                         &[request],
                         opts,
-                        &super::fonts::FontBook::default(),
+                        &FontBook::default(),
                         &mut |_| {},
                     )
                     .remove(0)
@@ -721,28 +721,28 @@ fn eight_point_native_frames_bound_profile_support_and_rgb_error() {
             "eight",
             1,
             eight.clone(),
-            include_bytes!("../../tests/fixtures/native/render_pens/montblanc-eight-1x.png")
+            include_bytes!("../../../../tests/fixtures/native/render_pens/montblanc-eight-1x.png")
                 .as_slice(),
         ),
         (
             "eight",
             2,
             eight.clone(),
-            include_bytes!("../../tests/fixtures/native/render_pens/montblanc-eight-2x.png")
+            include_bytes!("../../../../tests/fixtures/native/render_pens/montblanc-eight-2x.png")
                 .as_slice(),
         ),
         (
             "loop",
             1,
             loop_stroke.clone(),
-            include_bytes!("../../tests/fixtures/native/render_pens/montblanc-loop-1x.png")
+            include_bytes!("../../../../tests/fixtures/native/render_pens/montblanc-loop-1x.png")
                 .as_slice(),
         ),
         (
             "loop",
             2,
             loop_stroke.clone(),
-            include_bytes!("../../tests/fixtures/native/render_pens/montblanc-loop-2x.png")
+            include_bytes!("../../../../tests/fixtures/native/render_pens/montblanc-loop-2x.png")
                 .as_slice(),
         ),
     ] {

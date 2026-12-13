@@ -420,36 +420,6 @@ impl DocumentTextCache {
     }
 }
 
-#[derive(Clone, Copy)]
-enum MontblancMode {
-    Disabled,
-    HostUnitScale,
-    TwoPixelsPerPageUnit,
-}
-
-impl MontblancMode {
-    fn from_options(options: &RenderOptions) -> Self {
-        match (
-            options.montblanc_profile,
-            options.montblanc_two_pixels_per_page_unit,
-        ) {
-            (Some(MontblancRenderProfile::HostUnitScale), false) => Self::HostUnitScale,
-            (None, true) => Self::TwoPixelsPerPageUnit,
-            _ => Self::Disabled,
-        }
-    }
-
-    fn output_scale_for_stroke(self, point_count: usize, pen_width: f32) -> Option<f64> {
-        // The sampler checks the stroke format and model-specific limits at either scale.
-        match (self, point_count) {
-            (Self::HostUnitScale, _) => Some(1.0),
-            (Self::TwoPixelsPerPageUnit, ..=9) => Some(2.0),
-            (Self::TwoPixelsPerPageUnit, 10..=24) if (0.5..=2.5).contains(&pen_width) => Some(2.0),
-            _ => None,
-        }
-    }
-}
-
 struct RenderBudgets {
     inkpen2_half_grid_budget: Cell<inkpen2_half_grid::Budget>,
     marker2_remaining_vertices: Cell<usize>,
@@ -720,31 +690,6 @@ fn render_fountain_profile_stroke(
             Some(prepare_context_stroke_with_theme(stroke, theme))
         });
     });
-}
-
-fn try_render_montblanc_profile(
-    svg: &mut Scene,
-    stroke: &Stroke,
-    theme: RenderTheme,
-    viewport: [u32; 2],
-    montblanc_mode: MontblancMode,
-    montblanc_remaining_patches: &Cell<usize>,
-) -> StrokeDispatch {
-    if let Some(pixels_per_page_unit) =
-        montblanc_mode.output_scale_for_stroke(stroke.points.len(), stroke.pen_width)
-        && !viewport.contains(&0)
-        && let Some((buffers, color)) = crate::ink::montblanc::prepare(stroke)
-        && montblanc_candidate::render(
-            svg,
-            &buffers,
-            &theme.foreground(Some(color)),
-            montblanc_remaining_patches,
-            pixels_per_page_unit,
-        )
-    {
-        return StrokeDispatch::Handled;
-    }
-    StrokeDispatch::Fallback
 }
 
 fn try_render_marker_output_profile(
@@ -1547,11 +1492,6 @@ fn parse_hex_rgb(text: &str) -> Option<Color> {
 mod ink_properties;
 #[cfg(test)]
 mod tests;
-
-mod montblanc_candidate;
-
-#[cfg(test)]
-mod montblanc_tests;
 
 #[cfg(all(test, feature = "pdf"))]
 mod marker2_guard_tests;
