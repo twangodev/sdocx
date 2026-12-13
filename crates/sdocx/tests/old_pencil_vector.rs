@@ -279,7 +279,7 @@ fn absent_profile_deserializes_off() {
 #[test]
 fn atlas_matches_retained_native_upload() {
     use sha2::{Digest, Sha256};
-    let bytes = include_bytes!("../src/render/old_pencil_atlas.bin");
+    let bytes = include_bytes!("../src/render/stroke/old_pencil/assets/old_pencil_atlas.bin");
     assert_eq!(
         format!("{:x}", Sha256::digest(bytes)),
         "5149e5daea6e172fb1798904209904676bcb49da168993657868c0ef4858d440"

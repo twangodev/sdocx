@@ -5,6 +5,9 @@ mod chinesebrush;
 mod crayon2;
 mod defaultpen;
 mod montblanc;
+mod old_pencil;
+#[cfg(all(test, feature = "serde", feature = "pdf"))]
+mod pencil2_tests;
 mod simplebrush;
 
 use super::*;
@@ -140,22 +143,8 @@ impl StrokeRequest<'_> {
         }
         let (context, stroke) = (self.page, self.stroke);
         #[cfg(feature = "pdf")]
-        if context.options.old_pencil_pdf_profile
-            && context.budgets.old_pencil_pdf_remaining_forms.get() > 0
-            && context.viewport == [1920, 1080]
-            && old_pencil::render_pdf(
-                svg,
-                stroke,
-                context.theme,
-                &context.budgets.old_pencil_remaining_stamps,
-                &context.budgets.old_pencil_remaining_points,
-            )
-        {
-            context
-                .budgets
-                .old_pencil_pdf_remaining_forms
-                .set(context.budgets.old_pencil_pdf_remaining_forms.get() - 1);
-            return StrokeDispatch::Handled;
+        if old_pencil::try_render_pdf(svg, self) == Handled {
+            return Handled;
         }
         #[cfg(feature = "pdf")]
         if let Some(profile) = context.options.legacy_marker_vector_profile
@@ -214,17 +203,7 @@ impl StrokeRequest<'_> {
         if chinesebrush::try_render(svg, self) == StrokeDispatch::Handled {
             return;
         }
-        if options.old_pencil_svg_profile
-            && full_page
-            && viewport == [1920, 1080]
-            && old_pencil::render(
-                svg,
-                stroke,
-                theme,
-                &budgets.old_pencil_remaining_stamps,
-                &budgets.old_pencil_remaining_points,
-            )
-        {
+        if old_pencil::try_render(svg, self) == StrokeDispatch::Handled {
             return;
         }
         if let Some(profile) = options.pencil3_profile

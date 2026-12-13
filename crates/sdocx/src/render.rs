@@ -38,9 +38,6 @@ mod legacy_marker_alpha_tests;
 mod marker2_scale;
 mod marker3_scale;
 pub use geometry::{GeometryDiagnostic, GeometryDiagnosticKind};
-mod old_pencil;
-#[cfg(all(test, feature = "serde", feature = "pdf"))]
-mod pencil2_tests;
 mod pencil3;
 pub use pencil3::Pencil3PaperSampler;
 mod paint_diagnostic;

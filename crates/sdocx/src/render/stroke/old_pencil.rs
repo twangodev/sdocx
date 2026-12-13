@@ -1,16 +1,23 @@
-use super::vector::{
-    Data, Definition, Definitions, Group, ImageId, Paint, Path, Scene, Styled, Transform, Use,
-};
+use super::{StrokeDispatch, StrokeRequest};
 use crate::Stroke;
 use crate::ink::old_pencil::{
     PencilStyleProfile, SavedPoint, SavedStroke, sample_saved_stroke_equal_threshold_bounded,
 };
-const ATLAS: &[u8; 144 * 144 * 4] = include_bytes!("old_pencil_atlas.bin");
+#[cfg(feature = "pdf")]
+use crate::render::legacy_marker_vector;
+use crate::render::{
+    RenderTheme,
+    vector::{
+        Data, Definition, Definitions, Group, ImageId, Paint, Path, Scene, Styled, Transform, Use,
+    },
+};
+
+const ATLAS: &[u8; 144 * 144 * 4] = include_bytes!("old_pencil/assets/old_pencil_atlas.bin");
 const NAME: &str = "com.samsung.android.sdk.pen.pen.preload.Pencil";
 
 fn prepare(
     stroke: &Stroke,
-    theme: super::RenderTheme,
+    theme: RenderTheme,
     budget: &std::cell::Cell<usize>,
     point_budget: &std::cell::Cell<usize>,
 ) -> Option<(Vec<[f32; 4]>, u32)> {
@@ -162,18 +169,24 @@ fn prepare(
     Some((sample.records, argb))
 }
 
-pub(super) fn render(
-    svg: &mut Scene,
-    stroke: &Stroke,
-    theme: super::RenderTheme,
-    budget: &std::cell::Cell<usize>,
-    point_budget: &std::cell::Cell<usize>,
-) -> bool {
-    let Some((records, argb)) = prepare(stroke, theme, budget, point_budget) else {
-        return false;
+pub(super) fn try_render(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
+    let StrokeRequest { page, stroke, .. } = request;
+    if !page.options.old_pencil_svg_profile
+        || !request.is_full_page()
+        || page.viewport != [1920, 1080]
+    {
+        return StrokeDispatch::Fallback;
+    }
+    let Some((records, argb)) = prepare(
+        stroke,
+        page.theme,
+        &page.budgets.old_pencil_remaining_stamps,
+        &page.budgets.old_pencil_remaining_points,
+    ) else {
+        return StrokeDispatch::Fallback;
     };
     emit_records(svg, &records, argb);
-    true
+    StrokeDispatch::Handled
 }
 
 fn emit_records(svg: &mut Scene, records: &[[f32; 4]], argb: u32) {
@@ -235,14 +248,16 @@ fn emit_records(svg: &mut Scene, records: &[[f32; 4]], argb: u32) {
 }
 
 #[cfg(feature = "pdf")]
-pub(super) fn render_pdf(
-    svg: &mut Scene,
-    stroke: &Stroke,
-    theme: super::RenderTheme,
-    budget: &std::cell::Cell<usize>,
-    point_budget: &std::cell::Cell<usize>,
-) -> bool {
-    use super::vector::Group;
+pub(super) fn try_render_pdf(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
+    let stroke = request.stroke;
+    let budgets = &request.page.budgets;
+    let forms = &budgets.old_pencil_pdf_remaining_forms;
+    if !request.page.options.old_pencil_pdf_profile
+        || forms.get() == 0
+        || request.page.viewport != [1920, 1080]
+    {
+        return StrokeDispatch::Fallback;
+    }
     // The SVG interval does not broaden the separately evidenced PDF profile.
     if stroke
         .rendering
@@ -252,14 +267,20 @@ pub(super) fn render_pdf(
             ![8.0_f32.to_bits(), 9.1168_f32.to_bits(), 12.0_f32.to_bits()].contains(&size.to_bits())
         })
     {
-        return false;
+        return StrokeDispatch::Fallback;
     }
     if !svg.retains_native_paint() {
-        return false;
+        return StrokeDispatch::Fallback;
     }
+    let budget = &budgets.old_pencil_remaining_stamps;
     let previous_budget = budget.get();
-    let Some((records, argb)) = prepare(stroke, theme, budget, point_budget) else {
-        return false;
+    let Some((records, argb)) = prepare(
+        stroke,
+        request.page.theme,
+        budget,
+        &budgets.old_pencil_remaining_points,
+    ) else {
+        return StrokeDispatch::Fallback;
     };
     if stroke
         .rendering
@@ -269,17 +290,17 @@ pub(super) fn render_pdf(
         && records.len() == 1
     {
         budget.set(previous_budget);
-        return false;
+        return StrokeDispatch::Fallback;
     }
-    let Some((form, bounds)) =
-        super::legacy_marker_vector::pdf::prepare_pencil(&records, argb, ATLAS)
+    let Some((form, bounds)) = legacy_marker_vector::pdf::prepare_pencil(&records, argb, ATLAS)
     else {
         budget.set(previous_budget);
-        return false;
+        return StrokeDispatch::Fallback;
     };
     let id = svg.native_ink().register_legacy_marker(form, bounds);
     svg.scope(Group::new().native_ink_id(id), |svg| {
         emit_records(svg, &records, argb)
     });
-    true
+    forms.set(forms.get() - 1);
+    StrokeDispatch::Handled
 }

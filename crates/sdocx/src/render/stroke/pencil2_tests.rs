@@ -1,9 +1,12 @@
 //! Paired scene transport controls for the fixed-resolution Pencil2 hypothesis.
-use super::vector::color_hex;
-use super::vector::{FinishedRetainedScene, Image};
-use super::*;
-use crate::Page;
 use crate::ink::pencil2::device_raster;
+use crate::render::{
+    RenderOptions, RenderedPage, RenderedScene, render_document_svg,
+    vector::{
+        FinishedRetainedScene, Image, Paint, Rectangle, Scene, Styled, Svg, ViewBox, color_hex,
+    },
+};
+use crate::{BoundingBox, Color, Document, Page, Stroke};
 
 fn png(image: &[[u8; 4]]) -> Vec<u8> {
     let rgba: Vec<_> = image
@@ -103,7 +106,8 @@ fn assert_pdf_transport(scene: &RenderedScene) {
 }
 
 fn native_colored_on_white() -> Vec<[u8; 4]> {
-    let bytes = include_bytes!("../../tests/fixtures/native/render_pens/pencil2-colored-white.png");
+    let bytes =
+        include_bytes!("../../../tests/fixtures/native/render_pens/pencil2-colored-white.png");
     let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
         .read_info()
         .unwrap();
@@ -129,7 +133,7 @@ fn rgba_error(actual: &[[u8; 4]], expected: &[[u8; 4]]) -> u64 {
 #[test]
 fn pencil2_colored_transport_preserves_native_white_composite() {
     let records = device_raster::records(include_bytes!(
-        "../../tests/fixtures/native/ink_pencils/colored.vbo"
+        "../../../tests/fixtures/native/ink_pencils/colored.vbo"
     ));
     let expected = native_colored_on_white();
     let transparent = device_raster::render(&records, device_raster::Context::default()).unwrap();
@@ -158,7 +162,7 @@ fn pencil2_colored_transport_preserves_native_white_composite() {
 fn pencil2_mixed_order_matches_native_transparent_and_paper_transport() {
     use sha2::{Digest, Sha256};
     let mut records = device_raster::records(include_bytes!(
-        "../../tests/fixtures/native/render_pens/pencil2-mixed-stamps.bin"
+        "../../../tests/fixtures/native/render_pens/pencil2-mixed-stamps.bin"
     ));
     let backdrop = vec![[64, 32, 96, 255]; 192 * 192];
     let digest = |pixels: &[[u8; 4]]| format!("{:x}", Sha256::digest(pixels.as_flattened()));
