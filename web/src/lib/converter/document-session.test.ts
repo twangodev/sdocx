@@ -510,6 +510,37 @@ it('keeps vector rendering progress separate from export progress and clears it 
 	session.destroy();
 });
 
+it.each(['document.json', 'note-page-001.svg', 'note-page-001.png'])(
+	'stops work when the ZIP writer cancels after %s',
+	async (lastEntry) => {
+		const client = clientWith(vi.fn(async () => ({ pageCount: 1, inspection: {} })));
+		client.renderPage = vi.fn(async index => svgResult(index));
+		client.exportJson = vi.fn(async () => '{}');
+		const session = new DocumentSession({ createClient: () => client });
+		session.start();
+		await session.load(file('note.sdocx', Promise.resolve(new ArrayBuffer(1))));
+		const rasterize = vi.spyOn(files, 'svgToPng').mockResolvedValue(new Blob(['png']));
+		const download = vi.spyOn(files, 'downloadBlob').mockImplementation(() => {});
+		const written: string[] = [];
+		vi.spyOn(files, 'createZip').mockImplementation(async (entries) => {
+			for await (const entry of entries) {
+				written.push(entry.name);
+				if (entry.name === lastEntry) session.cancel();
+			}
+			return new Blob();
+		});
+
+		await session.downloadExport({ format: 'everything', pageIndices: [], pngScale: 1 });
+		expect(written.at(-1)).toBe(lastEntry);
+		expect(rasterize).toHaveBeenCalledTimes(lastEntry.endsWith('.png') ? 1 : 0);
+		expect(download).not.toHaveBeenCalled();
+		expect(session.exportWork).toBeNull();
+		expect(session.exportProgress).toBe('');
+		expect(session.error).toBe('');
+		session.destroy();
+	}
+);
+
 it('stops archive packaging when cancelled while reading encoded PNG bytes', async () => {
 	const client = clientWith(vi.fn(async () => ({ pageCount: 1, inspection: {} })));
 	client.renderPage = vi.fn(async index => svgResult(index));
