@@ -14,8 +14,8 @@ mod oblique;
 mod pencil3;
 
 use super::{
-    RenderColorMode, RenderOptions, RenderTheme, normalized_stroke_width, render_document_svg,
-    render_layout_page_svg, sanitize_hyperlink_target,
+    RenderColorMode, RenderOptions, RenderTheme, render_document_svg, render_layout_page_svg,
+    sanitize_hyperlink_target,
 };
 use crate::{
     BoundingBox, Color, Document, DocumentMetadata, Page, PageElement, Point, RichTextBox,
@@ -1579,17 +1579,6 @@ fn inkpen2_color_stroke(argb: u32, color_override: Option<Color>) -> Stroke {
         color: color_override,
         pen_width: 4.0,
     }
-}
-
-#[test]
-fn normalizes_and_clamps_stroke_widths() {
-    assert_eq!(normalized_stroke_width(f32::NAN), 1.0);
-    assert_eq!(normalized_stroke_width(f32::INFINITY), 1.0);
-    assert_eq!(normalized_stroke_width(0.0), 1.0);
-    assert_eq!(normalized_stroke_width(-1.0), 1.0);
-    assert_eq!(normalized_stroke_width(0.1), 0.4);
-    assert_eq!(normalized_stroke_width(10_000.0), 12.0);
-    assert_eq!(normalized_stroke_width(5.0), 2.0);
 }
 
 #[test]

@@ -46,8 +46,14 @@ pub use error::{Error, Result};
 pub use ink::{
     CoverageMesh, CoverageTriangle, CoverageVertex, Crayon2HostGrid, Crayon2HostMaterial,
     InkSupport, OrderedDiskReplay, PEN_PROFILES, PenProfile, PreparedInkPen2V9, PreparedStroke,
-    RectStamp, prepare_stroke, render_crayon2_host_grid_svg, render_crayon2_host_svg,
-    sample_brushpen_glv10_host,
+    RectStamp, StrokePaint, prepare_stroke, render_crayon2_host_grid_svg, render_crayon2_host_svg,
+    sample_brushpen_glv10_host, stroke_paint,
+};
+#[cfg(feature = "render")]
+pub use ink_raster::{
+    BrushPenPaintContext, BrushPenTexture, FountainV14Prepared, FountainV14Scene, InkRasterCanvas,
+    InkRasterContext, InkRasterDepthContext, InkRasterError, InkRasterInverseScale,
+    InkRasterOrigin, InkRasterProfile, Pencil2V14HostGrainState, pencil2_v14_host_grain_offset,
 };
 pub use layout::{
     BodyTextCaptureWindow, BodyTextReflow, BodyTextSlice, LayoutDocument, LayoutPage,
@@ -73,11 +79,11 @@ pub use render::{
     InkPenRenderProfile, LegacyMarkerCenterlineProfile, Marker3OutputScale, MontblancRenderProfile,
     ObjectDiagnostic, ObjectDiagnosticKind, PaintDiagnostic, PaintDiagnosticKind, PaintRole,
     Pencil3PaperSampler, Pencil3RenderProfile, PointMarkerTarget, RenderOptions, RenderedPage,
-    SimpleBrushRenderProfile, StrokePaint, TextDiagnostic, TextDiagnosticKind, fonts,
-    prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
-    prepare_stroke_for_viewport_with_theme, render_document_svg, render_document_svg_with_fonts,
-    render_layout_page_replay_svg, render_layout_page_replay_svg_with_fonts,
-    render_layout_page_svg, render_layout_page_svg_with_fonts, render_page_svg, stroke_paint,
+    SimpleBrushRenderProfile, TextDiagnostic, TextDiagnosticKind, fonts, prepare_stroke_for_page,
+    prepare_stroke_for_page_with_theme, prepare_stroke_for_viewport_with_theme,
+    render_document_svg, render_document_svg_with_fonts, render_layout_page_replay_svg,
+    render_layout_page_replay_svg_with_fonts, render_layout_page_svg,
+    render_layout_page_svg_with_fonts, render_page_svg,
 };
 pub use report::{DiagnosticCode, DiagnosticSeverity, ParseDiagnostic, ParseReport};
 #[cfg(feature = "render")]
@@ -212,10 +218,3 @@ pub fn parse_bytes_detailed_with_progress(
 ) -> Result<ParsedDocument> {
     archive::parse_detailed_from_reader_with_progress(Cursor::new(bytes), options, observer)
 }
-
-#[cfg(feature = "render")]
-pub use ink_raster::{
-    BrushPenPaintContext, BrushPenTexture, FountainV14Prepared, FountainV14Scene, InkRasterCanvas,
-    InkRasterContext, InkRasterDepthContext, InkRasterError, InkRasterInverseScale,
-    InkRasterOrigin, InkRasterProfile, Pencil2V14HostGrainState, pencil2_v14_host_grain_offset,
-};

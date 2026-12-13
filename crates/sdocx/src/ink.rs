@@ -1,6 +1,6 @@
 //! Shared, sample-addressable ink geometry for exports and interactive replay.
 
-use crate::{BoundingBox, Stroke, stroke_paint};
+use crate::{BoundingBox, Stroke};
 use std::borrow::Cow;
 
 pub(crate) mod airbrush;
@@ -32,6 +32,7 @@ mod oblique;
 mod oblique_v1;
 pub(crate) mod oilbrush3;
 pub(crate) mod old_pencil;
+mod paint;
 mod path;
 mod pencil;
 pub(crate) mod pencil2;
@@ -53,6 +54,9 @@ pub(crate) use magicpen_glv1::{
     PreparedMagicPenV1, prepare_source_v1 as prepare_magicpen_v1_source,
 };
 pub(crate) use magicpen_glv1_vector::write_source_contour_path as write_magicpen_source_contour_path;
+pub use paint::{StrokePaint, stroke_paint};
+pub(crate) use paint::{normalized_stroke_width, stroke_source_color};
+
 #[cfg(test)]
 mod fountain_v14_composite_tests;
 #[cfg(test)]
