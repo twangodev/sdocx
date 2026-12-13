@@ -11,7 +11,6 @@ use vector::{
     ReplayPart, ReplayPath, Scene, Styled, Transform, coordinate, decimal,
 };
 
-mod airbrush;
 #[cfg(test)]
 use vector::{Svg, ViewBox};
 mod arrows;

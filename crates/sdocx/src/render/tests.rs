@@ -1,4 +1,3 @@
-mod airbrush;
 mod calligraphy;
 #[cfg(feature = "serde")]
 mod fountain;

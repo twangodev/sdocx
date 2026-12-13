@@ -1,5 +1,6 @@
 //! Dispatch saved strokes in the same order for SVG, replay and retained PDF scenes.
 
+mod airbrush;
 mod chinesebrush;
 mod crayon2;
 mod defaultpen;
@@ -235,9 +236,7 @@ impl StrokeRequest<'_> {
                 return;
             }
         }
-        if let Some(profile) = options.airbrush_profile
-            && airbrush::try_render(svg, stroke, theme, viewport, profile, replay_index)
-        {
+        if airbrush::try_render(svg, self) == StrokeDispatch::Handled {
             return;
         }
         if full_page

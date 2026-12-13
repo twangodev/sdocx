@@ -3,16 +3,16 @@
 //! The captured 96x96 R8 field is one shared intrinsic RGBA image. Each saved
 //! V2 stamp keeps its native affine; four bounded alpha masks reproduce the
 //! source quad's point-sampled hard coverage from float32 projected corners.
-use super::vector::{
-    ColorValue, Definitions, Gradient, Group, Image, LinearGradient, Mask, Paint, Rectangle,
-    ReplayPart, Scene, Stop, StrokeIndex, Styled, SvgMask, Transform, Use,
-};
+use super::{StrokeDispatch, StrokeRequest};
 use crate::ink::{airbrush, host_raster::linear_coeff};
+use crate::render::vector::{
+    ColorValue, Definition, Definitions, Gradient, Group, Image, LinearGradient, Mask, Paint,
+    Rectangle, ReplayPart, Scene, Stop, StrokeIndex, Styled, SvgMask, Transform, Use,
+};
+use crate::render::{AirBrushRenderProfile, RenderTheme, argb_rgb};
 use crate::{Color, Stroke};
 
-use super::{AirBrushRenderProfile, RenderTheme, argb_rgb};
-
-const PATTERN_R8: &[u8; 96 * 96] = include_bytes!("airbrush_assets/airbrush-pattern.r8");
+const PATTERN_R8: &[u8; 96 * 96] = include_bytes!("airbrush/assets/airbrush-pattern.r8");
 const MAX_STAMPS: usize = 32_768;
 const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ESTIMATED_MARKUP_BYTES: usize = 32 * 1024 * 1024;
@@ -40,7 +40,7 @@ struct TriangleCoverage {
 }
 
 #[derive(Debug)]
-pub(super) struct Prepared {
+struct Prepared {
     coverage: Vec<[TriangleCoverage; 2]>,
     atlas_to_page: Vec<[[f64; 6]; 2]>,
     sample_ends: Vec<usize>,
@@ -53,31 +53,40 @@ pub(super) struct Prepared {
     image_side: f64,
 }
 
-pub(super) fn try_render(
-    scene: &mut Scene,
-    stroke: &Stroke,
-    theme: RenderTheme,
-    viewport: [u32; 2],
-    profile: AirBrushRenderProfile,
-    replay_index: Option<usize>,
-) -> bool {
-    if viewport.contains(&0) {
-        return false;
+pub(super) fn try_render(scene: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
+    let StrokeRequest {
+        page,
+        stroke,
+        replay_index,
+    } = request;
+    let Some(profile) = page.options.airbrush_profile else {
+        return StrokeDispatch::Fallback;
+    };
+    if page.viewport.contains(&0) {
+        return StrokeDispatch::Fallback;
     }
     let version = match profile {
         AirBrushRenderProfile::SavedV1 => airbrush::SavedVersion::V1,
         AirBrushRenderProfile::SavedV2 => airbrush::SavedVersion::V2,
     };
     let Some(source) = bounded_saved_source(stroke, version) else {
-        return false;
+        return StrokeDispatch::Fallback;
     };
     if source.rows.is_empty() {
         // Native stationary V1 controls leave the target unchanged.
         // Applying that result to other admitted empty V1 streams is an extrapolation.
-        return version == airbrush::SavedVersion::V1;
+        if version == airbrush::SavedVersion::V1 {
+            return StrokeDispatch::Handled;
+        }
+        return StrokeDispatch::Fallback;
     }
-    prepare_paint(source, stroke.color, theme, viewport)
+    if prepare_paint(source, stroke.color, page.theme, page.viewport)
         .is_some_and(|paint| render(scene, &paint, replay_index))
+    {
+        StrokeDispatch::Handled
+    } else {
+        StrokeDispatch::Fallback
+    }
 }
 
 fn bounded_saved_source(
@@ -98,7 +107,7 @@ fn bounded_saved_source(
     airbrush::saved_from_stroke(stroke, version)
 }
 
-pub(super) fn prepare_paint(
+fn prepare_paint(
     source: airbrush::SavedOutput,
     stroke_color: Option<Color>,
     theme: RenderTheme,
@@ -226,7 +235,7 @@ fn render(scene: &mut Scene, prepared: &Prepared, replay_index: Option<usize>) -
 
     let mut definitions = Definitions::new();
     for coverage in &prepared.coverage {
-        let masks: [[super::vector::Definition<Mask>; 3]; 2] =
+        let masks: [[Definition<Mask>; 3]; 2] =
             std::array::from_fn(|_| std::array::from_fn(|_| scene.definition::<Mask>()));
         for tri in 0..2 {
             for (edge_index, mask) in masks[tri].iter().enumerate() {
@@ -537,3 +546,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod export_tests;

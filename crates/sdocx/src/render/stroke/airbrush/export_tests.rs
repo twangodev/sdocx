@@ -1,4 +1,4 @@
-use super::sha256_hex;
+use crate::render::tests::sha256_hex;
 use crate::render::{
     self, RenderOptions, RenderTheme, render_document_svg, render_layout_page_replay_svg,
     render_layout_page_svg,
@@ -129,7 +129,7 @@ fn saved_v2_tool0_matches_native_and_tool2_exports() {
 
 fn public_airbrush_v2_document() -> Document {
     let mut document = crate::parse_bytes(include_bytes!(
-        "../../../tests/assets/chinesebrush/synthetic_v3.sdocx"
+        "../../../../tests/assets/chinesebrush/synthetic_v3.sdocx"
     ))
     .unwrap();
     let mut stroke = document.pages[0].strokes().next().unwrap().clone();
@@ -851,7 +851,7 @@ fn saved_v2_over_budget_stroke_keeps_whole_generic_fallback() {
     stroke.bbox.x_max = 12_000.0;
     let source = crate::ink::airbrush::saved_v2_from_stroke(stroke).unwrap();
     assert!(
-        render::airbrush::prepare_paint(
+        super::prepare_paint(
             source,
             stroke.color,
             RenderTheme::for_canvas(false),
@@ -1002,7 +1002,7 @@ fn public_saved_v2_profile_fails_closed_for_unset_v1_and_unsupported_setting() {
 #[test]
 fn parsed_airbrush_missing_color_recovers_native_rgb_without_group_opacity() {
     let source = crate::parse_bytes(include_bytes!(
-        "../../../tests/assets/chinesebrush/synthetic_v3.sdocx"
+        "../../../../tests/assets/chinesebrush/synthetic_v3.sdocx"
     ))
     .unwrap();
     let make_airbrush = |mut document: Document, metadata_present: bool| {
@@ -1037,7 +1037,7 @@ fn parsed_airbrush_missing_color_recovers_native_rgb_without_group_opacity() {
             .svg
             .contains(r##"stroke="#000000""##)
     );
-    assert_eq!(render::stroke_paint(stroke, false).color, "#000000");
+    assert_eq!(crate::stroke_paint(stroke, false).color, "#000000");
     let prepared = render::prepare_stroke_for_page(stroke, false);
     assert_eq!(prepared.color, "#000000");
     assert_eq!(prepared.opacity, 1.0);
@@ -1051,7 +1051,7 @@ fn parsed_airbrush_missing_color_recovers_native_rgb_without_group_opacity() {
 
     let mut empty_setting = stroke.clone();
     empty_setting.rendering.as_mut().unwrap().advanced_settings = Some(String::new());
-    assert_eq!(render::stroke_paint(&empty_setting, false).color, "#000000");
+    assert_eq!(crate::stroke_paint(&empty_setting, false).color, "#000000");
     assert_eq!(
         render::prepare_stroke_for_page(&empty_setting, false).opacity,
         1.0
@@ -1063,12 +1063,12 @@ fn parsed_airbrush_missing_color_recovers_native_rgb_without_group_opacity() {
         g: 0x66,
         b: 0x99,
     });
-    assert_eq!(render::stroke_paint(&public_color, false).color, "#336699");
+    assert_eq!(crate::stroke_paint(&public_color, false).color, "#336699");
 
     let mut saved_color = stroke.clone();
     saved_color.color = None;
     saved_color.rendering.as_mut().unwrap().style.color_argb = Some(0x326c_dd8f);
-    assert_eq!(render::stroke_paint(&saved_color, false).color, "#6cdd8f");
+    assert_eq!(crate::stroke_paint(&saved_color, false).color, "#6cdd8f");
     assert_eq!(
         render::prepare_stroke_for_page(&saved_color, false).opacity,
         1.0
@@ -1094,7 +1094,7 @@ fn parsed_airbrush_missing_color_recovers_native_rgb_without_group_opacity() {
         let mut unsupported = stroke.clone();
         mutate(&mut unsupported);
         assert_eq!(
-            render::stroke_paint(&unsupported, false).color,
+            crate::stroke_paint(&unsupported, false).color,
             "#1a1a1a",
             "{reason}"
         );
