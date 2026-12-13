@@ -465,6 +465,85 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "render")]
+    #[test]
+    fn replay_strokes_keep_stored_order_and_inherit_promoted_geometry() {
+        use crate::{InkSupport, Point, StrokeProperties, StrokeRendering, StrokeStyle};
+
+        let mut stroke = empty_stroke();
+        stroke.points = vec![
+            Point { x: 0., y: 0. },
+            Point { x: 10., y: 0. },
+            Point { x: 20., y: 0. },
+            Point { x: 30., y: 10. },
+        ];
+        stroke.pen_width = 10.;
+        stroke.rendering = Some(StrokeRendering {
+            metadata: None,
+            pen_name: Some("com.samsung.android.sdk.pen.pen.preload.DefaultPen".into()),
+            advanced_settings: None,
+            tool_type_raw: 1,
+            properties: StrokeProperties {
+                compressed: true,
+                replay_only: false,
+                stylus_channels: false,
+                eraser: false,
+                fixed_width: false,
+                millisecond_timestamps: false,
+                top_layer_pen: false,
+                alpha_lock: false,
+                binary_added: true,
+                generated: false,
+                fixed_opacity: false,
+                rainbow_effect: false,
+                straighten: false,
+                reveal_mode: false,
+            },
+            style: StrokeStyle {
+                pen_size: Some(10.),
+                ..Default::default()
+            },
+        });
+        let top = PageObject {
+            render_layer: ObjectRenderLayer::Top,
+            source_offset: Some(10),
+            content: PageObjectContent::Stroke(stroke.clone()),
+        };
+        let child = PageObject {
+            source_offset: Some(20),
+            ..PageObject::from(stroke)
+        };
+        let promoted = PageObject {
+            render_layer: ObjectRenderLayer::Base,
+            source_offset: None,
+            content: PageObjectContent::Descendant(Box::new(PageObjectContent::Container(vec![
+                child,
+            ]))),
+        };
+        let mut page = page_with_flattened_image();
+        page.objects.extend([top, promoted]);
+
+        let mut replay = page.replay_strokes(false);
+        let top = replay.next().unwrap();
+        assert!(std::ptr::eq(top.object, &page.objects[1]));
+        assert!(std::ptr::eq(
+            top.stroke,
+            page.objects[1].content.as_stroke().unwrap()
+        ));
+        assert_eq!(top.geometry.support, InkSupport::Reconstructed);
+        assert!(top.geometry.ordered_disk_replay.is_some());
+
+        let descendant = replay.next().unwrap();
+        assert_eq!(descendant.object.source_offset, Some(20));
+        assert_eq!(descendant.geometry.support, InkSupport::Approximate);
+        assert!(descendant.geometry.ordered_disk_replay.is_none());
+        assert!(std::ptr::eq(
+            descendant.geometry.points.as_ref(),
+            descendant.stroke.points.as_slice()
+        ));
+        assert!(replay.next().is_none());
+    }
+
     #[test]
     fn flattened_descendants_remain_visible_to_page_element_apis() {
         let mut page = page_with_flattened_image();

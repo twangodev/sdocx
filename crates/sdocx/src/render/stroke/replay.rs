@@ -1,9 +1,43 @@
 //! Prepare the geometry and sample boundaries consumed by page replay.
 
 use super::{inkpen, inkpen2, magicpen, pencil3};
-use crate::Stroke;
 use crate::ink::{normalized_stroke_width, stroke_source_color};
+use crate::model::ObjectPlacement;
 use crate::render::{RenderOptions, RenderTheme};
+use crate::{Page, PageObject, Stroke};
+
+/// A borrowed page stroke paired with its prepared replay geometry.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct ReplayStroke<'a> {
+    pub object: &'a PageObject,
+    pub stroke: &'a Stroke,
+    pub geometry: crate::PreparedStroke<'a>,
+}
+
+impl Page {
+    /// Iterate in stored order, preparing geometry on demand for the default
+    /// canvas without caller-selected render profiles. Each zero-based position
+    /// matches the SVG `data-replay-stroke` index, even when a stroke draws
+    /// nothing. Empty and singleton strokes have empty geometry. Promoted
+    /// descendants with at least two points use compatibility preparation.
+    pub fn replay_strokes(&self, dark_mode: bool) -> impl Iterator<Item = ReplayStroke<'_>> {
+        self.stored_strokes()
+            .map(move |(object, stroke, placement)| {
+                let geometry = match placement {
+                    ObjectPlacement::Promoted if stroke.points.len() >= 2 => {
+                        crate::prepare_stroke(stroke, dark_mode)
+                    }
+                    _ => prepare_stroke_for_page(stroke, dark_mode),
+                };
+                ReplayStroke {
+                    object,
+                    stroke,
+                    geometry,
+                }
+            })
+    }
+}
 
 /// Prepare replay geometry in the same one-source-unit-per-SVG-pixel context
 /// used by canonical page exports. The context-free `prepare_stroke` keeps

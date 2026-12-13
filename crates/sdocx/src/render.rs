@@ -53,7 +53,7 @@ pub use options::{
 };
 pub use paint_diagnostic::{PaintDiagnostic, PaintDiagnosticKind, PaintRole};
 pub use stroke::{
-    Pencil3PaperSampler, prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
+    Pencil3PaperSampler, ReplayStroke, prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
     prepare_stroke_for_viewport_with_theme,
 };
 pub use text::{ObjectDiagnostic, ObjectDiagnosticKind, TextDiagnostic, TextDiagnosticKind};

@@ -33,7 +33,7 @@ use paint::{
 };
 pub use pencil3::Pencil3PaperSampler;
 pub use replay::{
-    prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
+    ReplayStroke, prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
     prepare_stroke_for_viewport_with_theme,
 };
 use std::cell::Cell;

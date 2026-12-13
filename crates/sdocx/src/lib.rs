@@ -79,11 +79,11 @@ pub use render::{
     InkPenRenderProfile, LegacyMarkerCenterlineProfile, Marker3OutputScale, MontblancRenderProfile,
     ObjectDiagnostic, ObjectDiagnosticKind, PaintDiagnostic, PaintDiagnosticKind, PaintRole,
     Pencil3PaperSampler, Pencil3RenderProfile, PointMarkerTarget, RenderOptions, RenderedPage,
-    SimpleBrushRenderProfile, TextDiagnostic, TextDiagnosticKind, fonts, prepare_stroke_for_page,
-    prepare_stroke_for_page_with_theme, prepare_stroke_for_viewport_with_theme,
-    render_document_svg, render_document_svg_with_fonts, render_layout_page_replay_svg,
-    render_layout_page_replay_svg_with_fonts, render_layout_page_svg,
-    render_layout_page_svg_with_fonts, render_page_svg,
+    ReplayStroke, SimpleBrushRenderProfile, TextDiagnostic, TextDiagnosticKind, fonts,
+    prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
+    prepare_stroke_for_viewport_with_theme, render_document_svg, render_document_svg_with_fonts,
+    render_layout_page_replay_svg, render_layout_page_replay_svg_with_fonts,
+    render_layout_page_svg, render_layout_page_svg_with_fonts, render_page_svg,
 };
 pub use report::{DiagnosticCode, DiagnosticSeverity, ParseDiagnostic, ParseReport};
 #[cfg(feature = "render")]
