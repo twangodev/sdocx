@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 
+use crate::archive::MediaResolver;
 use crate::binary::Reader;
 use crate::decode::{decode_stroke, decode_stroke_after_base};
 use crate::error::{Error, Result, check_limit};
 use crate::formula::FormulaResources;
 use crate::image::{decode_image, decode_text_images};
-use crate::media::MediaResolver;
 use crate::note::parse_page_text_box;
 use crate::object::read_bbox;
 use crate::progress::WorkProgress;
@@ -585,11 +585,7 @@ mod provenance_tests {
     }
 
     fn decode(objects: &[StoredObject], data: &[u8]) -> Vec<crate::PageObject> {
-        let media = MediaResolver::new(
-            crate::media::MediaBindings::new(None, std::iter::empty()),
-            &[],
-            |_| false,
-        );
+        let media = MediaResolver::empty();
         let limits = ParseLimits::default();
         let document_metadata = crate::DocumentMetadata::default();
         let formula_resources = FormulaResources::new(&document_metadata);

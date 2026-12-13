@@ -1,5 +1,7 @@
 mod end_tag;
 mod integrity;
+mod media;
+mod resource;
 mod tail;
 
 pub use end_tag::{
@@ -7,29 +9,35 @@ pub use end_tag::{
     parse_end_tag_bytes, parse_end_tag_bytes_with_limits,
 };
 pub use integrity::{IntegrityCounts, IntegrityReport};
+pub(crate) use media::MediaResolver;
+pub use media::{
+    MediaManifest, MediaManifestEntry, parse_media_manifest_bytes,
+    parse_media_manifest_bytes_with_limits,
+};
+pub use resource::{
+    ArchiveResource, ArchiveResourceContent, ArchiveResourceError, ArchiveResourceResolver,
+    ResolvedArchiveResource,
+};
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 
 use self::integrity::IntegrityVerifier;
+use self::media::media_archive_id;
+use self::resource::{MediaArchiveEntry, read_media_resources};
 use self::tail::{ArchiveReader, ArchiveTail, is_protected_document};
 use crate::error::{Error, Result, check_limit};
 use crate::formula::FormulaResources;
 use crate::image::decode_text_images;
-use crate::media::{
-    MediaBindings, MediaResolver, media_archive_id, parse_media_manifest_bytes_with_limits,
-};
-use crate::note::{StoredNote, StoredNoteHeader, parse_note_bytes_with_limits};
 use crate::page::parse_page;
 use crate::report::{DiagnosticCode, ParseWarnings};
-use crate::storage::{
-    ParsedDocument, StoredArchivePage, parse_page_manifest_bytes_with_limits,
+use crate::{
+    Document, DocumentMetadata, FormatVersion, Page, ParseLimits, ParseOptions, ParsedDocument,
+    Progress, ProgressStage, StoredArchivePage, StoredNote, StoredNoteHeader,
+    parse_note_bytes_with_limits, parse_page_manifest_bytes_with_limits,
     parse_stored_page_bytes_with_limits,
 };
-use crate::{ArchiveResource, ArchiveResourceContent};
-use crate::{Document, DocumentMetadata, FormatVersion, MediaAsset, Page};
-use crate::{ParseLimits, ParseOptions, Progress, ProgressStage};
 
 /// Length of the ZIP portion, excluding Samsung's appended end tag.
 pub fn archive_zip_length(bytes: &[u8]) -> Result<u64> {
@@ -152,33 +160,13 @@ fn parse_archive_from_reader<R: Read + Seek>(
         return Err(Error::Format("ambiguous ZIP page name".into()));
     }
 
-    (metadata.media_assets, metadata.archive_resources) =
-        parse_media_resources(&mut archive, media_entries, &options.limits, observer)?;
-    metadata.media_manifest = metadata
-        .archive_resources
-        .iter()
-        .find(|resource| resource.name == "media/mediaInfo.dat")
-        .and_then(|resource| resource.data(&metadata.media_assets))
-        .map(|bytes| parse_media_manifest_bytes_with_limits(bytes, &options.limits))
-        .transpose()?;
-    // zip 9 indexes raw bytes. Reuse the decoded media paths, including legacy
-    // names that cannot be looked up by their UTF-8 spelling.
-    let media_names: HashSet<_> = metadata
-        .archive_resources
-        .iter()
-        .map(|resource| resource.name.as_str())
-        .collect();
-    if media_names.len() != metadata.archive_resources.len() {
-        return Err(Error::Format("ambiguous ZIP media name".into()));
-    }
-    let media = MediaResolver::new(
-        MediaBindings::new(
-            metadata.media_manifest.as_ref(),
-            media_names.iter().copied(),
-        ),
-        &metadata.media_assets,
-        move |name| media_names.contains(name),
-    );
+    let media = read_media_resources(
+        &mut archive,
+        media_entries,
+        &options.limits,
+        &mut metadata,
+        observer,
+    )?;
     if let Some(note) = &mut note {
         decode_text_images(&mut note.title, &media, "note.note", &mut report)?;
         decode_text_images(&mut note.body, &media, "note.note", &mut report)?;
@@ -360,12 +348,6 @@ struct ArchiveEntries {
     media_entries: Vec<MediaArchiveEntry>,
 }
 
-struct MediaArchiveEntry {
-    name: String,
-    zip_index: usize,
-    archive_id: Option<u32>,
-}
-
 fn index_archive_entries<R: Read + Seek>(
     archive: &mut zip::ZipArchive<R>,
     limits: &ParseLimits,
@@ -534,66 +516,6 @@ fn apply_note_metadata(header: &StoredNoteHeader, metadata: &mut DocumentMetadat
     metadata.dark_mode_compatibility = Some(header.inverts_background_color());
     metadata.created_ms.get_or_insert(header.created_time_raw);
     metadata.modified_ms.get_or_insert(header.modified_time_raw);
-}
-
-fn parse_media_resources<R: Read + Seek>(
-    archive: &mut zip::ZipArchive<R>,
-    mut entries: Vec<MediaArchiveEntry>,
-    limits: &ParseLimits,
-    observer: &mut dyn FnMut(Progress),
-) -> Result<(Vec<MediaAsset>, Vec<ArchiveResource>)> {
-    entries.sort_by(|left, right| {
-        left.archive_id
-            .map_or(u64::MAX, u64::from)
-            .cmp(&right.archive_id.map_or(u64::MAX, u64::from))
-            .then_with(|| left.name.cmp(&right.name))
-    });
-
-    let mut assets = Vec::new();
-    let mut resources = Vec::with_capacity(entries.len());
-    let mut progress =
-        crate::progress::WorkProgress::new(observer, ProgressStage::Resources, entries.len());
-    for MediaArchiveEntry {
-        name,
-        zip_index,
-        archive_id,
-    } in entries
-    {
-        let data = read_zip_entry(archive.by_index(zip_index)?, limits)?;
-        let lower = name.to_ascii_lowercase();
-        let mime_type = image_mime_type(&lower);
-        let content = if let Some(mime_type) = mime_type {
-            let media_index = assets.len();
-            assets.push(MediaAsset {
-                archive_id,
-                name: name.clone(),
-                mime_type: mime_type.to_owned(),
-                data,
-            });
-            ArchiveResourceContent::MediaAsset { media_index }
-        } else {
-            ArchiveResourceContent::Opaque { data }
-        };
-        resources.push(ArchiveResource {
-            name,
-            archive_id,
-            content,
-        });
-        progress.advance(1);
-    }
-    Ok((assets, resources))
-}
-
-fn image_mime_type(lower: &str) -> Option<&'static str> {
-    if lower.ends_with(".png") {
-        Some("image/png")
-    } else if lower.ends_with(".webp") {
-        Some("image/webp")
-    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
-        Some("image/jpeg")
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]

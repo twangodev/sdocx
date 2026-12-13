@@ -1,6 +1,6 @@
+use crate::archive::MediaResolver;
 use crate::binary::Reader;
 use crate::frame::Frame;
-use crate::media::MediaResolver;
 use crate::object::{ObjectBaseSource, read_bbox};
 use crate::report::ParseWarnings;
 use crate::shape::{NativePathCommand, read_shape_style, visit_path};

@@ -1,8 +1,10 @@
-use crate::binary::Reader;
-use crate::error::check_limit;
-use crate::{ArchiveResourceError, Error, ParseLimits, Result};
 use std::collections::HashMap;
 use std::hash::Hash;
+
+use super::resource::ArchiveResourceError;
+use crate::decode::Reader;
+use crate::error::check_limit;
+use crate::{Error, ParseLimits, Result};
 
 pub(crate) struct MediaResolver {
     bindings: HashMap<u32, std::result::Result<usize, ImageMediaError>>,
@@ -19,13 +21,13 @@ pub(crate) enum ImageMediaError {
     MissingMainReference,
 }
 
-pub(crate) struct MediaBindings {
+pub(super) struct MediaBindings {
     names: HashMap<u32, Option<String>>,
     inferred: bool,
 }
 
 impl MediaBindings {
-    pub(crate) fn new<'a>(
+    pub(super) fn new<'a>(
         manifest: Option<&MediaManifest>,
         names: impl Iterator<Item = &'a str>,
     ) -> Self {
@@ -48,7 +50,7 @@ impl MediaBindings {
         }
     }
 
-    pub(crate) fn bound_name(
+    pub(super) fn bound_name(
         &self,
         id: u32,
     ) -> std::result::Result<(&str, bool), ArchiveResourceError> {
@@ -60,7 +62,7 @@ impl MediaBindings {
     }
 }
 
-pub(crate) fn index_unique_values<K: Eq + Hash, V>(
+pub(super) fn index_unique_values<K: Eq + Hash, V>(
     entries: impl Iterator<Item = (K, V)>,
 ) -> HashMap<K, Option<V>> {
     let mut index = HashMap::new();
@@ -74,7 +76,12 @@ pub(crate) fn index_unique_values<K: Eq + Hash, V>(
 }
 
 impl MediaResolver {
-    pub(crate) fn new(
+    #[cfg(test)]
+    pub(crate) fn empty() -> Self {
+        Self::new(MediaBindings::new(None, std::iter::empty()), &[], |_| false)
+    }
+
+    pub(super) fn new(
         archive_bindings: MediaBindings,
         assets: &[crate::MediaAsset],
         entry_exists: impl Fn(&str) -> bool,
@@ -117,7 +124,7 @@ impl MediaResolver {
     }
 }
 
-pub(crate) fn media_archive_id(name: &str) -> Option<u32> {
+pub(super) fn media_archive_id(name: &str) -> Option<u32> {
     name.rsplit('/').next()?.split('@').next()?.parse().ok()
 }
 

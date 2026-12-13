@@ -1,7 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Seek};
 
-use crate::media::{MediaBindings, index_unique_values};
-use crate::{DocumentMetadata, MediaAsset};
+use super::media::{
+    MediaBindings, MediaResolver, index_unique_values, parse_media_manifest_bytes_with_limits,
+};
+use super::read_zip_entry;
+use crate::{DocumentMetadata, Error, MediaAsset, ParseLimits, Progress, ProgressStage};
 
 /// A retained file from the archive's `media/` directory, independent of rendering support.
 #[derive(Debug, Clone)]
@@ -138,5 +142,107 @@ impl DocumentMetadata {
         id: u32,
     ) -> Result<ResolvedArchiveResource<'_>, ArchiveResourceError> {
         self.archive_resource_resolver().resolve(id)
+    }
+}
+
+pub(super) struct MediaArchiveEntry {
+    pub(super) name: String,
+    pub(super) zip_index: usize,
+    pub(super) archive_id: Option<u32>,
+}
+
+pub(super) fn read_media_resources<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    entries: Vec<MediaArchiveEntry>,
+    limits: &ParseLimits,
+    metadata: &mut DocumentMetadata,
+    observer: &mut dyn FnMut(Progress),
+) -> crate::Result<MediaResolver> {
+    (metadata.media_assets, metadata.archive_resources) =
+        parse_media_resources(archive, entries, limits, observer)?;
+    metadata.media_manifest = metadata
+        .archive_resources
+        .iter()
+        .find(|resource| resource.name == "media/mediaInfo.dat")
+        .and_then(|resource| resource.data(&metadata.media_assets))
+        .map(|bytes| parse_media_manifest_bytes_with_limits(bytes, limits))
+        .transpose()?;
+    // zip 9 indexes raw bytes. Reuse the decoded media paths, including legacy
+    // names that cannot be looked up by their UTF-8 spelling.
+    let media_names: HashSet<_> = metadata
+        .archive_resources
+        .iter()
+        .map(|resource| resource.name.as_str())
+        .collect();
+    if media_names.len() != metadata.archive_resources.len() {
+        return Err(Error::Format("ambiguous ZIP media name".into()));
+    }
+    Ok(MediaResolver::new(
+        MediaBindings::new(
+            metadata.media_manifest.as_ref(),
+            media_names.iter().copied(),
+        ),
+        &metadata.media_assets,
+        move |name| media_names.contains(name),
+    ))
+}
+
+fn parse_media_resources<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    mut entries: Vec<MediaArchiveEntry>,
+    limits: &ParseLimits,
+    observer: &mut dyn FnMut(Progress),
+) -> crate::Result<(Vec<MediaAsset>, Vec<ArchiveResource>)> {
+    entries.sort_by(|left, right| {
+        left.archive_id
+            .map_or(u64::MAX, u64::from)
+            .cmp(&right.archive_id.map_or(u64::MAX, u64::from))
+            .then_with(|| left.name.cmp(&right.name))
+    });
+
+    let mut assets = Vec::new();
+    let mut resources = Vec::with_capacity(entries.len());
+    let mut progress =
+        crate::progress::WorkProgress::new(observer, ProgressStage::Resources, entries.len());
+    for MediaArchiveEntry {
+        name,
+        zip_index,
+        archive_id,
+    } in entries
+    {
+        let data = read_zip_entry(archive.by_index(zip_index)?, limits)?;
+        let lower = name.to_ascii_lowercase();
+        let mime_type = image_mime_type(&lower);
+        let content = if let Some(mime_type) = mime_type {
+            let media_index = assets.len();
+            assets.push(MediaAsset {
+                archive_id,
+                name: name.clone(),
+                mime_type: mime_type.to_owned(),
+                data,
+            });
+            ArchiveResourceContent::MediaAsset { media_index }
+        } else {
+            ArchiveResourceContent::Opaque { data }
+        };
+        resources.push(ArchiveResource {
+            name,
+            archive_id,
+            content,
+        });
+        progress.advance(1);
+    }
+    Ok((assets, resources))
+}
+
+fn image_mime_type(lower: &str) -> Option<&'static str> {
+    if lower.ends_with(".png") {
+        Some("image/png")
+    } else if lower.ends_with(".webp") {
+        Some("image/webp")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some("image/jpeg")
+    } else {
+        None
     }
 }

@@ -14,7 +14,6 @@
 extern crate alloc;
 
 mod archive;
-mod archive_resource;
 mod binary;
 mod decode;
 mod error;
@@ -28,7 +27,6 @@ mod ink_raster;
 mod layer;
 mod layout;
 mod math;
-mod media;
 mod model;
 mod note;
 mod note_metadata;
@@ -50,13 +48,11 @@ mod table;
 pub mod tapepen_pattern;
 
 pub use archive::{
-    EndTagDisplayTimestamps, EndTagEncryption, EndTagFixedStyle, EndTagSource, IntegrityCounts,
-    IntegrityReport, StoredEndTag, archive_zip_length, parse_end_tag_bytes,
-    parse_end_tag_bytes_with_limits,
-};
-pub use archive_resource::{
     ArchiveResource, ArchiveResourceContent, ArchiveResourceError, ArchiveResourceResolver,
-    ResolvedArchiveResource,
+    EndTagDisplayTimestamps, EndTagEncryption, EndTagFixedStyle, EndTagSource, IntegrityCounts,
+    IntegrityReport, MediaManifest, MediaManifestEntry, ResolvedArchiveResource, StoredEndTag,
+    archive_zip_length, parse_end_tag_bytes, parse_end_tag_bytes_with_limits,
+    parse_media_manifest_bytes, parse_media_manifest_bytes_with_limits,
 };
 pub use error::{Error, Result};
 pub use formula::{
@@ -76,10 +72,6 @@ pub use layout::{
     PageSelectionError, layout_document, layout_document_with_progress, parse_page_selection,
 };
 pub use math::{MathAngleType, MathMargins, MathMetadata, PlotGraph, PlotMetadata};
-pub use media::{
-    MediaManifest, MediaManifestEntry, parse_media_manifest_bytes,
-    parse_media_manifest_bytes_with_limits,
-};
 pub use model::*;
 pub use note::{StoredNote, StoredNoteHeader, parse_note_bytes, parse_note_bytes_with_limits};
 pub use note_metadata::{
