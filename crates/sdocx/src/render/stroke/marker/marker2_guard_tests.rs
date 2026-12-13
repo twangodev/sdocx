@@ -1,3 +1,4 @@
+use crate::render::{DocumentTextCache, PageSceneRequest, fonts::FontBook};
 use crate::{
     BoundingBox, Color, Document, Page, Point, RenderOptions, Stroke, StrokeProperties,
     StrokeRendering, StrokeStyle,
@@ -127,15 +128,15 @@ fn marker2_guard_replay_slice_and_invalid() {
             .svg
     };
     assert_eq!(replay(None), replay(Some(2)), "replay fallback");
-    let request = super::PageSceneRequest::sliced(&layout.pages[0], 0, 96, false).unwrap();
+    let request = PageSceneRequest::sliced(&layout.pages[0], 0, 96, false).unwrap();
     let slice = |scale| {
-        let mut cache = super::DocumentTextCache::default();
+        let mut cache = DocumentTextCache::default();
         cache
             .render_layout_page_scene_requests(
                 &doc,
                 &[request],
                 &opts(scale),
-                &super::fonts::FontBook::default(),
+                &FontBook::default(),
                 &mut |_| {},
             )
             .remove(0)
@@ -388,14 +389,14 @@ fn marker2_both_widths_improve_native_overlap_rgb() {
         (
             2.0,
             include_bytes!(
-                "../../tests/fixtures/native/render_pens/marker/marker2-width2-overlap.rgba.zlib"
+                "../../../../tests/fixtures/native/render_pens/marker/marker2-width2-overlap.rgba.zlib"
             )
             .as_slice(),
         ),
         (
             3.0,
             include_bytes!(
-                "../../tests/fixtures/native/render_pens/marker/marker2-width3-overlap.rgba.zlib"
+                "../../../../tests/fixtures/native/render_pens/marker/marker2-width3-overlap.rgba.zlib"
             )
             .as_slice(),
         ),

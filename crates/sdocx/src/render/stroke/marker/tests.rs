@@ -1,5 +1,7 @@
-use super::{document, marker, page_with_uncolored_stroke};
-use crate::render::{RenderOptions, render_document_svg};
+use crate::render::{
+    RenderOptions, render_document_svg,
+    tests::{document, marker, page_with_uncolored_stroke},
+};
 use crate::{Color, Point};
 
 #[test]

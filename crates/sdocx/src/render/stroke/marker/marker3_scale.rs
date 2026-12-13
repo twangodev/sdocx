@@ -1,7 +1,9 @@
 //! Bounded two-level approximation of Marker3 V5's output-scale fringe.
-use super::Marker3OutputScale;
-use super::vector::{Data, Group, Paint, ReplayPath, Scene, Styled, coordinate};
 use crate::PreparedStroke;
+use crate::render::{
+    Marker3OutputScale,
+    vector::{Data, Group, Paint, ReplayPath, Scene, Styled, coordinate},
+};
 
 const MAX_STAMPS: usize = 4096;
 

@@ -5,6 +5,7 @@ mod calligraphy;
 mod chinesebrush;
 mod crayon2;
 mod defaultpen;
+pub(super) mod marker;
 mod montblanc;
 mod old_pencil;
 #[cfg(all(test, feature = "serde", feature = "pdf"))]
@@ -16,6 +17,7 @@ use crate::PageObject;
 use crate::ink::calligraphy::CalligraphySession;
 use crate::model::ObjectPlacement;
 use montblanc::MontblancMode;
+use std::cell::Cell;
 /// One scene owns its pen profiles and shares its budgets across all paint passes.
 pub(super) struct StrokeRenderer<'a> {
     theme: RenderTheme,
@@ -24,7 +26,7 @@ pub(super) struct StrokeRenderer<'a> {
     options: &'a RenderOptions,
     simplebrush_profile: Option<simplebrush::Profile>,
     montblanc_mode: MontblancMode,
-    pub(super) budgets: RenderBudgets,
+    budgets: RenderBudgets,
 }
 
 impl<'a> StrokeRenderer<'a> {
@@ -148,17 +150,8 @@ impl StrokeRequest<'_> {
             return Handled;
         }
         #[cfg(feature = "pdf")]
-        if let Some(profile) = context.options.legacy_marker_vector_profile
-            && legacy_marker_vector::render(
-                svg,
-                stroke,
-                context.theme,
-                context.viewport,
-                profile,
-                &mut context.budgets.legacy_marker_budget.borrow_mut(),
-            )
-        {
-            return StrokeDispatch::Handled;
+        if marker::try_render_full_page(svg, self) == Handled {
+            return Handled;
         }
         if let Some(view) = context.options.inkpen2_half_grid_viewport
             && context.options.inkpen2_profile.is_some_and(|p| {
@@ -195,7 +188,6 @@ impl StrokeRequest<'_> {
         let slice = self.page.slice;
         let full_page = self.is_full_page();
         let options = self.page.options;
-        let budgets = &self.page.budgets;
         if try_render_fountain_profile(svg, stroke, theme, replay_index, slice, options)
             == StrokeDispatch::Handled
         {
@@ -302,54 +294,10 @@ impl StrokeRequest<'_> {
             prepare_context_stroke_with_theme(stroke, theme)
         };
         defaultpen::apply_output_scale(self, &mut paint);
-        if paint.profile == Some("Marker3")
-            && paint
-                .dot_radii
-                .as_ref()
-                .is_some_and(|radii| !radii.is_empty() && radii.iter().all(|&radius| radius == 0.0))
-        {
+        if marker::try_render_prepared(svg, self, &paint) == StrokeDispatch::Handled {
             return;
         }
-        if full_page
-            && try_render_marker_output_profile(svg, stroke, &paint, options, budgets)
-                == StrokeDispatch::Handled
-        {
-            return;
-        }
-        if full_page
-            && matches!(options.marker4_v7_finger_output_scale, Some(1 | 2 | 4))
-            && let Some(ink) = crate::ink::marker4::prepare_v7_finger_bounded(
-                stroke,
-                &budgets.marker4_v7_remaining_stamps,
-            )
-        {
-            paint.replace_geometry(crate::ink::PreparedGeometry::RectangularStamps {
-                points: ink.points,
-                sample_ends: ink.sample_ends,
-                stamp: ink.stamp,
-            });
-            paint.opacity = ink.opacity;
-        }
-        if replay_index.is_none()
-            && let Some(profile) = options.legacy_marker_centerline_profile
-            && let Some(points) = crate::ink::legacy_marker_mesh::prepare(
-                stroke,
-                [profile.screen_width, profile.screen_height],
-            )
-        {
-            paint.replace_geometry(crate::ink::PreparedGeometry::UnindexedPolyline { points });
-            if let Some((argb, size)) = stroke.rendering.as_ref().and_then(|r| {
-                if matches!(r.advanced_settings.as_deref(), Some("" | "1;")) {
-                    Some((r.style.color_argb.unwrap_or(0xff00_0000), r.style.pen_size?))
-                } else {
-                    None
-                }
-            }) {
-                paint.width = f64::from(size.clamp(0.4, 800.0).trunc());
-                paint.opacity = f64::from(argb >> 24) / 255.0;
-                paint.color = theme.stroke_foreground(stroke, argb);
-            }
-        }
+        marker::apply_prepared_geometry(self, &mut paint);
         if paint.profile == Some("FountainPen")
             && paint.dot_directions.is_some()
             && let Some(profile) = options.fountain_v14_output_scale_profile
@@ -362,5 +310,68 @@ impl StrokeRequest<'_> {
             );
         }
         render_page_stroke_paint(svg, &paint, self.replay_index, self.page.slice);
+    }
+}
+struct RenderBudgets {
+    inkpen2_half_grid_budget: Cell<inkpen2_half_grid::Budget>,
+    marker2_remaining_vertices: Cell<usize>,
+    crayon2_grid_remaining: Cell<u64>,
+    #[cfg(feature = "pdf")]
+    legacy_marker_budget: std::cell::RefCell<marker::legacy_marker_vector::SourcePageBudget>,
+    // Shared across all passes in this composition; each scene gets its own budget.
+    #[cfg(feature = "pdf")]
+    old_pencil_pdf_remaining_forms: Cell<usize>,
+    marker4_v7_remaining_stamps: Cell<usize>,
+    old_pencil_remaining_stamps: Cell<usize>,
+    old_pencil_remaining_points: Cell<usize>,
+    simplebrush_remaining_stamps: Cell<usize>,
+    simplebrush_long_remaining_stamps: Cell<usize>,
+    montblanc_remaining_patches: Cell<usize>,
+}
+
+impl RenderBudgets {
+    fn new(options: &RenderOptions) -> Self {
+        Self {
+            inkpen2_half_grid_budget: Cell::new({
+                #[cfg(test)]
+                {
+                    let [generated_stamps, tested_fragments, retained_cells] = options
+                        .inkpen2_half_grid_test_budget
+                        .unwrap_or([32_768, 1_000_000, 100_000]);
+                    inkpen2_half_grid::Budget {
+                        generated_stamps,
+                        tested_fragments,
+                        retained_cells,
+                    }
+                }
+                #[cfg(not(test))]
+                {
+                    inkpen2_half_grid::Budget {
+                        generated_stamps: 32_768,
+                        tested_fragments: 1_000_000,
+                        retained_cells: 100_000,
+                    }
+                }
+            }),
+            marker2_remaining_vertices: Cell::new(65_536),
+            crayon2_grid_remaining: Cell::new(
+                options
+                    .crayon2_grid_profile
+                    .as_ref()
+                    .map_or(0, |p| p.max_samples.min(100_000)),
+            ),
+            #[cfg(feature = "pdf")]
+            legacy_marker_budget: std::cell::RefCell::new(
+                marker::legacy_marker_vector::SourcePageBudget::default(),
+            ),
+            #[cfg(feature = "pdf")]
+            old_pencil_pdf_remaining_forms: Cell::new(2),
+            marker4_v7_remaining_stamps: Cell::new(32768),
+            old_pencil_remaining_stamps: Cell::new(512),
+            old_pencil_remaining_points: Cell::new(8192),
+            simplebrush_remaining_stamps: Cell::new(32_768),
+            simplebrush_long_remaining_stamps: Cell::new(4_096),
+            montblanc_remaining_patches: Cell::new(32_768),
+        }
     }
 }

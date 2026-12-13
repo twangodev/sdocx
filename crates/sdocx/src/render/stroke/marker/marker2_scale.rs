@@ -1,6 +1,8 @@
-use super::Marker3OutputScale;
-use super::vector::{Data, Group, Paint, ReplayPath, Scene, Styled, coordinate};
 use crate::PreparedStroke;
+use crate::render::{
+    Marker3OutputScale,
+    vector::{Data, Group, Paint, ReplayPath, Scene, Styled, coordinate},
+};
 use std::cell::Cell;
 
 pub(super) fn render(

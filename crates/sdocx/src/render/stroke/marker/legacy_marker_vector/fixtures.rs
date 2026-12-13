@@ -1,8 +1,9 @@
 use crate::{BoundingBox, Color, Point, Stroke, StrokeProperties, StrokeRendering, StrokeStyle};
 
-pub(in crate::render) const STRAIGHT: [[f32; 2]; 4] =
+pub(in crate::render::stroke::marker) const STRAIGHT: [[f32; 2]; 4] =
     [[10., 20.], [18., 20.], [26., 20.], [35., 20.]];
-pub(in crate::render) const BEND: [[f32; 2]; 4] = [[10., 20.], [10., 28.], [18., 28.], [18., 36.]];
+pub(in crate::render::stroke::marker) const BEND: [[f32; 2]; 4] =
+    [[10., 20.], [10., 28.], [18., 28.], [18., 36.]];
 pub(super) const VARIED_SCREEN: [[f32; 2]; 6] = [
     [50., 50.],
     [58., 56.],
@@ -23,9 +24,9 @@ macro_rules! native_frame_png {
         .as_slice()
     };
 }
-pub(in crate::render) use native_frame_png;
+pub(in crate::render::stroke::marker) use native_frame_png;
 
-pub(in crate::render) fn marker_stroke(
+pub(in crate::render::stroke::marker) fn marker_stroke(
     coordinates: &[[f32; 2]],
     tool: u16,
     size: f32,

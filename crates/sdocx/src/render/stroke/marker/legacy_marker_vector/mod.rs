@@ -1,5 +1,6 @@
 mod clip;
 pub(crate) mod pdf;
+use crate::render::{LegacyMarkerCenterlineProfile, RenderTheme, vector};
 use std::fmt::Write as _;
 const TEX: &[u8] = include_bytes!("cap-textures-rgba8.bin");
 fn path(points: &[Vec<f64>]) -> Option<String> {
@@ -306,8 +307,8 @@ fn run(
     ))
 }
 #[derive(Default)]
-pub(crate) struct SourcePageBudget {
-    pub(super) points: usize,
+pub(in crate::render::stroke) struct SourcePageBudget {
+    points: usize,
     mesh_vertices: usize,
     clip_ops: usize,
     visible_vertices: usize,
@@ -315,24 +316,21 @@ pub(crate) struct SourcePageBudget {
     svg_work: usize,
     pdf: pdf::PageBudget,
 }
-pub(super) struct SourceStroke {
-    pub(super) points: Vec<[f32; 2]>,
-    pub(super) size: f32,
-    pub(super) screen: [u32; 2],
-    pub(super) argb: u32,
-    pub(super) scale: f32,
-    pub(super) page: [f32; 2],
+struct SourceStroke {
+    points: Vec<[f32; 2]>,
+    size: f32,
+    screen: [u32; 2],
+    argb: u32,
+    scale: f32,
+    page: [f32; 2],
 }
-pub(super) struct PreparedStroke {
-    pub(super) plan: pdf::Plan,
-    pub(super) form: pdf::Prepared,
-    pub(super) bounds: [f32; 4],
+struct PreparedStroke {
+    plan: pdf::Plan,
+    form: pdf::Prepared,
+    bounds: [f32; 4],
     crisp_edges: bool,
 }
-pub(super) fn execute(
-    stroke: &SourceStroke,
-    budget: &mut SourcePageBudget,
-) -> Option<PreparedStroke> {
+fn execute(stroke: &SourceStroke, budget: &mut SourcePageBudget) -> Option<PreparedStroke> {
     let points = &stroke.points;
     if points.len() > 256 {
         return None;
@@ -417,8 +415,8 @@ pub(super) fn execute(
     })
 }
 
-fn scene_data(s: &str) -> Option<super::vector::Data> {
-    let mut data = super::vector::Data::new();
+fn scene_data(s: &str) -> Option<vector::Data> {
+    let mut data = vector::Data::new();
     for line in s.lines() {
         let p = line.split_whitespace().collect::<Vec<_>>();
         data = match p.as_slice() {
@@ -432,14 +430,14 @@ fn scene_data(s: &str) -> Option<super::vector::Data> {
 }
 
 fn emit_draw(
-    scene: &mut super::vector::Scene,
+    scene: &mut vector::Scene,
     draw: &pdf::Draw,
-    path: super::vector::Data,
-    owner: Option<super::vector::Data>,
+    path: vector::Data,
+    owner: Option<vector::Data>,
     bounds: [f32; 4],
     crisp_edges: bool,
 ) -> Option<()> {
-    use super::vector::{
+    use vector::{
         ColorValue, Definitions, Gradient, LinearGradient, Mask, Paint, Path, Rectangle, Stop,
         Styled, SvgMask,
     };
@@ -509,7 +507,7 @@ fn measure_svg(
     budget: &mut SourcePageBudget,
     crisp_edges: bool,
 ) -> Option<usize> {
-    use super::vector::{Scene, Svg};
+    use vector::{Scene, Svg};
     let mut total = 128usize;
     for draw in &plan.draws {
         let commands = draw
@@ -545,8 +543,8 @@ fn measure_svg(
     Some(total)
 }
 
-pub(super) fn emit(scene: &mut super::vector::Scene, prepared: PreparedStroke) -> bool {
-    use super::vector::{Data, Group};
+fn emit(scene: &mut vector::Scene, prepared: PreparedStroke) -> bool {
+    use vector::{Data, Group};
     let compiled = prepared
         .plan
         .draws
@@ -596,11 +594,11 @@ pub(super) fn emit(scene: &mut super::vector::Scene, prepared: PreparedStroke) -
 }
 
 pub(super) fn render(
-    scene: &mut super::vector::Scene,
+    scene: &mut vector::Scene,
     stroke: &crate::Stroke,
-    theme: super::RenderTheme,
+    theme: RenderTheme,
     page: [u32; 2],
-    profile: super::LegacyMarkerCenterlineProfile,
+    profile: LegacyMarkerCenterlineProfile,
     budget: &mut SourcePageBudget,
 ) -> bool {
     if page.contains(&0)
@@ -664,7 +662,7 @@ pub(super) fn render(
 #[cfg(test)]
 pub(super) mod fixtures;
 #[cfg(test)]
-#[path = "../../../tests/helpers/legacy_marker_frame.rs"]
+#[path = "../../../../../tests/helpers/legacy_marker_frame.rs"]
 pub(super) mod native_frame;
 #[cfg(test)]
 mod tests;

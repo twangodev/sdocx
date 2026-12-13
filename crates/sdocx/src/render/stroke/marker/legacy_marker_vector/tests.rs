@@ -1,5 +1,9 @@
 use super::fixtures::{BEND, STRAIGHT, VARIED_SCREEN, marker_stroke, native_frame_png};
 use super::native_frame::native_rgba;
+use crate::render::{
+    LegacyMarkerCenterlineProfile,
+    vector::{Gradient, Scene, Svg},
+};
 use crate::{BoundingBox, Color, Document, Page, Point, RenderOptions};
 
 fn document(points: &[[f32; 2]], tool: u16, count: usize) -> Document {
@@ -21,7 +25,7 @@ fn document(points: &[[f32; 2]], tool: u16, count: usize) -> Document {
 }
 fn options() -> RenderOptions {
     RenderOptions {
-        legacy_marker_vector_profile: Some(super::super::LegacyMarkerCenterlineProfile {
+        legacy_marker_vector_profile: Some(LegacyMarkerCenterlineProfile {
             screen_width: 1920,
             screen_height: 1080,
         }),
@@ -250,7 +254,7 @@ fn finer_grid_admits_varied_blue_native_control() {
     style.pen_size = Some(8.);
     style.color_argb = Some(0xc84080f0);
     let mut opts = options();
-    opts.legacy_marker_vector_profile = Some(super::super::LegacyMarkerCenterlineProfile {
+    opts.legacy_marker_vector_profile = Some(LegacyMarkerCenterlineProfile {
         screen_width: 720,
         screen_height: 480,
     });
@@ -342,10 +346,9 @@ fn measured_svg_budget_covers_real_nodes_with_large_ids() {
     let mut budget = super::SourcePageBudget::default();
     let prepared = super::execute(&source, &mut budget).unwrap();
     let reserved = budget.svg_bytes;
-    let mut scene =
-        super::super::vector::Scene::new(super::super::vector::Svg::new().width(1920).height(1080));
+    let mut scene = Scene::new(Svg::new().width(1920).height(1080));
     for _ in 0..10_000 {
-        let _ = scene.definition::<super::super::vector::Gradient>();
+        let _ = scene.definition::<Gradient>();
     }
     assert!(super::emit(&mut scene, prepared));
     assert!(scene.finish().len() <= reserved);

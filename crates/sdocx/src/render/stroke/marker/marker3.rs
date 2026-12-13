@@ -5,9 +5,9 @@
 //! captured shader's exact `fwidth` evaluation and is not production-selected.
 //!
 //! This module is deliberately not selected by the production stroke renderer.
-use super::vector::{Data, Paint, Path, Scene, Styled, Svg, ViewBox, color_hex, decimal};
 #[cfg(feature = "pdf")]
 use crate::RenderedPage;
+use crate::render::vector::{Data, Paint, Path, Scene, Styled, Svg, ViewBox, color_hex, decimal};
 use crate::{Color, Point};
 
 const COVERAGE_LEVELS: usize = 32;
@@ -25,12 +25,7 @@ fn contour_vertex(point: Point, radius: f64, threshold: f64, vertex: usize) -> (
 
 /// Append one compound fill per nested alpha level, unioning stamps within a
 /// level so overlapping centers approximate the native component-wise MAX.
-pub(super) fn append_coverage(
-    scene: &mut Scene,
-    points: &[Point],
-    radii: &[f64],
-    color: &Color,
-) -> bool {
+fn append_coverage(scene: &mut Scene, points: &[Point], radii: &[f64], color: &Color) -> bool {
     if points.is_empty()
         || points.len() != radii.len()
         || points.len() > 4_096
@@ -197,7 +192,7 @@ mod tests {
         let mut native = Vec::new();
         flate2::read::ZlibDecoder::new(
             include_bytes!(
-                "../../tests/fixtures/native/render_pens/marker/marker3-tool-one-crop.rgba.zlib"
+                "../../../../tests/fixtures/native/render_pens/marker/marker3-tool-one-crop.rgba.zlib"
             )
             .as_slice(),
         )
@@ -471,7 +466,7 @@ mod tests {
                 argb: 0xffe72946,
                 path: &line,
                 readback: include_bytes!(
-                    "../../tests/fixtures/native/render_pens/marker/marker3-half.rgba.zlib"
+                    "../../../../tests/fixtures/native/render_pens/marker/marker3-half.rgba.zlib"
                 ),
             },
             ScaleControl {
@@ -482,7 +477,7 @@ mod tests {
                 argb: 0x80336699,
                 path: &bend,
                 readback: include_bytes!(
-                    "../../tests/fixtures/native/render_pens/marker/marker3-one.rgba.zlib"
+                    "../../../../tests/fixtures/native/render_pens/marker/marker3-one.rgba.zlib"
                 ),
             },
             ScaleControl {
@@ -493,7 +488,7 @@ mod tests {
                 argb: 0x80336699,
                 path: &bend,
                 readback: include_bytes!(
-                    "../../tests/fixtures/native/render_pens/marker/marker3-two.rgba.zlib"
+                    "../../../../tests/fixtures/native/render_pens/marker/marker3-two.rgba.zlib"
                 ),
             },
             ScaleControl {
@@ -504,7 +499,7 @@ mod tests {
                 argb: 0x80336699,
                 path: &crossing,
                 readback: include_bytes!(
-                    "../../tests/fixtures/native/render_pens/marker/marker3-four.rgba.zlib"
+                    "../../../../tests/fixtures/native/render_pens/marker/marker3-four.rgba.zlib"
                 ),
             },
             ScaleControl {
@@ -515,7 +510,7 @@ mod tests {
                 argb: 0x40be5520,
                 path: &bend,
                 readback: include_bytes!(
-                    "../../tests/fixtures/native/render_pens/marker/marker3-eight.rgba.zlib"
+                    "../../../../tests/fixtures/native/render_pens/marker/marker3-eight.rgba.zlib"
                 ),
             },
         ] {
@@ -833,20 +828,21 @@ mod tests {
         }
         #[cfg(feature = "pdf")]
         {
+            use crate::render::{DocumentTextCache, PageSceneRequest, fonts::FontBook};
+
             let mut source = stroke.clone();
             source.points[1].x = 30.0;
             let document = doc(source);
             let layout = crate::layout_document(&document);
-            let request =
-                super::super::PageSceneRequest::sliced(&layout.pages[0], 0, 32, false).unwrap();
+            let request = PageSceneRequest::sliced(&layout.pages[0], 0, 32, false).unwrap();
             let render = |options: &crate::RenderOptions| {
-                let mut cache = super::super::DocumentTextCache::default();
+                let mut cache = DocumentTextCache::default();
                 cache
                     .render_layout_page_scene_requests(
                         &document,
                         &[request],
                         options,
-                        &super::super::fonts::FontBook::default(),
+                        &FontBook::default(),
                         &mut |_| {},
                     )
                     .remove(0)

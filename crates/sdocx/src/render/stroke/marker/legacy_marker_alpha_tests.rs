@@ -1,8 +1,12 @@
+use super::super::{ObjectPlacement, StrokeRenderer};
 use super::legacy_marker_vector::{
     fixtures::{BEND, STRAIGHT, marker_stroke, native_frame_png},
     native_frame::native_rgba,
 };
-use super::*;
+use crate::render::{
+    RenderOptions, RenderTheme,
+    vector::{Scene, Svg},
+};
 
 #[test]
 fn legacy_marker_argb_alpha_survives_svg_and_pdf() {
@@ -85,12 +89,8 @@ fn legacy_marker_argb_alpha_survives_svg_and_pdf() {
         stroke.orientations = [0.0_f32, 0.2, 0.4, 0.6].map(f64::from).to_vec();
         let mut scene = Scene::new(Svg::new().width(1920).height(1080));
         let options = RenderOptions::default();
-        let renderer = crate::render::stroke::StrokeRenderer::new(
-            RenderTheme::for_canvas(false),
-            [1920, 1080],
-            None,
-            &options,
-        );
+        let renderer =
+            StrokeRenderer::new(RenderTheme::for_canvas(false), [1920, 1080], None, &options);
         renderer
             .budgets
             .simplebrush_remaining_stamps
@@ -99,7 +99,7 @@ fn legacy_marker_argb_alpha_survives_svg_and_pdf() {
         renderer.render(
             &mut scene,
             &stroke,
-            crate::model::ObjectPlacement::Native,
+            ObjectPlacement::Native,
             None,
             &mut crate::ink::calligraphy::CalligraphySession::new(),
         );

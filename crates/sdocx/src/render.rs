@@ -4,7 +4,6 @@ use crate::{Progress, ProgressStage};
 
 use crate::{BoundingBox, Color, Document, LayoutDocument, Stroke, layout_document};
 
-use std::cell::Cell;
 use std::ops::Range;
 use vector::{
     BoundedContours, Circle, Data, Group, Line, LineCap, LineJoin, Paint, Path, Rectangle,
@@ -30,24 +29,16 @@ use inkpen2_preparation::{prepare_inkpen2_internal, prepare_inkpen2_v1, prepare_
 mod inkpen2_vector;
 mod native_translation;
 mod object_drawing;
+pub use geometry::{GeometryDiagnostic, GeometryDiagnosticKind};
 #[cfg(feature = "pdf")]
 pub(crate) use ink_canvas::raster_scene as raster_canvas_scene;
-#[cfg(all(test, feature = "pdf"))]
-mod legacy_marker_alpha_tests;
-mod marker2_scale;
-mod marker3_scale;
-pub use geometry::{GeometryDiagnostic, GeometryDiagnosticKind};
 mod pencil3;
 pub use pencil3::Pencil3PaperSampler;
 mod paint_diagnostic;
 pub use paint_diagnostic::{PaintDiagnostic, PaintDiagnosticKind, PaintRole};
 #[allow(clippy::all, dead_code, unused_imports, unexpected_cfgs)]
 mod harfrust;
-#[cfg(feature = "pdf")]
-pub(crate) mod legacy_marker_vector;
 mod marker;
-#[cfg(all(test, feature = "serde"))]
-mod marker3;
 mod oblique;
 pub use marker::PointMarkerTarget;
 mod body;
@@ -64,6 +55,8 @@ mod shapes;
 use shapes::{native_svg_path, shape_paint};
 mod stroke;
 use stroke::StrokeDispatch;
+#[cfg(feature = "pdf")]
+pub(crate) use stroke::marker::legacy_marker_vector;
 mod table;
 mod text;
 #[cfg(feature = "pdf")]
@@ -413,70 +406,6 @@ impl DocumentTextCache {
     }
 }
 
-struct RenderBudgets {
-    inkpen2_half_grid_budget: Cell<inkpen2_half_grid::Budget>,
-    marker2_remaining_vertices: Cell<usize>,
-    crayon2_grid_remaining: Cell<u64>,
-    #[cfg(feature = "pdf")]
-    legacy_marker_budget: std::cell::RefCell<legacy_marker_vector::SourcePageBudget>,
-    // Shared across all passes in this composition; each scene gets its own budget.
-    #[cfg(feature = "pdf")]
-    old_pencil_pdf_remaining_forms: Cell<usize>,
-    marker4_v7_remaining_stamps: Cell<usize>,
-    old_pencil_remaining_stamps: Cell<usize>,
-    old_pencil_remaining_points: Cell<usize>,
-    simplebrush_remaining_stamps: Cell<usize>,
-    simplebrush_long_remaining_stamps: Cell<usize>,
-    montblanc_remaining_patches: Cell<usize>,
-}
-
-impl RenderBudgets {
-    fn new(options: &RenderOptions) -> Self {
-        Self {
-            inkpen2_half_grid_budget: Cell::new({
-                #[cfg(test)]
-                {
-                    let [generated_stamps, tested_fragments, retained_cells] = options
-                        .inkpen2_half_grid_test_budget
-                        .unwrap_or([32_768, 1_000_000, 100_000]);
-                    inkpen2_half_grid::Budget {
-                        generated_stamps,
-                        tested_fragments,
-                        retained_cells,
-                    }
-                }
-                #[cfg(not(test))]
-                {
-                    inkpen2_half_grid::Budget {
-                        generated_stamps: 32_768,
-                        tested_fragments: 1_000_000,
-                        retained_cells: 100_000,
-                    }
-                }
-            }),
-            marker2_remaining_vertices: Cell::new(65_536),
-            crayon2_grid_remaining: Cell::new(
-                options
-                    .crayon2_grid_profile
-                    .as_ref()
-                    .map_or(0, |p| p.max_samples.min(100_000)),
-            ),
-            #[cfg(feature = "pdf")]
-            legacy_marker_budget: std::cell::RefCell::new(
-                legacy_marker_vector::SourcePageBudget::default(),
-            ),
-            #[cfg(feature = "pdf")]
-            old_pencil_pdf_remaining_forms: Cell::new(2),
-            marker4_v7_remaining_stamps: Cell::new(32768),
-            old_pencil_remaining_stamps: Cell::new(512),
-            old_pencil_remaining_points: Cell::new(8192),
-            simplebrush_remaining_stamps: Cell::new(32_768),
-            simplebrush_long_remaining_stamps: Cell::new(4_096),
-            montblanc_remaining_patches: Cell::new(32_768),
-        }
-    }
-}
-
 fn rectangle(bbox: BoundingBox, offset_y: f64, precision: usize) -> Rectangle {
     Rectangle::new()
         .x(decimal(bbox.x_min, precision))
@@ -683,65 +612,6 @@ fn render_fountain_profile_stroke(
             Some(prepare_context_stroke_with_theme(stroke, theme))
         });
     });
-}
-
-fn try_render_marker_output_profile(
-    svg: &mut Scene,
-    stroke: &Stroke,
-    paint: &crate::PreparedStroke<'_>,
-    options: &RenderOptions,
-    budgets: &RenderBudgets,
-) -> StrokeDispatch {
-    let marker3_output_scale = options.marker3_output_scale;
-    let marker2_output_scale = options.marker2_output_scale;
-    let marker2_remaining_vertices = &budgets.marker2_remaining_vertices;
-    if marker2_output_scale == Some(2)
-        && paint.profile == Some("Marker2")
-        && stroke.points.len() >= 2
-        && stroke
-            .points
-            .iter()
-            .all(|p| p.x.is_finite() && p.y.is_finite() && p.x.abs() <= 256.0 && p.y.abs() <= 256.0)
-        && stroke.rendering.as_ref().is_some_and(|r| {
-            r.tool_type_raw == 2
-                && r.advanced_settings.as_deref() == Some("")
-                && r.properties.compressed
-                && r.style.stroke_type_raw == Some(0)
-        })
-        && paint.dot_radii.as_ref().is_some_and(|r| {
-            !r.is_empty()
-                && (r.iter().all(|&radius| radius == 1.0) || r.iter().all(|&radius| radius == 1.5))
-        })
-        && marker2_scale::render(
-            svg,
-            paint,
-            Marker3OutputScale::Two,
-            marker2_remaining_vertices,
-        )
-    {
-        return StrokeDispatch::Handled;
-    }
-    if matches!(paint.profile, Some("Marker3" | "StraightMarker"))
-        && stroke.rendering.as_ref().is_some_and(|rendering| {
-            (rendering.tool_type_raw == 2
-                || (rendering.tool_type_raw == 1
-                    && (marker3_output_scale == Some(Marker3OutputScale::One)
-                        || marker3_output_scale == Some(Marker3OutputScale::Two)
-                        || marker3_output_scale == Some(Marker3OutputScale::Four))))
-                && matches!(
-                    rendering.pen_name.as_deref(),
-                    Some(
-                        "com.samsung.android.sdk.pen.pen.preload.Marker3"
-                            | "com.samsung.android.sdk.pen.pen.preload.StraightMarker"
-                    )
-                )
-        })
-        && let Some(profile) = marker3_output_scale
-        && marker3_scale::render(svg, paint, profile)
-    {
-        return StrokeDispatch::Handled;
-    }
-    StrokeDispatch::Fallback
 }
 
 fn render_page_stroke_paint(
@@ -1485,6 +1355,3 @@ fn parse_hex_rgb(text: &str) -> Option<Color> {
 mod ink_properties;
 #[cfg(test)]
 mod tests;
-
-#[cfg(all(test, feature = "pdf"))]
-mod marker2_guard_tests;
