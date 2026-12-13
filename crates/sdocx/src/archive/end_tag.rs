@@ -1,8 +1,8 @@
 use crate::ParseLimits;
-use crate::binary::Reader;
+use crate::decode::Reader;
 use crate::error::{Error, Result, check_limit};
 
-pub(crate) const END_TAG_SIGNATURE: &[u8] = b"Document for S-Pen SDK";
+pub(super) const END_TAG_SIGNATURE: &[u8] = b"Document for S-Pen SDK";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

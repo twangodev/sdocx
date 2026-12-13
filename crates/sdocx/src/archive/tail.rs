@@ -1,17 +1,39 @@
 use std::io::{self, Read, Seek, SeekFrom};
 
-use crate::end_tag::END_TAG_SIGNATURE;
+use super::end_tag::END_TAG_SIGNATURE;
 
 const ZIP_END_RECORD_SIZE: usize = 22;
 const MAX_TAIL_SIZE: usize = ZIP_END_RECORD_SIZE + u16::MAX as usize + 2 + u16::MAX as usize;
 
-pub(crate) struct ArchiveTail {
-    pub archive_length: u64,
-    pub end_tag: Option<Vec<u8>>,
+pub(super) fn is_protected_document<R: Read + Seek>(reader: &mut R) -> io::Result<bool> {
+    let len = reader.seek(SeekFrom::End(0))?;
+    reader.seek(SeekFrom::Start(0))?;
+
+    let mut magic = [0_u8; 4];
+    let magic_len = reader.read(&mut magic)?;
+    if magic_len >= 2 && &magic[..2] == b"PK" {
+        reader.seek(SeekFrom::Start(0))?;
+        return Ok(false);
+    }
+
+    let tail_len = len.min(4096);
+    reader.seek(SeekFrom::Start(len.saturating_sub(tail_len)))?;
+    let mut tail = Vec::new();
+    reader.take(tail_len).read_to_end(&mut tail)?;
+    reader.seek(SeekFrom::Start(0))?;
+
+    Ok(tail
+        .windows(END_TAG_SIGNATURE.len())
+        .any(|window| window == END_TAG_SIGNATURE))
+}
+
+pub(super) struct ArchiveTail {
+    pub(super) archive_length: u64,
+    pub(super) end_tag: Option<Vec<u8>>,
 }
 
 impl ArchiveTail {
-    pub(crate) fn read(reader: &mut (impl Read + Seek)) -> io::Result<Self> {
+    pub(super) fn read(reader: &mut (impl Read + Seek)) -> io::Result<Self> {
         let file_length = reader.seek(SeekFrom::End(0))?;
         let tail_length = file_length.min(MAX_TAIL_SIZE as u64) as usize;
         let tail_start = file_length - tail_length as u64;
@@ -67,14 +89,14 @@ impl ArchiveTail {
     }
 }
 
-pub(crate) struct ArchiveReader<R> {
+pub(super) struct ArchiveReader<R> {
     reader: R,
     length: u64,
     position: u64,
 }
 
 impl<R: Read + Seek> ArchiveReader<R> {
-    pub(crate) fn new(mut reader: R, length: u64) -> io::Result<Self> {
+    pub(super) fn new(mut reader: R, length: u64) -> io::Result<Self> {
         reader.seek(SeekFrom::Start(0))?;
         Ok(Self {
             reader,

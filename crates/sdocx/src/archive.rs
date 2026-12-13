@@ -1,13 +1,22 @@
+mod end_tag;
+mod integrity;
+mod tail;
+
+pub use end_tag::{
+    EndTagDisplayTimestamps, EndTagEncryption, EndTagFixedStyle, EndTagSource, StoredEndTag,
+    parse_end_tag_bytes, parse_end_tag_bytes_with_limits,
+};
+pub use integrity::{IntegrityCounts, IntegrityReport};
+
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 
-use crate::archive_tail::{ArchiveReader, ArchiveTail};
-use crate::end_tag::{EndTagSource, StoredEndTag, parse_end_tag_bytes_with_limits};
+use self::integrity::IntegrityVerifier;
+use self::tail::{ArchiveReader, ArchiveTail, is_protected_document};
 use crate::error::{Error, Result, check_limit};
 use crate::formula::FormulaResources;
 use crate::image::decode_text_images;
-use crate::integrity::IntegrityVerifier;
 use crate::media::{
     MediaBindings, MediaResolver, media_archive_id, parse_media_manifest_bytes_with_limits,
 };
@@ -22,7 +31,10 @@ use crate::{ArchiveResource, ArchiveResourceContent};
 use crate::{Document, DocumentMetadata, FormatVersion, MediaAsset, Page};
 use crate::{ParseLimits, ParseOptions, Progress, ProgressStage};
 
-const PROTECTED_DOCUMENT_MARKER: &[u8] = b"Document for S-Pen SDK";
+/// Length of the ZIP portion, excluding Samsung's appended end tag.
+pub fn archive_zip_length(bytes: &[u8]) -> Result<u64> {
+    Ok(ArchiveTail::read(&mut Cursor::new(bytes))?.archive_length)
+}
 
 /// Parse a `.sdocx` ZIP archive from a reader.
 pub(crate) fn parse_from_reader<R: Read + Seek>(
@@ -454,28 +466,6 @@ fn read_zip_entry<R: Read>(
         )));
     }
     Ok(data)
-}
-
-fn is_protected_document<R: Read + Seek>(reader: &mut R) -> std::io::Result<bool> {
-    let len = reader.seek(SeekFrom::End(0))?;
-    reader.seek(SeekFrom::Start(0))?;
-
-    let mut magic = [0_u8; 4];
-    let magic_len = reader.read(&mut magic)?;
-    if magic_len >= 2 && &magic[..2] == b"PK" {
-        reader.seek(SeekFrom::Start(0))?;
-        return Ok(false);
-    }
-
-    let tail_len = len.min(4096);
-    reader.seek(SeekFrom::Start(len.saturating_sub(tail_len)))?;
-    let mut tail = Vec::new();
-    reader.take(tail_len).read_to_end(&mut tail)?;
-    reader.seek(SeekFrom::Start(0))?;
-
-    Ok(tail
-        .windows(PROTECTED_DOCUMENT_MARKER.len())
-        .any(|window| window == PROTECTED_DOCUMENT_MARKER))
 }
 
 fn parse_optional_end_tag(

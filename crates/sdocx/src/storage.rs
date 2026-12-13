@@ -1,11 +1,11 @@
 use crate::ParseLimits;
 use crate::binary::Reader;
-use crate::end_tag::{EndTagSource, StoredEndTag};
 use crate::error::{Error, Result, check_limit};
 use crate::frame::Mask;
 use crate::note::StoredNote;
 use crate::report::ParseReport;
 use crate::{Document, ObjectType};
+use crate::{EndTagSource, StoredEndTag};
 
 const LAYER_HEADER_MIN_SIZE: usize = 14;
 const LAYER_HEADER_MAX_SIZE: usize = 16 * 1024;

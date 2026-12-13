@@ -15,10 +15,8 @@ extern crate alloc;
 
 mod archive;
 mod archive_resource;
-mod archive_tail;
 mod binary;
 mod decode;
-mod end_tag;
 mod error;
 mod formula;
 mod frame;
@@ -27,7 +25,6 @@ mod image;
 mod ink;
 #[cfg(feature = "render")]
 mod ink_raster;
-mod integrity;
 mod layer;
 mod layout;
 mod math;
@@ -52,13 +49,14 @@ mod table;
 /// Restricted source-driven TapePen pattern rasterization.
 pub mod tapepen_pattern;
 
+pub use archive::{
+    EndTagDisplayTimestamps, EndTagEncryption, EndTagFixedStyle, EndTagSource, IntegrityCounts,
+    IntegrityReport, StoredEndTag, archive_zip_length, parse_end_tag_bytes,
+    parse_end_tag_bytes_with_limits,
+};
 pub use archive_resource::{
     ArchiveResource, ArchiveResourceContent, ArchiveResourceError, ArchiveResourceResolver,
     ResolvedArchiveResource,
-};
-pub use end_tag::{
-    EndTagDisplayTimestamps, EndTagEncryption, EndTagFixedStyle, EndTagSource, StoredEndTag,
-    parse_end_tag_bytes, parse_end_tag_bytes_with_limits,
 };
 pub use error::{Error, Result};
 pub use formula::{
@@ -72,7 +70,6 @@ pub use ink::{
     RectStamp, prepare_stroke, render_crayon2_host_grid_svg, render_crayon2_host_svg,
     sample_brushpen_glv10_host,
 };
-pub use integrity::{IntegrityCounts, IntegrityReport};
 pub use layer::LayerMetadata;
 pub use layout::{
     BodyTextCaptureWindow, BodyTextReflow, BodyTextSlice, LayoutDocument, LayoutPage,
@@ -266,11 +263,6 @@ pub fn parse_bytes_detailed_with_progress(
     observer: &mut dyn FnMut(Progress),
 ) -> Result<ParsedDocument> {
     archive::parse_detailed_from_reader_with_progress(Cursor::new(bytes), options, observer)
-}
-
-/// Length of the ZIP portion, excluding Samsung's appended end tag.
-pub fn archive_zip_length(bytes: &[u8]) -> Result<u64> {
-    Ok(archive_tail::ArchiveTail::read(&mut std::io::Cursor::new(bytes))?.archive_length)
 }
 
 #[cfg(feature = "render")]
