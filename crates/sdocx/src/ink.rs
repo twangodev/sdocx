@@ -1,55 +1,66 @@
 //! Shared, sample-addressable ink geometry for exports and interactive replay.
+
 use crate::{BoundingBox, Stroke, stroke_paint};
 use std::borrow::Cow;
+
 pub(crate) mod airbrush;
 pub(crate) mod brushpen;
-pub use brushpen::sample_brushpen_glv10_host;
 pub(crate) mod calligraphy;
 pub(crate) mod chinesebrush_glv123;
 #[cfg(feature = "render")]
 pub(crate) mod colored_pencil;
 pub(crate) mod crayon2;
-pub use crayon2::{
-    Crayon2HostGrid, Crayon2HostMaterial, render_crayon2_host_grid_svg, render_crayon2_host_svg,
-};
-mod host_half;
-pub(crate) mod host_raster;
-mod host_rgba8;
-pub(crate) mod montblanc;
-pub(crate) mod oilbrush3;
-pub(crate) mod pencil2;
-pub(crate) mod simplebrush;
-mod type3_random;
-pub(crate) mod watercolor;
-
-#[cfg(test)]
-use tests::{disk_stream_sha256, float_stream_sha256};
-
 mod defaultpen;
 mod fountain;
 pub(crate) mod fountain_v14;
+mod geometry;
+mod host_half;
+pub(crate) mod host_raster;
+mod host_rgba8;
 // Native numeric regression only until caller context and RTV1 paint transport
 // are integrated; production InkPen rendering remains explicitly approximate.
 mod inkpen;
 pub(crate) mod inkpen2;
+pub(crate) mod legacy_marker_mesh;
 mod magicpen_glv1;
 mod magicpen_glv1_vector;
-pub(crate) use magicpen_glv1::{
-    PreparedMagicPenV1, prepare_source_v1 as prepare_magicpen_v1_source,
-};
-
-pub(crate) use magicpen_glv1_vector::write_source_contour_path as write_magicpen_source_contour_path;
 mod marker2;
 pub(crate) mod marker3;
 pub(crate) mod marker4;
-// Oblique is admitted only for an explicit canonical page-vector context.
-pub(crate) mod legacy_marker_mesh;
+pub(crate) mod montblanc;
 mod oblique;
 mod oblique_v1;
+pub(crate) mod oilbrush3;
 pub(crate) mod old_pencil;
 mod path;
 mod pencil;
+pub(crate) mod pencil2;
 pub(crate) mod pencil_source;
+pub(crate) mod simplebrush;
+mod type3_random;
+pub(crate) mod watercolor;
+
+pub use brushpen::sample_brushpen_glv10_host;
+pub use crayon2::{
+    Crayon2HostGrid, Crayon2HostMaterial, render_crayon2_host_grid_svg, render_crayon2_host_svg,
+};
+pub(crate) use geometry::PreparedGeometry;
+use geometry::StrokePresentation;
+#[cfg(feature = "pdf")]
+pub(crate) use legacy_marker_mesh::legacy_marker_profile_argb;
+pub(crate) use legacy_marker_mesh::saved_legacy_marker_argb;
+pub(crate) use magicpen_glv1::{
+    PreparedMagicPenV1, prepare_source_v1 as prepare_magicpen_v1_source,
+};
+pub(crate) use magicpen_glv1_vector::write_source_contour_path as write_magicpen_source_contour_path;
+#[cfg(test)]
+mod fountain_v14_composite_tests;
+#[cfg(test)]
+pub(crate) use oblique::prepare_oblique_mesh;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+use tests::{disk_stream_sha256, float_stream_sha256};
 
 /// A profile describes evidence, not just whether a pen name is recognized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +195,84 @@ pub struct OrderedDiskReplay {
     pub terminal_part: usize,
 }
 
+/// Geometry and paint shared by SVG and Canvas adapters. The compatibility
+/// profile references original samples; it never changes the stored channels.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
+pub struct PreparedStroke<'a> {
+    /// Original positions. Replay already carries this array in `stroke.points`.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "original_samples"))]
+    pub points: Cow<'a, [crate::Point]>,
+    /// Exclusive prepared-point counts at each original sample, when resampled.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub sample_ends: Option<Vec<usize>>,
+    /// Native circular stamps; one radius per prepared point.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub dot_radii: Option<Vec<f64>>,
+    /// Ordered native DefaultPen disk instances rendered with source-over.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub ordered_disk_replay: Option<OrderedDiskReplay>,
+    /// Exact nine-lane native InkPen2 V9 records for profile-aware page rendering.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub inkpen2_v9: Option<PreparedInkPen2V9>,
+    /// Per-stamp Fountain V17 RGB from an explicit output profile.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub(crate) fountain_v17_rgb: Option<Vec<[f32; 3]>>,
+    /// Explicit output scale for an admitted Fountain V14/V16/V17 vector route.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) fountain_output_scale: Option<f32>,
+    /// Native V14 stamp directions, including SmPath's small-vector behavior.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub dot_directions: Option<Vec<crate::Point>>,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub rect_stamp: Option<RectStamp>,
+    /// Native Oblique V1/V4 coverage mesh when prepared for canonical page
+    /// export. Original source samples remain in `points`.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub coverage_mesh: Option<CoverageMesh>,
+    pub segment_widths: Option<Vec<f64>>,
+    pub width: f64,
+    pub bounds: Option<BoundingBox>,
+    pub color: String,
+    pub opacity: f64,
+    /// Composite this stroke in the highlighter batch after ordinary ink.
+    pub top_layer: bool,
+    pub profile: Option<&'static str>,
+    pub support: InkSupport,
+}
+
+#[cfg(feature = "serde")]
+#[allow(clippy::ptr_arg)] // Serde predicate must distinguish borrowed from generated storage.
+fn original_samples(points: &Cow<'_, [crate::Point]>) -> bool {
+    matches!(points, Cow::Borrowed(_))
+}
+
+/// Exact bounded InkPen2 V9 stamp records and source-event cutoffs.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct PreparedInkPen2V9 {
+    /// Use the native RGB lanes per stamp instead of the resolved uniform color.
+    /// Active-gradient public admission remains gated while transport is checked.
+    pub per_stamp_rgb: bool,
+    /// Native enhanced-AA policy: MAX coverage, otherwise ordered source-over.
+    pub enhanced_antialias: bool,
+    /// Ordered native records: center, ellipse radii, edge, coverage, RGB.
+    pub records: Vec<[f32; 9]>,
+    /// Exclusive record count after each source event; terminal suffix folded
+    /// into the final source event for replay compatibility.
+    pub sample_ends: Vec<usize>,
+    pub color: crate::Color,
+    pub opacity: f64,
+    pub bounds: crate::BoundingBox,
+}
+
+/// Prepare a verified native geometry profile when its saved inputs match.
+/// Other profiles retain the explicit pressure approximation.
+pub fn prepare_stroke(stroke: &Stroke, dark_mode: bool) -> PreparedStroke<'_> {
+    prepare_stroke_inner(stroke, dark_mode, None, fountain::Preparation::Saved)
+}
+
 /// Render preparation context whose coordinate contract is backed by the
 /// Standard PDF ObjectPDFWriter mode-0 matrix witness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,8 +280,303 @@ pub(crate) enum InkRenderContext {
     CanonicalPage,
 }
 
+/// Prepare a stroke with the native profiles available for canonical page export.
+pub(crate) fn prepare_stroke_for_context<'a>(
+    stroke: &'a Stroke,
+    dark_mode: bool,
+    context: InkRenderContext,
+) -> PreparedStroke<'a> {
+    prepare_stroke_inner(
+        stroke,
+        dark_mode,
+        Some(context),
+        fountain::Preparation::Saved,
+    )
+}
+
+/// Prepare a saved Fountain V16 stroke with the caller's explicit uniform
+/// output scale. The scale affects V16 source sampling and emitted geometry;
+/// other pen profiles retain their existing preparation behavior.
+pub(crate) fn prepare_stroke_for_context_with_fountain_v16_output_scale<'a>(
+    stroke: &'a Stroke,
+    context: InkRenderContext,
+    output_scale: f32,
+) -> PreparedStroke<'a> {
+    let mut paint = prepare_stroke_inner(
+        stroke,
+        false,
+        Some(context),
+        fountain::Preparation::V16OutputScale(output_scale),
+    );
+    if paint.support == InkSupport::Reconstructed
+        && paint.profile == Some("FountainPen")
+        && paint.dot_radii.is_some()
+        && paint.dot_directions.is_none()
+    {
+        paint.fountain_output_scale = Some(output_scale);
+    } else if paint.support != InkSupport::Reconstructed {
+        return prepare_stroke_for_context(stroke, false, context);
+    }
+    paint
+}
+
+pub(crate) fn apply_fountain_v14_output_scale(
+    paint: &mut PreparedStroke<'_>,
+    stroke: &Stroke,
+    output_scale: f32,
+) -> bool {
+    let Some(dots) = fountain::prepare_v14_with_output_scale(stroke, output_scale) else {
+        return false;
+    };
+    let mut bounds: Option<BoundingBox> = None;
+    for (point, radius) in dots.points.iter().zip(&dots.radii) {
+        let b = bounds.get_or_insert(BoundingBox {
+            x_min: point.x - radius,
+            y_min: point.y - radius,
+            x_max: point.x + radius,
+            y_max: point.y + radius,
+        });
+        b.x_min = b.x_min.min(point.x - radius);
+        b.y_min = b.y_min.min(point.y - radius);
+        b.x_max = b.x_max.max(point.x + radius);
+        b.y_max = b.y_max.max(point.y + radius);
+    }
+    paint.replace_geometry(PreparedGeometry::fountain_disks(dots, Some(output_scale)));
+    paint.bounds = bounds;
+    true
+}
+
+/// Prepare the native GLV16 Fountain geometry when Drawing has forwarded a
+/// rainbow flag that GLV16 ignores. This narrow page-render path does not
+/// enable per-stamp rainbow colors and leaves the context-free API unchanged.
+pub(crate) fn prepare_stroke_for_context_with_fountain_v16_rainbow_ignored<'a>(
+    stroke: &'a Stroke,
+    context: InkRenderContext,
+) -> PreparedStroke<'a> {
+    prepare_stroke_inner(
+        stroke,
+        false,
+        Some(context),
+        fountain::Preparation::V16IgnoreRainbow(None),
+    )
+}
+
+pub(crate) fn prepare_stroke_for_context_with_fountain_v16_rainbow_ignored_output_scale<'a>(
+    stroke: &'a Stroke,
+    context: InkRenderContext,
+    output_scale: f32,
+) -> PreparedStroke<'a> {
+    let mut paint = prepare_stroke_inner(
+        stroke,
+        false,
+        Some(context),
+        fountain::Preparation::V16IgnoreRainbow(Some(output_scale)),
+    );
+    if paint.support == InkSupport::Reconstructed
+        && paint.profile == Some("FountainPen")
+        && paint.dot_radii.is_some()
+        && paint.dot_directions.is_none()
+        && paint.fountain_v17_rgb.is_none()
+    {
+        paint.fountain_output_scale = Some(output_scale);
+        paint
+    } else {
+        // A valid profile can still exceed the bounded scaled sampler. Retain
+        // the existing GLV16 flag-ignored route in that case.
+        prepare_stroke_for_context_with_fountain_v16_rainbow_ignored(stroke, context)
+    }
+}
+
+pub(crate) fn prepare_stroke_for_context_with_fountain_v17_rainbow<'a>(
+    stroke: &'a Stroke,
+    context: InkRenderContext,
+    palette_argb: &[u32],
+    period: i32,
+    offset: f32,
+    output_scale: Option<f32>,
+) -> PreparedStroke<'a> {
+    let mut prepared = prepare_stroke_inner(
+        stroke,
+        false,
+        Some(context),
+        fountain::Preparation::V17Rainbow(fountain::V17Rainbow {
+            palette_argb,
+            period,
+            offset,
+        }),
+    );
+    if prepared.fountain_v17_rgb.is_some() {
+        prepared.fountain_output_scale = output_scale;
+    }
+    prepared
+}
+
 pub(crate) fn fountain_v16_inverse_scale(output_scale: f32) -> Option<f32> {
     fountain::inverse_scale(output_scale)
+}
+
+fn prepare_stroke_inner<'a>(
+    stroke: &'a Stroke,
+    dark_mode: bool,
+    context: Option<InkRenderContext>,
+    fountain_mode: fountain::Preparation<'_>,
+) -> PreparedStroke<'a> {
+    let paint = stroke_paint(stroke, dark_mode);
+    let rendering = stroke.rendering.as_ref();
+    let profile = rendering
+        .and_then(|r| r.pen_name.as_deref())
+        .and_then(|name| {
+            name.strip_prefix("com.samsung.android.sdk.pen.pen.preload.")
+                .or_else(|| (name == "Eraser").then_some("Eraser"))
+        })
+        .and_then(|name| PEN_PROFILES.iter().find(|p| p.name == name));
+    let mut presentation = StrokePresentation {
+        width: paint.width,
+        bounds: None,
+        color: paint.color,
+        opacity: 1.0,
+        top_layer: rendering.is_some_and(|r| r.properties.top_layer_pen),
+        profile: profile.map(|p| p.name),
+        support: InkSupport::Reconstructed,
+    };
+
+    let geometry = if let Some(ink) = context.and_then(|_| defaultpen::prepare(stroke)) {
+        let (points, radii) = ink
+            .points
+            .into_iter()
+            .map(|[x, y, radius]| {
+                (
+                    crate::Point {
+                        x: f64::from(x),
+                        y: f64::from(y),
+                    },
+                    f64::from(radius),
+                )
+            })
+            .unzip();
+        PreparedGeometry::OrderedDisks {
+            points,
+            radii,
+            replay: OrderedDiskReplay {
+                redraw_ends: ink.redraw_ends,
+                terminal_start: ink.terminal_start,
+                terminal_part: stroke.points.len(),
+            },
+        }
+    } else if let Some(ink) =
+        context.and_then(|context| oblique::prepare_oblique_stroke(stroke, context))
+    {
+        presentation.color = ink.color;
+        presentation.opacity = ink.opacity;
+        PreparedGeometry::CoverageMesh {
+            source_points: &stroke.points,
+            mesh: ink.mesh,
+        }
+    } else if let Some(ink) = fountain::prepare(stroke, fountain_mode) {
+        let argb = rendering.and_then(|r| r.style.color_argb);
+        if stroke.color.is_none() && argb.is_none() {
+            // Native Fountain ObjectStroke defaults an omitted ARGB color to
+            // opaque black. Apply the existing canvas dark-mode adaptation.
+            presentation.color = if dark_mode { "#ffffff" } else { "#000000" }.into();
+        }
+        presentation.opacity = argb.map_or(1.0, |argb| f64::from((argb >> 24) as f32 / 255.0));
+        PreparedGeometry::fountain_disks(ink, None)
+    } else if let Some(ink) = marker2::prepare(stroke) {
+        presentation.opacity = ink.opacity;
+        PreparedGeometry::SampledDisks {
+            points: ink.points,
+            sample_ends: ink.sample_ends,
+            radii: ink.radii,
+        }
+    } else if let Some(ink) = context.and_then(|_| marker3::prepare_for_page(stroke)) {
+        presentation.opacity = ink.opacity;
+        PreparedGeometry::SampledDisks {
+            points: ink.points,
+            sample_ends: ink.sample_ends,
+            radii: ink.radii,
+        }
+    } else if let Some(ink) = marker4::prepare(stroke) {
+        presentation.opacity = ink.opacity;
+        presentation.support = InkSupport::Approximate;
+        PreparedGeometry::RectangularStamps {
+            points: ink.points,
+            sample_ends: ink.sample_ends,
+            stamp: ink.stamp,
+        }
+    } else {
+        let mut segment_widths = paint.segment_widths;
+        let legacy_marker_argb = saved_legacy_marker_argb(stroke);
+        if legacy_marker_argb.is_some()
+            && let Some(size) = rendering.and_then(|r| r.style.pen_size)
+            && size.is_finite()
+        {
+            let width = size.clamp(0.4, 800.0).trunc();
+            if width >= 2.0 {
+                presentation.width = f64::from(width);
+                segment_widths = None;
+            }
+        }
+        presentation.opacity = if pencil_source::saved_pencil3_v3_transparent(stroke) {
+            0.0
+        } else {
+            saved_inkpen_argb(stroke)
+                .or(legacy_marker_argb)
+                .map_or(1.0, |argb| f64::from((argb >> 24) as u8) / 255.0)
+        };
+        presentation.support = InkSupport::Approximate;
+        PreparedGeometry::OriginalPolyline {
+            points: &stroke.points,
+            segment_widths,
+        }
+    };
+    let mut prepared = geometry.into_prepared(presentation);
+    prepared.bounds = prepared
+        .coverage_mesh
+        .as_ref()
+        .and_then(|mesh| mesh.bounds)
+        .or_else(|| point_bounds(&prepared));
+    prepared
+}
+
+fn point_bounds(prepared: &PreparedStroke<'_>) -> Option<BoundingBox> {
+    let rect_extents = prepared.rect_stamp.map(|stamp| {
+        let (sin, cos) = stamp.angle.sin_cos();
+        (
+            (cos.abs() * stamp.width + sin.abs() * stamp.height) / 2.0,
+            (sin.abs() * stamp.width + cos.abs() * stamp.height) / 2.0,
+        )
+    });
+    let mut bounds: Option<BoundingBox> = None;
+    for (index, point) in prepared.points.iter().enumerate() {
+        if !point.x.is_finite() || !point.y.is_finite() {
+            continue;
+        }
+        let (rx, ry) = rect_extents.unwrap_or_else(|| {
+            // A vertex belongs to its incoming and outgoing segment. Include both
+            // widths so rapidly changing pressure cannot clip the larger cap.
+            let radius = if let Some(radii) = &prepared.dot_radii {
+                radii[index]
+            } else if let Some(widths) = &prepared.segment_widths {
+                let incoming = widths
+                    .get(index.saturating_sub(1))
+                    .copied()
+                    .unwrap_or(prepared.width);
+                let outgoing = widths.get(index).copied().unwrap_or(0.0);
+                incoming.max(outgoing) / 2.0
+            } else {
+                prepared.width / 2.0
+            };
+            (radius, radius)
+        });
+        let next = BoundingBox {
+            x_min: point.x - rx,
+            y_min: point.y - ry,
+            x_max: point.x + rx,
+            y_max: point.y + ry,
+        };
+        bounds = Some(bounds.map_or(next, |bounds| bounds.union(next)));
+    }
+    bounds
 }
 
 /// Saved V1 geometry admitted only for the captured null-setting profile.
@@ -317,215 +701,6 @@ pub(crate) fn prepare_inkpen_v4_for_page(
     })
 }
 
-/// Prepare native Oblique V1/V4 geometry only for canonical page export. The
-/// public context-free API remains approximate.
-pub(crate) fn prepare_stroke_for_context<'a>(
-    stroke: &'a Stroke,
-    dark_mode: bool,
-    context: InkRenderContext,
-) -> PreparedStroke<'a> {
-    prepare_stroke_inner(
-        stroke,
-        dark_mode,
-        Some(context),
-        fountain::Preparation::Saved,
-    )
-}
-
-/// Prepare a saved Fountain V16 stroke with the caller's explicit uniform
-/// output scale. The scale affects V16 source sampling and emitted geometry;
-/// other pen profiles retain their existing preparation behavior.
-pub(crate) fn prepare_stroke_for_context_with_fountain_v16_output_scale<'a>(
-    stroke: &'a Stroke,
-    context: InkRenderContext,
-    output_scale: f32,
-) -> PreparedStroke<'a> {
-    let mut paint = prepare_stroke_inner(
-        stroke,
-        false,
-        Some(context),
-        fountain::Preparation::V16OutputScale(output_scale),
-    );
-    if paint.support == InkSupport::Reconstructed
-        && paint.profile == Some("FountainPen")
-        && paint.dot_radii.is_some()
-        && paint.dot_directions.is_none()
-    {
-        paint.fountain_output_scale = Some(output_scale);
-    } else if paint.support != InkSupport::Reconstructed {
-        return prepare_stroke_for_context(stroke, false, context);
-    }
-    paint
-}
-
-pub(crate) fn apply_fountain_v14_output_scale(
-    paint: &mut PreparedStroke<'_>,
-    stroke: &Stroke,
-    output_scale: f32,
-) -> bool {
-    let Some(dots) = fountain::prepare_v14_with_output_scale(stroke, output_scale) else {
-        return false;
-    };
-    let mut bounds: Option<BoundingBox> = None;
-    for (point, radius) in dots.points.iter().zip(&dots.radii) {
-        let b = bounds.get_or_insert(BoundingBox {
-            x_min: point.x - radius,
-            y_min: point.y - radius,
-            x_max: point.x + radius,
-            y_max: point.y + radius,
-        });
-        b.x_min = b.x_min.min(point.x - radius);
-        b.y_min = b.y_min.min(point.y - radius);
-        b.x_max = b.x_max.max(point.x + radius);
-        b.y_max = b.y_max.max(point.y + radius);
-    }
-    paint.points = Cow::Owned(dots.points);
-    paint.dot_radii = Some(dots.radii);
-    paint.dot_directions = dots.directions;
-    paint.sample_ends = Some(dots.sample_ends);
-    paint.bounds = bounds;
-    paint.fountain_output_scale = Some(output_scale);
-    true
-}
-
-/// Prepare the native GLV16 Fountain geometry when Drawing has forwarded a
-/// rainbow flag that GLV16 ignores. This narrow page-render path does not
-/// enable per-stamp rainbow colors and leaves the context-free API unchanged.
-pub(crate) fn prepare_stroke_for_context_with_fountain_v16_rainbow_ignored<'a>(
-    stroke: &'a Stroke,
-    context: InkRenderContext,
-) -> PreparedStroke<'a> {
-    prepare_stroke_inner(
-        stroke,
-        false,
-        Some(context),
-        fountain::Preparation::V16IgnoreRainbow(None),
-    )
-}
-
-pub(crate) fn prepare_stroke_for_context_with_fountain_v16_rainbow_ignored_output_scale<'a>(
-    stroke: &'a Stroke,
-    context: InkRenderContext,
-    output_scale: f32,
-) -> PreparedStroke<'a> {
-    let mut paint = prepare_stroke_inner(
-        stroke,
-        false,
-        Some(context),
-        fountain::Preparation::V16IgnoreRainbow(Some(output_scale)),
-    );
-    if paint.support == InkSupport::Reconstructed
-        && paint.profile == Some("FountainPen")
-        && paint.dot_radii.is_some()
-        && paint.dot_directions.is_none()
-        && paint.fountain_v17_rgb.is_none()
-    {
-        paint.fountain_output_scale = Some(output_scale);
-        paint
-    } else {
-        // A valid profile can still exceed the bounded scaled sampler. Retain
-        // the existing GLV16 flag-ignored route in that case.
-        prepare_stroke_for_context_with_fountain_v16_rainbow_ignored(stroke, context)
-    }
-}
-
-pub(crate) fn prepare_stroke_for_context_with_fountain_v17_rainbow<'a>(
-    stroke: &'a Stroke,
-    context: InkRenderContext,
-    palette_argb: &[u32],
-    period: i32,
-    offset: f32,
-    output_scale: Option<f32>,
-) -> PreparedStroke<'a> {
-    let mut prepared = prepare_stroke_inner(
-        stroke,
-        false,
-        Some(context),
-        fountain::Preparation::V17Rainbow(fountain::V17Rainbow {
-            palette_argb,
-            period,
-            offset,
-        }),
-    );
-    if prepared.fountain_v17_rgb.is_some() {
-        prepared.fountain_output_scale = output_scale;
-    }
-    prepared
-}
-
-#[cfg(test)]
-pub(crate) use oblique::prepare_oblique_mesh;
-
-/// Geometry and paint shared by SVG and Canvas adapters. The compatibility
-/// profile references original samples; it never changes the stored channels.
-#[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-#[non_exhaustive]
-pub struct PreparedStroke<'a> {
-    /// Original positions. Replay already carries this array in `stroke.points`.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "original_samples"))]
-    pub points: Cow<'a, [crate::Point]>,
-    /// Exclusive prepared-point counts at each original sample, when resampled.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-    pub sample_ends: Option<Vec<usize>>,
-    /// Native circular stamps; one radius per prepared point.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-    pub dot_radii: Option<Vec<f64>>,
-    /// Ordered native DefaultPen disk instances rendered with source-over.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-    pub ordered_disk_replay: Option<OrderedDiskReplay>,
-    /// Exact nine-lane native InkPen2 V9 records for profile-aware page rendering.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-    pub inkpen2_v9: Option<PreparedInkPen2V9>,
-    /// Per-stamp Fountain V17 RGB from an explicit output profile.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-    pub(crate) fountain_v17_rgb: Option<Vec<[f32; 3]>>,
-    /// Explicit output scale for an admitted Fountain V14/V16/V17 vector route.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) fountain_output_scale: Option<f32>,
-    /// Native V14 stamp directions, including SmPath's small-vector behavior.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-    pub dot_directions: Option<Vec<crate::Point>>,
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-    pub rect_stamp: Option<RectStamp>,
-    /// Native Oblique V1/V4 coverage mesh when prepared for canonical page
-    /// export. Original source samples remain in `points`.
-    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-    pub coverage_mesh: Option<CoverageMesh>,
-    pub segment_widths: Option<Vec<f64>>,
-    pub width: f64,
-    pub bounds: Option<BoundingBox>,
-    pub color: String,
-    pub opacity: f64,
-    /// Composite this stroke in the highlighter batch after ordinary ink.
-    pub top_layer: bool,
-    pub profile: Option<&'static str>,
-    pub support: InkSupport,
-}
-
-/// Owned alternatives used when an admitted page profile replaces compatibility geometry.
-/// Presentation fields remain the caller's responsibility.
-pub(crate) enum PreparedGeometry {
-    SampledDisks {
-        points: Vec<crate::Point>,
-        sample_ends: Vec<usize>,
-        radii: Vec<f64>,
-    },
-    InkPen2V9(PreparedInkPen2V9),
-    SampledPolyline {
-        points: Vec<crate::Point>,
-        sample_ends: Vec<usize>,
-    },
-    RectangularStamps {
-        points: Vec<crate::Point>,
-        sample_ends: Vec<usize>,
-        stamp: RectStamp,
-    },
-    UnindexedPolyline {
-        points: Vec<crate::Point>,
-    },
-}
-
 /// A complete ordered disk stream whose batches can be sliced without truncation.
 pub(crate) struct OrderedDiskStamps<'a> {
     points: &'a [crate::Point],
@@ -603,263 +778,6 @@ impl PreparedStroke<'_> {
             replay,
         }))
     }
-
-    fn apply_disk_ink(
-        &mut self,
-        points: Vec<crate::Point>,
-        sample_ends: Option<Vec<usize>>,
-        radii: Vec<f64>,
-        opacity: f64,
-    ) {
-        self.points = Cow::Owned(points);
-        self.sample_ends = sample_ends;
-        self.dot_radii = Some(radii);
-        self.segment_widths = None;
-        self.opacity = opacity;
-        self.support = InkSupport::Reconstructed;
-    }
-
-    /// Atomically replace geometry so no channels from the previous native profile survive.
-    pub(crate) fn replace_geometry(&mut self, geometry: PreparedGeometry) {
-        self.sample_ends = None;
-        self.dot_radii = None;
-        self.ordered_disk_replay = None;
-        self.inkpen2_v9 = None;
-        self.fountain_v17_rgb = None;
-        self.fountain_output_scale = None;
-        self.dot_directions = None;
-        self.rect_stamp = None;
-        self.coverage_mesh = None;
-        self.segment_widths = None;
-        match geometry {
-            PreparedGeometry::SampledDisks {
-                points,
-                sample_ends,
-                radii,
-            } => {
-                self.points = Cow::Owned(points);
-                self.sample_ends = Some(sample_ends);
-                self.dot_radii = Some(radii);
-            }
-            PreparedGeometry::InkPen2V9(ink) => {
-                self.points = Cow::Owned(
-                    ink.records
-                        .iter()
-                        .map(|[center_x, center_y, ..]| crate::Point {
-                            x: f64::from(*center_x),
-                            y: f64::from(*center_y),
-                        })
-                        .collect(),
-                );
-                self.sample_ends = Some(ink.sample_ends.clone());
-                self.inkpen2_v9 = Some(ink);
-            }
-            PreparedGeometry::SampledPolyline {
-                points,
-                sample_ends,
-            } => {
-                self.points = Cow::Owned(points);
-                self.sample_ends = Some(sample_ends);
-            }
-            PreparedGeometry::RectangularStamps {
-                points,
-                sample_ends,
-                stamp,
-            } => {
-                self.points = Cow::Owned(points);
-                self.sample_ends = Some(sample_ends);
-                self.rect_stamp = Some(stamp);
-            }
-            PreparedGeometry::UnindexedPolyline { points } => {
-                self.points = Cow::Owned(points);
-            }
-        }
-    }
-}
-
-#[cfg(feature = "serde")]
-#[allow(clippy::ptr_arg)] // Serde predicate must distinguish borrowed from generated storage.
-fn original_samples(points: &Cow<'_, [crate::Point]>) -> bool {
-    matches!(points, Cow::Borrowed(_))
-}
-
-/// Exact bounded InkPen2 V9 stamp records and source-event cutoffs.
-#[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct PreparedInkPen2V9 {
-    /// Use the native RGB lanes per stamp instead of the resolved uniform color.
-    /// Active-gradient public admission remains gated while transport is checked.
-    pub per_stamp_rgb: bool,
-    /// Native enhanced-AA policy: MAX coverage, otherwise ordered source-over.
-    pub enhanced_antialias: bool,
-    /// Ordered native records: center, ellipse radii, edge, coverage, RGB.
-    pub records: Vec<[f32; 9]>,
-    /// Exclusive record count after each source event; terminal suffix folded
-    /// into the final source event for replay compatibility.
-    pub sample_ends: Vec<usize>,
-    pub color: crate::Color,
-    pub opacity: f64,
-    pub bounds: crate::BoundingBox,
-}
-
-/// Prepare a verified native geometry profile when its saved inputs match.
-/// Other profiles retain the explicit pressure approximation.
-pub fn prepare_stroke(stroke: &Stroke, dark_mode: bool) -> PreparedStroke<'_> {
-    prepare_stroke_inner(stroke, dark_mode, None, fountain::Preparation::Saved)
-}
-
-fn prepare_stroke_inner<'a>(
-    stroke: &'a Stroke,
-    dark_mode: bool,
-    context: Option<InkRenderContext>,
-    fountain_mode: fountain::Preparation<'_>,
-) -> PreparedStroke<'a> {
-    let paint = stroke_paint(stroke, dark_mode);
-    let rendering = stroke.rendering.as_ref();
-    let profile = rendering
-        .and_then(|r| r.pen_name.as_deref())
-        .and_then(|name| {
-            name.strip_prefix("com.samsung.android.sdk.pen.pen.preload.")
-                .or_else(|| (name == "Eraser").then_some("Eraser"))
-        })
-        .and_then(|name| PEN_PROFILES.iter().find(|p| p.name == name));
-    let mut prepared = PreparedStroke {
-        points: Cow::Borrowed(&stroke.points),
-        sample_ends: None,
-        dot_radii: None,
-        ordered_disk_replay: None,
-        inkpen2_v9: None,
-        fountain_v17_rgb: None,
-        fountain_output_scale: None,
-        dot_directions: None,
-        rect_stamp: None,
-        coverage_mesh: None,
-        segment_widths: paint.segment_widths,
-        width: paint.width,
-        bounds: None,
-        color: paint.color,
-        opacity: 1.0,
-        top_layer: rendering.is_some_and(|r| r.properties.top_layer_pen),
-        profile: profile.map(|p| p.name),
-        support: InkSupport::Approximate,
-    };
-
-    if let Some(ink) = context.and_then(|_| defaultpen::prepare(stroke)) {
-        let (points, radii) = ink
-            .points
-            .into_iter()
-            .map(|[x, y, radius]| {
-                (
-                    crate::Point {
-                        x: f64::from(x),
-                        y: f64::from(y),
-                    },
-                    f64::from(radius),
-                )
-            })
-            .unzip();
-        prepared.apply_disk_ink(points, None, radii, 1.0);
-        prepared.ordered_disk_replay = Some(OrderedDiskReplay {
-            redraw_ends: ink.redraw_ends,
-            terminal_start: ink.terminal_start,
-            terminal_part: stroke.points.len(),
-        });
-    } else if let Some(ink) =
-        context.and_then(|context| oblique::prepare_oblique_stroke(stroke, context))
-    {
-        prepared.coverage_mesh = Some(ink.mesh);
-        prepared.segment_widths = None;
-        prepared.color = ink.color;
-        prepared.opacity = ink.opacity;
-        prepared.support = InkSupport::Reconstructed;
-    } else if let Some(ink) = fountain::prepare(stroke, fountain_mode) {
-        let argb = rendering.and_then(|r| r.style.color_argb);
-        if stroke.color.is_none() && argb.is_none() {
-            // Native Fountain ObjectStroke defaults an omitted ARGB color to
-            // opaque black. Apply the existing canvas dark-mode adaptation.
-            prepared.color = if dark_mode { "#ffffff" } else { "#000000" }.into();
-        }
-        let opacity = argb.map_or(1.0, |argb| f64::from((argb >> 24) as f32 / 255.0));
-        prepared.apply_disk_ink(ink.points, Some(ink.sample_ends), ink.radii, opacity);
-        prepared.dot_directions = ink.directions;
-        prepared.fountain_v17_rgb = ink.rgb;
-    } else if let Some(ink) = marker2::prepare(stroke) {
-        prepared.apply_disk_ink(ink.points, Some(ink.sample_ends), ink.radii, ink.opacity);
-    } else if let Some(ink) = context.and_then(|_| marker3::prepare_for_page(stroke)) {
-        prepared.apply_disk_ink(ink.points, Some(ink.sample_ends), ink.radii, ink.opacity);
-    } else if let Some(ink) = marker4::prepare(stroke) {
-        prepared.points = Cow::Owned(ink.points);
-        prepared.sample_ends = Some(ink.sample_ends);
-        prepared.rect_stamp = Some(ink.stamp);
-        prepared.segment_widths = None;
-        prepared.opacity = ink.opacity;
-    } else {
-        let legacy_marker_argb = saved_legacy_marker_argb(stroke);
-        if legacy_marker_argb.is_some()
-            && let Some(size) = rendering.and_then(|r| r.style.pen_size)
-            && size.is_finite()
-        {
-            let width = size.clamp(0.4, 800.0).trunc();
-            if width >= 2.0 {
-                prepared.width = f64::from(width);
-                prepared.segment_widths = None;
-            }
-        }
-        prepared.opacity = if pencil_source::saved_pencil3_v3_transparent(stroke) {
-            0.0
-        } else {
-            saved_inkpen_argb(stroke)
-                .or(legacy_marker_argb)
-                .map_or(1.0, |argb| f64::from((argb >> 24) as u8) / 255.0)
-        };
-    }
-    prepared.bounds = prepared
-        .coverage_mesh
-        .as_ref()
-        .and_then(|mesh| mesh.bounds)
-        .or_else(|| point_bounds(&prepared));
-    prepared
-}
-
-fn point_bounds(prepared: &PreparedStroke<'_>) -> Option<BoundingBox> {
-    let rect_extents = prepared.rect_stamp.map(|stamp| {
-        let (sin, cos) = stamp.angle.sin_cos();
-        (
-            (cos.abs() * stamp.width + sin.abs() * stamp.height) / 2.0,
-            (sin.abs() * stamp.width + cos.abs() * stamp.height) / 2.0,
-        )
-    });
-    let mut bounds: Option<BoundingBox> = None;
-    for (index, point) in prepared.points.iter().enumerate() {
-        if !point.x.is_finite() || !point.y.is_finite() {
-            continue;
-        }
-        let (rx, ry) = rect_extents.unwrap_or_else(|| {
-            // A vertex belongs to its incoming and outgoing segment. Include both
-            // widths so rapidly changing pressure cannot clip the larger cap.
-            let radius = if let Some(radii) = &prepared.dot_radii {
-                radii[index]
-            } else if let Some(widths) = &prepared.segment_widths {
-                let incoming = widths
-                    .get(index.saturating_sub(1))
-                    .copied()
-                    .unwrap_or(prepared.width);
-                let outgoing = widths.get(index).copied().unwrap_or(0.0);
-                incoming.max(outgoing) / 2.0
-            } else {
-                prepared.width / 2.0
-            };
-            (radius, radius)
-        });
-        let next = BoundingBox {
-            x_min: point.x - rx,
-            y_min: point.y - ry,
-            x_max: point.x + rx,
-            y_max: point.y + ry,
-        };
-        bounds = Some(bounds.map_or(next, |bounds| bounds.union(next)));
-    }
-    bounds
 }
 
 pub(crate) fn saved_airbrush_argb(stroke: &Stroke) -> Option<u32> {
@@ -907,10 +825,6 @@ pub(crate) fn saved_airbrush_argb_with_extra_tools(
     Some(rendering.style.color_argb.unwrap_or(0xff00_0000))
 }
 
-#[cfg(feature = "pdf")]
-pub(crate) use legacy_marker_mesh::legacy_marker_profile_argb;
-pub(crate) use legacy_marker_mesh::saved_legacy_marker_argb;
-
 // V1 and V4 use RTV1's MAX coverage pass followed by one source-color
 // composite. That paint contract does not depend on V4's display-dependent
 // geometry; keep the geometry approximate while retaining saved source ARGB.
@@ -954,9 +868,3 @@ pub(crate) fn saved_inkpen_argb(stroke: &Stroke) -> Option<u32> {
         .then_some(0xff00_0000)
     })
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod fountain_v14_composite_tests;

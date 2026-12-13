@@ -8,7 +8,6 @@ use crate::{
     ParagraphAlignment, PredefinedTextStyle, RichTextBox, Stroke, layout_document,
 };
 use crate::{PageObject, PageObjectContent, model::composition::RenderPass};
-use std::borrow::Cow;
 use std::cell::{Cell, LazyCell};
 use std::ops::Range;
 use std::rc::Rc;
@@ -2996,29 +2995,11 @@ pub fn prepare_stroke_for_page(stroke: &Stroke, dark_mode: bool) -> crate::Prepa
 }
 
 fn empty_saved_stroke_paint(stroke: &Stroke, theme: RenderTheme) -> crate::PreparedStroke<'_> {
-    crate::PreparedStroke {
-        // Owned empty storage is intentional: serde must emit `points: []`
-        // instead of omitting the field and allowing replay to reuse source
-        // singleton geometry.
-        points: Cow::Owned(Vec::new()),
-        sample_ends: Some(vec![0; stroke.points.len()]),
-        dot_radii: None,
-        ordered_disk_replay: None,
-        inkpen2_v9: None,
-        fountain_v17_rgb: None,
-        fountain_output_scale: None,
-        dot_directions: None,
-        rect_stamp: None,
-        coverage_mesh: None,
-        segment_widths: None,
-        width: normalized_stroke_width(stroke.pen_width),
-        bounds: None,
-        color: theme.foreground(stroke_source_color(stroke)),
-        opacity: 1.0,
-        top_layer: false,
-        profile: None,
-        support: crate::InkSupport::Approximate,
-    }
+    crate::PreparedStroke::empty_saved(
+        stroke.points.len(),
+        normalized_stroke_width(stroke.pen_width),
+        theme.foreground(stroke_source_color(stroke)),
+    )
 }
 
 struct InkPenV1Cutoffs {
