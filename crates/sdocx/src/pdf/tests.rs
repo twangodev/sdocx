@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use krilla::{Document as PdfDocument, geom::Size, page::PageSettings};
 
+use super::finalize::{
+    deduplicate_exponential_functions, finalize_generated_pdf, flatten_nested_actual_text,
+    flatten_nested_actual_text_content,
+};
 use super::svg::SvgError;
 use super::{
     PdfOptions, PdfPage, PdfPageContent, SvgNodeIndex, draw_retained_page, ink_field,
     render_pages_pdf,
-};
-use super::{
-    deduplicate_exponential_functions, finalize_generated_pdf, flatten_nested_actual_text,
-    flatten_nested_actual_text_content,
 };
 use crate::fonts::{FontBook, NativeFontNameConfig};
 use crate::render::{NativeInkRegistry, NativePdfPainter, NativeTextRegistry};

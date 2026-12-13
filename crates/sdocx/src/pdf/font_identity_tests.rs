@@ -284,7 +284,7 @@ fn svg_color_glyph_is_rendered_as_vector_paint_and_keeps_actual_text() {
         .iter()
         .filter(|operation| operation.operator == "BDC")
         .filter_map(|operation| operation.operands.get(1))
-        .filter_map(|properties| super::content_properties(&pdf, page_id, properties))
+        .filter_map(|properties| super::finalize::content_properties(&pdf, page_id, properties))
         .filter_map(|properties| {
             properties
                 .get(b"ActualText")
