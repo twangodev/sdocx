@@ -114,10 +114,36 @@ fn expected_calligraphy_paths(strokes: &[Stroke], reset_each: bool) -> Vec<Strin
         if let crate::ink::calligraphy::CalligraphyAdmission::Mesh(mesh) =
             crate::ink::calligraphy::prepare_model_stroke(&mut session, stroke)
         {
-            super::render_model(&mut scene, &mesh, false).unwrap();
+            super::render_model(&mut scene, &mesh, None).unwrap();
         }
     }
     path_data(&scene.finish())
+}
+
+#[test]
+fn rejected_mesh_leaves_its_replay_index_for_the_fallback() {
+    use crate::ink::calligraphy::{CalligraphyAdmission, CalligraphySession, prepare_model_stroke};
+    use crate::render::vector::{Scene, Svg};
+    let mut session = CalligraphySession::new();
+    let [stroke, _] = paired_strokes();
+    let CalligraphyAdmission::Mesh(mut mesh) = prepare_model_stroke(&mut session, &stroke) else {
+        panic!("expected a Calligraphy mesh");
+    };
+    mesh.terminal_end[0] += 1;
+    let mut scene = Scene::new(Svg::new().width(64).height(64));
+    let result = super::render_model(&mut scene, &mesh, Some(7));
+    assert_eq!(result, Err(super::AdapterError::InvalidSampleBoundaries));
+    let paint = crate::prepare_stroke(&stroke, false);
+    super::super::render_page_stroke_paint(&mut scene, &paint, Some(7), None);
+    let svg = scene.finish();
+    let tree = roxmltree::Document::parse(&svg).unwrap();
+    let groups: Vec<_> = tree
+        .descendants()
+        .filter(|node| node.has_attribute("data-replay-stroke"))
+        .collect();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].attribute("data-replay-stroke"), Some("7"));
+    assert!(groups[0].has_children());
 }
 
 #[test]

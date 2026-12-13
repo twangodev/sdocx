@@ -4,8 +4,8 @@
 //! Calligraphy's saved-point geometry or decide when that geometry is admitted.
 
 use crate::render::vector::{
-    ColorValue, Data, Definitions, Gradient, Group, LinearGradient, Paint, Path, Scene, Stop,
-    Styled,
+    ColorValue, Data, Definitions, Gradient, Group, LinearGradient, Paint, Path, ReplayPart, Scene,
+    Stop, Styled,
 };
 
 use super::{StrokeDispatch, StrokeRequest};
@@ -19,10 +19,7 @@ pub(super) fn try_render(
     let CalligraphyAdmission::Mesh(mesh) = prepare_model_stroke(session, request.stroke) else {
         return StrokeDispatch::Fallback;
     };
-    let result = svg.with_replay_stroke(request.replay_index, |svg, replay| {
-        render_model(svg, &mesh, replay)
-    });
-    if result.is_ok() {
+    if render_model(svg, &mesh, request.replay_index).is_ok() {
         StrokeDispatch::Handled
     } else {
         StrokeDispatch::Fallback
@@ -30,17 +27,17 @@ pub(super) fn try_render(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct NativeVertex {
+struct NativeVertex {
     pub position: [f32; 2],
     /// Native core-shader interpolation value (the fourth uploaded component).
     pub w: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct NativeTriangle(pub [NativeVertex; 3]);
+struct NativeTriangle(pub [NativeVertex; 3]);
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct NativeMeshBatch {
+struct NativeMeshBatch {
     /// Renderer slot 232, drawn first with the core shader.
     pub core_232: Vec<NativeTriangle>,
     /// Renderer slot 240, drawn second with the core shader.
@@ -53,7 +50,7 @@ pub(super) struct NativeMeshBatch {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Viewport {
+struct Viewport {
     pub width: u32,
     pub height: u32,
     pub origin: [f32; 2],
@@ -72,7 +69,7 @@ impl Default for Viewport {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum AdapterError {
+enum AdapterError {
     InvalidViewport,
     NonFiniteVertex,
     UnrepresentableGradient,
@@ -82,18 +79,18 @@ pub(super) enum AdapterError {
 /// Preserve each native mesh triangle as one SVG path. Ordinary sequential paint
 /// implements source-over in the actual renderer order: 232, 240, then 224.
 #[cfg(test)]
-pub(super) fn render(
+fn render(
     scene: &mut Scene,
     mesh: &NativeMeshBatch,
     viewport: Viewport,
 ) -> Result<(), AdapterError> {
-    render_with_parts(scene, mesh, viewport, None, false)
+    render_with_parts(scene, mesh, viewport, None)
 }
 
-pub(super) fn render_model(
+fn render_model(
     scene: &mut Scene,
     mesh: &crate::ink::calligraphy::CalligraphyModelMesh,
-    replay: bool,
+    replay_index: Option<usize>,
 ) -> Result<(), AdapterError> {
     let triangles = |vertices: &[crate::ink::calligraphy::MeshVertex]| {
         if !vertices.len().is_multiple_of(3) {
@@ -119,11 +116,12 @@ pub(super) fn render_model(
         triangles(&mesh.buffers.fringe_a)?,
         triangles(&mesh.buffers.fringe_b)?,
     ];
-    let parts = lane_replay_parts(mesh, &lanes)?;
+    let replay = validate_replay_boundaries(mesh, &lanes, replay_index)?;
+    let [fringe_224, core_232, core_240] = lanes;
     let batch = NativeMeshBatch {
-        core_232: lanes[1].clone(),
-        core_240: lanes[2].clone(),
-        fringe_224: lanes[0].clone(),
+        core_232,
+        core_240,
+        fringe_224,
         rgb: mesh.rgb,
     };
     render_with_parts(
@@ -135,17 +133,25 @@ pub(super) fn render_model(
             origin: [0.0; 2],
             scale: [1.0; 2],
         },
-        Some(parts),
         replay,
     )
 }
 
-fn lane_replay_parts(
+struct MeshReplay {
+    index: usize,
+    parts: [Vec<ReplayPart>; 3],
+}
+
+fn validate_replay_boundaries(
     mesh: &crate::ink::calligraphy::CalligraphyModelMesh,
     lanes: &[Vec<NativeTriangle>; 3],
-) -> Result<[Vec<usize>; 3], AdapterError> {
+    replay_index: Option<usize>,
+) -> Result<Option<MeshReplay>, AdapterError> {
     let counts = lanes.each_ref().map(Vec::len);
-    let mut parts: [Vec<usize>; 3] = std::array::from_fn(|lane| vec![0; counts[lane]]);
+    let mut replay = replay_index.map(|index| MeshReplay {
+        index,
+        parts: counts.map(Vec::with_capacity),
+    });
     let mut previous = [0usize; 3];
     for (sample, ends) in mesh.sample_ends.iter().enumerate() {
         for lane in 0..3 {
@@ -155,7 +161,9 @@ fn lane_replay_parts(
             }
             // History omits source point 0, then records each RedrawLine
             // boundary starting at source point 1. ReplayPart is one-based.
-            parts[lane][previous[lane]..end].fill(sample + 2);
+            if let Some(replay) = &mut replay {
+                replay.parts[lane].resize(end, ReplayPart(sample + 2));
+            }
             previous[lane] = end;
         }
     }
@@ -167,17 +175,18 @@ fn lane_replay_parts(
             return Err(AdapterError::InvalidSampleBoundaries);
         }
         // Terminal endPen output belongs to the final saved source point.
-        parts[lane][start..end].fill(source_count);
+        if let Some(replay) = &mut replay {
+            replay.parts[lane].resize(end, ReplayPart(source_count));
+        }
     }
-    Ok(parts)
+    Ok(replay)
 }
 
 fn render_with_parts(
     scene: &mut Scene,
     mesh: &NativeMeshBatch,
     viewport: Viewport,
-    parts: Option<[Vec<usize>; 3]>,
-    replay: bool,
+    replay: Option<MeshReplay>,
 ) -> Result<(), AdapterError> {
     if viewport.width == 0
         || viewport.height == 0
@@ -193,15 +202,9 @@ fn render_with_parts(
     });
     let mut definitions = Definitions::new();
     let mut core_paths = Vec::new();
-    for (lane, triangles) in [&mesh.core_232, &mesh.core_240].into_iter().enumerate() {
+    for (lane, triangles) in [(1, &mesh.core_232), (2, &mesh.core_240)] {
         for (index, triangle) in triangles.iter().enumerate() {
-            let part = parts
-                .as_ref()
-                .map(|parts| if lane == 0 { &parts[1] } else { &parts[2] })
-                .and_then(|parts| parts.get(index))
-                .copied()
-                .filter(|part| replay && *part > 0)
-                .map(crate::render::vector::ReplayPart);
+            let part = replay.as_ref().map(|replay| replay.parts[lane][index]);
             let (gradient, path) = core_path(scene, triangle, viewport, color, part)?;
             if let Some(gradient) = gradient {
                 definitions = definitions.add(gradient);
@@ -213,12 +216,7 @@ fn render_with_parts(
     }
     let mut fringe_paths = Vec::with_capacity(mesh.fringe_224.len());
     for (index, triangle) in mesh.fringe_224.iter().enumerate() {
-        let part = parts
-            .as_ref()
-            .and_then(|parts| parts[0].get(index))
-            .copied()
-            .filter(|part| replay && *part > 0)
-            .map(crate::render::vector::ReplayPart);
+        let part = replay.as_ref().map(|replay| replay.parts[0][index]);
         let points = transformed(triangle, viewport)?;
         if zero_area(points) {
             if !zero_area(native_points(triangle)) {
@@ -234,11 +232,14 @@ fn render_with_parts(
             );
         }
     }
-    scene.scope(definitions, |_| {});
-    scene.scope(Group::new().linear_rgb(), |scene| {
-        for path in core_paths.into_iter().chain(fringe_paths) {
-            scene.push(path);
-        }
+    // A rejected batch leaves this index available for the fallback stroke.
+    scene.with_replay_stroke(replay.map(|replay| replay.index), |scene, _| {
+        scene.scope(definitions, |_| {});
+        scene.scope(Group::new().linear_rgb(), |scene| {
+            for path in core_paths.into_iter().chain(fringe_paths) {
+                scene.push(path);
+            }
+        });
     });
     Ok(())
 }
@@ -291,7 +292,7 @@ fn core_path(
     triangle: &NativeTriangle,
     viewport: Viewport,
     color: ColorValue,
-    part: Option<crate::render::vector::ReplayPart>,
+    part: Option<ReplayPart>,
 ) -> Result<(Option<LinearGradient>, Option<Path>), AdapterError> {
     let points = transformed(triangle, viewport)?;
     if zero_area(points) {
