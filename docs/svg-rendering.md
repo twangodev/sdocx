@@ -1,13 +1,17 @@
 # Typed SVG generation
 
-Native converters in `render.rs` and `render/fountain.rs` use the private Rust API
-in `render/vector`. Only that adapter imports `svg`, names SVG attributes, or
-formats their values. It covers the emitted elements and attributes;
-it does not expose a generic attribute setter or raw XML constructor.
+[Page composition](../crates/sdocx/src/render/page.rs) and
+[pen renderers](../crates/sdocx/src/render/stroke.rs) share a
+[typed vector API](../crates/sdocx/src/render/vector.rs). Only the vector adapter
+imports `svg`, names SVG attributes or formats their values. Its constructors
+cover the elements and attributes the renderer emits.
 
-`ink` owns Samsung stroke reconstruction. Preview, replay, and PDF conversion
-share the resulting SVG renderer. [Processing progress](progress.md) describes
-the observer APIs used by browser loading and exports.
+[Ink preparation](../crates/sdocx/src/ink.rs) reconstructs stroke geometry
+and resolves [color and pressure-sensitive widths](../crates/sdocx/src/ink/paint.rs).
+Inspection and rendering share the same [canvas theme](../crates/sdocx/src/theme.rs).
+Preview, replay and PDF conversion share the SVG renderer.
+[Processing progress](progress.md) describes the observer APIs used by browser
+loading and exports.
 
 Pages own one `objects: Vec<PageObject>` tree, retaining stored order, container
 boundaries, source offsets and render-layer selection inputs. `strokes()` and
@@ -17,9 +21,10 @@ the same content.
 Composition selects root objects into Base, Top and Masking passes, preserving
 stored order within each pass. A selected container draws its children in place;
 child render IDs and highlighter flags do not select new page passes. Document
-body text precedes page-local objects. Replay borrows the parsed strokes accepted
-by that same root selection and uses dense stroke indices in stored traversal
-order, independently of the order in which the passes draw them.
+body text precedes page-local objects. [`page.replay_strokes(dark_mode)`](../crates/sdocx/src/render/stroke/replay.rs)
+borrows the selected strokes and prepares their geometry on demand. Each iterator
+position matches one SVG `data-replay-stroke` index in stored traversal order,
+independently of paint order. Strokes that draw nothing keep an empty group.
 Debugger hit targets use `composed_objects()` in paint order, so picking and
 replay share the Rust root selection. Source records supply annotation bounds
 and types without selecting or ordering the objects again.
