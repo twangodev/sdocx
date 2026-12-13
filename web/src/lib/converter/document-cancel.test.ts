@@ -16,6 +16,7 @@ it('clears document resources when replacement worker creation fails while prese
 			workers.push(this);
 		}
 		postMessage(request: ConverterRequest) {
+			if (request.type === 'resolvePages') return;
 			const value = request.type === 'load'
 				? { pageCount: 1, inspection: {} }
 				: { svg: '<svg/>', page_index: 0, source_page_index: 0, text_diagnostics: [], object_diagnostics: [], geometry_diagnostics: [], paint_diagnostics: [], background_diagnostics: [] };
@@ -31,7 +32,9 @@ it('clears document resources when replacement worker creation fails while prese
 		expect(session.hasDocument).toBe(true);
 		const preview = session.previewUrls[0];
 		expect(preview).toBeTruthy();
+		const pendingSelection = expect(session.resolvePages('1')).rejects.toThrow(/^Processing cancelled\.$/);
 		expect(() => session.cancel()).toThrow('Worker allocation failed');
+		await pendingSelection;
 		expect(workers[0].terminate).toHaveBeenCalledOnce();
 		const afterFailure = {
 			hasDocument: session.hasDocument,
