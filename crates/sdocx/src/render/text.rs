@@ -810,7 +810,8 @@ pub(super) fn sanitize_hyperlink_target(target: String) -> Option<String> {
     if target.starts_with('#') || target.starts_with('?') {
         return Some(target.to_string());
     }
-    if target.starts_with("//") || target.starts_with('\\') {
+    // Browsers normalize backslashes in network-path references.
+    if target.starts_with("//") || target.starts_with("/\\") || target.starts_with('\\') {
         return None;
     }
     if target.starts_with('/') || target.starts_with("./") || target.starts_with("../") {
