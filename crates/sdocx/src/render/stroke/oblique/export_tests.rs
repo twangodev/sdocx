@@ -1,6 +1,6 @@
 #[cfg(feature = "pdf")]
-use super::pdf_object_dictionary;
-use super::{document, oblique_saved_stroke, page_with_uncolored_stroke};
+use crate::render::tests::pdf_object_dictionary;
+use crate::render::tests::{document, oblique_saved_stroke, page_with_uncolored_stroke};
 use crate::render::{self, RenderOptions, render_document_svg};
 use crate::{Color, layout_document};
 

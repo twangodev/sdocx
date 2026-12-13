@@ -3,7 +3,7 @@
 //! The identity inverse scale used by the producer is a canonical coordinate
 //! profile. SVG zoom and PDF raster scale can change the coverage seen at a
 //! device pixel; this adapter does not claim device-grid parity.
-use super::vector::{
+use crate::render::vector::{
     Blend, ColorMatrix, ColorValue, Data, Definitions, Filter, Gradient, Group, LinearGradient,
     Paint, Path, Rectangle, ReplayPart, Scene, Stop, Styled, SvgFilter,
 };
@@ -19,7 +19,7 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
     let Some(bounds) = mesh.bounds else {
         return false;
     };
-    let Some(color) = super::parse_hex_rgb(&paint.color) else {
+    let Some(color) = crate::render::parse_hex_rgb(&paint.color) else {
         return false;
     };
     if mesh.triangles.is_empty()
@@ -164,7 +164,7 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
 enum Field {
     Empty,
     White,
-    Gradient(super::vector::Definition<Gradient>),
+    Gradient(crate::render::vector::Definition<Gradient>),
 }
 
 fn gradient_for(svg: &mut Scene, triangle: &CoverageTriangle) -> Option<(LinearGradient, Field)> {
@@ -288,7 +288,7 @@ mod tests {
             profile: Some("ObliquePen"),
             support: crate::InkSupport::Reconstructed,
         };
-        let mut svg = Scene::new(super::super::vector::Svg::new());
+        let mut svg = Scene::new(crate::render::vector::Svg::new());
         assert!(render(&mut svg, &paint, true));
         let output = svg.finish();
         let document = roxmltree::Document::parse(&output).unwrap();
@@ -371,7 +371,7 @@ mod tests {
                 },
             ],
         };
-        let mut svg = Scene::new(super::super::vector::Svg::new());
+        let mut svg = Scene::new(crate::render::vector::Svg::new());
         let (gradient, _) = gradient_for(&mut svg, &triangle).unwrap();
         svg.scope(Definitions::new().add(gradient), |_| {});
         let output = svg.finish();
@@ -411,10 +411,13 @@ mod tests {
             profile: Some("ObliquePen"),
             support: crate::InkSupport::Reconstructed,
         };
-        let mut svg = Scene::new(super::super::vector::Svg::new());
+        let mut svg = Scene::new(crate::render::vector::Svg::new());
         svg.retain_native_paint();
         assert!(render(&mut svg, &paint, false));
         assert!(svg.native_ink().is_empty());
         assert!(!svg.finish().contains("filter"));
     }
 }
+
+#[cfg(test)]
+mod export_tests;

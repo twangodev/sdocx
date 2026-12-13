@@ -1,83 +1,49 @@
-//! Presentation-oriented Svg rendering for parsed Samsung Notes documents.
-
-use crate::{Progress, ProgressStage};
-
-use crate::{BoundingBox, Color, Document, LayoutDocument, Stroke, layout_document};
-
-#[cfg(test)]
-use vector::Svg;
-use vector::{
-    Circle, Data, Group, Line, LineCap, LineJoin, Paint, Rectangle, ReplayPart, ReplayPath, Scene,
-    Styled, Transform, coordinate, decimal,
-};
+//! SVG rendering of visible pages, with optional replay and retained PDF paint.
 
 mod arrows;
+mod body;
 mod code;
 mod embedded;
 pub mod fonts;
 mod fountain;
 mod geometry;
 mod gradient;
+#[allow(clippy::all, dead_code, unused_imports, unexpected_cfgs)]
+mod harfrust;
 mod image_crop;
 mod images;
 #[cfg(feature = "pdf")]
 mod ink_canvas;
-mod native_translation;
-mod object_drawing;
-pub use geometry::{GeometryDiagnostic, GeometryDiagnosticKind};
-#[cfg(feature = "pdf")]
-pub(crate) use ink_canvas::raster_scene as raster_canvas_scene;
-pub use stroke::Pencil3PaperSampler;
-pub use stroke::{
-    prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
-    prepare_stroke_for_viewport_with_theme,
-};
-mod paint_diagnostic;
-pub use paint_diagnostic::{PaintDiagnostic, PaintDiagnosticKind, PaintRole};
-#[allow(clippy::all, dead_code, unused_imports, unexpected_cfgs)]
-mod harfrust;
 mod marker;
-mod oblique;
-pub use marker::PointMarkerTarget;
-mod body;
-pub use body::DocumentTextCache;
-#[cfg(feature = "pdf")]
-pub(crate) use body::{BodyQueryObservation, ContinuousBodyQuerySnapshot};
 #[cfg(feature = "pdf")]
 mod native_ink;
+mod native_translation;
+mod object_drawing;
+mod options;
 mod page;
+mod paint_diagnostic;
 mod pdf_slice;
 mod placed;
 mod shapes;
-#[cfg(test)]
-use shapes::{native_svg_path, shape_paint};
 mod stroke;
-use stroke::StrokeDispatch;
-#[cfg(feature = "pdf")]
-pub(crate) use stroke::marker::legacy_marker_vector;
 mod table;
 mod text;
-#[cfg(feature = "pdf")]
-pub(crate) use native_ink::{NativeInkPayload, NativeInkRegistry};
-#[cfg(feature = "pdf")]
-pub(crate) use text::native::{NativePdfPainter, NativeTextRegistry};
-mod viewport;
-#[cfg(test)]
-use crate::ink::stroke_paint;
-use crate::ink::stroke_source_color;
-use crate::theme::argb_rgb;
-pub(crate) use crate::theme::{RenderColorMode, RenderTheme};
-use text::TextSettings;
-#[cfg(test)]
-use text::sanitize_hyperlink_target;
-pub use text::{ObjectDiagnostic, ObjectDiagnosticKind, TextDiagnostic, TextDiagnosticKind};
-#[cfg(test)]
-use text::{StyledText, TextContext};
-use viewport::Viewport;
 mod vector;
-pub(crate) use vector::embed_data_uri;
+mod viewport;
 
-mod options;
+#[cfg(test)]
+mod ink_properties;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    BoundingBox, Color, Document, LayoutDocument, Progress, ProgressStage, layout_document,
+};
+
+pub(crate) use crate::theme::{RenderColorMode, RenderTheme};
+pub use body::DocumentTextCache;
+pub use geometry::{GeometryDiagnostic, GeometryDiagnosticKind};
+pub use marker::PointMarkerTarget;
 pub use options::{
     AirBrushRenderProfile, ChineseBrushFwidthOutputProfile, ChineseBrushRenderProfile,
     Crayon2DocumentGridProfile, DefaultPenOutputScale, FountainV14OutputScaleProfile,
@@ -86,8 +52,40 @@ pub use options::{
     LegacyMarkerCenterlineProfile, Marker3OutputScale, MontblancRenderProfile,
     Pencil3RenderProfile, RenderOptions, SimpleBrushRenderProfile,
 };
+pub use paint_diagnostic::{PaintDiagnostic, PaintDiagnosticKind, PaintRole};
+pub use stroke::{
+    Pencil3PaperSampler, prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
+    prepare_stroke_for_viewport_with_theme,
+};
+pub use text::{ObjectDiagnostic, ObjectDiagnosticKind, TextDiagnostic, TextDiagnosticKind};
 
+#[cfg(feature = "pdf")]
+pub(crate) use body::{BodyQueryObservation, ContinuousBodyQuerySnapshot};
+#[cfg(feature = "pdf")]
+pub(crate) use ink_canvas::raster_scene as raster_canvas_scene;
+#[cfg(feature = "pdf")]
+pub(crate) use native_ink::{NativeInkPayload, NativeInkRegistry};
 pub(crate) use pdf_slice::{PageSceneRequest, PageSlice};
+#[cfg(feature = "pdf")]
+pub(crate) use stroke::marker::legacy_marker_vector;
+#[cfg(feature = "pdf")]
+pub(crate) use text::native::{NativePdfPainter, NativeTextRegistry};
+pub(crate) use vector::embed_data_uri;
+
+use text::TextSettings;
+use vector::{Rectangle, decimal};
+use viewport::Viewport;
+
+use crate::theme::argb_rgb;
+#[cfg(test)]
+use shapes::{native_svg_path, shape_paint};
+#[cfg(test)]
+pub(crate) use stroke::inkpen::inkpen_v1_vector_candidate_svg;
+#[cfg(test)]
+use text::{StyledText, TextContext, sanitize_hyperlink_target};
+#[cfg(test)]
+use vector::{Scene, Svg};
+
 /// A page background retained in the document but omitted from SVG rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -412,332 +410,6 @@ fn rectangle(bbox: BoundingBox, offset_y: f64, precision: usize) -> Rectangle {
         .height(decimal(bbox.y_max - bbox.y_min, precision))
 }
 
-fn try_render_fountain_profile(
-    svg: &mut Scene,
-    stroke: &Stroke,
-    theme: RenderTheme,
-    replay_index: Option<usize>,
-    slice: Option<PageSlice>,
-    options: &RenderOptions,
-) -> StrokeDispatch {
-    let fountain_v17_rainbow_profile = options.fountain_v17_rainbow_profile.as_ref();
-    let fountain_v17_output_scale_profile = options.fountain_v17_output_scale_profile;
-    if stroke.rendering.as_ref().is_some_and(|rendering| {
-        rendering.pen_name.as_deref() == Some("com.samsung.android.sdk.pen.pen.preload.FountainPen")
-            && rendering.properties.rainbow_effect
-    }) && let Some(profile) = fountain_v17_rainbow_profile
-        && fountain_v17_output_scale_profile
-            .is_none_or(|profile| valid_fountain_v17_output_scale(profile.pixels_per_page_unit))
-    {
-        let paint = crate::ink::prepare_stroke_for_context_with_fountain_v17_rainbow(
-            stroke,
-            crate::ink::InkRenderContext::CanonicalPage,
-            &profile.palette_argb,
-            profile.period,
-            profile.initial_offset,
-            fountain_v17_output_scale_profile.map(|profile| profile.pixels_per_page_unit),
-        );
-        if paint.fountain_v17_rgb.is_some() {
-            render_fountain_profile_stroke(svg, stroke, &paint, theme, replay_index, slice);
-            return StrokeDispatch::Handled;
-        }
-    }
-    if fountain_v17_rainbow_profile.is_none()
-        && stroke.rendering.as_ref().is_some_and(|rendering| {
-            rendering.pen_name.as_deref()
-                == Some("com.samsung.android.sdk.pen.pen.preload.FountainPen")
-                && rendering.advanced_settings.as_deref() == Some("18;0;100;")
-                && rendering.tool_type_raw == 2
-                && !rendering.properties.fixed_width
-                && rendering.properties.stylus_channels
-                && rendering.properties.rainbow_effect
-        })
-    {
-        let output_scale = options.fountain_v16_output_scale();
-        let paint = prepare_fountain_v16_rainbow_ignored_with_theme(stroke, theme, output_scale);
-        if paint.support == crate::ink::InkSupport::Reconstructed
-            && paint.dot_radii.is_some()
-            && paint.fountain_v17_rgb.is_none()
-        {
-            render_fountain_profile_stroke(svg, stroke, &paint, theme, replay_index, slice);
-            return StrokeDispatch::Handled;
-        }
-    }
-    StrokeDispatch::Fallback
-}
-
-fn render_fountain_profile_stroke(
-    svg: &mut Scene,
-    stroke: &Stroke,
-    paint: &crate::PreparedStroke<'_>,
-    theme: RenderTheme,
-    replay_index: Option<usize>,
-    slice: Option<PageSlice>,
-) {
-    svg.with_replay_stroke(replay_index, |svg, replay| {
-        render_prepared_stroke_with_fallback(svg, paint, replay, slice, || {
-            Some(prepare_context_stroke_with_theme(stroke, theme))
-        });
-    });
-}
-
-fn render_page_stroke_paint(
-    svg: &mut Scene,
-    paint: &crate::PreparedStroke<'_>,
-    replay_index: Option<usize>,
-    slice: Option<PageSlice>,
-) {
-    svg.with_replay_stroke(replay_index, |svg, replay| {
-        render_prepared_stroke(svg, paint, replay, slice);
-    });
-}
-
-fn prepare_context_stroke_with_theme<'a>(
-    stroke: &'a Stroke,
-    theme: RenderTheme,
-) -> crate::PreparedStroke<'a> {
-    let mut paint = crate::ink::prepare_stroke_for_context(
-        stroke,
-        false,
-        crate::ink::InkRenderContext::CanonicalPage,
-    );
-    apply_context_stroke_theme(stroke, theme, &mut paint);
-    paint
-}
-
-fn prepare_fountain_v16_rainbow_ignored_with_theme<'a>(
-    stroke: &'a Stroke,
-    theme: RenderTheme,
-    output_scale: Option<f32>,
-) -> crate::PreparedStroke<'a> {
-    let mut paint = if let Some(output_scale) = output_scale {
-        crate::ink::prepare_stroke_for_context_with_fountain_v16_rainbow_ignored_output_scale(
-            stroke,
-            crate::ink::InkRenderContext::CanonicalPage,
-            output_scale,
-        )
-    } else {
-        crate::ink::prepare_stroke_for_context_with_fountain_v16_rainbow_ignored(
-            stroke,
-            crate::ink::InkRenderContext::CanonicalPage,
-        )
-    };
-    apply_context_stroke_theme(stroke, theme, &mut paint);
-    paint
-}
-
-fn prepare_context_stroke_with_fountain_v16_scale<'a>(
-    stroke: &'a Stroke,
-    theme: RenderTheme,
-    output_scale: f32,
-) -> crate::PreparedStroke<'a> {
-    let mut paint = crate::ink::prepare_stroke_for_context_with_fountain_v16_output_scale(
-        stroke,
-        crate::ink::InkRenderContext::CanonicalPage,
-        output_scale,
-    );
-    apply_context_stroke_theme(stroke, theme, &mut paint);
-    paint
-}
-
-fn apply_context_stroke_theme(
-    stroke: &Stroke,
-    theme: RenderTheme,
-    paint: &mut crate::PreparedStroke<'_>,
-) {
-    if paint.coverage_mesh.is_none() {
-        let native_fountain_default_color = paint.profile == Some("FountainPen")
-            && paint.support == crate::ink::InkSupport::Reconstructed
-            && stroke.color.is_none()
-            && stroke
-                .rendering
-                .as_ref()
-                .and_then(|rendering| rendering.style.color_argb)
-                .is_none();
-        let color = if native_fountain_default_color {
-            Some(Color { r: 0, g: 0, b: 0 })
-        } else {
-            stroke_source_color(stroke)
-        };
-        paint.color = theme.foreground(color);
-    }
-}
-
-fn valid_fountain_v17_output_scale(scale: f32) -> bool {
-    if !scale.is_finite() || scale <= 0.0 {
-        return false;
-    }
-    let inverse = 1.0_f32 / scale;
-    inverse.is_finite() && inverse > 0.0
-}
-
-#[cfg(test)]
-pub(crate) use stroke::inkpen::inkpen_v1_vector_candidate_svg;
-
-fn render_prepared_stroke(
-    svg: &mut Scene,
-    paint: &crate::PreparedStroke<'_>,
-    replay: bool,
-    slice: Option<PageSlice>,
-) {
-    render_prepared_stroke_with_fallback(svg, paint, replay, slice, || None);
-}
-
-fn render_prepared_stroke_with_fallback<'a>(
-    svg: &mut Scene,
-    paint: &crate::PreparedStroke<'a>,
-    replay: bool,
-    slice: Option<PageSlice>,
-    fallback: impl FnOnce() -> Option<crate::PreparedStroke<'a>>,
-) {
-    let color = &paint.color;
-    if oblique::render(svg, paint, replay) {
-        return;
-    }
-    if fountain::render(svg, paint, replay, slice) {
-        return;
-    }
-    if let Some(fallback) = fallback() {
-        render_prepared_stroke(svg, &fallback, replay, slice);
-        return;
-    }
-    let invalid_ordered_replay = match paint.ordered_disk_stamps() {
-        Ok(Some(stamps)) => {
-            for batch in stamps.batches() {
-                for (point, &radius) in batch.points.iter().zip(batch.radii) {
-                    svg.push(
-                        Circle::new()
-                            .replay_part(replay.then_some(ReplayPart(batch.source_sample)))
-                            .cx(point.x)
-                            .cy(point.y)
-                            .r(radius)
-                            .fill(Paint::from_hex(color)),
-                    );
-                }
-            }
-            return;
-        }
-        Ok(None) => false,
-        // Invalid metadata falls back to the original polyline below. It
-        // never emits a partial prefix or a truncated radii zip.
-        Err(_) => true,
-    };
-    if let Some(stamp) = paint.rect_stamp {
-        let (sin, cos) = stamp.angle.sin_cos();
-        let (w, h) = (stamp.width, stamp.height);
-        let (rx, ry) = (w * 25. / 99., h * 25. / 99.);
-        let mut path = ReplayPath::default();
-        for p in paint.points.iter() {
-            let x = p.x * cos + p.y * sin - w / 2.;
-            let y = -p.x * sin + p.y * cos - h / 2.;
-            let r = (coordinate(rx, 4), coordinate(ry, 4));
-            path.push(
-                Data::new()
-                    .move_to((coordinate(x + rx, 4), coordinate(y, 4)))
-                    .horizontal_line_by(coordinate(w - 2. * rx, 4))
-                    .elliptical_arc_by((r.0, r.1, 0., false, true, r.0, r.1))
-                    .vertical_line_by(coordinate(h - 2. * ry, 4))
-                    .elliptical_arc_by((r.0, r.1, 0., false, true, -r.0, r.1))
-                    .horizontal_line_by(coordinate(2. * rx - w, 4))
-                    .elliptical_arc_by((r.0, r.1, 0., false, true, -r.0, -r.1))
-                    .vertical_line_by(coordinate(2. * ry - h, 4))
-                    .elliptical_arc_by((r.0, r.1, 0., false, true, r.0, -r.1))
-                    .close(),
-                replay,
-            );
-        }
-        svg.push(
-            path.finish()
-                .fill(Paint::from_hex(color))
-                .fill_opacity(decimal(paint.opacity, 6))
-                .transformed(Transform::rotate_origin(stamp.angle.to_degrees())),
-        );
-        return;
-    }
-    if let Some(radii) = paint.dot_radii.as_ref().filter(|_| !invalid_ordered_replay) {
-        let mut path = ReplayPath::default();
-        for (p, r) in paint.points.iter().zip(radii) {
-            let radius = coordinate(*r, 4);
-            path.push(
-                Data::new()
-                    .move_to((coordinate(p.x - r, 4), coordinate(p.y, 4)))
-                    .elliptical_arc_by((radius, radius, 0., true, false, coordinate(r * 2., 4), 0.))
-                    .elliptical_arc_by((
-                        radius,
-                        radius,
-                        0.,
-                        true,
-                        false,
-                        coordinate(-r * 2., 4),
-                        0.,
-                    ))
-                    .close(),
-                replay,
-            );
-        }
-        let mut node = path.finish().fill(Paint::from_hex(color));
-        if (paint.opacity - 1.0).abs() > 1e-4 {
-            node = node.fill_opacity(decimal(paint.opacity, 4));
-        }
-        svg.push(node);
-        return;
-    }
-    // Composite approximate InkPen segments before applying source alpha;
-    // per-segment opacity would accumulate at joins and self intersections.
-    if paint.opacity != 1.0 {
-        svg.scope(Group::new().opacity(paint.opacity), |svg| {
-            render_generic_stroke(svg, paint, replay);
-        });
-    } else {
-        render_generic_stroke(svg, paint, replay);
-    }
-}
-
-fn render_generic_stroke(svg: &mut Scene, paint: &crate::PreparedStroke<'_>, replay: bool) {
-    let color = &paint.color;
-    let base_width = paint.width;
-    if let [point] = paint.points.as_ref() {
-        svg.push(
-            Circle::new()
-                .replay_part(replay.then_some(ReplayPart(1)))
-                .cx(point.x)
-                .cy(point.y)
-                .r(base_width / 2.)
-                .fill(Paint::from_hex(color)),
-        );
-        return;
-    }
-    if paint.points.is_empty() {
-        return;
-    }
-    if let Some(widths) = &paint.segment_widths {
-        for j in 1..paint.points.len() {
-            let p1 = &paint.points[j - 1];
-            let p2 = &paint.points[j];
-            svg.push(
-                Line::new()
-                    .replay_part(replay.then_some(ReplayPart(j + 1)))
-                    .x1(decimal(p1.x, 2))
-                    .y1(decimal(p1.y, 2))
-                    .x2(decimal(p2.x, 2))
-                    .y2(decimal(p2.y, 2))
-                    .stroke(Paint::from_hex(color.as_str()))
-                    .stroke_width(decimal(widths[j - 1], 2))
-                    .line_cap(LineCap::Round),
-            );
-        }
-    } else {
-        svg.push(
-            vector::polyline(&paint.points, replay)
-                .fill(Paint::None)
-                .stroke(Paint::from_hex(color.as_str()))
-                .stroke_width(decimal(base_width, 2))
-                .line_cap(LineCap::Round)
-                .line_join(LineJoin::Round),
-        );
-    }
-}
-
 fn parse_hex_rgb(text: &str) -> Option<Color> {
     let hex = text.strip_prefix('#')?;
     if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -745,8 +417,3 @@ fn parse_hex_rgb(text: &str) -> Option<Color> {
     }
     u32::from_str_radix(hex, 16).ok().map(argb_rgb)
 }
-
-#[cfg(test)]
-mod ink_properties;
-#[cfg(test)]
-mod tests;
