@@ -14,7 +14,6 @@ use vector::{
 #[cfg(test)]
 use vector::{Svg, ViewBox};
 mod arrows;
-mod calligraphy;
 mod code;
 mod embedded;
 pub mod fonts;

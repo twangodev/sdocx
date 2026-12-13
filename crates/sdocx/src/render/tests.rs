@@ -1,4 +1,3 @@
-mod calligraphy;
 #[cfg(feature = "serde")]
 mod fountain;
 mod highlighter_composition;

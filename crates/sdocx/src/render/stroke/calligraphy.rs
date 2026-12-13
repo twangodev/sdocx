@@ -3,10 +3,31 @@
 //! This consumes the renderer's already-generated triangles. It does not implement
 //! Calligraphy's saved-point geometry or decide when that geometry is admitted.
 
-use super::vector::{
+use crate::render::vector::{
     ColorValue, Data, Definitions, Gradient, Group, LinearGradient, Paint, Path, Scene, Stop,
     Styled,
 };
+
+use super::{StrokeDispatch, StrokeRequest};
+use crate::ink::calligraphy::{CalligraphyAdmission, CalligraphySession, prepare_model_stroke};
+
+pub(super) fn try_render(
+    svg: &mut Scene,
+    request: StrokeRequest<'_>,
+    session: &mut CalligraphySession,
+) -> StrokeDispatch {
+    let CalligraphyAdmission::Mesh(mesh) = prepare_model_stroke(session, request.stroke) else {
+        return StrokeDispatch::Fallback;
+    };
+    let result = svg.with_replay_stroke(request.replay_index, |svg, replay| {
+        render_model(svg, &mesh, replay)
+    });
+    if result.is_ok() {
+        StrokeDispatch::Handled
+    } else {
+        StrokeDispatch::Fallback
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct NativeVertex {
@@ -344,7 +365,7 @@ mod tests {
     }
 
     fn test_scene(mesh: &NativeMeshBatch) -> String {
-        let mut scene = Scene::new(super::super::vector::Svg::new().width(64).height(64));
+        let mut scene = Scene::new(crate::render::vector::Svg::new().width(64).height(64));
         render(&mut scene, mesh, Viewport::default()).unwrap();
         scene.finish()
     }
@@ -355,7 +376,7 @@ mod tests {
             rgb: [0x11, 0x22, 0x33],
             ..Default::default()
         };
-        let mut scene = Scene::new(super::super::vector::Svg::new().width(64).height(64));
+        let mut scene = Scene::new(crate::render::vector::Svg::new().width(64).height(64));
         render(&mut scene, &mesh, viewport).unwrap();
         let svg = scene.finish();
         let gradients = tags(&svg, "linearGradient");
@@ -519,7 +540,7 @@ mod tests {
                 ..Default::default()
             },
         ] {
-            let mut scene = Scene::new(super::super::vector::Svg::new().width(64).height(64));
+            let mut scene = Scene::new(crate::render::vector::Svg::new().width(64).height(64));
             assert_eq!(
                 render(&mut scene, &mesh, viewport),
                 Err(AdapterError::UnrepresentableGradient)
@@ -569,7 +590,7 @@ mod tests {
             rgb: [1, 2, 3],
             ..Default::default()
         };
-        let mut scene = Scene::new(super::super::vector::Svg::new().width(64).height(64));
+        let mut scene = Scene::new(crate::render::vector::Svg::new().width(64).height(64));
         assert_eq!(
             render(&mut scene, &mesh, Viewport::default()),
             Err(AdapterError::NonFiniteVertex)
@@ -606,3 +627,6 @@ mod tests {
         }));
     }
 }
+
+#[cfg(test)]
+mod export_tests;

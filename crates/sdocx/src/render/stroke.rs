@@ -1,6 +1,7 @@
 //! Dispatch saved strokes in the same order for SVG, replay and retained PDF scenes.
 
 mod airbrush;
+mod calligraphy;
 mod chinesebrush;
 mod crayon2;
 mod defaultpen;
@@ -292,17 +293,8 @@ impl StrokeRequest<'_> {
             });
             return;
         }
-        match crate::ink::calligraphy::prepare_model_stroke(calligraphy, stroke) {
-            crate::ink::calligraphy::CalligraphyAdmission::Mesh(mesh) => {
-                let outcome = svg.with_replay_stroke(replay_index, |svg, replay| {
-                    calligraphy::render_model(svg, &mesh, replay)
-                });
-                if outcome.is_ok() {
-                    return;
-                }
-            }
-            crate::ink::calligraphy::CalligraphyAdmission::NotCalligraphy
-            | crate::ink::calligraphy::CalligraphyAdmission::Unsupported(_) => {}
+        if calligraphy::try_render(svg, self, calligraphy) == StrokeDispatch::Handled {
+            return;
         }
         let mut paint = if let Some(scale) = options.fountain_v16_output_scale() {
             prepare_context_stroke_with_fountain_v16_scale(stroke, theme, scale)

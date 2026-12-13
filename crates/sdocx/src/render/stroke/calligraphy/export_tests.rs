@@ -1,9 +1,9 @@
-use super::render_objects;
-#[cfg(feature = "pdf")]
-use super::{document, page_with_uncolored_stroke, pdf_object_dictionary};
 use crate::render;
 #[cfg(feature = "pdf")]
 use crate::render::RenderOptions;
+use crate::render::tests::render_objects;
+#[cfg(feature = "pdf")]
+use crate::render::tests::{document, page_with_uncolored_stroke, pdf_object_dictionary};
 use crate::{
     BoundingBox, Color, PageElement, Point, Stroke, StrokeProperties, StrokeRendering, StrokeStyle,
 };
@@ -114,7 +114,7 @@ fn expected_calligraphy_paths(strokes: &[Stroke], reset_each: bool) -> Vec<Strin
         if let crate::ink::calligraphy::CalligraphyAdmission::Mesh(mesh) =
             crate::ink::calligraphy::prepare_model_stroke(&mut session, stroke)
         {
-            render::calligraphy::render_model(&mut scene, &mesh, false).unwrap();
+            super::render_model(&mut scene, &mesh, false).unwrap();
         }
     }
     path_data(&scene.finish())
