@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
+use super::super::source_pdf::{ParsedPdf, deref, obj_dict};
 use super::graph_import::GraphCloner;
-use super::{ParsedPdf, deref, obj_dict};
 
 pub(super) struct TaggedOverlay<'a> {
     pub(super) pdf: &'a ParsedPdf,
@@ -315,7 +315,9 @@ fn struct_tree_root_id(doc: &Document) -> Result<Option<ObjectId>, String> {
     }
 }
 
-pub(super) fn struct_parent_tree(doc: &Document) -> Result<Option<BTreeMap<i64, &Object>>, String> {
+pub(in crate::pdf::paper) fn struct_parent_tree(
+    doc: &Document,
+) -> Result<Option<BTreeMap<i64, &Object>>, String> {
     let Some(root_id) = struct_tree_root_id(doc)? else {
         return Ok(None);
     };

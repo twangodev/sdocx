@@ -2418,7 +2418,7 @@ fn actual_sdk_retained_text_tags_survive_page_and_form_grafts() {
         .as_reference()
         .unwrap();
     let root = output.get_dictionary(root_id).unwrap();
-    let parent_tree = tagged_output::struct_parent_tree(&output).unwrap().unwrap();
+    let parent_tree = struct_parent_tree(&output).unwrap().unwrap();
     let mut form_ids = Vec::new();
     let mut structure_keys = Vec::new();
     let mut expected_mcids = Vec::new();
@@ -2495,7 +2495,7 @@ fn actual_sdk_retained_text_tags_survive_page_and_form_grafts() {
     let page_id = tail.get_pages()[&1];
     let page = tail.get_dictionary(page_id).unwrap();
     let key = page.get(b"StructParents").unwrap().as_i64().unwrap();
-    let parent_tree = tagged_output::struct_parent_tree(&tail).unwrap().unwrap();
+    let parent_tree = struct_parent_tree(&tail).unwrap().unwrap();
     let parent_array = deref(&tail, parent_tree[&key]).unwrap().as_array().unwrap();
     assert_eq!(parent_array.len(), 6);
     let mut mcrs = Vec::new();
@@ -2678,7 +2678,7 @@ fn tagged_overlay_remaps_nested_mcr_and_preserves_out_of_order_parent_slots() {
     )
     .unwrap();
     let output = Document::load_mem(&output).unwrap();
-    let parent_tree = tagged_output::struct_parent_tree(&output).unwrap().unwrap();
+    let parent_tree = struct_parent_tree(&output).unwrap().unwrap();
     let page = output.get_dictionary(output.get_pages()[&1]).unwrap();
     let resources = as_dict(&output, page.get(b"Resources").unwrap());
     let xobjects = as_dict(&output, resources.get(b"XObject").unwrap());

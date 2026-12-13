@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
-use super::{ParsedPdf, ValidatedAssemblyPage, deref, inherited_optional};
+use super::super::source_pdf::{ParsedPdf, deref, inherited_optional};
+use super::ValidatedAssemblyPage;
 
 pub(super) struct SourceImport<'a> {
     source: &'a ParsedPdf,
