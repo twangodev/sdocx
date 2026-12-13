@@ -9,7 +9,7 @@ use crate::fonts::{
     PaintEntryError, PaintEntryGeometry, PaintLayoutError, PaintMeasuredPiece, PaintPieceError,
     PaintShapeError, ResolvedFace,
 };
-use crate::text_index::TextSource;
+use crate::model::text_index::TextSource;
 
 pub(super) fn supported_face(face: &ResolvedFace) -> bool {
     const REGULAR_SHA256: [u8; 32] = [
@@ -96,7 +96,7 @@ pub(super) struct NativeGeometry {
 impl NativeGeometry {
     pub fn new(
         piece: &PaintMeasuredPiece,
-        index: &crate::text_index::TextIndex<'_>,
+        index: &crate::model::text_index::TextIndex<'_>,
         context: Range<usize>,
         source: Range<usize>,
         font_size: f32,
@@ -247,7 +247,7 @@ mod tests {
     use crate::fonts::{
         FontBook, PaintItemization, PaintShapeDirection, PaintSpanProfile, PaintTextRequest,
     };
-    use crate::text_index::TextIndex;
+    use crate::model::text_index::TextIndex;
 
     #[test]
     fn combining_mark_keeps_an_unowned_entry_in_regular_cell_geometry() {

@@ -4,6 +4,7 @@ mod paragraph;
 mod spans;
 mod stroke;
 mod text;
+pub(crate) mod text_index;
 
 pub use document::{
     BodyFontSizeAdjustment, Document, DocumentMetadata, DocumentOrientation, FormatVersion,

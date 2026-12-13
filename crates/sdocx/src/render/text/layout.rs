@@ -12,9 +12,9 @@ pub(in crate::render) use native_object_bound::{
 };
 pub(in crate::render) use native_page_layout::{layout_native_page_text, layout_native_paper_text};
 
+use crate::model::text_index::Paragraph;
 use crate::render::RenderTheme;
 use crate::render::marker::{PointMarkerSizingProfile, PreparedMarker, marker_center_y};
-use crate::text_index::Paragraph;
 use crate::{
     BoundingBox, BulletType, LineSpacingType, ParagraphAlignment, ParagraphBullet,
     ParagraphLineSpacing, PredefinedTextStyle,

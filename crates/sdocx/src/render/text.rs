@@ -3,7 +3,7 @@ use std::{ops::Range, sync::Arc};
 use crate::{
     Color, HyperlinkType, LineSpacingType, ParagraphAlignment, ParagraphBullet, ParagraphDirection,
     ParagraphLineSpacing, PredefinedTextStyle, RichTextBox, RichTextParagraphType, RichTextSpan,
-    RichTextSpanType, text_index::TextIndex,
+    RichTextSpanType, model::text_index::TextIndex,
 };
 
 use super::RenderTheme;

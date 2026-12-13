@@ -55,7 +55,6 @@ mod stroke_metadata;
 mod table;
 /// Restricted source-driven TapePen pattern rasterization.
 pub mod tapepen_pattern;
-mod text_index;
 
 pub use archive_resource::{
     ArchiveResource, ArchiveResourceContent, ArchiveResourceError, ArchiveResourceResolver,

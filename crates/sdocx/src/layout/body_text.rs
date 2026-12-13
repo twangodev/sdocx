@@ -10,7 +10,7 @@ use super::{
     same_text_source, stacked_page_height,
 };
 use crate::PageObjectContent;
-use crate::text_index::TextIndex;
+use crate::model::text_index::TextIndex;
 use crate::{
     Document, Page, PageElement, PageMode, RichTextBox, RichTextObjectContent,
     RichTextParagraphType,

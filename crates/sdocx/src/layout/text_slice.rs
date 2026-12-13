@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use crate::RichTextBox;
-use crate::text_index::TextIndex;
+use crate::model::text_index::TextIndex;
 
 pub(super) struct IndexedTextSlice<'a> {
     text: &'a str,

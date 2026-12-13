@@ -1,6 +1,6 @@
 use super::body_text::{native_capture_window, section_char_range};
 use super::layout_document;
-use crate::text_index::TextIndex;
+use crate::model::text_index::TextIndex;
 use crate::{
     BoundingBox, Document, DocumentMetadata, Page, PageElement, PageObjectContent, RichTextBox,
     RichTextObjectContent, RichTextParagraph, RichTextParagraphType, RichTextRun, RichTextSection,

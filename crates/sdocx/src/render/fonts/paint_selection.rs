@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use super::PaintSourceInfo;
-use crate::text_index::{TextIndex, TextSource};
+use crate::model::text_index::{TextIndex, TextSource};
 
 pub(super) const MAX_SOURCE_BYTES: usize = 262_144;
 pub(super) const MAX_SOURCE_UTF16: usize = 65_536;

@@ -42,7 +42,7 @@ fn text(face: &ResolvedFace, source: &str, origin: [f64; 2]) -> NativeTextBlock 
                 ),
                 origin,
                 advance: [8.0, 0.0],
-                source: crate::text_index::TextIndex::new(source)
+                source: crate::model::text_index::TextIndex::new(source)
                     .source(0..source.chars().count())
                     .unwrap(),
             }],

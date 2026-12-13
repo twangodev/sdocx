@@ -1,5 +1,5 @@
 use super::{MAX_GLYPHS, MAX_UTF16_ENTRIES, PaintLayout};
-use crate::text_index::TextIndex;
+use crate::model::text_index::TextIndex;
 use std::ops::Range;
 use std::sync::Arc;
 

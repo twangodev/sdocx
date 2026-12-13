@@ -10,8 +10,8 @@ use crate::fonts::{
     PaintContextWindows, PaintItemization, PaintItemizationError, PaintShapeDirection,
     PaintSpanProfile, PaintTextRequest, ResolvedFace, ShapedGlyph, UnicodeBuffer, fontdb,
 };
+use crate::model::text_index::TextSource;
 use crate::render::RenderTheme;
-use crate::text_index::TextSource;
 use crate::{BoundingBox, PredefinedTextStyle};
 
 use super::bidi::{BidiError, ParagraphBidi};
@@ -2377,7 +2377,7 @@ mod tests {
         let content = text_box("Ax\u{301}");
         let measured = measure(&content, TextContext::Placed);
         let original = &measured.clusters[0].run;
-        let index = crate::text_index::TextIndex::new(&content.text);
+        let index = crate::model::text_index::TextIndex::new(&content.text);
         let sources = BTreeMap::from([
             (0, index.source(0..1).unwrap()),
             (1, index.source(1..3).unwrap()),

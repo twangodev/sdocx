@@ -7,12 +7,12 @@ use svgtypes::Transform;
 
 use super::*;
 use crate::fonts::{FontBook, ResolvedFace};
+use crate::model::text_index::TextIndex;
 use crate::pdf::{PdfOptions, render_native_scene_pdf_for_test};
 use crate::render::RenderedScene;
 use crate::render::text::native::{NativeGlyph, NativeGlyphRun, NativeTextBlock, NativeTextPaint};
 use crate::render::text::native_cell_clip::NativeCellTextClipContext;
 use crate::render::vector::{FinishedRetainedScene, FontFamily, Svg, TSpan, Text};
-use crate::text_index::TextIndex;
 use crate::{Color, RenderedPage};
 
 fn carrier(

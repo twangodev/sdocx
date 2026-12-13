@@ -2,7 +2,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::paint_selection::{SelectionError, index_selection, source_for_utf16};
-use crate::text_index::TextSource;
+use crate::model::text_index::TextSource;
 
 const MAX_WINDOWS: usize = 512;
 

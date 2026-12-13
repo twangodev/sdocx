@@ -371,7 +371,7 @@ impl TextLoadContext {
 
 impl TextCommon {
     fn into_rich_text_box(self, placement: ObjectPlacement) -> RichTextBox {
-        let index = crate::text_index::TextIndex::new(&self.text);
+        let index = crate::model::text_index::TextIndex::new(&self.text);
         let mut runs = Vec::new();
         for span in &self.spans {
             let (bold, italic) = match span.kind {

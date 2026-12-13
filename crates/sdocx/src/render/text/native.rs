@@ -11,7 +11,7 @@ use krilla::text::{Font, GlyphId, KrillaGlyph};
 
 use crate::Color;
 use crate::fonts::{ResolvedFace, fontdb};
-use crate::text_index::{TextIndex, TextSource};
+use crate::model::text_index::{TextIndex, TextSource};
 
 use super::native_paint_plan::{NativePaintPlan, NativePaintRun};
 use super::outline::{OutlineCache, OutlineCommand, OutlineSink, serialize, transformed};
