@@ -20,7 +20,7 @@ use crate::image::decode_text_images;
 use crate::media::{
     MediaBindings, MediaResolver, media_archive_id, parse_media_manifest_bytes_with_limits,
 };
-use crate::note::{StoredNoteHeader, parse_note_bytes_with_limits};
+use crate::note::{StoredNote, StoredNoteHeader, parse_note_bytes_with_limits};
 use crate::page::parse_page;
 use crate::report::{DiagnosticCode, ParseWarnings};
 use crate::storage::{
@@ -114,35 +114,13 @@ fn parse_archive_from_reader<R: Read + Seek>(
         None => (None, None),
     };
 
-    let mut note = None;
-    let mut stroke_resources = crate::StrokeResources::default();
-
-    // Parse note.note (optional)
-    if let Some(buf) = read_optional_entry(&mut archive, "note.note", &options.limits)? {
-        let mut parsed_note = parse_note_bytes_with_limits(&buf, &options.limits)?;
-        match parsed_note.metadata_with_limits(&buf, &options.limits) {
-            Ok(extra) => {
-                metadata.body_font_size_delta = extra.body_font_size_delta;
-                if let Some(table) = extra.string_table {
-                    stroke_resources = crate::StrokeResources::from_owned_table(table);
-                }
-            }
-            Err(_) => stroke_resources = crate::StrokeResources::unresolved(),
-        }
-        apply_note_metadata(&parsed_note.header, &mut metadata);
-        metadata.default_page_dimensions = parsed_note.default_page_dimensions();
-        if let Some(verifier) = &mut integrity {
-            verifier.verify_note(&buf, &parsed_note);
-        }
-        metadata.flow_dimensions = Some((parsed_note.header.width, parsed_note.header.height));
-        metadata.flow_page_padding = Some((
-            parsed_note.header.page_horizontal_padding,
-            parsed_note.header.page_vertical_padding,
-        ));
-        parsed_note.source_bytes =
-            (retain_inspection_data && options.retain_note_source).then_some(buf);
-        note = Some(parsed_note);
-    }
+    let (mut note, stroke_resources) = read_note(
+        &mut archive,
+        &options.limits,
+        retain_inspection_data && options.retain_note_source,
+        &mut metadata,
+        integrity.as_mut(),
+    )?;
 
     // Parse pageIdInfo.dat (optional)
     let page_manifest =
@@ -509,6 +487,41 @@ fn apply_end_tag_metadata(tag: &StoredEndTag, metadata: &mut DocumentMetadata) {
         tag.display_timestamps
             .map_or(tag.modified_time, |times| times.modified_time),
     );
+}
+
+fn read_note<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    limits: &ParseLimits,
+    retain_source: bool,
+    metadata: &mut DocumentMetadata,
+    integrity: Option<&mut IntegrityVerifier>,
+) -> Result<(Option<StoredNote>, crate::StrokeResources)> {
+    let mut stroke_resources = crate::StrokeResources::default();
+    let Some(buf) = read_optional_entry(archive, "note.note", limits)? else {
+        return Ok((None, stroke_resources));
+    };
+    let mut note = parse_note_bytes_with_limits(&buf, limits)?;
+    match note.metadata_with_limits(&buf, limits) {
+        Ok(extra) => {
+            metadata.body_font_size_delta = extra.body_font_size_delta;
+            if let Some(table) = extra.string_table {
+                stroke_resources = crate::StrokeResources::from_owned_table(table);
+            }
+        }
+        Err(_) => stroke_resources = crate::StrokeResources::unresolved(),
+    }
+    apply_note_metadata(&note.header, metadata);
+    metadata.default_page_dimensions = note.default_page_dimensions();
+    if let Some(verifier) = integrity {
+        verifier.verify_note(&buf, &note);
+    }
+    metadata.flow_dimensions = Some((note.header.width, note.header.height));
+    metadata.flow_page_padding = Some((
+        note.header.page_horizontal_padding,
+        note.header.page_vertical_padding,
+    ));
+    note.source_bytes = retain_source.then_some(buf);
+    Ok((Some(note), stroke_resources))
 }
 
 fn apply_note_metadata(header: &StoredNoteHeader, metadata: &mut DocumentMetadata) {
