@@ -1,5 +1,3 @@
-#[cfg(feature = "serde")]
-mod fountain;
 mod highlighter_composition;
 mod images;
 mod line_gradients;

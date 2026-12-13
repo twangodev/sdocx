@@ -1,6 +1,6 @@
 #[cfg(feature = "pdf")]
-use super::pdf_object_dictionary;
-use super::{document, fountain_color_stroke, page_with_uncolored_stroke};
+use crate::render::tests::pdf_object_dictionary;
+use crate::render::tests::{document, fountain_color_stroke, page_with_uncolored_stroke};
 use crate::render::{
     self, FountainV14OutputScaleProfile, FountainV16OutputScaleProfile,
     FountainV17OutputScaleProfile, FountainV17RainbowRenderProfile, RenderColorMode, RenderOptions,
@@ -710,7 +710,7 @@ fn fountain_v17_profile_serde_preserves_legacy_default_and_explicit_controls() {
 
 #[test]
 fn fountain_svg_keeps_reconstructed_ink_as_vector_primitives() {
-    let mut stroke = crate::render::fountain::test_stroke();
+    let mut stroke = crate::render::stroke::fountain::test_stroke();
     stroke.points = vec![
         crate::Point { x: 10., y: 10. },
         crate::Point { x: 30., y: 20. },

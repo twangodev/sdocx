@@ -5,7 +5,6 @@ mod body;
 mod code;
 mod embedded;
 pub mod fonts;
-mod fountain;
 mod geometry;
 mod gradient;
 #[allow(clippy::all, dead_code, unused_imports, unexpected_cfgs)]

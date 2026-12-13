@@ -26,7 +26,7 @@ pub(super) fn prepare_page_stroke<'a>(
     options: &RenderOptions,
 ) -> crate::PreparedStroke<'a> {
     match options.fountain_v16_output_scale() {
-        Some(scale) => super::prepare_context_stroke_with_fountain_v16_scale(stroke, theme, scale),
+        Some(scale) => fountain::prepare_with_v16_scale(stroke, theme, scale),
         None => prepare_context_stroke_with_theme(stroke, theme),
     }
 }

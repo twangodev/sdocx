@@ -7,7 +7,7 @@ use crate::{BoundingBox, Color, PageElement, Point, RichTextBox, layout_document
 #[cfg(feature = "serde")]
 #[test]
 fn replay_annotations_preserve_fountain_and_highlighter_composition() {
-    let mut fountain = render::fountain::test_stroke();
+    let mut fountain = render::stroke::fountain::test_stroke();
     fountain.points = vec![
         crate::Point { x: 10., y: 10. },
         crate::Point { x: 60., y: 40. },

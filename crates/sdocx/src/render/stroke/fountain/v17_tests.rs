@@ -1,5 +1,5 @@
-use super::super::vector::{ColorValue, FinishedRetainedScene, Rectangle, Styled, Svg, ViewBox};
 use super::{Group, Paint, Scene, Transform, V16Plan, inspect_retained_pdf, render, test_stroke};
+use crate::render::vector::{ColorValue, FinishedRetainedScene, Rectangle, Styled, Svg, ViewBox};
 use crate::{Point, Stroke};
 use sha2::{Digest, Sha256};
 
@@ -130,14 +130,14 @@ fn captured_fountain_v17_partial_alpha_matches_mesa_goldens() {
             false,
             "ba4f13e59d439a99f252287f4a66c356ae32daca8bd86ea75ccd7a198715f119",
             include_bytes!(
-                "../../tests/fixtures/native/render_brush/fountain-v17-forward-2x65.rgba"
+                "../../../../tests/fixtures/native/render_brush/fountain-v17-forward-2x65.rgba"
             ),
         ),
         (
             true,
             "1913698cfc0861f0a994dbb7bc6b8453d7f27bcd3a8064f66b547a8a600d3d7c",
             include_bytes!(
-                "../../tests/fixtures/native/render_brush/fountain-v17-reverse-2x65.rgba"
+                "../../../../tests/fixtures/native/render_brush/fountain-v17-reverse-2x65.rgba"
             ),
         ),
     ] {

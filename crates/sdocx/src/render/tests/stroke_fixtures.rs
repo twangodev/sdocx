@@ -201,7 +201,7 @@ pub(in crate::render) fn inkpen2_color_stroke(argb: u32, color_override: Option<
 
 #[cfg(feature = "serde")]
 pub(in crate::render) fn fountain_color_stroke(advanced_setting: &str) -> Stroke {
-    let mut stroke = render::fountain::test_stroke();
+    let mut stroke = render::stroke::fountain::test_stroke();
     stroke.points = vec![
         Point { x: 10., y: 10. },
         Point { x: 30., y: 20. },
