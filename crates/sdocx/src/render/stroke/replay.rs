@@ -77,19 +77,8 @@ pub fn prepare_stroke_for_page_with_theme<'a>(
         page.apply_to_prepared(&mut prepared, color);
         return prepared;
     }
-    let Some(mut ink) = prepare_inkpen2_v9(stroke, options.inkpen2_profile, theme) else {
-        return prepare_stroke_for_page(stroke, theme.is_dark());
-    };
-    let mut prepared = prepare_stroke_for_page(stroke, theme.is_dark());
-    prepared.bounds = Some(ink.bounds);
-    prepared.color = vector::color_hex(&ink.color);
-    prepared.opacity = ink.opacity;
-    // The stamp producer grows this buffer geometrically. Replay retains it.
-    ink.records.shrink_to_fit();
-    prepared.replace_geometry(crate::ink::PreparedGeometry::InkPen2V9(ink));
-    prepared.profile = Some("InkPen2V9");
-    prepared.support = crate::InkSupport::Reconstructed;
-    prepared
+    inkpen2::prepare_replay(stroke, theme, options)
+        .unwrap_or_else(|| prepare_stroke_for_page(stroke, theme.is_dark()))
 }
 
 /// Prepare replay metadata for an actual rendered page viewport. This applies

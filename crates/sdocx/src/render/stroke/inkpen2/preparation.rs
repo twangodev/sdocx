@@ -1,4 +1,6 @@
-use super::{InkPen2RenderProfile, InkPen2V1OutputScale, RenderTheme, argb_rgb, inkpen2_vector};
+use super::vector;
+use crate::ink::{PreparedInkPen2V9, inkpen2};
+use crate::render::{InkPen2RenderProfile, InkPen2V1OutputScale, RenderTheme, argb_rgb};
 use crate::{BoundingBox, Stroke};
 
 const MAX_INKPEN2_SOURCE_SAMPLES: usize = 65_536;
@@ -9,53 +11,76 @@ const MAX_INKPEN2_ESTIMATED_MARKUP_BYTES: usize = 32 * 1024 * 1024;
 const INKPEN2_MARKUP_BUDGET_PER_RECORD: usize = 1024;
 const INKPEN2_MARKUP_FIXED_OVERHEAD_BYTES: usize = 4096;
 
+#[derive(Clone, Copy)]
+enum Preparation {
+    V1Vector(InkPen2V1OutputScale),
+    V1HalfGrid,
+    V9,
+}
+
+impl Preparation {
+    fn supports_viewport(self, viewport: (u32, u32)) -> bool {
+        match self {
+            Self::V1Vector(scale) => {
+                matches!(viewport, (1920, 1080) | (1080, 1920))
+                    || (matches!(viewport, (1440, 2560) | (2560, 1440))
+                        && matches!(
+                            scale,
+                            InkPen2V1OutputScale::One | InkPen2V1OutputScale::Double
+                        ))
+            }
+            Self::V1HalfGrid => matches!(viewport, (1440, 2560) | (2560, 1440)),
+            Self::V9 => true,
+        }
+    }
+}
+
 /// Prepare the bounded V1 vector approximation for an explicitly selected output scale.
-pub(super) fn prepare_inkpen2_v1(
+pub(super) fn prepare_v1_vector(
     stroke: &Stroke,
     profile: Option<InkPen2RenderProfile>,
     theme: RenderTheme,
     scale: InkPen2V1OutputScale,
-) -> Option<crate::ink::PreparedInkPen2V9> {
-    prepare_inkpen2_internal(stroke, profile, theme, Some(scale), false)
+) -> Option<PreparedInkPen2V9> {
+    prepare(stroke, profile, theme, Preparation::V1Vector(scale))
+}
+
+pub(super) fn prepare_v1_half_grid(
+    stroke: &Stroke,
+    profile: Option<InkPen2RenderProfile>,
+    theme: RenderTheme,
+) -> Option<PreparedInkPen2V9> {
+    prepare(stroke, profile, theme, Preparation::V1HalfGrid)
 }
 
 /// Prepare V9 records for the explicitly configured fresh-draw host profile.
-pub(super) fn prepare_inkpen2_v9(
+pub(super) fn prepare_v9(
     stroke: &Stroke,
     profile: Option<InkPen2RenderProfile>,
     theme: RenderTheme,
-) -> Option<crate::ink::PreparedInkPen2V9> {
-    prepare_inkpen2_internal(stroke, profile, theme, None, false)
+) -> Option<PreparedInkPen2V9> {
+    prepare(stroke, profile, theme, Preparation::V9)
 }
 
-fn inkpen2_v1_viewport_supported(
-    viewport: (u32, u32),
-    scale: InkPen2V1OutputScale,
-    half_grid: bool,
-) -> bool {
-    matches!(viewport, (1920, 1080) | (1080, 1920))
-        || (matches!(viewport, (1440, 2560) | (2560, 1440))
-            && (matches!(
-                scale,
-                InkPen2V1OutputScale::One | InkPen2V1OutputScale::Double
-            ) || half_grid && scale == InkPen2V1OutputScale::Half))
-}
-
-pub(super) fn prepare_inkpen2_internal(
+fn prepare(
     stroke: &Stroke,
     profile: Option<InkPen2RenderProfile>,
     theme: RenderTheme,
-    v1_scale: Option<InkPen2V1OutputScale>,
-    half_grid: bool,
-) -> Option<crate::ink::PreparedInkPen2V9> {
+    preparation: Preparation,
+) -> Option<PreparedInkPen2V9> {
     let profile = profile?;
     if profile.screen_width == 0
         || profile.screen_height == 0
         || profile.screen_width > i32::MAX as u32
         || profile.screen_height > i32::MAX as u32
+        || !preparation.supports_viewport((profile.screen_width, profile.screen_height))
     {
         return None;
     }
+    let is_v1 = matches!(
+        preparation,
+        Preparation::V1Vector(_) | Preparation::V1HalfGrid
+    );
     let rendering = stroke.rendering.as_ref()?;
     let active_rainbow = rendering.properties.rainbow_effect;
     let n = stroke.points.len();
@@ -70,18 +95,14 @@ pub(super) fn prepare_inkpen2_internal(
         _ => false,
     };
     let supported_setting = match rendering.advanced_settings.as_deref() {
-        None | Some("1;") if v1_scale.is_some() => true,
+        None | Some("1;") if is_v1 => true,
         Some("9;") => true,
         // Native Drawing selects V9 for a non-null empty setting in both names.
         Some("") => !active_rainbow && rendering.style.color_type_raw.unwrap_or(0) == 0,
         _ => false,
     };
-    let unsupported_v1 = v1_scale.is_some_and(|scale| {
-        !inkpen2_v1_viewport_supported(
-            (profile.screen_width, profile.screen_height),
-            scale,
-            half_grid,
-        ) || profile.enhanced_antialias
+    let unsupported_v1 = is_v1
+        && (profile.enhanced_antialias
             || !matches!(
                 rendering.pen_name.as_deref(),
                 Some("com.samsung.android.sdk.pen.pen.preload.InkPen2")
@@ -93,13 +114,11 @@ pub(super) fn prepare_inkpen2_internal(
                 && rendering.style.advanced_pen_setting_id.is_some())
             || active_rainbow
             || rendering.style.color_type_raw.unwrap_or(0) != 0
-            || rendering.style.color_argb.is_none()
-    });
+            || rendering.style.color_argb.is_none());
     if unsupported_v1
         || !supported_name
         || !supported_setting
-        || !(rendering.tool_type_raw == 2
-            || (rendering.tool_type_raw == 3 && v1_scale.is_some()))
+        || !(rendering.tool_type_raw == 2 || (rendering.tool_type_raw == 3 && is_v1))
         || rendering.style.stroke_type_raw.unwrap_or(0) != 0
         || rendering.style.line_type_raw.unwrap_or(0) != 0
         // Type 1 retains source RGB with rainbow disabled, even with a
@@ -147,7 +166,7 @@ pub(super) fn prepare_inkpen2_internal(
         return None;
     }
     let argb = rendering.style.color_argb?;
-    if v1_scale.is_some()
+    if is_v1
         && (!(0.2..=12.0).contains(&size)
             || stroke.color.is_some_and(|color| color != argb_rgb(argb)))
     {
@@ -174,7 +193,7 @@ pub(super) fn prepare_inkpen2_internal(
         if !(2..=256).contains(&palette.len()) {
             return None;
         }
-        Some(crate::ink::inkpen2::Rainbow {
+        Some(inkpen2::Rainbow {
             distance,
             offset,
             palette_argb: palette,
@@ -187,7 +206,7 @@ pub(super) fn prepare_inkpen2_internal(
     // inference. Other versions require zero: the document factor is unknown.
     let tolerance = rendering.style.initial_tolerance.unwrap_or(0.0);
     if !tolerance.is_finite()
-        || if v1_scale.is_some() {
+        || if is_v1 {
             !(0.0..=100.0).contains(&tolerance)
         } else {
             tolerance != 0.0
@@ -198,29 +217,25 @@ pub(super) fn prepare_inkpen2_internal(
     let points: Vec<_> = stroke
         .points
         .iter()
-        .map(|p| crate::ink::inkpen2::source_point(p.x as f32, p.y as f32))
+        .map(|p| inkpen2::source_point(p.x as f32, p.y as f32))
         .collect();
     let times: Vec<i32> = stroke.timestamps.iter().map(|&t| t as i32).collect();
     let pressures: Vec<f32> = stroke.pressures.iter().map(|&p| p as f32).collect();
     let tools = vec![i32::from(rendering.tool_type_raw); points.len()];
-    let input = crate::ink::inkpen2::Input {
+    let input = inkpen2::Input {
         points: &points,
         times: &times,
         tools: &tools,
         pressures: &pressures,
         rgb: [(argb >> 16) as u8, (argb >> 8) as u8, argb as u8],
         rainbow,
-        size: if v1_scale.is_some() {
-            size
-        } else {
-            size.clamp(0.4, 800.0)
-        },
-        curve_enabled: v1_scale.is_some() || rendering.properties.compressed,
+        size: if is_v1 { size } else { size.clamp(0.4, 800.0) },
+        curve_enabled: is_v1 || rendering.properties.compressed,
         is_shape: false,
-        runtime: crate::ink::inkpen2::Runtime {
+        runtime: inkpen2::Runtime {
             inverse_scale: [1.0, 1.0],
             spacing: 1.0,
-            tolerance: if v1_scale.is_some() { 2.0 } else { tolerance },
+            tolerance: if is_v1 { 2.0 } else { tolerance },
             tool_threshold: 20.0,
             resolution_min: profile.screen_width.min(profile.screen_height) as i32,
             initial_alternation: false,
@@ -232,22 +247,11 @@ pub(super) fn prepare_inkpen2_internal(
     } else {
         MAX_INKPEN2_OUTPUT_RECORDS
     };
-    let output = if let Some(scale) = v1_scale {
-        let mut output = crate::ink::inkpen2::redraw_v1_bounded(input, output_budget)?;
-        output.sample_ends.push(output.terminal.start);
-        for [_, _, radius_x, radius_y, edge, coverage, ..] in &mut output.vertices {
-            let radius = *radius_x;
-            if !radius.is_finite() || radius <= 0.0 {
-                return None;
-            }
-            *radius_y = radius;
-            *edge = ((radius - 1.0 / scale.value()).max(0.0) / radius) / 2.0;
-            *coverage = 1.0;
-        }
-        output
-    } else {
-        crate::ink::inkpen2::redraw_bounded(input, output_budget)?
-    };
+    let output = match preparation {
+        Preparation::V1Vector(scale) => redraw_v1(input, output_budget, scale),
+        Preparation::V1HalfGrid => redraw_v1(input, output_budget, InkPen2V1OutputScale::Half),
+        Preparation::V9 => inkpen2::redraw_bounded(input, output_budget),
+    }?;
     let output_bytes = output.vertices.len().checked_mul(36);
     let markup_bytes = output
         .vertices
@@ -280,7 +284,7 @@ pub(super) fn prepare_inkpen2_internal(
             .vertices
             .iter()
             .any(|[_, _, _, _, _, coverage, ..]| *coverage != 1.0)
-            || !inkpen2_vector::valid_record_rgb(&output.vertices))
+            || !vector::valid_record_rgb(&output.vertices))
     {
         return None;
     }
@@ -309,12 +313,12 @@ pub(super) fn prepare_inkpen2_internal(
             .map(|color| theme.foreground_color(color))
             .unwrap_or_else(|| argb_rgb(argb))
     };
-    Some(crate::ink::PreparedInkPen2V9 {
+    Some(PreparedInkPen2V9 {
         per_stamp_rgb: active_rainbow,
         records: output.vertices,
         sample_ends,
         color,
-        opacity: if v1_scale.is_some() {
+        opacity: if is_v1 {
             1.0
         } else {
             f64::from((argb >> 24) as u8 as f32 / 255.0)
@@ -322,4 +326,23 @@ pub(super) fn prepare_inkpen2_internal(
         enhanced_antialias: profile.enhanced_antialias,
         bounds: bounds?,
     })
+}
+
+fn redraw_v1(
+    input: inkpen2::Input<'_>,
+    output_budget: usize,
+    scale: InkPen2V1OutputScale,
+) -> Option<inkpen2::Output> {
+    let mut output = inkpen2::redraw_v1_bounded(input, output_budget)?;
+    output.sample_ends.push(output.terminal.start);
+    for [_, _, radius_x, radius_y, edge, coverage, ..] in &mut output.vertices {
+        let radius = *radius_x;
+        if !radius.is_finite() || radius <= 0.0 {
+            return None;
+        }
+        *radius_y = radius;
+        *edge = ((radius - 1.0 / scale.value()).max(0.0) / radius) / 2.0;
+        *coverage = 1.0;
+    }
+    Some(output)
 }

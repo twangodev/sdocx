@@ -3,8 +3,6 @@ mod fountain;
 mod highlighter_composition;
 mod images;
 mod inkpen;
-mod inkpen2;
-mod inkpen2_v1;
 mod line_gradients;
 mod magicpen;
 mod oblique;

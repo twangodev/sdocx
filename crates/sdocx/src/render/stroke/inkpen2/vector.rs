@@ -3,11 +3,11 @@
 //! With constant RGB, the enhanced shader's normalization of its source-over
 //! color canvas cancels ideally. We retain MAX coverage and apply ARGB alpha
 //! once. Native intermediate RGBA8 rounding can still change the final RGB.
-use super::vector::{
+use crate::PreparedInkPen2V9;
+use crate::render::vector::{
     Blend, Circle, ColorMatrix, ColorValue, Definitions, Filter, Gradient, Group, Mask, Paint,
     RadialGradient, Rectangle, ReplayPart, Scene, Stop, Styled, SvgFilter, Transform,
 };
-use crate::PreparedInkPen2V9;
 
 mod max_field;
 
@@ -284,8 +284,8 @@ fn render_max(svg: &mut Scene, ink: &PreparedInkPen2V9, replay: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::vector::Svg;
     use super::*;
+    use crate::render::vector::Svg;
 
     #[test]
     fn enhanced_max_is_idempotent_at_fractional_stamp_edges() {

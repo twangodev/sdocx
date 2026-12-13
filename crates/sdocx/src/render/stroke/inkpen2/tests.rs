@@ -1,10 +1,13 @@
-use super::{document, inkpen2_color_stroke, page_with_uncolored_stroke};
+use super::prepare_v9 as prepare_inkpen2_v9;
 #[cfg(feature = "pdf")]
-use super::{pdf_object_dictionary, sha256_hex};
+use super::vector::render as render_prepared_vector;
 #[cfg(feature = "pdf")]
 use crate::render;
+use crate::render::tests::{document, inkpen2_color_stroke, page_with_uncolored_stroke};
+#[cfg(feature = "pdf")]
+use crate::render::tests::{pdf_object_dictionary, sha256_hex};
 use crate::render::{
-    InkPen2RenderProfile, RenderColorMode, RenderOptions, RenderTheme, prepare_inkpen2_v9,
+    InkPen2RenderProfile, RenderColorMode, RenderOptions, RenderTheme,
     prepare_stroke_for_page_with_theme, render_document_svg, render_layout_page_replay_svg,
 };
 use crate::{
@@ -32,7 +35,7 @@ fn assert_inkpen2_pdf_export(
     scene.retain_native_paint();
     scene.scope(
         Group::new().transformed(Transform::matrix_unrounded(transform)),
-        |scene| render::inkpen2_vector::render(scene, ink, None),
+        |scene| render_prepared_vector(scene, ink, None),
     );
     let FinishedRetainedScene {
         svg,

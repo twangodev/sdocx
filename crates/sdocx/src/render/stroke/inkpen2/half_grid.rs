@@ -1,13 +1,33 @@
-use super::{BoundingBox, InkPen2HalfGridViewport, Paint, Scene, Styled, rectangle};
+use crate::BoundingBox;
+use crate::render::{
+    InkPen2HalfGridViewport, RenderOptions, rectangle,
+    vector::{Paint, Scene, Styled},
+};
 use std::{cell::Cell, collections::BTreeMap};
 
 type GridPixels = BTreeMap<(i32, i32), u8>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Budget {
-    pub(super) generated_stamps: usize,
-    pub(super) tested_fragments: usize,
-    pub(super) retained_cells: usize,
+pub(in crate::render::stroke) struct Budget {
+    generated_stamps: usize,
+    tested_fragments: usize,
+    retained_cells: usize,
+}
+
+impl Budget {
+    pub(in crate::render::stroke) fn new(options: &RenderOptions) -> Self {
+        let limits = [32_768, 1_000_000, 100_000];
+        #[cfg(test)]
+        let limits = options.inkpen2_half_grid_test_budget.unwrap_or(limits);
+        #[cfg(not(test))]
+        let _ = options;
+        let [generated_stamps, tested_fragments, retained_cells] = limits;
+        Self {
+            generated_stamps,
+            tested_fragments,
+            retained_cells,
+        }
+    }
 }
 
 // Shared across the page. A failed stroke consumes no budget and emits no paint.
@@ -133,6 +153,7 @@ fn sample(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::vector::Svg;
 
     #[test]
     fn failed_layer_keeps_scene_and_budget_for_later_layer() {
@@ -159,7 +180,7 @@ mod tests {
             tested_fragments: 1000,
             retained_cells: 1000,
         });
-        let mut scene = Scene::new(super::super::Svg::new());
+        let mut scene = Scene::new(Svg::new());
         assert!(render(&mut scene, &ink, view, &budget));
         let after_first = budget.get();
         let mut larger = ink.clone();
@@ -168,7 +189,7 @@ mod tests {
         assert_eq!(budget.get(), after_first);
         assert!(render(&mut scene, &ink, view, &budget));
         let rendered = scene.finish();
-        let mut expected = Scene::new(super::super::Svg::new());
+        let mut expected = Scene::new(Svg::new());
         let fresh = Cell::new(Budget {
             generated_stamps: 2,
             tested_fragments: 1000,

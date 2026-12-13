@@ -5,6 +5,7 @@ mod calligraphy;
 mod chinesebrush;
 mod crayon2;
 mod defaultpen;
+mod inkpen2;
 pub(super) mod marker;
 mod montblanc;
 mod old_pencil;
@@ -154,7 +155,6 @@ impl StrokeRequest<'_> {
         if crayon2::try_render(svg, self) == Handled {
             return Handled;
         }
-        let (context, stroke) = (self.page, self.stroke);
         #[cfg(feature = "pdf")]
         if old_pencil::try_render_pdf(svg, self) == Handled {
             return Handled;
@@ -163,32 +163,7 @@ impl StrokeRequest<'_> {
         if marker::try_render_full_page(svg, self) == Handled {
             return Handled;
         }
-        if let Some(view) = context.options.inkpen2_half_grid_viewport
-            && context.options.inkpen2_profile.is_some_and(|p| {
-                matches!(
-                    (p.screen_width, p.screen_height),
-                    (1440, 2560) | (2560, 1440)
-                )
-            })
-            && view.width.checked_mul(2) == Some(context.viewport[0])
-            && view.height.checked_mul(2) == Some(context.viewport[1])
-            && let Some(rendering) = stroke.rendering.as_ref()
-            && rendering
-                .style
-                .color_argb
-                .is_some_and(|argb| argb >> 24 == 255)
-            && let Some(ink) = prepare_inkpen2_internal(
-                stroke,
-                context.options.inkpen2_profile,
-                context.theme,
-                Some(InkPen2V1OutputScale::Half),
-                true,
-            )
-            && inkpen2_half_grid::render(svg, &ink, view, &context.budgets.inkpen2_half_grid_budget)
-        {
-            return StrokeDispatch::Handled;
-        }
-        StrokeDispatch::Fallback
+        inkpen2::try_render_half_grid(svg, self)
     }
     fn render_native(self, svg: &mut Scene, calligraphy: &mut CalligraphySession) {
         let stroke = self.stroke;
@@ -221,15 +196,7 @@ impl StrokeRequest<'_> {
         if simplebrush::try_render(svg, self) == StrokeDispatch::Handled {
             return;
         }
-        if replay_index.is_none()
-            && let Some(scale) = options.inkpen2_v1_output_scale
-            && let Some(ink) = prepare_inkpen2_v1(stroke, options.inkpen2_profile, theme, scale)
-        {
-            render_inkpen2_v9(svg, &ink, None);
-            return;
-        }
-        if let Some(ink) = prepare_inkpen2_v9(stroke, options.inkpen2_profile, theme) {
-            render_inkpen2_v9(svg, &ink, replay_index);
+        if inkpen2::try_render_vector(svg, self) == StrokeDispatch::Handled {
             return;
         }
         if viewport.iter().all(|dimension| *dimension > 0)
@@ -314,7 +281,7 @@ impl StrokeRequest<'_> {
     }
 }
 struct RenderBudgets {
-    inkpen2_half_grid_budget: Cell<inkpen2_half_grid::Budget>,
+    inkpen2_half_grid_budget: Cell<inkpen2::Budget>,
     marker2_remaining_vertices: Cell<usize>,
     crayon2_grid_remaining: Cell<u64>,
     #[cfg(feature = "pdf")]
@@ -333,27 +300,7 @@ struct RenderBudgets {
 impl RenderBudgets {
     fn new(options: &RenderOptions) -> Self {
         Self {
-            inkpen2_half_grid_budget: Cell::new({
-                #[cfg(test)]
-                {
-                    let [generated_stamps, tested_fragments, retained_cells] = options
-                        .inkpen2_half_grid_test_budget
-                        .unwrap_or([32_768, 1_000_000, 100_000]);
-                    inkpen2_half_grid::Budget {
-                        generated_stamps,
-                        tested_fragments,
-                        retained_cells,
-                    }
-                }
-                #[cfg(not(test))]
-                {
-                    inkpen2_half_grid::Budget {
-                        generated_stamps: 32_768,
-                        tested_fragments: 1_000_000,
-                        retained_cells: 100_000,
-                    }
-                }
-            }),
+            inkpen2_half_grid_budget: Cell::new(inkpen2::Budget::new(options)),
             marker2_remaining_vertices: Cell::new(65_536),
             crayon2_grid_remaining: Cell::new(
                 options
@@ -367,9 +314,9 @@ impl RenderBudgets {
             ),
             #[cfg(feature = "pdf")]
             old_pencil_pdf_remaining_forms: Cell::new(2),
-            marker4_v7_remaining_stamps: Cell::new(32768),
+            marker4_v7_remaining_stamps: Cell::new(32_768),
             old_pencil_remaining_stamps: Cell::new(512),
-            old_pencil_remaining_points: Cell::new(8192),
+            old_pencil_remaining_points: Cell::new(8_192),
             simplebrush_remaining_stamps: Cell::new(32_768),
             simplebrush_long_remaining_stamps: Cell::new(4_096),
             montblanc_remaining_patches: Cell::new(32_768),

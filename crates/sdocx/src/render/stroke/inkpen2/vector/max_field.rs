@@ -4,12 +4,12 @@
 //! in source coordinates. Explicit color-matrix crops are required because
 //! resvg 0.47 does not implement `feOffset` subregion clipping.
 
-use super::super::vector::{
+use crate::PreparedInkPen2V9;
+use crate::render::vector::{
     Circle, ColorMatrix, ColorValue, Definition, Definitions, Filter, FilterBlend, FilterInput,
     FilterOffset, FilterPrimitive, FilterRedByteMap, FilterResult, Gradient, Group, Mask, Paint,
     RadialGradient, Rectangle, ReplayPart, Scene, Stop, Styled, SvgFilter, SvgMask, Transform,
 };
-use crate::PreparedInkPen2V9;
 
 const PADDING: f64 = 3.0;
 const MAX_RECORDS: usize = 512;

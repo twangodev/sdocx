@@ -1,4 +1,5 @@
-use super::{document, inkpen2_color_stroke, page_with_uncolored_stroke};
+use super::preparation;
+use crate::render::tests::{document, inkpen2_color_stroke, page_with_uncolored_stroke};
 use crate::render::{
     self, InkPen2RenderProfile, InkPen2V1OutputScale, RenderOptions, RenderTheme,
     render_document_svg,
@@ -87,7 +88,7 @@ fn inkpen2_synthetic_null_setting_frame_admits_v1_profile() {
         ..RenderOptions::default()
     };
     let theme = RenderTheme::for_canvas(false);
-    let prepared = render::prepare_inkpen2_v1(
+    let prepared = preparation::prepare_v1_vector(
         &stroke,
         options.inkpen2_profile,
         theme,
@@ -107,7 +108,7 @@ fn inkpen2_synthetic_null_setting_frame_admits_v1_profile() {
         format!("{:x}", Sha256::digest(actual)),
         "4c44864e52c01d3134712d1975692b2f6d29ce2a8e06ce141f492ea0d2ecd6fb"
     );
-    assert!(render::prepare_inkpen2_v9(&stroke, options.inkpen2_profile, theme).is_none());
+    assert!(preparation::prepare_v9(&stroke, options.inkpen2_profile, theme).is_none());
 }
 
 #[cfg(feature = "pdf")]
@@ -163,7 +164,7 @@ fn inkpen2_v1_model_tolerance_public_exports_and_boundaries() {
     v9.rendering.as_mut().unwrap().advanced_settings = Some("9;".into());
     v9.rendering.as_mut().unwrap().style.initial_tolerance = Some(0.5);
     assert!(
-        render::prepare_inkpen2_v9(&v9, options.inkpen2_profile, RenderTheme::for_canvas(false))
+        preparation::prepare_v9(&v9, options.inkpen2_profile, RenderTheme::for_canvas(false))
             .is_none()
     );
 }
@@ -221,7 +222,7 @@ fn v1_pen_names_settings_and_tools_match_native_geometry_at_each_scale() {
                     rendering.advanced_settings = setting.map(str::to_owned);
                     rendering.tool_type_raw = tool;
                     let prepared =
-                        render::prepare_inkpen2_v1(&stroke, profile, theme, scale).unwrap();
+                        preparation::prepare_v1_vector(&stroke, profile, theme, scale).unwrap();
                     let bytes: Vec<_> = prepared
                         .records
                         .iter()
@@ -263,14 +264,14 @@ fn inkpen2_v1_output_scale_accepts_named_wire_values() {
 #[test]
 fn v1_rejects_unresolved_settings_and_unsupported_viewports() {
     let stroke = tablet_stroke(TURN, 0xff33_6699);
+    let theme = RenderTheme::for_canvas(false);
+    let profile = |screen_width, screen_height| InkPen2RenderProfile {
+        screen_width,
+        screen_height,
+        enhanced_antialias: false,
+    };
     let admits = |stroke: &Stroke, width, height, scale| {
-        let profile = InkPen2RenderProfile {
-            screen_width: width,
-            screen_height: height,
-            enhanced_antialias: false,
-        };
-        render::prepare_inkpen2_v1(stroke, Some(profile), RenderTheme::for_canvas(false), scale)
-            .is_some()
+        preparation::prepare_v1_vector(stroke, Some(profile(width, height)), theme, scale).is_some()
     };
     for (width, height) in [(1920, 1080), (1080, 1920), (2560, 1440), (1440, 2560)] {
         assert!(admits(&stroke, width, height, InkPen2V1OutputScale::One));
@@ -278,6 +279,11 @@ fn v1_rejects_unresolved_settings_and_unsupported_viewports() {
         assert_eq!(
             admits(&stroke, width, height, InkPen2V1OutputScale::Half),
             width.min(height) == 1080
+        );
+        assert_eq!(
+            preparation::prepare_v1_half_grid(&stroke, Some(profile(width, height)), theme)
+                .is_some(),
+            width.min(height) == 1440
         );
     }
     assert!(!admits(&stroke, 1200, 720, InkPen2V1OutputScale::One));
@@ -390,12 +396,14 @@ fn inkpen2_v1_uses_opaque_rgb_in_either_screen_orientation() {
 fn inkpen2_v1_pressure_and_diagonal_native_pixels() {
     use std::io::Read;
     // The three native straight-stroke pressure captures have identical RGBA pixels.
-    let straight =
-        include_bytes!("../../../tests/fixtures/native/render_pens/inkpen2-v1-straight.rgba.zlib")
-            .as_slice();
-    let diagonal =
-        include_bytes!("../../../tests/fixtures/native/render_pens/inkpen2-v1-diagonal.rgba.zlib")
-            .as_slice();
+    let straight = include_bytes!(
+        "../../../../tests/fixtures/native/render_pens/inkpen2-v1-straight.rgba.zlib"
+    )
+    .as_slice();
+    let diagonal = include_bytes!(
+        "../../../../tests/fixtures/native/render_pens/inkpen2-v1-diagonal.rgba.zlib"
+    )
+    .as_slice();
     for (points, pressures, compressed) in [
         (STRAIGHT, [0.; 4], straight),
         (STRAIGHT, [1.; 4], straight),
@@ -537,27 +545,15 @@ fn inkpen2_half_grid_traversal_budget_fallback() {
         enhanced_antialias: false,
     };
     let theme = RenderTheme::for_canvas(false);
-    let count = render::prepare_inkpen2_internal(
-        &first,
-        Some(profile),
-        theme,
-        Some(render::InkPen2V1OutputScale::Half),
-        true,
-    )
-    .unwrap()
-    .records
-    .len();
-    assert!(
-        render::prepare_inkpen2_internal(
-            &middle,
-            Some(profile),
-            theme,
-            Some(render::InkPen2V1OutputScale::Half),
-            true
-        )
+    let count = preparation::prepare_v1_half_grid(&first, Some(profile), theme)
         .unwrap()
         .records
-        .len()
+        .len();
+    assert!(
+        preparation::prepare_v1_half_grid(&middle, Some(profile), theme)
+            .unwrap()
+            .records
+            .len()
             > count
     );
     let mut page = page_with_uncolored_stroke();

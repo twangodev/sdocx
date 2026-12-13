@@ -23,10 +23,6 @@ mod image_crop;
 mod images;
 #[cfg(feature = "pdf")]
 mod ink_canvas;
-mod inkpen2_half_grid;
-mod inkpen2_preparation;
-use inkpen2_preparation::{prepare_inkpen2_internal, prepare_inkpen2_v1, prepare_inkpen2_v9};
-mod inkpen2_vector;
 mod native_translation;
 mod object_drawing;
 pub use geometry::{GeometryDiagnostic, GeometryDiagnosticKind};
@@ -984,14 +980,6 @@ pub(crate) struct InkPenV1VectorCandidate {
     pub(crate) svg: String,
     pub(crate) sample_ends: Vec<usize>,
     pub(crate) source_event_path_ends: Vec<usize>,
-}
-
-fn render_inkpen2_v9(
-    svg: &mut Scene,
-    ink: &crate::ink::PreparedInkPen2V9,
-    replay_index: Option<usize>,
-) {
-    inkpen2_vector::render(svg, ink, replay_index);
 }
 
 fn render_prepared_stroke(
