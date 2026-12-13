@@ -1735,6 +1735,47 @@ mod tests {
     use super::*;
     use crate::{CoverageTriangle, CoverageVertex};
 
+    use proptest::prelude::*;
+
+    /// Sign, significant digits and decimal exponent of a decimal numeral.
+    fn decimal_value(numeral: &str) -> (bool, String, i64) {
+        let (negative, unsigned) = match numeral.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, numeral),
+        };
+        let (mantissa, exponent) = unsigned.split_once('e').unwrap_or((unsigned, "0"));
+        let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        let digits = format!("{integer}{fraction}");
+        let leading = digits.len() - digits.trim_start_matches('0').len();
+        let significant = digits.trim_matches('0').to_owned();
+        let exponent = exponent.parse::<i64>().unwrap() + integer.len() as i64 - leading as i64;
+        (negative && !significant.is_empty(), significant, exponent)
+    }
+
+    proptest! {
+        #[test]
+        fn pdf_numbers_are_exponent_free_eighteen_digit_decimals(bits in any::<u64>()) {
+            let value = f64::from_bits(bits);
+            prop_assume!(value.is_finite());
+            let number = radial_pdf_number(value);
+            prop_assert!(number.bytes().all(|byte| byte.is_ascii_digit() || b"-.".contains(&byte)));
+            prop_assert!(!number.contains('.') || !number.ends_with(['0', '.']));
+            prop_assert_eq!(decimal_value(&number), decimal_value(&format!("{value:.17e}")));
+        }
+    }
+
+    #[test]
+    fn pdf_numbers_keep_zero_unsigned_and_integers_exact() {
+        assert_eq!(radial_pdf_number(0.0), "0");
+        assert_eq!(radial_pdf_number(-0.0), "0");
+        assert_eq!(radial_pdf_number(1e20), "100000000000000000000");
+        assert_eq!(radial_pdf_number(-0.5), "-0.5");
+        assert_eq!(
+            radial_pdf_number(f64::from(0.1_f32)),
+            "0.100000001490116119"
+        );
+    }
+
     fn calculator_numbers_are_fixed(code: &[u8]) -> bool {
         std::str::from_utf8(code).is_ok_and(|code| {
             code.split_whitespace()
@@ -1888,6 +1929,28 @@ mod tests {
             areas[0] * areas[1] < 0.0,
             "nonzero fill needs opposite contour winding"
         );
+    }
+
+    /// Adding 4.1 to 0.1 sixty-four times stops short of
+    /// the far edge, which once added a 65th column and broke the tile budget.
+    #[test]
+    fn legacy_tiles_keep_rounding_remainders_inside_sixty_four_columns() {
+        let (low, high) = (0.1, 0.1 + 64.0 * 4.1);
+        let triangles = [
+            Triangle([[low, low, 0.0], [high, low, 1.0], [low, high, 1.0]]),
+            Triangle([[high, high, 0.0], [high, low, 1.0], [low, high, 1.0]]),
+        ];
+        let tiles = legacy_tiles(
+            &triangles,
+            BoundingBox {
+                x_min: low,
+                y_min: low,
+                x_max: high,
+                y_max: high,
+            },
+        )
+        .unwrap();
+        assert_eq!(tiles.len(), 64 * 64);
     }
 
     #[test]

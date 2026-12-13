@@ -1774,6 +1774,33 @@ mod tests {
         }
     }
 
+    fn font_name_payload(encoded: &[u8]) -> Option<Vec<u8>> {
+        let mut payload = vec![0; 8];
+        payload.extend_from_slice(&u16::try_from(encoded.len() + 1).ok()?.to_le_bytes());
+        payload.extend_from_slice(encoded);
+        payload.push(0);
+        Some(payload)
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn font_names_decode_from_utf8_and_cesu8(name in "[^\u{0}]{0,24}") {
+            for encoded in [name.as_bytes().to_vec(), cesu8::to_cesu8(&name).into_owned()] {
+                let span = font_name_span(&font_name_payload(&encoded).unwrap());
+                let decoded = span.decoded_font_name_value();
+                proptest::prop_assert_eq!(decoded.as_deref(), Some(name.as_str()));
+            }
+        }
+
+        #[test]
+        fn font_name_decoding_accepts_any_payload(payload in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..40)) {
+            let span = font_name_span(&payload);
+            if let Some(name) = span.decoded_font_name_value() {
+                proptest::prop_assert!(!name.contains('\0'));
+            }
+        }
+    }
+
     #[test]
     fn font_names_use_native_byte_count_and_preserve_names_and_payloads() {
         let regular = font_name_span(&[

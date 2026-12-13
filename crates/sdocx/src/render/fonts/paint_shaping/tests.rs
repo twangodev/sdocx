@@ -421,3 +421,11 @@ fn stitched_runs_require_semantically_identical_sources_fonts_and_paint() {
         PaintLayoutError::UnsupportedChunks
     );
 }
+
+proptest::proptest! {
+    #[test]
+    fn admitted_paint_sizes_have_positive_shaping_scales(size in super::super::paint_metrics::SUPPORTED_SIZE) {
+        let scale = PaintShapeScale::new(PaintMetricInput { size, ..paint() }).unwrap();
+        proptest::prop_assert!(scale.x > 0 && scale.y > 0);
+    }
+}
