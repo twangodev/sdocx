@@ -1,6 +1,8 @@
+use super::{inkpen_v1_contours, prepare_page_inkpen};
 #[cfg(feature = "serde")]
-use super::fountain_color_stroke;
-use super::{document, inkpen_v1_stroke, page_with_uncolored_stroke};
+use crate::render::tests::fountain_color_stroke;
+use crate::render::tests::{document, inkpen_v1_stroke, page_with_uncolored_stroke};
+use crate::render::vector::BoundedContours;
 use crate::render::{self, RenderColorMode, RenderOptions, RenderTheme, render_document_svg};
 use crate::{Color, Point, layout_document};
 
@@ -98,20 +100,20 @@ fn inkpen_v4_opt_in_matches_replay_and_preserves_fallback() {
         inkpen_profile: Some(profile),
         ..RenderOptions::default()
     };
-    assert!(render::prepare_page_inkpen(&stroke, None).is_none());
-    let ink = render::prepare_page_inkpen(&stroke, Some(profile)).unwrap();
+    assert!(prepare_page_inkpen(&stroke, None).is_none());
+    let ink = prepare_page_inkpen(&stroke, Some(profile)).unwrap();
     let direct = crate::ink::prepare_inkpen_v4_for_page(&stroke, 1920, 1080).unwrap();
     assert_eq!(ink.points, direct.points);
     assert_eq!(ink.sample_ends, direct.sample_ends);
     let theme = RenderTheme::for_canvas(false);
     let replay_paint =
         render::prepare_stroke_for_viewport_with_theme(&stroke, theme, &options, [100, 100]);
-    let vector = render::inkpen_v1_contours(
+    let vector = inkpen_v1_contours(
         &ink.points,
         &ink.radii,
         &ink.sample_ends,
         ink.terminal,
-        &mut render::BoundedContours::measure(),
+        &mut BoundedContours::measure(),
         1,
     )
     .unwrap();
@@ -254,7 +256,7 @@ fn inkpen_v4_opt_in_matches_replay_and_preserves_fallback() {
     assert!(replay.contains("data-replay-lengths"));
     assert!(replay.contains(r##"fill="#336699""##));
     stroke.rendering.as_mut().unwrap().properties.fixed_width = true;
-    assert!(render::prepare_page_inkpen(&stroke, Some(profile)).is_none());
+    assert!(prepare_page_inkpen(&stroke, Some(profile)).is_none());
     let mut unsupported = source.clone();
     unsupported.pages[0].objects = vec![stroke.into()];
     assert_eq!(
@@ -262,7 +264,7 @@ fn inkpen_v4_opt_in_matches_replay_and_preserves_fallback() {
         render_document_svg(&unsupported, &RenderOptions::default())[0].svg
     );
     assert!(
-        render::prepare_page_inkpen(
+        prepare_page_inkpen(
             &inkpen_v1_stroke(),
             Some(render::InkPenRenderProfile {
                 screen_width: 0,
@@ -387,12 +389,12 @@ fn v1_path_budget_falls_back_consistently_in_metadata_normal_and_replay() {
 
     let ink = crate::ink::prepare_inkpen_v1_for_page(&stroke).unwrap();
     assert!(
-        render::inkpen_v1_contours(
+        inkpen_v1_contours(
             &ink.points,
             &ink.radii,
             &ink.sample_ends,
             ink.terminal,
-            &mut render::BoundedContours::measure(),
+            &mut BoundedContours::measure(),
             1,
         )
         .is_none()

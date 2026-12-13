@@ -5,6 +5,7 @@ mod calligraphy;
 mod chinesebrush;
 mod crayon2;
 mod defaultpen;
+pub(super) mod inkpen;
 mod inkpen2;
 mod magicpen;
 pub(super) mod marker;
@@ -169,7 +170,6 @@ impl StrokeRequest<'_> {
     fn render_native(self, svg: &mut Scene, calligraphy: &mut CalligraphySession) {
         let stroke = self.stroke;
         let theme = self.page.theme;
-        let viewport = self.page.viewport;
         let replay_index = self.replay_index;
         let slice = self.page.slice;
         let options = self.page.options;
@@ -202,16 +202,7 @@ impl StrokeRequest<'_> {
         if magicpen::try_render(svg, self) == StrokeDispatch::Handled {
             return;
         }
-        if viewport.iter().all(|dimension| *dimension > 0)
-            && let Some((path, argb)) =
-                page_inkpen_vector_path(stroke, options, replay_index.is_some())
-        {
-            let color = theme.stroke_foreground(stroke, argb);
-            let opacity = f64::from((argb >> 24) as u8) / 255.0;
-            svg.with_replay_stroke(replay_index, |svg, _| {
-                let path = path.fill(Paint::from_hex(&color));
-                svg.push(Group::new().opacity(opacity).add(path));
-            });
+        if inkpen::try_render(svg, self) == StrokeDispatch::Handled {
             return;
         }
         if calligraphy::try_render(svg, self, calligraphy) == StrokeDispatch::Handled {
