@@ -240,6 +240,115 @@ fn public_fountain_missing_color_uses_native_default_without_changing_other_fall
     assert!(svg.contains(r##"stroke="#1a1a1a""##));
 }
 
+fn replay_stamp_count(source: &crate::Document, options: &RenderOptions) -> usize {
+    let layout = layout_document(source);
+    let replay = render::render_layout_page_replay_svg(source, &layout, 0, options).unwrap();
+    let tree = roxmltree::Document::parse(&replay.svg).unwrap();
+    let mut count = 0;
+    for part in tree
+        .descendants()
+        .filter_map(|node| node.attribute("data-replay-part"))
+    {
+        count += 1;
+        assert_eq!(part.parse::<usize>().unwrap(), count);
+    }
+    count
+}
+
+#[test]
+fn scaled_fountain_replay_uses_the_same_stamp_cutoffs_as_page_paint() {
+    let options = RenderOptions {
+        fountain_v14_output_scale_profile: Some(FountainV14OutputScaleProfile {
+            pixels_per_page_unit: 2.0,
+        }),
+        fountain_v16_output_scale_profile: Some(FountainV16OutputScaleProfile {
+            pixels_per_page_unit: 2.0,
+        }),
+        ..RenderOptions::default()
+    };
+    let theme = render::RenderTheme::for_canvas(false);
+    for (settings, flagged) in [("14;", false), ("18;0;100;", false), ("18;0;100;", true)] {
+        let mut stroke = fountain_color_stroke(settings);
+        stroke.rendering.as_mut().unwrap().properties.rainbow_effect = flagged;
+        let mut page = page_with_uncolored_stroke();
+        page.objects = vec![stroke.into()];
+        let source = document(page);
+        let stroke = source.pages[0].strokes().next().unwrap();
+        let count = replay_stamp_count(&source, &options);
+        let prepared = render::prepare_stroke_for_page_with_theme(stroke, theme, &options);
+        let viewport =
+            render::prepare_stroke_for_viewport_with_theme(stroke, theme, &options, [100, 100]);
+        assert_eq!(
+            prepared.points.len(),
+            count,
+            "{settings}, rainbow flag {flagged}"
+        );
+        assert_eq!(prepared.sample_ends.as_ref().unwrap().last(), Some(&count));
+        assert_eq!(prepared.sample_ends, viewport.sample_ends);
+        assert_eq!(prepared.fountain_output_scale, Some(2.0));
+        assert_ne!(
+            count,
+            render::prepare_stroke_for_page(stroke, false).points.len()
+        );
+    }
+}
+
+#[test]
+fn explicit_fountain_replay_retains_only_the_required_palette() {
+    let mut stroke = fountain_color_stroke("18;0;100;");
+    stroke.rendering.as_mut().unwrap().properties.rainbow_effect = true;
+    let options = RenderOptions {
+        fountain_v17_rainbow_profile: Some(FountainV17RainbowRenderProfile {
+            palette_argb: vec![0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
+            period: 3,
+            initial_offset: 0.125,
+        }),
+        ..RenderOptions::default()
+    };
+    let mut page = page_with_uncolored_stroke();
+    page.objects = vec![stroke.into()];
+    let source = document(page);
+    let stroke = source.pages[0].strokes().next().unwrap();
+    let paint = render::prepare_stroke_for_page_with_theme(
+        stroke,
+        render::RenderTheme::for_canvas(false),
+        &options,
+    );
+    let colors = paint.fountain_v17_rgb.as_ref().unwrap();
+    assert_eq!(colors.len(), replay_stamp_count(&source, &options));
+    assert!(
+        colors.capacity() < 32_000,
+        "a short stroke retained the entire stamp budget"
+    );
+}
+
+#[test]
+fn flagged_fountain_replay_cutoffs_follow_the_rendered_stamps() {
+    let mut stroke = fountain_color_stroke("18;0;100;");
+    stroke.rendering.as_mut().unwrap().properties.rainbow_effect = true;
+    let mut page = page_with_uncolored_stroke();
+    page.objects = vec![stroke.into()];
+    let source = document(page);
+    let entry = source.pages[0].replay_strokes(false).next().unwrap();
+    let options = RenderOptions::default();
+    let count = replay_stamp_count(&source, &options);
+    assert!(count > entry.stroke.points.len());
+    let ends = entry
+        .geometry
+        .sample_ends
+        .as_deref()
+        .expect("Fountain stamp cutoffs");
+    assert_eq!(ends.len(), entry.stroke.points.len());
+    assert_eq!(ends.last(), Some(&count));
+    assert_eq!(entry.geometry.points.len(), count);
+    assert!(entry.geometry.fountain_v17_rgb.is_none());
+    let mut plain = entry.stroke.clone();
+    plain.rendering.as_mut().unwrap().properties.rainbow_effect = false;
+    let control = render::prepare_stroke_for_page(&plain, false);
+    assert_eq!(entry.geometry.sample_ends, control.sample_ends);
+    assert_eq!(entry.geometry.dot_radii, control.dot_radii);
+}
+
 #[test]
 fn fountain_v17_rainbow_is_explicit_and_invalid_profiles_fall_back_atomically() {
     let mut stroke = fountain_color_stroke("18;0;100;");
@@ -417,22 +526,29 @@ fn fountain_v17_rainbow_is_explicit_and_invalid_profiles_fall_back_atomically() 
     )
     .remove(0)
     .svg;
-    let overflowing_derived_scale = render_document_svg(
-        &wide_document,
-        &RenderOptions {
-            fountain_v17_rainbow_profile: Some(FountainV17RainbowRenderProfile {
-                palette_argb: vec![0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
-                period: 3,
-                initial_offset: 0.125,
-            }),
-            fountain_v17_output_scale_profile: Some(FountainV17OutputScaleProfile {
-                pixels_per_page_unit: f32::MAX,
-            }),
-            ..RenderOptions::default()
-        },
-    )
-    .remove(0)
-    .svg;
+    let overflowing = RenderOptions {
+        fountain_v17_rainbow_profile: Some(FountainV17RainbowRenderProfile {
+            palette_argb: vec![0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
+            period: 3,
+            initial_offset: 0.125,
+        }),
+        fountain_v17_output_scale_profile: Some(FountainV17OutputScaleProfile {
+            pixels_per_page_unit: f32::MAX,
+        }),
+        ..RenderOptions::default()
+    };
+    let overflowing_derived_scale = render_document_svg(&wide_document, &overflowing)
+        .remove(0)
+        .svg;
+    let wide = wide_document.pages[0].strokes().next().unwrap();
+    let replay = render::prepare_stroke_for_page_with_theme(
+        wide,
+        render::RenderTheme::for_canvas(false),
+        &overflowing,
+    );
+    assert!(replay.fountain_v17_rgb.is_none());
+    assert!(replay.dot_radii.is_none());
+    assert_eq!(replay.points.as_ref(), wide.points);
     assert_eq!(overflowing_derived_scale, wide_generic);
 
     let mut ordinary = fountain_color_stroke("18;0;100;");
@@ -710,7 +826,7 @@ fn fountain_v17_profile_serde_preserves_legacy_default_and_explicit_controls() {
 
 #[test]
 fn fountain_svg_keeps_reconstructed_ink_as_vector_primitives() {
-    let mut stroke = crate::render::stroke::fountain::test_stroke();
+    let mut stroke = super::test_stroke();
     stroke.points = vec![
         crate::Point { x: 10., y: 10. },
         crate::Point { x: 30., y: 20. },

@@ -32,6 +32,38 @@ pub(super) fn try_render_profile(svg: &mut Scene, request: StrokeRequest<'_>) ->
     StrokeDispatch::Handled
 }
 
+pub(super) fn prepare_replay<'a>(
+    stroke: &'a Stroke,
+    theme: RenderTheme,
+    options: Option<&RenderOptions>,
+) -> Option<PreparedStroke<'a>> {
+    let rendering = stroke.rendering.as_ref()?;
+    if rendering.properties.rainbow_effect {
+        let mut paint = prepare_flagged_stroke(stroke, theme, options)?;
+        if !V16Source::new(&paint)?
+            .stamps()
+            .all(|stamp| stamp.is_some())
+        {
+            return None;
+        }
+        if let Some(colors) = &mut paint.fountain_v17_rgb {
+            colors.shrink_to_fit();
+        }
+        return Some(paint);
+    }
+
+    let options = options?;
+    if rendering.pen_name.as_deref() != Some(FOUNTAIN_PEN)
+        || (options.fountain_v14_output_scale_profile.is_none()
+            && options.fountain_v16_output_scale().is_none())
+    {
+        return None;
+    }
+    let mut paint = super::paint::prepare_page_stroke(stroke, theme, options);
+    apply_v14_scale(&mut paint, stroke, options);
+    Some(paint)
+}
+
 /// A saved rainbow flag selects V17 only with an explicit palette. The
 /// supported V16 control ignores the flag and still emits plain stamps.
 fn prepare_flagged_stroke<'a>(

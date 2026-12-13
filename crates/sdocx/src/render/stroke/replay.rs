@@ -1,6 +1,6 @@
 //! Prepare the geometry and sample boundaries consumed by page replay.
 
-use super::{inkpen, inkpen2, magicpen, pencil3};
+use super::{fountain, inkpen, inkpen2, magicpen, pencil3};
 use crate::ink::{normalized_stroke_width, stroke_source_color};
 use crate::model::ObjectPlacement;
 use crate::render::{RenderOptions, RenderTheme};
@@ -46,7 +46,9 @@ pub fn prepare_stroke_for_page(stroke: &Stroke, dark_mode: bool) -> crate::Prepa
     if stroke.points.len() <= 1 {
         return empty_saved_stroke_paint(stroke, RenderTheme::for_canvas(dark_mode));
     }
-    prepare_saved_replay(stroke, dark_mode)
+    let theme = RenderTheme::for_canvas(dark_mode);
+    fountain::prepare_replay(stroke, theme, None)
+        .unwrap_or_else(|| prepare_saved_replay(stroke, dark_mode))
 }
 
 fn prepare_saved_replay(stroke: &Stroke, dark_mode: bool) -> crate::PreparedStroke<'_> {
@@ -69,8 +71,8 @@ fn empty_saved_stroke_paint(stroke: &Stroke, theme: RenderTheme) -> crate::Prepa
     )
 }
 
-/// Prepare replay metadata with a resolved theme, including explicit
-/// InkPen or InkPen2 profiles. For Pencil3 profiles, use
+/// Prepare replay metadata with a resolved theme, including Fountain output
+/// scales and explicit InkPen or InkPen2 profiles. For Pencil3 profiles, use
 /// [`prepare_stroke_for_viewport_with_theme`] with the actual rendered page size.
 pub fn prepare_stroke_for_page_with_theme<'a>(
     stroke: &'a Stroke,
@@ -80,7 +82,8 @@ pub fn prepare_stroke_for_page_with_theme<'a>(
     if stroke.points.len() <= 1 {
         return empty_saved_stroke_paint(stroke, theme);
     }
-    inkpen::prepare_themed_replay(stroke, theme, options)
+    fountain::prepare_replay(stroke, theme, Some(options))
+        .or_else(|| inkpen::prepare_themed_replay(stroke, theme, options))
         .or_else(|| inkpen2::prepare_replay(stroke, theme, options))
         .unwrap_or_else(|| prepare_saved_replay(stroke, theme.is_dark()))
 }
@@ -88,7 +91,8 @@ pub fn prepare_stroke_for_page_with_theme<'a>(
 /// Prepare replay metadata for an actual rendered page viewport. This applies
 /// the same canvas eligibility check as SVG/PDF rendering for Pencil3 profiles.
 /// For transformed descendants with at least two points, use [`crate::prepare_stroke`]
-/// to match the renderer's native-profile exclusion.
+/// to match the renderer's native-profile exclusion. [`Page::replay_strokes`]
+/// handles descendants and the empty geometry of shorter strokes automatically.
 pub fn prepare_stroke_for_viewport_with_theme<'a>(
     stroke: &'a Stroke,
     theme: RenderTheme,
