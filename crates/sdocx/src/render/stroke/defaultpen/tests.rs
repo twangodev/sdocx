@@ -1,6 +1,8 @@
 #[cfg(feature = "pdf")]
-use super::marker;
-use super::{document, inkpen_v1_stroke, page_with_uncolored_stroke, render_objects};
+use crate::render::tests::marker;
+use crate::render::tests::{
+    document, inkpen_v1_stroke, page_with_uncolored_stroke, render_objects,
+};
 #[cfg(feature = "pdf")]
 use crate::render::{self, render_layout_page_replay_svg};
 use crate::render::{RenderColorMode, RenderOptions, render_document_svg};
@@ -164,7 +166,7 @@ fn defaultpen_scale_profile_matches_native_controls_and_preserves_replay() {
             [(19.25, 18.75), (23.0, 21.0), (26.0, 16.0), (30.0, 22.0)],
             Two,
             2.0,
-            include_bytes!("../../../tests/fixtures/native/render_misc/defaultpen-curve-2.png")
+            include_bytes!("../../../../tests/fixtures/native/render_misc/defaultpen-curve-2.png")
                 .as_slice(),
         ),
         (
@@ -175,7 +177,7 @@ fn defaultpen_scale_profile_matches_native_controls_and_preserves_replay() {
             Four,
             4.0,
             include_bytes!(
-                "../../../tests/fixtures/native/render_misc/defaultpen-tool4purple-4.png"
+                "../../../../tests/fixtures/native/render_misc/defaultpen-tool4purple-4.png"
             )
             .as_slice(),
         ),

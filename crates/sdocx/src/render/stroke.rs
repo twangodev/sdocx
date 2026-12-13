@@ -1,6 +1,7 @@
 //! Dispatch saved strokes in the same order for SVG, replay and retained PDF scenes.
 
 mod crayon2;
+mod defaultpen;
 
 use super::*;
 use crate::PageObject;
@@ -355,22 +356,7 @@ impl StrokeRequest<'_> {
         } else {
             prepare_context_stroke_with_theme(stroke, theme)
         };
-        if full_page
-            && let Some(profile) = options.defaultpen_output_scale
-            && paint.ordered_disk_replay.is_some()
-            && let Some(radii) = paint.dot_radii.as_mut()
-        {
-            let scale = match profile {
-                DefaultPenOutputScale::Half => 0.5,
-                DefaultPenOutputScale::One => 1.0,
-                DefaultPenOutputScale::Two => 2.0,
-                DefaultPenOutputScale::Four => 4.0,
-                DefaultPenOutputScale::Eight => 8.0,
-            };
-            for radius in radii {
-                *radius = (*radius - 0.2 / scale).max(0.0);
-            }
-        }
+        defaultpen::apply_output_scale(self, &mut paint);
         if paint.profile == Some("Marker3")
             && paint
                 .dot_radii
