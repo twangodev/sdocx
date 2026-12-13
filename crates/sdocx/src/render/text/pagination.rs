@@ -1,6 +1,6 @@
 use std::ops::RangeInclusive;
 
-use crate::{BoundingBox, Document, ObjectSpanLayoutConstraint};
+use crate::{BoundingBox, Document, ObjectSpanLayoutConstraint, PageMode};
 
 use super::{TextSettings, VerticalExclusion};
 
@@ -22,22 +22,14 @@ impl PageExclusions {
         pages: RangeInclusive<usize>,
         settings: TextSettings,
     ) -> Option<Self> {
-        if document.metadata.page_mode != Some(0) || document.pages.is_empty() {
+        if document.metadata.page_mode() != Some(PageMode::PageList) || document.pages.is_empty() {
             return None;
         }
         if pages.is_empty() {
             return None;
         }
         let pages = document.pages.get(pages)?;
-        let (width, height) = document.metadata.default_page_dimensions?;
-        let density_axis = if document.metadata.orientation.unwrap_or(0) == 0 {
-            width
-        } else {
-            height
-        };
-        if density_axis as i32 <= 0 {
-            return None;
-        }
+        document.metadata.density_axis()?;
         let mut boundaries = Vec::with_capacity(pages.len() + 1);
         let mut height = 0.0;
         for page in pages {
