@@ -1,4 +1,4 @@
-use crate::binary::Reader;
+pub(crate) use crate::binary::Reader;
 use crate::frame::Frame;
 use crate::object_flexible::ObjectFlexibleSource;
 use crate::{Color, Error, ObjectMetadata, ParseLimits, Point, Result, Stroke, StrokeStyle};
