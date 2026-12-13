@@ -1406,6 +1406,53 @@ fn assert_svg_rotation(node: roxmltree::Node<'_, '_>, angle: f64, pivot: [f64; 2
 }
 
 #[test]
+fn legacy_zip_names_resolve_pages_and_images_with_or_without_a_manifest() {
+    let pages = [("x.page", page(&[vec![object(3, &image(7), &[])]], 0, &[]))];
+    let bindings = [(7, "7@é.png")];
+    for manifest in [None, Some(bindings.as_slice())] {
+        let mut bytes = archive(&pages, manifest, &[("7@x.png", b"image")]);
+        use_cp437_name(&mut bytes, b"x.page");
+        use_cp437_name(&mut bytes, b"x.png");
+        let parsed = sdocx::parse_bytes_detailed(&bytes).unwrap();
+        assert_eq!(parsed.stored_pages[0].archive_entry, "é.page");
+        let document = &parsed.document;
+        let element = document.pages[0].elements().next().unwrap();
+        assert_eq!(asset_bytes(document, element), b"image");
+        let image = document.metadata.resolve_archive_resource(7).unwrap();
+        assert_eq!(image.resource.name, "media/7@é.png");
+        assert_eq!(image.inferred, manifest.is_none());
+    }
+}
+
+// Replace the leading x with CP437 é in both ZIP headers.
+fn use_cp437_name(bytes: &mut [u8], name: &[u8]) {
+    for _ in 0..2 {
+        let start = bytes.windows(name.len()).position(|w| w == name).unwrap();
+        bytes[start] = 0x82;
+    }
+}
+
+#[test]
+fn distinct_zip_keys_cannot_alias_a_decoded_page_or_image() {
+    let empty = page(&[vec![]], 0, &[]);
+    let pages = [("x.page", empty.clone()), ("é.page", empty)];
+    let mut bytes = archive(&pages, None, &[]);
+    use_cp437_name(&mut bytes, b"x.page");
+    assert!(matches!(
+        sdocx::parse_bytes(&bytes),
+        Err(sdocx::Error::Format(message)) if message == "ambiguous ZIP page name"
+    ));
+
+    let assets = [("7@x.png", &b"first"[..]), ("7@é.png", &b"second"[..])];
+    let mut bytes = archive(&pages[..1], None, &assets);
+    use_cp437_name(&mut bytes, b"x.png");
+    assert!(matches!(
+        sdocx::parse_bytes(&bytes),
+        Err(sdocx::Error::Format(message)) if message == "ambiguous ZIP media name"
+    ));
+}
+
+#[test]
 fn manifest_ids_override_filename_prefixes_archive_order_and_encounter_order() {
     let pages = one_page(vec![
         object(3, &image(42), &[]),

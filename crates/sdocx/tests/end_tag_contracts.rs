@@ -87,7 +87,7 @@ fn archive(tag: &[u8]) -> Vec<u8> {
 
 fn archive_with_comment(tag: Option<&[u8]>, comment: Vec<u8>) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    writer.set_raw_comment(comment.into_boxed_slice());
+    writer.set_raw_comment(comment.into_boxed_slice()).unwrap();
     writer
         .start_file("page.page", zip::write::SimpleFileOptions::default())
         .unwrap();

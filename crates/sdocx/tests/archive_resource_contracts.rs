@@ -1,7 +1,7 @@
 #[allow(dead_code)]
 mod support;
 
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, ErrorKind, Read, Write};
 
 use sdocx::ArchiveResourceError;
 #[cfg(feature = "serde")]
@@ -83,19 +83,23 @@ fn understated_zip_sizes_cannot_bypass_the_resource_memory_budget() {
     writer.write_all(&[0_u8; 512]).unwrap();
     let mut bytes = writer.finish().unwrap().into_inner();
     assert!(sdocx::parse_bytes(&bytes).is_ok());
-    let header = bytes
-        .windows(46 + name.len())
-        .position(|window| &window[..4] == b"PK\x01\x02" && &window[46..] == name.as_bytes())
-        .unwrap();
-    bytes[header + 24..header + 28].copy_from_slice(&1_u32.to_le_bytes());
+    // Understate both sizes so the headers agree even though the data is larger.
+    for (signature, header_len, size_offset) in [(b"PK\x03\x04", 30, 22), (b"PK\x01\x02", 46, 24)] {
+        let header = bytes
+            .windows(header_len + name.len())
+            .position(|w| &w[..4] == signature && &w[header_len..] == name.as_bytes())
+            .unwrap();
+        let offset = header + size_offset;
+        bytes[offset..offset + 4].copy_from_slice(&1_u32.to_le_bytes());
+    }
     let mut archive = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
     let advertised_total = u64::try_from(archive.decompressed_size().unwrap()).unwrap();
     assert!(advertised_total < 512);
     let mut entry = archive.by_name(name).unwrap();
     assert_eq!(entry.size(), 1);
-    let mut actual = Vec::new();
-    entry.read_to_end(&mut actual).unwrap();
-    assert_eq!(actual, [0_u8; 512]);
+    // zip 9 rejects the excess during decompression, before the SDK's size check.
+    let error = entry.read_to_end(&mut Vec::new()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
     let options = sdocx::ParseOptions {
         limits: sdocx::ParseLimits {
             max_total_uncompressed_size: advertised_total,
@@ -105,8 +109,7 @@ fn understated_zip_sizes_cannot_bypass_the_resource_memory_budget() {
     };
     assert!(matches!(
         sdocx::parse_bytes_with_options(&bytes, &options),
-        Err(sdocx::Error::Format(message))
-            if message == "archive entry media/budget.bin: decoded size 2 differs from declared size 1"
+        Err(sdocx::Error::Io(error)) if error.kind() == ErrorKind::InvalidData
     ));
 }
 

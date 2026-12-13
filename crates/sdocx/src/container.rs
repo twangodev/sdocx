@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -77,7 +77,7 @@ fn parse_archive_from_reader<R: Read + Seek>(
         Err(error) => return Err(error.into()),
     };
     let ArchiveEntries {
-        mut page_names,
+        mut page_entries,
         media_entries,
     } = index_archive_entries(&mut archive, &options.limits)?;
 
@@ -148,11 +148,16 @@ fn parse_archive_from_reader<R: Read + Seek>(
             None
         };
 
-    if page_names.is_empty() {
+    if page_entries.is_empty() {
         return Err(Error::Format("no .page files found in archive".into()));
     }
-    check_limit("page count", options.limits.max_pages, page_names.len())?;
-    page_names.sort();
+    check_limit("page count", options.limits.max_pages, page_entries.len())?;
+    page_entries.sort();
+    // Different raw names can decode to the same path. The debugger addresses
+    // each stored page by its decoded name.
+    if page_entries.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(Error::Format("ambiguous ZIP page name".into()));
+    }
 
     (metadata.media_assets, metadata.archive_resources) =
         parse_media_resources(&mut archive, media_entries, &options.limits, observer)?;
@@ -163,10 +168,23 @@ fn parse_archive_from_reader<R: Read + Seek>(
         .and_then(|resource| resource.data(&metadata.media_assets))
         .map(|bytes| parse_media_manifest_bytes_with_limits(bytes, &options.limits))
         .transpose()?;
+    // zip 9 indexes raw bytes. Reuse the decoded media paths, including legacy
+    // names that cannot be looked up by their UTF-8 spelling.
+    let media_names: HashSet<_> = metadata
+        .archive_resources
+        .iter()
+        .map(|resource| resource.name.as_str())
+        .collect();
+    if media_names.len() != metadata.archive_resources.len() {
+        return Err(Error::Format("ambiguous ZIP media name".into()));
+    }
     let media = MediaResolver::new(
-        MediaBindings::new(metadata.media_manifest.as_ref(), archive.file_names()),
+        MediaBindings::new(
+            metadata.media_manifest.as_ref(),
+            media_names.iter().copied(),
+        ),
         &metadata.media_assets,
-        |name| archive.index_for_name(name).is_some(),
+        move |name| media_names.contains(name),
     );
     if let Some(note) = &mut note {
         decode_text_images(&mut note.title, &media, "note.note", &mut report)?;
@@ -183,14 +201,14 @@ fn parse_archive_from_reader<R: Read + Seek>(
     }
 
     let formula_resources = FormulaResources::new(&metadata);
-    let mut page_records = Vec::with_capacity(page_names.len());
+    let mut page_records = Vec::with_capacity(page_entries.len());
     observer(Progress::new(
         ProgressStage::Pages,
         0,
-        Some(page_names.len()),
+        Some(page_entries.len()),
     ));
-    for (page_index, name) in page_names.iter().enumerate() {
-        let buf = read_required_entry(&mut archive, name, &options.limits)?;
+    for (page_index, (name, zip_index)) in page_entries.iter().enumerate() {
+        let buf = read_zip_entry(archive.by_index(*zip_index)?, &options.limits)?;
         let stored_page = parse_stored_page_bytes_with_limits(&buf, &options.limits)?;
         if let Some(verifier) = &mut integrity {
             verifier.verify_page(&buf, &stored_page, name, &options.limits)?;
@@ -246,7 +264,7 @@ fn parse_archive_from_reader<R: Read + Seek>(
         observer(Progress::new(
             ProgressStage::Pages,
             page_index + 1,
-            Some(page_names.len()),
+            Some(page_entries.len()),
         ));
     }
     page_records = order_page_records(page_records, &metadata.page_ids, &mut report);
@@ -345,7 +363,7 @@ fn order_page_records<'a>(
 }
 
 struct ArchiveEntries {
-    page_names: Vec<String>,
+    page_entries: Vec<(String, usize)>,
     media_entries: Vec<MediaArchiveEntry>,
 }
 
@@ -365,7 +383,7 @@ fn index_archive_entries<R: Read + Seek>(
         archive.len(),
     )?;
 
-    let mut page_names = Vec::new();
+    let mut page_entries = Vec::new();
     let mut media_entries = Vec::new();
     let mut total_size = 0_u64;
     for zip_index in 0..archive.len() {
@@ -383,20 +401,20 @@ fn index_archive_entries<R: Read + Seek>(
             total_size,
         )?;
 
-        let name = entry.name();
+        let name = entry.name()?;
         if name.ends_with(".page") {
-            page_names.push(name.to_owned());
+            page_entries.push((name.to_string(), zip_index));
         }
         if name.starts_with("media/") && !entry.is_dir() {
             media_entries.push(MediaArchiveEntry {
-                name: name.to_owned(),
+                archive_id: media_archive_id(&name),
+                name: name.into_owned(),
                 zip_index,
-                archive_id: media_archive_id(name),
             });
         }
     }
     Ok(ArchiveEntries {
-        page_names,
+        page_entries,
         media_entries,
     })
 }
@@ -413,15 +431,6 @@ fn read_optional_entry<R: Read + Seek>(
     }
 }
 
-fn read_required_entry<R: Read + Seek>(
-    archive: &mut zip::ZipArchive<R>,
-    name: &str,
-    limits: &ParseLimits,
-) -> Result<Vec<u8>> {
-    let entry = archive.by_name(name)?;
-    read_zip_entry(entry, limits)
-}
-
 fn read_zip_entry<R: Read>(
     mut entry: zip::read::ZipFile<'_, R>,
     limits: &ParseLimits,
@@ -436,7 +445,7 @@ fn read_zip_entry<R: Read>(
     let actual_size = u64::try_from(data.len()).unwrap_or(u64::MAX);
     check_limit("archive entry size", limits.max_entry_size, actual_size)?;
     if actual_size != declared_size {
-        let name = entry.name();
+        let name = entry.name()?;
         return Err(Error::Format(format!(
             "archive entry {name}: decoded size {actual_size} differs from declared size {declared_size}"
         )));
