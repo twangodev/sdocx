@@ -13,10 +13,10 @@
 #[cfg(feature = "render")]
 extern crate alloc;
 
+mod archive;
 mod archive_resource;
 mod archive_tail;
 mod binary;
-mod container;
 mod decode;
 mod end_tag;
 mod error;
@@ -217,7 +217,7 @@ pub fn parse(path: impl AsRef<Path>) -> Result<Document> {
 /// Parse a `.sdocx` file from a filesystem path with explicit options.
 pub fn parse_with_options(path: impl AsRef<Path>, options: &ParseOptions) -> Result<Document> {
     let file = File::open(path)?;
-    container::parse_from_reader(file, options)
+    archive::parse_from_reader(file, options)
 }
 
 /// Parse a `.sdocx` file and retain its physical page structure and diagnostics.
@@ -231,7 +231,7 @@ pub fn parse_detailed_with_options(
     options: &ParseOptions,
 ) -> Result<ParsedDocument> {
     let file = File::open(path)?;
-    container::parse_detailed_from_reader(file, options)
+    archive::parse_detailed_from_reader(file, options)
 }
 
 /// Parse a `.sdocx` file from in-memory bytes.
@@ -242,7 +242,7 @@ pub fn parse_bytes(bytes: &[u8]) -> Result<Document> {
 /// Parse in-memory `.sdocx` bytes with explicit options.
 pub fn parse_bytes_with_options(bytes: &[u8], options: &ParseOptions) -> Result<Document> {
     let cursor = Cursor::new(bytes);
-    container::parse_from_reader(cursor, options)
+    archive::parse_from_reader(cursor, options)
 }
 
 /// Parse in-memory `.sdocx` bytes and retain physical structure and diagnostics.
@@ -256,7 +256,7 @@ pub fn parse_bytes_detailed_with_options(
     options: &ParseOptions,
 ) -> Result<ParsedDocument> {
     let cursor = Cursor::new(bytes);
-    container::parse_detailed_from_reader(cursor, options)
+    archive::parse_detailed_from_reader(cursor, options)
 }
 
 /// Parse using the same decoder while observing completed archive and object work.
@@ -265,7 +265,7 @@ pub fn parse_bytes_detailed_with_progress(
     options: &ParseOptions,
     observer: &mut dyn FnMut(Progress),
 ) -> Result<ParsedDocument> {
-    container::parse_detailed_from_reader_with_progress(Cursor::new(bytes), options, observer)
+    archive::parse_detailed_from_reader_with_progress(Cursor::new(bytes), options, observer)
 }
 
 /// Length of the ZIP portion, excluding Samsung's appended end tag.
