@@ -1,3 +1,8 @@
 [workspace]
 members = ["crates/*"]
 resolver = "2"
+
+# Rasterization, font shaping, and fixture decoding dominate the test suite.
+# Keep workspace code and normal development builds at their usual settings.
+[profile.test.package."*"]
+opt-level = 3
