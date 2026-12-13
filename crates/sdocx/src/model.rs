@@ -18,6 +18,8 @@ pub use page::{
     ObjectType, Page, PageBackground, PageElement, PageTemplate, PageTemplateSource,
     PdfPaperRecord, PdfPaperRectangle, PlacedImage,
 };
+#[cfg(feature = "render")]
+pub(crate) use page_objects::ObjectPlacement;
 pub use page_objects::{PageObject, PageObjectContent};
 pub use paragraph::{
     BulletType, LineSpacingType, ParagraphAlignment, ParagraphBullet, ParagraphDirection,

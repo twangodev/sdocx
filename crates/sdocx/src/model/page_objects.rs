@@ -79,18 +79,33 @@ impl Page {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ObjectPlacement {
+    Native,
+    Promoted,
+}
+
+impl ObjectPlacement {
+    pub(crate) fn for_object(self, object: &PageObject) -> Self {
+        match object.content {
+            PageObjectContent::Descendant(_) => Self::Promoted,
+            _ => self,
+        }
+    }
+}
+
 struct ContextualObject<'a> {
     object: &'a PageObject,
-    native_geometry_allowed: bool,
+    placement: ObjectPlacement,
 }
 
 #[cfg(feature = "render")]
 impl<'a> ContextualObject<'a> {
-    fn stroke(self) -> Option<(&'a PageObject, &'a Stroke, bool)> {
+    fn stroke(self) -> Option<(&'a PageObject, &'a Stroke, ObjectPlacement)> {
         Some((
             self.object,
             self.object.content.as_stroke()?,
-            self.native_geometry_allowed,
+            self.placement,
         ))
     }
 }
@@ -107,14 +122,13 @@ impl Page {
     /// permits callers to interleave their own handling of mixed page content.
     pub fn composed_objects_with_context(&self) -> Vec<(&PageObject, bool)> {
         self.composed_in_paint_order()
-            .map(|entry| (entry.object, entry.native_geometry_allowed))
+            .map(|entry| (entry.object, entry.placement == ObjectPlacement::Native))
             .collect()
     }
 
     /// Strokes accepted by root composition, in stored traversal order.
     pub fn composed_strokes(&self) -> impl Iterator<Item = (&PageObject, &Stroke)> {
-        self.composed_in_stored_order()
-            .filter_map(ContextualObject::stroke)
+        self.stored_strokes()
             .map(|(object, stroke, _)| (object, stroke))
     }
 
@@ -123,8 +137,10 @@ impl Page {
     /// geometry for its entire subtree, including descendants inside a
     /// container.
     pub fn composed_strokes_with_context(&self) -> Vec<(&PageObject, &Stroke, bool)> {
-        self.composed_in_stored_order()
-            .filter_map(ContextualObject::stroke)
+        self.stored_strokes()
+            .map(|(object, stroke, placement)| {
+                (object, stroke, placement == ObjectPlacement::Native)
+            })
             .collect()
     }
 
@@ -137,15 +153,21 @@ impl Page {
     ) -> Vec<(&PageObject, &Stroke, bool)> {
         self.composed_in_paint_order()
             .filter_map(ContextualObject::stroke)
+            .map(|(object, stroke, placement)| {
+                (object, stroke, placement == ObjectPlacement::Native)
+            })
             .collect()
     }
 
-    fn composed_in_stored_order(&self) -> impl Iterator<Item = ContextualObject<'_>> {
+    pub(crate) fn stored_strokes(
+        &self,
+    ) -> impl Iterator<Item = (&PageObject, &Stroke, ObjectPlacement)> {
         ObjectIter::new(
             self.objects
                 .iter()
                 .filter(|root| root.render_pass().is_some()),
         )
+        .filter_map(ContextualObject::stroke)
     }
 
     fn composed_in_paint_order(&self) -> impl Iterator<Item = ContextualObject<'_>> {
@@ -217,7 +239,7 @@ impl PageObjectContent {
 
 struct ObjectIter<'a, Roots> {
     roots: Roots,
-    children: Vec<(std::slice::Iter<'a, PageObject>, bool)>,
+    children: Vec<(std::slice::Iter<'a, PageObject>, ObjectPlacement)>,
 }
 
 impl<'a, Roots> ObjectIter<'a, Roots> {
@@ -233,25 +255,23 @@ impl<'a, Roots: Iterator<Item = &'a PageObject>> Iterator for ObjectIter<'a, Roo
     type Item = ContextualObject<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (object, inherited_native_geometry) = loop {
-            let Some((children, native_allowed)) = self.children.last_mut() else {
-                break (self.roots.next()?, true);
+        let (object, placement) = loop {
+            let Some((children, parent)) = self.children.last_mut() else {
+                break (self.roots.next()?, ObjectPlacement::Native);
             };
             if let Some(object) = children.next() {
-                break (object, *native_allowed);
+                break (object, *parent);
             }
             self.children.pop();
         };
         let entry = ContextualObject {
             object,
-            native_geometry_allowed: inherited_native_geometry
-                && !matches!(object.content, PageObjectContent::Descendant(_)),
+            placement: placement.for_object(object),
         };
         if let Some(children) = object.content.children()
             && !children.is_empty()
         {
-            self.children
-                .push((children.iter(), entry.native_geometry_allowed));
+            self.children.push((children.iter(), entry.placement));
         }
         Some(entry)
     }

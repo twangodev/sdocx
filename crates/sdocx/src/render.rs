@@ -1,5 +1,6 @@
 //! Presentation-oriented Svg rendering for parsed Samsung Notes documents.
 
+use crate::model::ObjectPlacement;
 use crate::progress::WorkProgress;
 use crate::{Progress, ProgressStage};
 
@@ -754,7 +755,7 @@ fn render_pass(
                         object,
                         &mut stroke_index,
                         &mut calligraphy,
-                        true,
+                        ObjectPlacement::Native,
                         progress,
                     );
                 }
@@ -771,15 +772,14 @@ fn render_object(
     object: &PageObject,
     stroke_index: &mut usize,
     calligraphy_session: &mut crate::ink::calligraphy::CalligraphySession,
-    native_allowed: bool,
+    placement: ObjectPlacement,
     progress: &mut WorkProgress<'_>,
 ) {
-    let native_allowed =
-        native_allowed && !matches!(object.content, PageObjectContent::Descendant(_));
+    let placement = placement.for_object(object);
     match object.content.leaf() {
         PageObjectContent::Stroke(stroke) => {
             let replay_index = context.replay.then_some(*stroke_index);
-            let target = if native_allowed {
+            let target = if placement == ObjectPlacement::Native {
                 PageStrokeTarget::Canonical {
                     page_size: [context.page.width, context.page.height],
                     replay_index,
@@ -814,7 +814,7 @@ fn render_object(
                     child,
                     stroke_index,
                     calligraphy_session,
-                    native_allowed,
+                    placement,
                     progress,
                 );
             }
