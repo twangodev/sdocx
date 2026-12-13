@@ -1,4 +1,4 @@
-use crate::binary::{MetadataEntryBudget, Reader};
+use super::binary::{MetadataEntryBudget, Reader};
 use crate::error::check_limit;
 use crate::{BoundingBox, Error, ObjectMetadata, ParseLimits, Point, Result};
 

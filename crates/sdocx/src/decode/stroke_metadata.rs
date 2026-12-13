@@ -1,7 +1,7 @@
-use crate::binary::Reader;
-use crate::decode::StrokeChannels;
-use crate::frame::{Frame, Mask};
-use crate::object_flexible::ObjectFlexibleSource;
+use super::binary::Reader;
+use super::frame::{Frame, Mask};
+use super::object_flexible::ObjectFlexibleSource;
+use super::stroke::StrokeChannels;
 use crate::{Error, ObjectMetadata, ObjectType, ParseLimits, Result, StoredObject};
 
 #[derive(Debug, Clone)]

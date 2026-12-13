@@ -1,4 +1,4 @@
-use crate::binary::{MetadataEntryBudget, Reader};
+use crate::decode::binary::{MetadataEntryBudget, Reader};
 use crate::error::check_limit;
 use crate::{Error, ParseLimits, Result, StoredNote};
 

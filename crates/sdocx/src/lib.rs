@@ -14,11 +14,9 @@
 extern crate alloc;
 
 mod archive;
-mod binary;
 mod decode;
 mod error;
 mod formula;
-mod frame;
 mod image;
 #[cfg(feature = "render")]
 mod ink;
@@ -30,8 +28,6 @@ mod math;
 mod model;
 mod note;
 mod note_metadata;
-mod object;
-mod object_flexible;
 mod page;
 #[cfg(feature = "pdf")]
 pub mod pdf;
@@ -42,7 +38,6 @@ mod report;
 mod shape;
 mod shape_paint_source;
 mod storage;
-mod stroke_metadata;
 mod table;
 /// Restricted source-driven TapePen pattern rasterization.
 pub mod tapepen_pattern;
@@ -54,6 +49,7 @@ pub use archive::{
     archive_zip_length, parse_end_tag_bytes, parse_end_tag_bytes_with_limits,
     parse_media_manifest_bytes, parse_media_manifest_bytes_with_limits,
 };
+pub use decode::*;
 pub use error::{Error, Result};
 pub use formula::{
     FormulaLabel, FormulaLabelGraph, FormulaLabelRelation, FormulaLabelRelationKind,
@@ -77,11 +73,6 @@ pub use note::{StoredNote, StoredNoteHeader, parse_note_bytes, parse_note_bytes_
 pub use note_metadata::{
     NoteApplicationVersion, NoteAttachment, NoteAuthor, NoteLocation, NoteMetadata, NotePageEdit,
     NotePenExtension, NotePenSettings, NoteStringId, NoteStringTable, NoteVoice, NoteVoiceEvent,
-};
-pub use object::{ObjectMetadata, ObjectResizeMode};
-pub use object_flexible::{
-    ObjectBundle, ObjectBundleEntry, ObjectBundleValue, ObjectFlexibleMetadata, ObjectLayoutType,
-    ObjectPageSize, ObjectRenderLayer, ObjectSize, ObjectSpanSnapshot,
 };
 #[cfg(feature = "pdf")]
 pub use pdf::{
@@ -121,9 +112,6 @@ pub use storage::{
     StoredPage, StoredPageHeader, StoredPageLayers, parse_page_manifest_bytes,
     parse_page_manifest_bytes_with_limits, parse_stored_page_bytes,
     parse_stored_page_bytes_with_limits,
-};
-pub use stroke_metadata::{
-    StrokeMetadata, StrokeProperties, StrokeRendering, StrokeResources, StrokeStyle,
 };
 pub use table::{TableAutoFit, TableBorder, TableEdgeStyle, TableRecordMetadata, TableStyle};
 

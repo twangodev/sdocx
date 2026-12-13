@@ -1,7 +1,7 @@
-use crate::binary::Reader;
-use crate::frame::Frame;
+use crate::decode::binary::Reader;
+use crate::decode::frame::Frame;
+use crate::decode::object::ObjectBaseSource;
 use crate::math::{checked_payload, read_count, read_latex};
-use crate::object::ObjectBaseSource;
 use crate::{
     ArchiveResource, ArchiveResourceContent, ArchiveResourceError, ArchiveResourceResolver,
     BoundingBox, DocumentMetadata, Error, MathAngleType, ObjectMetadata, ObjectType, ParseLimits,
@@ -406,7 +406,7 @@ impl<'a> FormulaDecoder<'a> {
         };
         let latex_result_rect = frame
             .fields
-            .read_if_present(1, || crate::object::read_bbox(&mut flexible))?;
+            .read_if_present(1, || crate::decode::object::read_bbox(&mut flexible))?;
         let nine_patch_rect = frame.fields.read_if_present(3, || {
             Ok([
                 flexible.read_i32("nine-patch left")?,
@@ -450,10 +450,10 @@ impl<'a> FormulaDecoder<'a> {
             .read_if_present(10, || flexible.read_u32("formula answer stroke color"))?;
         let relative_original_formula_rect = frame
             .fields
-            .read_if_present(11, || crate::object::read_bbox(&mut flexible))?;
+            .read_if_present(11, || crate::decode::object::read_bbox(&mut flexible))?;
         let relative_original_answer_rect = frame
             .fields
-            .read_if_present(12, || crate::object::read_bbox(&mut flexible))?;
+            .read_if_present(12, || crate::decode::object::read_bbox(&mut flexible))?;
         let expression_type_raw = frame
             .fields
             .read_if_present(13, || flexible.read_u32("formula expression type"))?;
@@ -581,7 +581,7 @@ impl<'a> FormulaDecoder<'a> {
                         actual: units as u64,
                     });
                 }
-                let bbox = crate::object::read_bbox(reader)?;
+                let bbox = crate::decode::object::read_bbox(reader)?;
                 let count = self.count(reader, 4)?;
                 let mut stroke_indices = Vec::with_capacity(count);
                 for _ in 0..count {

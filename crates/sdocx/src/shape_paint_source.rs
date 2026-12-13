@@ -1,5 +1,5 @@
 use crate::Result;
-use crate::binary::Reader;
+use crate::decode::binary::Reader;
 
 /// A saved paint float, retaining NaN payloads and signed zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

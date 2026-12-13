@@ -1,13 +1,13 @@
 use std::collections::BTreeSet;
 
 use crate::archive::MediaResolver;
-use crate::binary::Reader;
+use crate::decode::binary::Reader;
+use crate::decode::object::read_bbox;
 use crate::decode::{decode_stroke, decode_stroke_after_base};
 use crate::error::{Error, Result, check_limit};
 use crate::formula::FormulaResources;
 use crate::image::{decode_image, decode_text_images};
 use crate::note::parse_page_text_box;
-use crate::object::read_bbox;
 use crate::progress::WorkProgress;
 use crate::report::{DiagnosticCode, ParseWarnings};
 use crate::shape::{decode_line, decode_shape};
@@ -241,7 +241,7 @@ impl PageDecoder<'_, '_, '_> {
                 .payload(data)
                 .ok_or_else(|| Error::Format("object payload is outside its page".into()))?;
             let mut base_reader = Reader::new(payload, "object payload");
-            let mut base = crate::object::ObjectBaseSource::read(&mut base_reader).ok();
+            let mut base = crate::decode::object::ObjectBaseSource::read(&mut base_reader).ok();
             if !matches!(object.object_type, ObjectType::Other(_))
                 && base.as_ref().is_some_and(|base| !base.is_visible())
             {

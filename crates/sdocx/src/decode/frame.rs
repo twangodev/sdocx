@@ -1,4 +1,4 @@
-use crate::binary::Reader;
+use super::binary::Reader;
 use crate::{Error, Result};
 
 /// A length-prefixed mask. Keep all bytes so newer bits cannot shift the fields

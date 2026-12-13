@@ -1,7 +1,7 @@
 use crate::archive::MediaResolver;
-use crate::binary::Reader;
-use crate::frame::Frame;
-use crate::object::{ObjectBaseSource, read_bbox};
+use crate::decode::binary::Reader;
+use crate::decode::frame::Frame;
+use crate::decode::object::{ObjectBaseSource, read_bbox};
 use crate::report::ParseWarnings;
 use crate::shape::{NativePathCommand, read_shape_style, visit_path};
 use crate::{
@@ -423,7 +423,7 @@ fn skip_sized(reader: &mut Reader<'_>, field: &'static str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::read_original_bbox;
-    use crate::binary::Reader;
+    use crate::decode::binary::Reader;
 
     #[test]
     fn original_bbox_rejects_nonfinite_coordinates() {

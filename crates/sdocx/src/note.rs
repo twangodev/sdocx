@@ -1,7 +1,7 @@
-use crate::binary::Reader;
+use crate::decode::binary::Reader;
+use crate::decode::frame::{Frame, Mask};
+use crate::decode::object::ObjectPlacement;
 use crate::error::{Error, Result, check_limit};
-use crate::frame::{Frame, Mask};
-use crate::object::ObjectPlacement;
 use crate::table::{TableRecord, read_column_widths, read_sized_border};
 use crate::{
     BoundingBox, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType, RichTextBox,
@@ -760,7 +760,7 @@ fn parse_table_object(
         min_row_height,
         content_bbox: frame
             .fields
-            .read_if_present(4, || crate::object::read_bbox(&mut flexible))?,
+            .read_if_present(4, || crate::decode::object::read_bbox(&mut flexible))?,
         border: frame
             .fields
             .read_if_present(5, || read_sized_border(&mut flexible))?,
@@ -1413,7 +1413,7 @@ mod tests {
             ..ParseLimits::default()
         };
         let result = super::parse_text_common_with_load(
-            &mut crate::binary::Reader::new(&data, "table cell text"),
+            &mut crate::decode::binary::Reader::new(&data, "table cell text"),
             &limits,
             "table cell text",
             0,
@@ -1428,7 +1428,7 @@ mod tests {
             })
         ));
         let result = parse_text_common(
-            &mut crate::binary::Reader::new(&data, "standard text"),
+            &mut crate::decode::binary::Reader::new(&data, "standard text"),
             &limits,
             "standard text",
             0,
@@ -1480,14 +1480,14 @@ mod tests {
         let mut data = (payload.len() as u32).to_le_bytes().to_vec();
         data.extend_from_slice(&payload);
         let common = parse_text_common(
-            &mut crate::binary::Reader::new(&data, "test text"),
+            &mut crate::decode::binary::Reader::new(&data, "test text"),
             &ParseLimits::default(),
             "test text",
             0,
         )
         .unwrap();
         let box_ = common.into_rich_text_box(
-            ObjectPlacement::read(&mut crate::binary::Reader::new(
+            ObjectPlacement::read(&mut crate::decode::binary::Reader::new(
                 &object_base_frame(),
                 "test base",
             ))

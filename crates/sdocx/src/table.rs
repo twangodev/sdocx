@@ -1,6 +1,6 @@
-use crate::binary::Reader;
+use crate::decode::binary::Reader;
+use crate::decode::frame::Mask;
 use crate::error::check_limit;
-use crate::frame::Mask;
 use crate::{BoundingBox, Error, ParseLimits, Result};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

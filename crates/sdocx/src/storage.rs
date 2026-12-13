@@ -1,7 +1,7 @@
 use crate::ParseLimits;
-use crate::binary::Reader;
+use crate::decode::binary::Reader;
+use crate::decode::frame::Mask;
 use crate::error::{Error, Result, check_limit};
-use crate::frame::Mask;
 use crate::note::StoredNote;
 use crate::report::ParseReport;
 use crate::{Document, ObjectType};
@@ -244,17 +244,17 @@ impl StoredObject {
     /// Unknown objects without a supported base frame return a format error.
     pub fn base_metadata(&self, page_bytes: &[u8]) -> Result<crate::ObjectMetadata> {
         self.base_source(page_bytes)
-            .map(crate::object::ObjectBaseSource::into_owned)
+            .map(crate::decode::object::ObjectBaseSource::into_owned)
     }
 
     pub(crate) fn base_source<'a>(
         &self,
         page_bytes: &'a [u8],
-    ) -> Result<crate::object::ObjectBaseSource<'a>> {
+    ) -> Result<crate::decode::object::ObjectBaseSource<'a>> {
         let payload = self
             .payload(page_bytes)
             .ok_or_else(|| Error::Format("object payload is outside its page".into()))?;
-        crate::object::ObjectBaseSource::read(&mut Reader::new(payload, "object payload"))
+        crate::decode::object::ObjectBaseSource::read(&mut Reader::new(payload, "object payload"))
     }
 
     /// Borrow this object's payload from its original uncompressed `.page` bytes.

@@ -1,5 +1,6 @@
-use crate::binary::Reader;
-use crate::frame::{Frame, Mask};
+use super::binary::Reader;
+use super::frame::{Frame, Mask};
+use super::object_flexible::ObjectFlexibleSource;
 use crate::{BoundingBox, Error, Result};
 
 #[derive(Debug, Clone)]
@@ -120,8 +121,8 @@ impl<'a> ObjectBaseSource<'a> {
         self.properties.contains(3)
     }
 
-    pub(crate) fn flexible_source(&self) -> crate::object_flexible::ObjectFlexibleSource<'_> {
-        crate::object_flexible::ObjectFlexibleSource {
+    pub(crate) fn flexible_source(&self) -> ObjectFlexibleSource<'_> {
+        ObjectFlexibleSource {
             format_version: self.format_version,
             field_mask: self.fields.bytes(),
             trailing_data: self.flexible_trailing_data,
