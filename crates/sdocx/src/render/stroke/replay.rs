@@ -14,26 +14,7 @@ pub fn prepare_stroke_for_page(stroke: &Stroke, dark_mode: bool) -> crate::Prepa
         dark_mode,
         crate::ink::InkRenderContext::CanonicalPage,
     );
-    if let Some(ink) = crate::ink::prepare_magicpen_v1_source(stroke)
-        && magicpen_v1_contours(&ink, 1, &mut BoundedContours::measure()).is_some()
-    {
-        let color = RenderTheme::for_canvas(dark_mode).stroke_foreground(stroke, ink.argb);
-        let mut sample_ends = ink.sample_ends;
-        if let Some(last) = sample_ends.last_mut() {
-            *last = ink.points.len();
-        }
-        prepared.replace_geometry(crate::ink::PreparedGeometry::SampledDisks {
-            points: ink.points,
-            sample_ends,
-            radii: ink.radii.into_iter().map(f64::from).collect(),
-        });
-        prepared.bounds = Some(ink.bounds);
-        prepared.color = color;
-        prepared.opacity = f64::from((ink.argb >> 24) as u8) / 255.0;
-        prepared.top_layer = false;
-        prepared.profile = Some("MagicPen");
-        prepared.support = crate::InkSupport::Reconstructed;
-    }
+    magicpen::apply_page_replay(stroke, RenderTheme::for_canvas(dark_mode), &mut prepared);
     if let Some(ink) = crate::ink::prepare_inkpen_v1_for_page(stroke)
         && let Some(page) = PageInkPenGeometry::new(ink, &mut BoundedContours::measure(), 1)
     {

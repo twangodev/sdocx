@@ -6,6 +6,7 @@ mod chinesebrush;
 mod crayon2;
 mod defaultpen;
 mod inkpen2;
+mod magicpen;
 pub(super) mod marker;
 mod montblanc;
 mod old_pencil;
@@ -171,7 +172,6 @@ impl StrokeRequest<'_> {
         let viewport = self.page.viewport;
         let replay_index = self.replay_index;
         let slice = self.page.slice;
-        let full_page = self.is_full_page();
         let options = self.page.options;
         if try_render_fountain_profile(svg, stroke, theme, replay_index, slice, options)
             == StrokeDispatch::Handled
@@ -199,46 +199,7 @@ impl StrokeRequest<'_> {
         if inkpen2::try_render_vector(svg, self) == StrokeDispatch::Handled {
             return;
         }
-        if viewport.iter().all(|dimension| *dimension > 0)
-            && let Some(ink) = crate::ink::prepare_magicpen_v1_source(stroke)
-            && let Some(path) = magicpen_v1_vector_path(
-                &ink,
-                replay_index.is_some(),
-                options
-                    .magicpen_output_scale
-                    .filter(|scale| matches!(scale, 1 | 2 | 4))
-                    .filter(|_| full_page)
-                    .unwrap_or(1),
-            )
-        {
-            let color = theme.stroke_foreground(stroke, ink.argb);
-            let opacity = f64::from((ink.argb >> 24) as u8) / 255.0;
-            if options.magicpen_host_minimum_dot_grid
-                && options.magicpen_output_scale == Some(1)
-                && full_page
-                && let Some(cell) = magicpen_minimum_dot_cell(&ink.records, viewport)
-            {
-                if let MagicPenMinimumDot::Cell { x, y, alpha } = cell {
-                    svg.push(
-                        Rectangle::new()
-                            .x(f64::from(x))
-                            .y(f64::from(y))
-                            .width(1.0)
-                            .height(1.0)
-                            .fill(Paint::from_hex(&color))
-                            .fill_opacity(alpha * opacity),
-                    );
-                }
-                return;
-            }
-            svg.with_replay_stroke(replay_index, |svg, _| {
-                let path = path.fill(Paint::from_hex(&color));
-                if opacity == 1.0 {
-                    svg.push(path);
-                } else {
-                    svg.push(Group::new().opacity(opacity).add(path));
-                }
-            });
+        if magicpen::try_render(svg, self) == StrokeDispatch::Handled {
             return;
         }
         if viewport.iter().all(|dimension| *dimension > 0)

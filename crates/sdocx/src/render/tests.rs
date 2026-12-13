@@ -4,7 +4,6 @@ mod highlighter_composition;
 mod images;
 mod inkpen;
 mod line_gradients;
-mod magicpen;
 mod oblique;
 mod radial_line_gradients;
 mod stroke_fixtures;

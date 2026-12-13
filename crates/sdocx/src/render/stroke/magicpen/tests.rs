@@ -1,4 +1,8 @@
-use super::{document, inkpen_v1_stroke, page_with_uncolored_stroke};
+#[cfg(feature = "pdf")]
+use super::{MagicPenMinimumDot, magicpen_minimum_dot_cell};
+use super::{magicpen_v1_contours, magicpen_v1_vector_path};
+use crate::render::tests::{document, inkpen_v1_stroke, page_with_uncolored_stroke};
+use crate::render::vector::BoundedContours;
 use crate::render::{self, RenderOptions, render_document_svg};
 use crate::{Point, Stroke, layout_document};
 
@@ -72,8 +76,8 @@ fn magicpen_minimum_dot_matches_translated_native_alpha_controls() {
         (200.5, 150.5, 256, (200, 150, 64)),
     ] {
         let record = [x.to_bits(), y.to_bits(), 0.5_f32.to_bits()];
-        let render::MagicPenMinimumDot::Cell { x, y, alpha } =
-            render::magicpen_minimum_dot_cell(&[record], [extent, extent]).unwrap()
+        let MagicPenMinimumDot::Cell { x, y, alpha } =
+            magicpen_minimum_dot_cell(&[record], [extent, extent]).unwrap()
         else {
             panic!("expected an occupied cell")
         };
@@ -317,8 +321,8 @@ fn canonical_magicpen_v1_page_export_uses_source_contours_and_event_prefixes() {
     budget.tilts = vec![0.0; count];
     budget.orientations = vec![0.0; count];
     let ink = crate::ink::prepare_magicpen_v1_source(&budget).unwrap();
-    assert!(render::magicpen_v1_vector_path(&ink, false, 1).is_none());
-    assert!(render::magicpen_v1_vector_path(&ink, false, 4).is_none());
+    assert!(magicpen_v1_vector_path(&ink, false, 1).is_none());
+    assert!(magicpen_v1_vector_path(&ink, false, 4).is_none());
     let mut budget_page = page_with_uncolored_stroke();
     budget_page.objects = vec![budget.clone().into()];
     let budget_document = document(budget_page);
@@ -695,10 +699,8 @@ fn magicpen_v1_unknown_saved_effects_stay_on_generic_fallback() {
 fn magicpen_rejects_a_nonfinite_stamp_in_metadata_and_vector_output() {
     let mut ink = crate::ink::prepare_magicpen_v1_source(&magicpen_v1_stroke()).unwrap();
     ink.records.last_mut().unwrap()[2] = f32::NAN.to_bits();
-    assert!(
-        render::magicpen_v1_contours(&ink, 1, &mut render::BoundedContours::measure()).is_none()
-    );
+    assert!(magicpen_v1_contours(&ink, 1, &mut BoundedContours::measure()).is_none());
     for replay in [false, true] {
-        assert!(render::magicpen_v1_vector_path(&ink, replay, 1).is_none());
+        assert!(magicpen_v1_vector_path(&ink, replay, 1).is_none());
     }
 }
