@@ -710,6 +710,24 @@ mod tests {
     }
 
     #[test]
+    fn standalone_shapes_can_be_cached_after_an_interrupted_update() {
+        let book = font_book(super::collection_fixture::roboto_dejavu());
+        let face = book.resolve("Roboto", false, false).unwrap();
+        let cache = &face.standalone_shapes;
+        let interrupted = std::panic::catch_unwind(|| {
+            let _guard = cache.lock().unwrap();
+            panic!("interrupt a cache update");
+        });
+        assert!(interrupted.is_err());
+        assert!(cache.is_poisoned());
+
+        let first = face.standalone_ltr_shape("A").unwrap();
+        let hit = face.standalone_ltr_shape("A").unwrap();
+        assert!(!first.is_empty());
+        assert!(Arc::ptr_eq(&first, &hit));
+    }
+
+    #[test]
     fn standalone_cluster_cache_has_bounded_entries() {
         let book = font_book(super::collection_fixture::roboto_dejavu());
         let face = book.resolve("Roboto", false, false).unwrap();

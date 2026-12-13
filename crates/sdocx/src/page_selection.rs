@@ -105,7 +105,11 @@ mod tests {
 
         #[test]
         fn any_input_selects_sorted_unique_pages_inside_the_document(
-            input in "[0-9 ,–-]{0,24}|\\PC{0,12}",
+            input in prop_oneof![
+                "[0-9 ,–-]{0,24}",
+                "\\PC{0,12}",
+                "[1-9](,[1-9]){1,5}",
+            ],
             page_count in 0_usize..50,
         ) {
             if let Ok(selected) = parse_page_selection(&input, page_count) {
