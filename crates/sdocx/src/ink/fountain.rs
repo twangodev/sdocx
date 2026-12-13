@@ -660,6 +660,9 @@ pub(super) fn prepare(s: &Stroke, mode: Preparation<'_>) -> Option<Dots> {
 }
 
 #[cfg(test)]
+mod preparation_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ink::fountain_v14::{SavedFountainStroke, test_stroke_v14};

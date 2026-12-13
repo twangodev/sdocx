@@ -526,6 +526,9 @@ pub(super) fn triangle_stream_digest(mesh: &CoverageMesh) -> String {
 }
 
 #[cfg(test)]
+mod admission_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
