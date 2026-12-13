@@ -1,3 +1,5 @@
+import { basename } from 'node:path';
+import { sanitizeStem } from '../../src/lib/converter/files';
 import { viewerNotebook } from '../fixtures/pdf-note';
 import { expect, test, type Locator, type Page } from '../fixtures/browser';
 
@@ -307,7 +309,8 @@ test('viewer parses, renders, and exports without an upload', async ({ page }, t
 	const downloadStarted = page.waitForEvent('download');
 	await page.getByRole('button', { name: 'Download SVG', exact: true }).click();
 	const download = await downloadStarted;
-	expect(download.suggestedFilename()).toBe(typeof localFixture === 'string' ? '01-basic-formatting-page-001.svg' : 'viewer-pages-page-001.svg');
+	const filename = typeof localFixture === 'string' ? basename(localFixture) : localFixture.name;
+	expect(download.suggestedFilename()).toBe(`${sanitizeStem(filename)}-page-001.svg`);
 	await expect(page.getByRole('dialog').getByRole('link', { name: 'Star on GitHub' })).toBeVisible();
 	await page.getByRole('button', { name: 'Close', exact: true }).click();
 	const oldPreview = await preview.elementHandle();

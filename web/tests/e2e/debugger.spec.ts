@@ -1,4 +1,4 @@
-import { corpusNotebook, externalNotebook } from '../fixtures/optional-notebooks';
+import { dottedCalibrationNotebook, externalNotebook } from '../fixtures/optional-notebooks';
 import { viewerNotebook } from '../fixtures/pdf-note';
 import { test, expect } from '../fixtures/browser';
 test.beforeEach(async ({ page }) => {
@@ -551,7 +551,7 @@ test.describe('vector replay at high screen density', () => {
 test('dotted fixture shares native geometry between the viewer and replay', async ({
 	page
 }, testInfo) => {
-	const shapes = corpusNotebook('02-shapes-and-dot-calibration.sdocx');
+	const shapes = dottedCalibrationNotebook();
 	const errors: string[] = [];
 	page.on('pageerror', (error) => errors.push(error.message));
 	await page.goto('/');
@@ -622,7 +622,7 @@ test('dotted fixture shares native geometry between the viewer and replay', asyn
 	});
 	expect(replayBackground.template).toEqual(exported.template);
 	expect(replayBackground.paths).toBe(6);
-	// This pinned corpus page has 77 V16 strokes and 3,777 native geometry instances.
+	// This calibration page has 77 V16 strokes and 3,777 native geometry instances.
 	expect(replayBackground.strokes).toBe(77);
 	expect(replayBackground.stamps).toBe(3777);
 	const pixels = await background.evaluate(async element => {

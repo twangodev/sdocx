@@ -67,3 +67,13 @@ bun run build
 bunx playwright install chromium firefox webkit
 bun run test:e2e
 ```
+
+CI fetches the latest [Samsung Notes compatibility corpus](https://huggingface.co/datasets/twangodev/sdocx-compatibility).
+To run the same corpus checks locally, point Playwright at a checkout with Git LFS files downloaded.
+
+```sh
+SDOCX_CORPUS_DIR="$PWD/../hf" bun run test:e2e
+```
+
+Each top-level `.sdocx` file needs a matching `.pdf` export from Samsung Notes.
+The tests compare visible page counts and check SVG, replay, and PDF output across themes.

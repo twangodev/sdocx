@@ -181,7 +181,14 @@ jobs:
           path: web/build
       - name: Install browser engines
         run: bunx playwright install --with-deps chromium firefox webkit
+      - name: Fetch Samsung Notes compatibility corpus
+        run: |
+          GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 https://huggingface.co/datasets/twangodev/sdocx-compatibility.git "$RUNNER_TEMP/sdocx-corpus"
+          git -C "$RUNNER_TEMP/sdocx-corpus" lfs install --local
+          git -C "$RUNNER_TEMP/sdocx-corpus" lfs pull
       - name: Run browser tests
+        env:
+          SDOCX_CORPUS_DIR: ${{ runner.temp }}/sdocx-corpus
         run: bun run test:e2e
 
   deploy-web:
