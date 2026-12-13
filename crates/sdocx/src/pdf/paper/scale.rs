@@ -2,7 +2,9 @@
 
 use std::borrow::Cow;
 
-use crate::{BoundingBox, Document, LayoutDocument, Page, Stroke};
+use crate::{BoundingBox, Document, LayoutPage, Page, Stroke};
+
+use super::{PdfError, admission::paper_records};
 
 #[derive(Clone, Copy)]
 pub(super) struct FixedAxisProfile {
@@ -12,43 +14,27 @@ pub(super) struct FixedAxisProfile {
 
 pub(super) struct NormalizedPaperInputs<'a> {
     pub(super) document: Cow<'a, Document>,
-    pub(super) layout: Cow<'a, LayoutDocument>,
+    pub(super) layout_page: Cow<'a, LayoutPage>,
     pub(super) profile: FixedAxisProfile,
+}
+
+pub(super) fn validate_fixed_axis_size(fixed_axis_size: u32) -> Result<(), PdfError> {
+    if fixed_axis_size <= 31 || fixed_axis_size > i32::MAX as u32 {
+        return Err(PdfError::InvalidPdfPaperFixedAxisSize);
+    }
+    Ok(())
 }
 
 pub(super) fn normalize_for_fixed_axis<'a>(
     document: &'a Document,
-    layout: &'a LayoutDocument,
-    page_indices: &[usize],
+    selected: &'a LayoutPage,
     fixed_axis_size: u32,
-) -> Result<NormalizedPaperInputs<'a>, super::PdfError> {
-    if fixed_axis_size <= 31 || fixed_axis_size > i32::MAX as u32 {
-        return Err(super::PdfError::InvalidPdfPaperFixedAxisSize);
-    }
-    let selected = page_indices
-        .first()
-        .and_then(|index| layout.pages.get(*index))
-        .ok_or(super::PdfError::EmptyDocument)?;
-    let record_count = selected
-        .page
-        .background
-        .pdf_paper
-        .as_ref()
-        .map_or(0, Vec::len);
-    let unsupported = || super::PdfError::UnsupportedPdfPaper {
+) -> Result<NormalizedPaperInputs<'a>, PdfError> {
+    let unsupported = || PdfError::UnsupportedPdfPaper {
         output_page_index: 0,
         source_page_index: selected.source_page_index,
-        record_count,
+        record_count: paper_records(selected).len(),
     };
-    if document.metadata.page_mode != Some(1)
-        || document.metadata.orientation != Some(0)
-        || document.pages.len() != 1
-        || layout.pages.len() != 1
-        || page_indices != [0]
-        || selected.source_page_index != 0
-    {
-        return Err(unsupported());
-    }
     let (source_width, source_height) =
         document.metadata.page_dimensions.ok_or_else(unsupported)?;
     if source_width <= 31
@@ -74,7 +60,7 @@ pub(super) fn normalize_for_fixed_axis<'a>(
     if scale == 1.0 {
         return Ok(NormalizedPaperInputs {
             document: Cow::Borrowed(document),
-            layout: Cow::Borrowed(layout),
+            layout_page: Cow::Borrowed(selected),
             profile,
         });
     }
@@ -90,9 +76,9 @@ pub(super) fn normalize_for_fixed_axis<'a>(
         scale,
     )?;
 
-    let mut normalized_layout = layout.clone();
+    let mut normalized_layout_page = selected.clone();
     normalize_page(
-        &mut normalized_layout.pages[0].page,
+        &mut normalized_layout_page.page,
         fixed_axis_size,
         note_height,
         scale,
@@ -100,7 +86,7 @@ pub(super) fn normalize_for_fixed_axis<'a>(
 
     Ok(NormalizedPaperInputs {
         document: Cow::Owned(normalized_document),
-        layout: Cow::Owned(normalized_layout),
+        layout_page: Cow::Owned(normalized_layout_page),
         profile,
     })
 }
@@ -110,7 +96,7 @@ fn normalize_page(
     fixed_axis_size: u32,
     note_height: u32,
     scale: f32,
-) -> Result<(), super::PdfError> {
+) -> Result<(), PdfError> {
     page.width = fixed_axis_size;
     page.height = note_height;
     page.content_bbox = scale_bbox(page.content_bbox, scale)?;
@@ -120,15 +106,15 @@ fn normalize_page(
     Ok(())
 }
 
-fn normalize_stroke(stroke: &mut Stroke, scale: f32) -> Result<(), super::PdfError> {
+fn normalize_stroke(stroke: &mut Stroke, scale: f32) -> Result<(), PdfError> {
     let scale_f64 = |value: f64| {
         let result = (value as f32) * scale;
         result.is_finite().then_some(f64::from(result))
     };
     stroke.bbox = scale_bbox(stroke.bbox, scale)?;
     for point in &mut stroke.points {
-        point.x = scale_f64(point.x).ok_or(super::PdfError::InvalidPageSize { page_index: 0 })?;
-        point.y = scale_f64(point.y).ok_or(super::PdfError::InvalidPageSize { page_index: 0 })?;
+        point.x = scale_f64(point.x).ok_or(PdfError::InvalidPageSize { page_index: 0 })?;
+        point.y = scale_f64(point.y).ok_or(PdfError::InvalidPageSize { page_index: 0 })?;
     }
     stroke.pen_width = scale_f32(stroke.pen_width, scale)?;
     if let Some(rendering) = &mut stroke.rendering {
@@ -142,29 +128,25 @@ fn normalize_stroke(stroke: &mut Stroke, scale: f32) -> Result<(), super::PdfErr
     Ok(())
 }
 
-fn scale_bbox(bbox: BoundingBox, scale: f32) -> Result<BoundingBox, super::PdfError> {
+fn scale_bbox(bbox: BoundingBox, scale: f32) -> Result<BoundingBox, PdfError> {
     let scale_coordinate = |value: f64| {
         let result = (value as f32) * scale;
         result.is_finite().then_some(f64::from(result))
     };
     Ok(BoundingBox {
-        x_min: scale_coordinate(bbox.x_min)
-            .ok_or(super::PdfError::InvalidPageSize { page_index: 0 })?,
-        y_min: scale_coordinate(bbox.y_min)
-            .ok_or(super::PdfError::InvalidPageSize { page_index: 0 })?,
-        x_max: scale_coordinate(bbox.x_max)
-            .ok_or(super::PdfError::InvalidPageSize { page_index: 0 })?,
-        y_max: scale_coordinate(bbox.y_max)
-            .ok_or(super::PdfError::InvalidPageSize { page_index: 0 })?,
+        x_min: scale_coordinate(bbox.x_min).ok_or(PdfError::InvalidPageSize { page_index: 0 })?,
+        y_min: scale_coordinate(bbox.y_min).ok_or(PdfError::InvalidPageSize { page_index: 0 })?,
+        x_max: scale_coordinate(bbox.x_max).ok_or(PdfError::InvalidPageSize { page_index: 0 })?,
+        y_max: scale_coordinate(bbox.y_max).ok_or(PdfError::InvalidPageSize { page_index: 0 })?,
     })
 }
 
-fn scale_f32(value: f32, scale: f32) -> Result<f32, super::PdfError> {
+fn scale_f32(value: f32, scale: f32) -> Result<f32, PdfError> {
     let result = value * scale;
     result
         .is_finite()
         .then_some(result)
-        .ok_or(super::PdfError::InvalidPageSize { page_index: 0 })
+        .ok_or(PdfError::InvalidPageSize { page_index: 0 })
 }
 
 fn scaled_page_height(source_height: u32, scale: f32, fixed_axis_size: u32) -> Option<u32> {
@@ -180,6 +162,7 @@ fn scaled_page_height(source_height: u32, scale: f32, fixed_axis_size: u32) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::LayoutDocument;
     use crate::{
         DocumentMetadata, ObjectMetadata, PageObject, PdfPaperRecord, PdfPaperRectangle,
         StrokeProperties, StrokeRendering, StrokeStyle,
@@ -302,7 +285,7 @@ mod tests {
     #[test]
     fn fixed_axis_profile_matches_native_f32_scale_and_preserves_source_records() {
         let (document, layout) = scaled_fixture();
-        let normalized = normalize_for_fixed_axis(&document, &layout, &[0], 1_080).unwrap();
+        let normalized = normalize_for_fixed_axis(&document, &layout.pages[0], 1_080).unwrap();
         let scale = 1_080.0_f32 / 1_812.0_f32;
         assert_eq!(scale.to_bits(), 0x3f18_9531);
         assert_eq!(normalized.profile.scale.to_bits(), scale.to_bits());
@@ -320,11 +303,11 @@ mod tests {
             Some((1_080, 1_527))
         );
         assert_eq!(
-            normalized.layout.pages[0].page.background.pdf_paper,
+            normalized.layout_page.page.background.pdf_paper,
             layout.pages[0].page.background.pdf_paper
         );
         let crate::PageObjectContent::Stroke(stroke) =
-            &normalized.layout.pages[0].page.objects[0].content
+            &normalized.layout_page.page.objects[0].content
         else {
             panic!("fixture stroke")
         };
@@ -380,10 +363,9 @@ mod tests {
         assert_eq!(scaled_page_height(4_509, 0.5, 2_256), Some(2_255));
         assert_eq!(scaled_page_height(4_509, 0.5, 2_255), Some(2_254));
         assert_eq!(scaled_page_height(2_147_483_648, 1.0, 2_256), None);
-        let (document, layout) = scaled_fixture();
         assert!(matches!(
-            normalize_for_fixed_axis(&document, &layout, &[0], 31),
-            Err(super::super::PdfError::InvalidPdfPaperFixedAxisSize)
+            validate_fixed_axis_size(31),
+            Err(PdfError::InvalidPdfPaperFixedAxisSize)
         ));
     }
 
@@ -406,11 +388,14 @@ mod tests {
                 .bbox
                 .x_min = stroke.bbox.x_min;
         }
-        let normalized = normalize_for_fixed_axis(&document, &layout, &[0], 1_812).unwrap();
+        let normalized = normalize_for_fixed_axis(&document, &layout.pages[0], 1_812).unwrap();
         assert!(std::ptr::eq(normalized.document.as_ref(), &document));
-        assert!(std::ptr::eq(normalized.layout.as_ref(), &layout));
+        assert!(std::ptr::eq(
+            normalized.layout_page.as_ref(),
+            &layout.pages[0]
+        ));
         let crate::PageObjectContent::Stroke(stroke) =
-            &normalized.layout.pages[0].page.objects[0].content
+            &normalized.layout_page.page.objects[0].content
         else {
             panic!("fixture stroke")
         };
@@ -423,8 +408,8 @@ mod tests {
         let mut mismatched = document;
         mismatched.pages[0].height -= 1;
         assert!(matches!(
-            normalize_for_fixed_axis(&mismatched, &layout, &[0], 1_080),
-            Err(super::super::PdfError::UnsupportedPdfPaper { .. })
+            normalize_for_fixed_axis(&mismatched, &layout.pages[0], 1_080),
+            Err(PdfError::UnsupportedPdfPaper { .. })
         ));
     }
 
@@ -465,9 +450,9 @@ mod tests {
             stroke.pen_width = f32::from_bits(0x40ec302c);
             stroke.rendering.as_mut().unwrap().style.pen_size = Some(f32::from_bits(0x40ec302c));
         }
-        let normalized = normalize_for_fixed_axis(&document, &layout, &[0], 1_080).unwrap();
+        let normalized = normalize_for_fixed_axis(&document, &layout.pages[0], 1_080).unwrap();
         let crate::PageObjectContent::Stroke(stroke) =
-            &normalized.layout.pages[0].page.objects[0].content
+            &normalized.layout_page.page.objects[0].content
         else {
             panic!("fixture stroke")
         };
@@ -538,7 +523,7 @@ mod tests {
             page.height = 16_777_217;
         }
         document.metadata.page_dimensions = Some((1_812, 16_777_217));
-        let normalized = normalize_for_fixed_axis(&document, &layout, &[0], 1_812).unwrap();
+        let normalized = normalize_for_fixed_axis(&document, &layout.pages[0], 1_812).unwrap();
         assert_eq!(
             normalized.document.metadata.page_dimensions,
             Some((1_812, 16_777_217))

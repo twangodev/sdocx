@@ -22,7 +22,6 @@ use crate::{
 mod finalize;
 mod ink_field;
 mod paper;
-mod paper_scale;
 mod svg;
 
 #[cfg(test)]
@@ -316,90 +315,21 @@ pub fn render_layout_pages_pdf_detailed_with_cache_and_progress(
         })
         .collect::<Result<Vec<_>, PdfError>>()?;
 
-    let requested_fixed_axis = pdf_options.pdf_paper_fixed_axis_size;
-    if requested_fixed_axis.is_some_and(|axis| axis <= 31 || axis > i32::MAX as u32) {
-        return Err(PdfError::InvalidPdfPaperFixedAxisSize);
-    }
-    let has_selected_pdf_paper = selected_pages.first().is_some_and(|page| {
-        page.page
-            .background
-            .pdf_paper
-            .as_ref()
-            .is_some_and(|records| !records.is_empty())
-    });
-    let normalized = if has_selected_pdf_paper {
-        requested_fixed_axis
-            .map(|axis| paper_scale::normalize_for_fixed_axis(document, layout, page_indices, axis))
-            .transpose()?
-    } else {
-        None
-    };
     let mut svg_safe_options = render_options.clone();
     svg_safe_options.old_pencil_svg_profile = false;
     let render_options = &svg_safe_options;
-    let (paper_document, paper_layout, paper_profile) = normalized
-        .as_ref()
-        .map(|normalized| {
-            (
-                normalized.document.as_ref(),
-                normalized.layout.as_ref(),
-                Some(normalized.profile),
-            )
-        })
-        .unwrap_or((document, layout, None));
-    let mut paper_cache = DocumentTextCache::for_paper_export();
-    let body_query_snapshot = has_selected_pdf_paper
-        .then(|| {
-            paper_layout.pages.first().and_then(|page| {
-                paper_cache.continuous_body_query_snapshot(
-                    paper_document,
-                    page,
-                    render_options,
-                    fonts,
-                )
-            })
-        })
-        .flatten();
-
-    // A validated SingleX plan owns its expanded physical-page topology. The
-    // normal scene path below remains unchanged for documents without retained
-    // PDF paper, while unsupported retained-paper cases fail closed here.
-    let paper_plan = paper::plan_singlex_pdf_paper(
-        paper_document,
-        paper_layout,
-        page_indices,
-        paper_profile,
-        body_query_snapshot.as_ref(),
-    )
-    .map_err(|error| error.to_pdf_error())?;
-    if let Some(plan) = paper_plan {
-        return paper::render_singlex_pdf_paper_plan(
-            paper_document,
-            paper_layout,
-            plan,
-            render_options,
-            &pdf_options,
-            fonts,
-            &mut paper_cache,
-            observer,
-        );
+    if let Some(output) = paper::render_selected(
+        document,
+        layout,
+        &selected_pages,
+        render_options,
+        &pdf_options,
+        fonts,
+        observer,
+    )? {
+        return Ok(output);
     }
 
-    for (output_page_index, layout_page) in selected_pages.iter().enumerate() {
-        let record_count = layout_page
-            .page
-            .background
-            .pdf_paper
-            .as_ref()
-            .map_or(0, Vec::len);
-        if record_count > 0 {
-            return Err(PdfError::UnsupportedPdfPaper {
-                output_page_index,
-                source_page_index: layout_page.source_page_index,
-                record_count,
-            });
-        }
-    }
     let scenes =
         cache.render_layout_page_scenes(document, &selected_pages, render_options, fonts, observer);
     let bytes = render_scenes_pdf_with_progress(&scenes, &pdf_options, observer)?;
@@ -416,22 +346,7 @@ pub fn render_svg_pages_pdf(
     pages: &[RenderedPage],
     options: &PdfOptions,
 ) -> Result<Vec<u8>, PdfError> {
-    for (output_page_index, page) in pages.iter().enumerate() {
-        let record_count = page
-            .background_diagnostics
-            .iter()
-            .map(|diagnostic| match diagnostic {
-                crate::BackgroundDiagnostic::PdfPaperOmitted { record_count } => *record_count,
-            })
-            .fold(0_usize, usize::saturating_add);
-        if record_count > 0 {
-            return Err(PdfError::UnsupportedPdfPaper {
-                output_page_index,
-                source_page_index: page.source_page_index,
-                record_count,
-            });
-        }
-    }
+    paper::reject_omitted(pages)?;
     render_pages_pdf(
         pages.iter().map(|page| PdfPage {
             page,

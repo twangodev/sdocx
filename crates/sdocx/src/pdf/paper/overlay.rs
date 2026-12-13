@@ -2,7 +2,6 @@
 
 use lopdf::{Dictionary, Stream};
 
-use super::super::{GeneratedPdf, PdfError, PdfOptions, PdfOutput, PdfPageDiagnostics};
 use super::assembly::{
     OutputPage, ValidatedAssemblyInputs, assemble_validated_output_pages, validate_assembly_inputs,
 };
@@ -11,6 +10,7 @@ use super::source_pdf::{
     ParsedPdf, contents_bytes, imported_overlay_placement, note_canvas_to_physical_affine,
     page_geometry,
 };
+use super::{GeneratedPdf, PdfError, PdfOptions, PdfOutput, PdfPageDiagnostics};
 
 struct PaperRunOwner {
     page_index: usize,
@@ -45,9 +45,9 @@ fn consider_paper_run_owner(
 /// Render complete admitted objects into physical-covering per-page scenes, then
 /// graft each scene once over its retained vector source page or continuation page.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::pdf) fn render_singlex_pdf_paper_plan(
+pub(super) fn render_singlex_pdf_paper_plan(
     document: &crate::Document,
-    layout: &crate::LayoutDocument,
+    source_layout: &crate::LayoutPage,
     plan: SingleXPaperPlan,
     render_options: &crate::RenderOptions,
     pdf_options: &PdfOptions,
@@ -58,7 +58,6 @@ pub(in crate::pdf) fn render_singlex_pdf_paper_plan(
     if !pdf_options.dpi.is_finite() || pdf_options.dpi <= 0.0 {
         return Err(PdfError::InvalidDpi);
     }
-    let source_layout = layout.pages.first().ok_or(PdfError::EmptyDocument)?;
     let mut scene_page = crate::LayoutPage {
         source_page_index: source_layout.source_page_index,
         page: crate::Page {

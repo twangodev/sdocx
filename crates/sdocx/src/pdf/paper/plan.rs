@@ -3,8 +3,8 @@
 use crate::PdfPaperRectangle;
 use crate::render::ContinuousBodyQuerySnapshot;
 
+use super::admission::{AdmittedSingleX, ImportedSourcePage, PdfPaperAdmissionError};
 use super::source_pdf::ParsedPdf;
-use super::{AdmittedSingleX, ImportedSourcePage, PdfPaperAdmissionError};
 use super::{segments, selection};
 
 /// A page in the measured SingleX output stream. The native query has already
@@ -19,7 +19,7 @@ pub(super) struct SingleXOutputPage {
     pub(super) selected_objects: Vec<usize>,
 }
 
-pub(in crate::pdf) struct SingleXPaperPlan {
+pub(super) struct SingleXPaperPlan {
     pub(super) parsed_sources: std::collections::BTreeMap<String, ParsedPdf>,
     pub(super) note_width: u32,
     pub(super) note_height: u32,

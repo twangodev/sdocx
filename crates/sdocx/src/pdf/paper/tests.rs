@@ -1,23 +1,77 @@
-use super::*;
-use crate::{
-    ArchiveResource, ArchiveResourceContent, MediaManifest, MediaManifestEntry, PdfOptions,
-    PdfPaperRectangle, RenderedPage,
-};
-use lopdf::{Object, dictionary};
 use std::sync::Arc;
+
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream, content::Content, dictionary};
+
+use crate::{
+    ArchiveResource, ArchiveResourceContent, ArchiveResourceError, DocumentMetadata, MediaManifest,
+    MediaManifestEntry, PdfOptions, PdfPaperRecord, PdfPaperRectangle, RenderedPage,
+};
+
+use super::admission::{
+    PdfPaperAdmissionError, prepare_pdf_paper_records, rich_text_is_benign_blank,
+};
+use super::assembly::{
+    OutputPage, SourcePdf, add_overlay_form, assemble_output_pages, assemble_prepared_output_pages,
+    form_number, struct_parent_tree, supported_source_catalog,
+};
+use super::overlay::{constrain_overlay_page_in_document, render_singlex_pdf_paper_plan};
+use super::plan::{SingleXOutputPage, SingleXPaperPlan, native_surface_height};
+use super::source_pdf::{
+    ParsedPdf, content_items, contents_bytes, deref, imported_overlay_placement, inherited,
+    obj_dict, page_geometry, page_rotation, page_user_unit, rect_value,
+};
+
+const SDK_OVERLAY_PDF_UNITS_PER_NOTE_UNIT_AT_96_DPI: f64 = 0.75;
+
+/// Wrap a full-note overlay with an independent physical page box and clip. The scene
+/// retains complete selected object paths; only the PDF page's physical surface clips ink.
+fn constrain_overlay_page(
+    bytes: &[u8],
+    page_number: u32,
+    query_offset: i32,
+    note_width: i32,
+    note_height: i32,
+    physical_size: [i32; 2],
+    overlay_pdf_units_per_note_unit: f64,
+) -> Result<Vec<u8>, String> {
+    let mut pdf = Document::load_mem(bytes)
+        .map(ParsedPdf::new)
+        .map_err(|error| error.to_string())?;
+    constrain_overlay_page_in_document(
+        &mut pdf,
+        page_number,
+        query_offset,
+        note_width,
+        note_height,
+        physical_size,
+        overlay_pdf_units_per_note_unit,
+    )?;
+    let mut output = Vec::new();
+    pdf.doc
+        .save_to(&mut output)
+        .map_err(|error| error.to_string())?;
+    Ok(output)
+}
+
+fn transform_point(matrix: [f64; 6], point: [f64; 2]) -> [f64; 2] {
+    [
+        matrix[0] * point[0] + matrix[2] * point[1] + matrix[4],
+        matrix[1] * point[0] + matrix[3] * point[1] + matrix[5],
+    ]
+}
 
 fn assert_modern_pdf_serialization(doc: &Document) {
     assert_eq!(doc.version, "1.7");
     assert!(doc.objects.values().any(|object| matches!(
-            object,
-            Object::Stream(stream)
-                if stream.dict.get(b"Type").and_then(Object::as_name).is_ok_and(|name| name == b"ObjStm")
-        )), "final output should use compressed object streams");
+        object,
+        Object::Stream(stream)
+            if stream.dict.get(b"Type").and_then(Object::as_name).is_ok_and(|name| name == b"ObjStm")
+    )), "final output should use compressed object streams");
     assert!(doc.objects.values().any(|object| matches!(
-            object,
-            Object::Stream(stream)
-                if stream.dict.get(b"Type").and_then(Object::as_name).is_ok_and(|name| name == b"XRef")
-        )), "final output should use a cross-reference stream");
+        object,
+        Object::Stream(stream)
+            if stream.dict.get(b"Type").and_then(Object::as_name).is_ok_and(|name| name == b"XRef")
+    )), "final output should use a cross-reference stream");
 }
 
 fn blank_rich_text(text: &str) -> crate::RichTextBox {
@@ -168,9 +222,9 @@ fn source_pdf() -> Vec<u8> {
         b"q 0 1 0 rg 0 0 20 12 re f Q".to_vec(),
     ));
     let stamp_id = pdf.add_object(dictionary! {
-            "Type" => "Annot", "Subtype" => "Stamp", "Rect" => vec![4.into(), 4.into(), 24.into(), 16.into()],
-            "F" => 4, "AP" => dictionary! { "N" => appearance_id },
-        });
+        "Type" => "Annot", "Subtype" => "Stamp", "Rect" => vec![4.into(), 4.into(), 24.into(), 16.into()],
+        "F" => 4, "AP" => dictionary! { "N" => appearance_id },
+    });
     let shared_resources = dictionary! {
         "Font" => dictionary! { "F1" => font_id },
         "Properties" => dictionary! { "Layer" => ocg_id },
@@ -182,12 +236,12 @@ fn source_pdf() -> Vec<u8> {
             .to_vec(),
     ));
     let first_id = pdf.add_object(dictionary! {
-            "Type" => "Page", "Parent" => pages_id, "Contents" => first_content,
-            "CropBox" => vec![10.into(), 12.into(), 190.into(), 148.into()],
-            "Rotate" => 90, "UserUnit" => 2,
-            "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceCMYK", "I" => false, "K" => true },
-            "Annots" => vec![stamp_id.into()], "StructParents" => 21,
-        });
+        "Type" => "Page", "Parent" => pages_id, "Contents" => first_content,
+        "CropBox" => vec![10.into(), 12.into(), 190.into(), 148.into()],
+        "Rotate" => 90, "UserUnit" => 2,
+        "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceCMYK", "I" => false, "K" => true },
+        "Annots" => vec![stamp_id.into()], "StructParents" => 21,
+    });
 
     let mut second_a = Stream::new(
         Dictionary::new(),
@@ -247,17 +301,17 @@ fn source_pdf() -> Vec<u8> {
 
 fn sdk_overlay_pdf() -> Vec<u8> {
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="150" height="115">
-          <defs>
-            <radialGradient id="shade"><stop offset="0" stop-color="#e02030" stop-opacity=".2"/><stop offset="1" stop-color="#2040e0" stop-opacity=".9"/></radialGradient>
-            <mask id="fade"><circle cx="75" cy="55" r="48" fill="url(#shade)"/></mask>
-          </defs>
-          <rect x="10" y="10" width="130" height="90" fill="#eeeeee"/>
-          <g mask="url(#fade)" opacity=".8"><circle cx="75" cy="55" r="48" fill="#40b070"/></g>
-          <text x="8" y="110" font-family="sans-serif" font-size="10">SDK vector overlay</text>
-        </svg>"##;
+      <defs>
+        <radialGradient id="shade"><stop offset="0" stop-color="#e02030" stop-opacity=".2"/><stop offset="1" stop-color="#2040e0" stop-opacity=".9"/></radialGradient>
+        <mask id="fade"><circle cx="75" cy="55" r="48" fill="url(#shade)"/></mask>
+      </defs>
+      <rect x="10" y="10" width="130" height="90" fill="#eeeeee"/>
+      <g mask="url(#fade)" opacity=".8"><circle cx="75" cy="55" r="48" fill="#40b070"/></g>
+      <text x="8" y="110" font-family="sans-serif" font-size="10">SDK vector overlay</text>
+    </svg>"##;
     let page = RenderedPage::new(0, 150, 115, svg);
     let options = PdfOptions::new(Arc::new(crate::pdf::fontdb::Database::new()));
-    super::super::render_svg_pages_pdf(&[page], &options).unwrap()
+    crate::pdf::render_svg_pages_pdf(&[page], &options).unwrap()
 }
 
 #[test]
@@ -359,8 +413,8 @@ fn form_numbers_survive_pdf_serialization_and_reload() {
     let values = [16_777_217.0, i64::MIN as f64, 0.5, 1.0 / 3.0];
     let mut doc = Document::with_version("1.7");
     let root = doc.add_object(dictionary! {
-            "Values" => values.iter().map(|value| form_number(*value)).collect::<Result<Vec<_>, _>>().unwrap(),
-        });
+        "Values" => values.iter().map(|value| form_number(*value)).collect::<Result<Vec<_>, _>>().unwrap(),
+    });
     doc.trailer.set("Root", root);
     let mut bytes = Vec::new();
     doc.save_to(&mut bytes).unwrap();
@@ -422,11 +476,11 @@ fn native_singlex_physical_surface_height_uses_checked_integer_truncation() {
 #[test]
 fn continuation_surface_clips_full_crossing_path_at_physical_bottom() {
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1812" height="15372" viewBox="0 0 1812 15372">
-          <path d="M 100 3007 L 100 3025" fill="none" stroke="#111111" stroke-width="2"/>
-        </svg>"##;
+      <path d="M 100 3007 L 100 3025" fill="none" stroke="#111111" stroke-width="2"/>
+    </svg>"##;
     let overlay = RenderedPage::new(0, 1812, 15372, svg);
     let options = PdfOptions::new(Arc::new(crate::pdf::fontdb::Database::new()));
-    let full_note_pdf = super::super::render_svg_pages_pdf(&[overlay], &options).unwrap();
+    let full_note_pdf = crate::pdf::render_svg_pages_pdf(&[overlay], &options).unwrap();
     let original = Document::load_mem(&full_note_pdf).unwrap();
     let original_page = original.get_dictionary(original.get_pages()[&1]).unwrap();
     let geometry = page_geometry(&original, original_page).unwrap();
@@ -630,7 +684,7 @@ fn sdk_noop_overlay_pdf() -> Vec<u8> {
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="150" height="115"/>"#,
     );
     let options = PdfOptions::new(Arc::new(crate::pdf::fontdb::Database::new()));
-    super::super::render_svg_pages_pdf(&[page], &options).unwrap()
+    crate::pdf::render_svg_pages_pdf(&[page], &options).unwrap()
 }
 
 fn color_stroke(color: crate::Color, y: f64) -> crate::PageObject {
@@ -784,23 +838,23 @@ fn sliced_singlex_scenes_retain_validated_body_image_and_selected_stroke_order()
         gravity: None,
     };
     let document = crate::Document {
-            pages: vec![page],
-            metadata: crate::DocumentMetadata {
-                page_mode: Some(1),
-                orientation: Some(0),
-                page_dimensions: Some((1_812, 7_000)),
-                default_page_dimensions: Some((1_080, 1_527)),
-                flow_dimensions: Some((1_080, 7_000)),
-                note_text: Some(body),
-                media_assets: vec![crate::MediaAsset {
-                    name: "0.svg".to_owned(),
-                    archive_id: Some(0),
-                    mime_type: "image/svg+xml".to_owned(),
-                    data: br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff0000"/></svg>"##.to_vec(),
-                }],
-                ..crate::DocumentMetadata::default()
-            },
-        };
+        pages: vec![page],
+        metadata: crate::DocumentMetadata {
+            page_mode: Some(1),
+            orientation: Some(0),
+            page_dimensions: Some((1_812, 7_000)),
+            default_page_dimensions: Some((1_080, 1_527)),
+            flow_dimensions: Some((1_080, 7_000)),
+            note_text: Some(body),
+            media_assets: vec![crate::MediaAsset {
+                name: "0.svg".to_owned(),
+                archive_id: Some(0),
+                mime_type: "image/svg+xml".to_owned(),
+                data: br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff0000"/></svg>"##.to_vec(),
+            }],
+            ..crate::DocumentMetadata::default()
+        },
+    };
     let mut layout = crate::layout_document(&document);
     let layout_page = &mut layout.pages[0];
     let generated_inspection_index = layout_page.body_text_slice().unwrap().object_index;
@@ -836,7 +890,7 @@ fn sliced_singlex_scenes_retain_validated_body_image_and_selected_stroke_order()
     let mut cache = crate::render::DocumentTextCache::default();
     let output = render_singlex_pdf_paper_plan(
         &document,
-        &layout,
+        &layout.pages[0],
         plan,
         &crate::RenderOptions::default(),
         &PdfOptions::from_font_book(&fonts),
