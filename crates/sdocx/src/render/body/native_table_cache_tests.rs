@@ -1,9 +1,11 @@
-use super::*;
+use crate::render::*;
+use crate::{PageObject, PageObjectContent};
+use std::rc::Rc;
 
 #[test]
 fn original_page_objects_withdraw_and_restore_native_clip_provenance() {
     let mut document = crate::parse_bytes(include_bytes!(
-        "../../tests/fixtures/native_body_table.sdocx"
+        "../../../tests/fixtures/native_body_table.sdocx"
     ))
     .unwrap();
     let fonts = fonts::FontBook::default();

@@ -1,10 +1,12 @@
-use super::*;
 use crate::fonts::FontBook;
+use crate::render::text::{TextRenderer, paint_text_layout, paint_text_layout_with_target};
+use crate::render::vector::{Group, Styled, Transform};
+use crate::render::*;
 use sha2::{Digest, Sha256};
 
 #[test]
 fn parsed_consecutive_newlines_preserve_certified_cell_positions() {
-    let bytes = include_bytes!("../../tests/fixtures/native_cell_consecutive.sdocx");
+    let bytes = include_bytes!("../../../tests/fixtures/native_cell_consecutive.sdocx");
     assert_eq!(
         format!("{:x}", Sha256::digest(bytes)),
         "6fd7a46b894e5640c321af751f1d63e52cb7964fd6f23e6ff3c33a0cd12d1e8d"
@@ -365,7 +367,7 @@ fn public_document_render_activates_the_captured_parent_clips() {
 
 #[test]
 fn parsed_document_exports_preserve_the_captured_parent_clips() {
-    let bytes = include_bytes!("../../tests/fixtures/native_body_table.sdocx");
+    let bytes = include_bytes!("../../../tests/fixtures/native_body_table.sdocx");
     assert_eq!(
         format!("{:x}", Sha256::digest(bytes)),
         "68d94a73f18d44e28ecc41de819171f01fbca2d497808680797a2ecc654e735a"
@@ -405,14 +407,14 @@ fn parsed_document_exports_preserve_the_captured_parent_clips() {
 
 #[test]
 fn parsed_explicit_parent_font_preserves_geometry_without_certifying_its_style() {
-    let bytes = include_bytes!("../../tests/fixtures/native_body_table_explicit_font.sdocx");
+    let bytes = include_bytes!("../../../tests/fixtures/native_body_table_explicit_font.sdocx");
     assert_eq!(
         format!("{:x}", Sha256::digest(bytes)),
         "5db6e8396fdf313badce5770b387c37626d223dfeed52c59cc54d8b368b29345"
     );
     let explicit = crate::parse_bytes(bytes).unwrap();
     let default = crate::parse_bytes(include_bytes!(
-        "../../tests/fixtures/native_body_table.sdocx"
+        "../../../tests/fixtures/native_body_table.sdocx"
     ))
     .unwrap();
     let fonts = FontBook::default();

@@ -430,16 +430,16 @@ fn parsed_saved_page_sections_remain_separate_from_measured_page_ownership() {
         Err(NativePageIndexUnavailable::OutsideCertificate)
     ));
     let plan = &cache.plans[0].1;
-    let settings = super::super::text::TextSettings::from_document(&document.metadata);
-    let styled = super::super::text::StyledText::new(
+    let settings = crate::render::text::TextSettings::from_document(&document.metadata);
+    let styled = crate::render::text::StyledText::new(
         &plan.text,
-        super::super::text::TextContext::Flow,
+        crate::render::text::TextContext::Flow,
         settings,
     );
-    let renderer = super::super::text::TextRenderer::new(settings, &fonts);
-    let existing = super::super::text::layout_capture_text(
+    let renderer = crate::render::text::TextRenderer::new(settings, &fonts);
+    let existing = crate::render::text::layout_capture_text(
         &styled,
-        super::super::text::TextFrame {
+        crate::render::text::TextFrame {
             bbox: crate::BoundingBox {
                 x_min: 0.0,
                 y_min: 0.0,
@@ -449,10 +449,10 @@ fn parsed_saved_page_sections_remain_separate_from_measured_page_ownership() {
             gravity: None,
             exclusions: &[],
         },
-        super::super::RenderTheme::for_canvas(false),
+        crate::render::RenderTheme::for_canvas(false),
         &renderer,
     );
-    let positions = |layout: &super::super::text::TextLayout| {
+    let positions = |layout: &crate::render::text::TextLayout| {
         layout
             .lines
             .iter()

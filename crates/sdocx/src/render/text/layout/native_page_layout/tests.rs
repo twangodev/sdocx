@@ -71,8 +71,7 @@ fn scale_three_explicit_font_lines_match_native_bands_and_visibility() {
         assert_eq!(line.background.map(f32::to_bits), rect);
     }
     let query =
-        crate::render::body_query::ContinuousBodyQuerySnapshot::from_native_text(&content, &native)
-            .unwrap();
+        crate::render::ContinuousBodyQuerySnapshot::from_native_text(&content, &native).unwrap();
     assert!(query.query([0.0, 201.5, 300.0, 202.5]).visible);
     assert!(!query.query([0.0, 202.5, 300.0, 203.5]).visible);
 }
@@ -182,11 +181,9 @@ fn certified_ascii_body_query_matches_native_boundary_visibility() {
         RenderTheme::for_canvas(false),
         &renderer,
     );
-    let query = crate::render::body_query::ContinuousBodyQuerySnapshot::from_native_text(
-        &content,
-        &native.unwrap(),
-    )
-    .unwrap();
+    let query =
+        crate::render::ContinuousBodyQuerySnapshot::from_native_text(&content, &native.unwrap())
+            .unwrap();
     for (top, bottom, visible) in [
         (-1.0, 0.0, false),
         (0.0, 1.0, true),

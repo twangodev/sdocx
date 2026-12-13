@@ -1,9 +1,46 @@
 use crate::{
-    Document, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType, ParagraphAlignment,
-    RichTextBox, RichTextObjectContent, RichTextParagraphType, RichTextSpanType,
+    BoundingBox, Document, LayoutPage, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
+    ObjectType, PageMode, ParagraphAlignment, RichTextBox, RichTextObjectContent,
+    RichTextParagraphType, RichTextSpanType,
 };
 
-use super::PreparedBodyPlan;
+use super::super::fonts::FontBook;
+use super::super::options::RenderOptions;
+use super::super::text::{NativePageLayout, line_alignment_offset};
+use super::{DocumentTextCache, PreparedBodyPlan, PreparedBodyText, page_text_renderer};
+use crate::theme::RenderTheme;
+
+impl DocumentTextCache {
+    /// Snapshot the bounded continuous-body line query over the same cached
+    /// plan used by page rendering. Callers must pass their normalized scene
+    /// document and page, if they render a normalized scene.
+    pub(crate) fn continuous_body_query_snapshot(
+        &mut self,
+        document: &Document,
+        layout_page: &LayoutPage,
+        options: &RenderOptions,
+        fonts: &FontBook,
+    ) -> Option<ContinuousBodyQuerySnapshot> {
+        let source_flow_width = document.metadata.flow_dimensions.map(|(width, _)| width);
+        if document.metadata.page_mode() != Some(PageMode::ContinuousCanvas)
+            || source_flow_width.is_none_or(|width| width == 0 || width != layout_page.page.width)
+            || layout_page.single_page_continuous_body(document).is_none()
+        {
+            return None;
+        }
+        self.bind(document, options, fonts);
+        let theme = RenderTheme::resolve(&layout_page.page, &document.metadata, options.color_mode);
+        let renderer = page_text_renderer(document, layout_page, options, fonts);
+        let body = PreparedBodyText::new(document, layout_page, theme, &renderer, self, None)?;
+        body.plan
+            .native_query_layout
+            .as_ref()
+            .and_then(|layout| {
+                ContinuousBodyQuerySnapshot::from_native_text(&body.plan.text, layout)
+            })
+            .or_else(|| ContinuousBodyQuerySnapshot::from_plan(&body.plan, document))
+    }
+}
 
 /// Native-style result for one full-width body query band.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,7 +59,7 @@ struct BodyQueryLine {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct BodyQueryImageAnchor {
+pub(in crate::render) struct BodyQueryImageAnchor {
     source_index: usize,
     span_index: usize,
 }
@@ -34,9 +71,9 @@ pub(crate) struct ContinuousBodyQuerySnapshot {
 }
 
 impl ContinuousBodyQuerySnapshot {
-    pub(super) fn from_native_text(
+    pub(in crate::render) fn from_native_text(
         text: &RichTextBox,
-        layout: &super::text::NativePageLayout,
+        layout: &NativePageLayout,
     ) -> Option<Self> {
         let utf16 = text.text.encode_utf16().collect::<Vec<_>>();
         let mut lines = Vec::with_capacity(layout.lines.len());
@@ -65,7 +102,7 @@ impl ContinuousBodyQuerySnapshot {
         (!lines.is_empty()).then_some(Self { lines })
     }
 
-    pub(super) fn from_plan(plan: &PreparedBodyPlan, document: &Document) -> Option<Self> {
+    fn from_plan(plan: &PreparedBodyPlan, document: &Document) -> Option<Self> {
         let anchors = query_image_sources(&plan.text, document)?;
         if !plan.object_issues.is_empty() {
             return None;
@@ -78,8 +115,7 @@ impl ContinuousBodyQuerySnapshot {
         let mut owner_counts = vec![0_u8; source_by_span.len()];
         let mut lines = Vec::with_capacity(plan.layout.lines.len());
         for (index, line) in plan.layout.lines.iter().enumerate() {
-            let x = line.x
-                + super::text::line_alignment_offset(line.line.advance, line.width, line.alignment);
+            let x = line.x + line_alignment_offset(line.line.advance, line.width, line.alignment);
             let first_empty_line = index == 0
                 && line.line.source.is_empty()
                 && line.line.objects.is_empty()
@@ -169,7 +205,7 @@ impl ContinuousBodyQuerySnapshot {
     }
 }
 
-pub(super) fn query_image_sources(
+pub(in crate::render) fn query_image_sources(
     text: &RichTextBox,
     document: &Document,
 ) -> Option<Vec<BodyQueryImageAnchor>> {
@@ -179,7 +215,7 @@ pub(super) fn query_image_sources(
         .any(|character| !matches!(character, '\n' | '\u{fffc}'))
         || !text.runs.is_empty()
         || text.text_area_type.is_some()
-        || text.bbox != crate::BoundingBox::default()
+        || text.bbox != BoundingBox::default()
         || text.rotation_degrees.is_some()
         || text.highlight_color.is_some()
         || text.underline

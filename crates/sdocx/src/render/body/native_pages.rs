@@ -1,8 +1,8 @@
-use super::text::{
+use crate::Document;
+use crate::render::text::{
     NativePageIndexUnavailable, NativePageLayout, NativePageLineRange, NativePageRecord,
     NativePageSections,
 };
-use crate::Document;
 
 pub(super) struct NativeBodyPages {
     pages: Vec<NativePageLineRange>,
