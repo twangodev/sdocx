@@ -7,9 +7,11 @@ use crate::types::{
     Document, Page, PageElement, RichTextBox, RichTextObjectContent, RichTextParagraphType,
 };
 
+mod page_selection;
 mod source_identity;
 mod text_slice;
 
+pub use page_selection::{PageSelectionError, parse_page_selection};
 use source_identity::SourceSnapshot;
 pub(crate) use source_identity::same_text_source;
 

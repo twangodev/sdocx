@@ -41,7 +41,6 @@ mod object_flexible;
 mod page;
 mod page_background;
 mod page_objects;
-mod page_selection;
 #[cfg(feature = "pdf")]
 pub mod pdf;
 mod progress;
@@ -82,7 +81,7 @@ pub use integrity::{IntegrityCounts, IntegrityReport};
 pub use layer::LayerMetadata;
 pub use layout::{
     BodyTextCaptureWindow, BodyTextReflow, BodyTextSlice, LayoutDocument, LayoutPage,
-    layout_document, layout_document_with_progress,
+    PageSelectionError, layout_document, layout_document_with_progress, parse_page_selection,
 };
 pub use math::{MathAngleType, MathMargins, MathMetadata, PlotGraph, PlotMetadata};
 pub use media::{
@@ -100,7 +99,6 @@ pub use object_flexible::{
     ObjectPageSize, ObjectRenderLayer, ObjectSize, ObjectSpanSnapshot,
 };
 pub use page_objects::{PageObject, PageObjectContent};
-pub use page_selection::{PageSelectionError, parse_page_selection};
 #[cfg(feature = "pdf")]
 pub use pdf::{
     PdfError, PdfOptions, PdfOutput, PdfPageDiagnostics, render_document_pdf,
