@@ -21,10 +21,8 @@ use crate::{
 
 mod finalize;
 mod ink_field;
+mod paper;
 mod paper_scale;
-mod paper_segments;
-mod paper_selection;
-mod paper_support;
 mod svg;
 
 #[cfg(test)]
@@ -366,7 +364,7 @@ pub fn render_layout_pages_pdf_detailed_with_cache_and_progress(
     // A validated SingleX plan owns its expanded physical-page topology. The
     // normal scene path below remains unchanged for documents without retained
     // PDF paper, while unsupported retained-paper cases fail closed here.
-    let paper_plan = paper_support::plan_singlex_pdf_paper(
+    let paper_plan = paper::plan_singlex_pdf_paper(
         paper_document,
         paper_layout,
         page_indices,
@@ -375,7 +373,7 @@ pub fn render_layout_pages_pdf_detailed_with_cache_and_progress(
     )
     .map_err(|error| error.to_pdf_error())?;
     if let Some(plan) = paper_plan {
-        return paper_support::render_singlex_pdf_paper_plan(
+        return paper::render_singlex_pdf_paper_plan(
             paper_document,
             paper_layout,
             plan,

@@ -1,13 +1,16 @@
 //! Private source-preserving PDF paper grafting and SingleX planning support.
 
+#[path = "paper/assembly/graph_import.rs"]
 mod graph_import;
+mod segments;
+mod selection;
+#[path = "paper/assembly/tagged_output.rs"]
 mod tagged_output;
 
 use graph_import::{GraphCloner, SourceImport};
 use std::collections::{HashMap, HashSet};
 use tagged_output::{TaggedOutput, TaggedOverlay};
 
-use super::{paper_segments, paper_selection};
 use crate::render::ContinuousBodyQuerySnapshot;
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, content::Content, dictionary};
@@ -970,13 +973,13 @@ fn plan_admitted_singlex_pdf_paper(
     struct BodyQueries<'a> {
         snapshot: Option<&'a ContinuousBodyQuerySnapshot>,
     }
-    impl paper_segments::SegmentQueries for BodyQueries<'_> {
+    impl segments::SegmentQueries for BodyQueries<'_> {
         fn body_cut(
             &self,
             band: [f32; 4],
-        ) -> Result<paper_segments::BodyCutObservation, paper_segments::PlanError> {
+        ) -> Result<segments::BodyCutObservation, segments::PlanError> {
             let Some(snapshot) = self.snapshot else {
-                return Ok(paper_segments::BodyCutObservation {
+                return Ok(segments::BodyCutObservation {
                     visible: false,
                     line_index: None,
                     line_count: 0,
@@ -984,15 +987,15 @@ fn plan_admitted_singlex_pdf_paper(
                 });
             };
             let observation: crate::render::BodyQueryObservation = snapshot.query(band);
-            Ok(paper_segments::BodyCutObservation {
+            Ok(segments::BodyCutObservation {
                 visible: observation.visible,
                 line_index: observation
                     .line_index
                     .map(i32::try_from)
                     .transpose()
-                    .map_err(|_| paper_segments::PlanError::ArithmeticOverflow)?,
+                    .map_err(|_| segments::PlanError::ArithmeticOverflow)?,
                 line_count: i32::try_from(observation.line_count)
-                    .map_err(|_| paper_segments::PlanError::ArithmeticOverflow)?,
+                    .map_err(|_| segments::PlanError::ArithmeticOverflow)?,
                 line_rect: observation.line_rect,
             })
         }
@@ -1001,11 +1004,11 @@ fn plan_admitted_singlex_pdf_paper(
         .iter()
         .enumerate()
         .map(|(record_index, record)| {
-            Ok(paper_segments::ResolvedRecord {
+            Ok(segments::ResolvedRecord {
                 source_key: &record.source.source_key,
                 page_index: record.source.source_page_index,
                 rectangle: {
-                    let rectangle = paper_segments::RuntimeRect::from_saved(record.saved_rectangle)
+                    let rectangle = segments::RuntimeRect::from_saved(record.saved_rectangle)
                         .map_err(|_| {
                             reject(record_index, "PDF-paper record geometry is invalid")
                         })?;
@@ -1024,7 +1027,7 @@ fn plan_admitted_singlex_pdf_paper(
         i32::try_from(note_width).map_err(|_| reject(0, "note width exceeds native range"))?;
     let note_height_i32 =
         i32::try_from(note_height).map_err(|_| reject(0, "note height exceeds native range"))?;
-    let segments = paper_segments::plan_segments(
+    let segments = segments::plan_segments(
         note_width_i32,
         note_height_i32,
         default_height_i32,
@@ -1040,7 +1043,7 @@ fn plan_admitted_singlex_pdf_paper(
     let mut imported_record_count = 0_usize;
     let mut ordinary_pages_started = false;
     for segment in segments {
-        let imported = matches!(segment, paper_segments::Segment::Imported(_));
+        let imported = matches!(segment, segments::Segment::Imported(_));
         if imported && ordinary_pages_started {
             return Err(reject(
                 output_pages.len(),
@@ -1099,10 +1102,10 @@ fn plan_admitted_singlex_pdf_paper(
             ];
             let mut selected_objects = Vec::new();
             for (object_index, stroke) in &source_strokes {
-                match paper_selection::admit_stroke(stroke, query) {
-                    paper_selection::StrokeAdmission::Admit => selected_objects.push(*object_index),
-                    paper_selection::StrokeAdmission::Reject => {}
-                    paper_selection::StrokeAdmission::Unsupported(_) => {
+                match selection::admit_stroke(stroke, query) {
+                    selection::StrokeAdmission::Admit => selected_objects.push(*object_index),
+                    selection::StrokeAdmission::Reject => {}
+                    selection::StrokeAdmission::Unsupported(_) => {
                         return Err(reject(
                             output_pages.len(),
                             "stroke admission geometry is unsupported",
