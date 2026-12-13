@@ -11,6 +11,7 @@ use super::RenderTheme;
 mod background;
 mod bidi;
 mod breaks;
+mod drawing;
 mod layout;
 mod measurement;
 #[cfg(feature = "pdf")]
@@ -29,8 +30,14 @@ mod pagination;
 mod paint;
 mod resources;
 mod styles;
+mod visible_sources;
 mod wrapping;
 pub(super) use background::render_line_backgrounds;
+pub(super) use drawing::{
+    FLOW_HORIZONTAL_PADDING, is_preparation_issue, paint_text_layout,
+    paint_text_layout_in_viewport, paint_text_layout_with_target, render_flow_line,
+    render_placed_text, render_text_box, render_text_frame,
+};
 #[cfg(test)]
 pub(super) use layout::NativeGlyphBaselineProjection;
 pub(super) use layout::layout_capture_text;
@@ -60,6 +67,7 @@ pub(super) use resources::{
     SourceObjectDiagnostic, SourceOwner, SourceTextDiagnostic, TextRenderer,
 };
 pub use resources::{TextDiagnostic, TextDiagnosticKind};
+pub(super) use visible_sources::VisibleTextSources;
 pub(super) use wrapping::{PositionedObject, WrappedLine, unmeasured_paragraph, wrap_paragraph};
 
 pub(super) const DEFAULT_FONT_SIZE: f32 = 17.0;

@@ -1,8 +1,12 @@
-use crate::render::table;
+use crate::render::text::{
+    self, StyledText, TextContext, TextRenderer, paint_text_layout_with_target, render_text_frame,
+};
+use crate::render::vector::{
+    Clip, ClipPath, Definitions, Group, Line, ObjectKind, Paint, Scene, Styled, color_hex, decimal,
+};
 use crate::render::{
-    Clip, ClipPath, Definitions, Group, Line, ObjectDiagnostic, ObjectDiagnosticKind, ObjectKind,
-    Paint, RenderTheme, Scene, Styled, StyledText, TextContext, TextRenderer, argb_rgb, color_hex,
-    decimal, paint_text_layout_with_target, rectangle, render_text_frame, text, viewport::Viewport,
+    ObjectDiagnostic, ObjectDiagnosticKind, RenderTheme, argb_rgb, rectangle, table,
+    viewport::Viewport,
 };
 use crate::{BoundingBox, MediaAsset};
 

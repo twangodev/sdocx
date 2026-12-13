@@ -15,7 +15,9 @@ use super::vector::{
     Data, Group, LineJoin, ObjectKind, Paint, Path, Rectangle, Scene, Styled, Transform, color_hex,
     decimal,
 };
-use super::{RenderTheme, argb_rgb, paint_text_layout_in_viewport, rectangle, viewport::Viewport};
+use super::{
+    RenderTheme, argb_rgb, rectangle, text::paint_text_layout_in_viewport, viewport::Viewport,
+};
 
 pub(super) struct PreparedCode {
     copy: BoundingBox,

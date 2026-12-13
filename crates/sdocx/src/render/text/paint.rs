@@ -3,11 +3,12 @@ use std::{cell::OnceCell, ops::Range};
 use crate::fonts::{FontSynthesis, fontdb};
 use unicode_bidi::{BidiClass, bidi_class};
 
+use super::drawing::{push_text_span, render_flow_line, styled_tspan};
+use crate::render::RenderTheme;
 use crate::render::vector::{
     Data, FontFamily, Group, Paint, Path, Rectangle, Scene, Styled, Text, TextAnchor, Transform,
     decimal,
 };
-use crate::render::{RenderTheme, push_text_span, render_flow_line, styled_tspan};
 use crate::{ParagraphAlignment, PredefinedTextStyle};
 
 use super::NativeTextVisualTransform;

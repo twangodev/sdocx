@@ -21,14 +21,14 @@ mod themes;
 
 use super::{RenderOptions, RenderTheme, render_document_svg, render_layout_page_svg};
 use crate::{
-    BoundingBox, Color, Document, DocumentMetadata, Page, PageElement, Point, RichTextBox,
-    RichTextSection, Stroke, StrokeProperties, StrokeRendering, StrokeStyle, layout_document,
+    BoundingBox, Color, Document, DocumentMetadata, Page, Point, RichTextBox, Stroke,
+    StrokeProperties, StrokeRendering, StrokeStyle, layout_document,
 };
 
 #[cfg(feature = "pdf")]
 use crate::{
-    MediaAsset, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType, PageObjectContent,
-    PlacedImage, RichTextObjectContent, RichTextObjectSpan,
+    MediaAsset, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType, PageElement,
+    PageObjectContent, PlacedImage, RichTextObjectContent, RichTextObjectSpan, RichTextSection,
 };
 
 #[cfg(feature = "pdf")]
