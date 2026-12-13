@@ -57,7 +57,7 @@ impl RichTextBox {
                 }
                 let start = run.start.max(slice.characters.start);
                 let end = run.end.min(slice.characters.end);
-                (start < end).then(|| crate::types::RichTextRun {
+                (start < end).then(|| crate::RichTextRun {
                     start: start - slice.characters.start,
                     end: end - slice.characters.start,
                     bold: run.bold,
@@ -99,7 +99,7 @@ impl RichTextBox {
             .collect();
 
         let text = slice.text.to_owned();
-        let text_sections = vec![crate::types::RichTextSection {
+        let text_sections = vec![crate::RichTextSection {
             start_utf16: 0,
             length_utf16: slice.length_utf16,
         }];

@@ -1,5 +1,5 @@
+use super::body_text::{native_capture_window, section_char_range};
 use super::layout_document;
-use super::{native_capture_window, section_char_range};
 use crate::text_index::TextIndex;
 use crate::{
     BoundingBox, Document, DocumentMetadata, Page, PageElement, PageObjectContent, RichTextBox,
