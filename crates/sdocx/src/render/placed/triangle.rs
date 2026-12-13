@@ -1,4 +1,4 @@
-use crate::{NativeShape, shape::NativePathCommand};
+use crate::{NativeShape, decode::shape::NativePathCommand};
 
 use super::native::{NativeRect, TemplatePath, clamp_horizontal};
 use super::{ShapeTextFrameIssue, TextInsets};

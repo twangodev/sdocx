@@ -1,8 +1,8 @@
-use crate::decode::binary::Reader;
-use crate::decode::frame::{Frame, Mask};
-use crate::decode::note::parse_shape_text;
-use crate::decode::object::{ObjectPlacement, read_bbox};
-use crate::shape_paint_source::{
+use super::binary::Reader;
+use super::frame::{Frame, Mask};
+use super::note::parse_shape_text;
+use super::object::{ObjectPlacement, read_bbox};
+use super::shape_paint_source::{
     ColorPaintRole, ColorPaintSource, ImagePaintSource, PatternPaintSource, ShapePaintSource,
 };
 use crate::{BoundingBox, Error, ObjectMetadata, ParseLimits, Result, RichTextBox, TextAreaType};

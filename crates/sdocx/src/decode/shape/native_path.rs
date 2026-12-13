@@ -359,8 +359,7 @@ fn oval_commands(bounds: [f64; 4]) -> Option<[NativePathCommand; 10]> {
 
 #[cfg(test)]
 mod tests {
-    use super::visit_drawing_path;
-    use crate::shape::NativePathCommand;
+    use super::{NativePathCommand, visit_drawing_path};
 
     fn native_path(rect: [f32; 4]) -> Vec<u8> {
         let mut bytes = 1_u32.to_le_bytes().to_vec();
@@ -468,7 +467,7 @@ mod tests {
         );
         assert!(matches!(
             commands.as_slice(),
-            [crate::shape::NativePathCommand::Line([8., 9.])]
+            [NativePathCommand::Line([8., 9.])]
         ));
 
         let mut seeded = 3_u32.to_le_bytes().to_vec();
@@ -482,8 +481,8 @@ mod tests {
         assert!(matches!(
             commands.as_slice(),
             [
-                crate::shape::NativePathCommand::Move([3., 4.]),
-                crate::shape::NativePathCommand::Line([8., 9.])
+                NativePathCommand::Move([3., 4.]),
+                NativePathCommand::Line([8., 9.])
             ]
         ));
     }

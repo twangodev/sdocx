@@ -30,8 +30,6 @@ mod progress;
 #[cfg(feature = "render")]
 mod render;
 mod report;
-mod shape;
-mod shape_paint_source;
 /// Restricted source-driven TapePen pattern rasterization.
 pub mod tapepen_pattern;
 
@@ -82,13 +80,6 @@ pub use render::{
     render_layout_page_svg, render_layout_page_svg_with_fonts, render_page_svg, stroke_paint,
 };
 pub use report::{DiagnosticCode, DiagnosticSeverity, ParseDiagnostic, ParseReport};
-pub use shape::{
-    LineLegacyPenSource, NativeLine, NativeShape, ShapeBaseSource, ShapePaint, ShapeStyle,
-};
-pub use shape_paint_source::{
-    ColorPaintSource, GradientStopSource, ImagePaintSource, NinePatchSource, PaintFloat32,
-    PatternPaintSource, ShapePaintSource,
-};
 
 use std::fs::File;
 use std::io::Cursor;

@@ -2,8 +2,8 @@ use crate::archive::MediaResolver;
 use crate::decode::binary::Reader;
 use crate::decode::frame::Frame;
 use crate::decode::object::{ObjectBaseSource, read_bbox};
+use crate::decode::shape::{NativePathCommand, read_shape_style, visit_path};
 use crate::report::ParseWarnings;
-use crate::shape::{NativePathCommand, read_shape_style, visit_path};
 use crate::{
     BoundingBox, DiagnosticCode, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType,
     PlacedImage, Result, RichTextBox, RichTextObjectContent, ShapePaint,

@@ -286,8 +286,7 @@ fn map_point(
 
 #[cfg(test)]
 mod tests {
-    use super::{expand, unit_quad_roots};
-    use crate::shape::NativePathCommand;
+    use super::{NativePathCommand, expand, unit_quad_roots};
     #[test]
     fn native_drawing_arcs_preserve_segmentation_across_sweep_boundaries() {
         for (input, count) in [

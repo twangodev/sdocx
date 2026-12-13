@@ -1,5 +1,5 @@
 use crate::NativeShape;
-use crate::shape::NativePathCommand;
+use crate::decode::shape::NativePathCommand;
 
 use super::native::{NativeRect, TemplatePath, clamp_horizontal};
 use super::{ShapeTextFrameIssue, TextInsets};

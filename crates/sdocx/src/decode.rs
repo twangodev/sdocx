@@ -9,6 +9,8 @@ pub(crate) mod note;
 pub(crate) mod note_metadata;
 pub(crate) mod object;
 pub(crate) mod object_flexible;
+pub(crate) mod shape;
+pub(crate) mod shape_paint_source;
 pub(crate) mod storage;
 pub(crate) mod stroke;
 pub(crate) mod stroke_metadata;
@@ -32,6 +34,13 @@ pub use object::{ObjectMetadata, ObjectResizeMode};
 pub use object_flexible::{
     ObjectBundle, ObjectBundleEntry, ObjectBundleValue, ObjectFlexibleMetadata, ObjectLayoutType,
     ObjectPageSize, ObjectRenderLayer, ObjectSize, ObjectSpanSnapshot,
+};
+pub use shape::{
+    LineLegacyPenSource, NativeLine, NativeShape, ShapeBaseSource, ShapePaint, ShapeStyle,
+};
+pub use shape_paint_source::{
+    ColorPaintSource, GradientStopSource, ImagePaintSource, NinePatchSource, PaintFloat32,
+    PatternPaintSource, ShapePaintSource,
 };
 pub use storage::{
     PageManifest, PageManifestEntry, ParsedDocument, StoredArchivePage, StoredLayer, StoredObject,
