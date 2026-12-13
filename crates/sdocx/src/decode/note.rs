@@ -1,8 +1,8 @@
-use crate::decode::binary::Reader;
-use crate::decode::frame::{Frame, Mask};
-use crate::decode::object::ObjectPlacement;
+use super::binary::Reader;
+use super::frame::{Frame, Mask};
+use super::object::{ObjectPlacement, read_bbox};
+use super::table::{TableRecord, read_column_widths, read_sized_border};
 use crate::error::{Error, Result, check_limit};
-use crate::table::{TableRecord, read_column_widths, read_sized_border};
 use crate::{
     BoundingBox, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType, RichTextBox,
     RichTextCodeBlock, RichTextObjectContent, RichTextObjectSpan, RichTextParagraph,
@@ -760,7 +760,7 @@ fn parse_table_object(
         min_row_height,
         content_bbox: frame
             .fields
-            .read_if_present(4, || crate::decode::object::read_bbox(&mut flexible))?,
+            .read_if_present(4, || read_bbox(&mut flexible))?,
         border: frame
             .fields
             .read_if_present(5, || read_sized_border(&mut flexible))?,
@@ -935,7 +935,7 @@ mod tests {
     mod table_measurement_width;
 
     use super::{
-        ObjectPlacement, parse_code_block_object, parse_table_cell, parse_table_object,
+        ObjectPlacement, Reader, parse_code_block_object, parse_table_cell, parse_table_object,
         parse_table_row, parse_text_common,
     };
     use crate::{
@@ -1413,7 +1413,7 @@ mod tests {
             ..ParseLimits::default()
         };
         let result = super::parse_text_common_with_load(
-            &mut crate::decode::binary::Reader::new(&data, "table cell text"),
+            &mut Reader::new(&data, "table cell text"),
             &limits,
             "table cell text",
             0,
@@ -1428,7 +1428,7 @@ mod tests {
             })
         ));
         let result = parse_text_common(
-            &mut crate::decode::binary::Reader::new(&data, "standard text"),
+            &mut Reader::new(&data, "standard text"),
             &limits,
             "standard text",
             0,
@@ -1480,18 +1480,14 @@ mod tests {
         let mut data = (payload.len() as u32).to_le_bytes().to_vec();
         data.extend_from_slice(&payload);
         let common = parse_text_common(
-            &mut crate::decode::binary::Reader::new(&data, "test text"),
+            &mut Reader::new(&data, "test text"),
             &ParseLimits::default(),
             "test text",
             0,
         )
         .unwrap();
         let box_ = common.into_rich_text_box(
-            ObjectPlacement::read(&mut crate::decode::binary::Reader::new(
-                &object_base_frame(),
-                "test base",
-            ))
-            .unwrap(),
+            ObjectPlacement::read(&mut Reader::new(&object_base_frame(), "test base")).unwrap(),
         );
 
         assert_eq!(box_.text, text);

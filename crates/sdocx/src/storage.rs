@@ -1,8 +1,8 @@
 use crate::ParseLimits;
 use crate::decode::binary::Reader;
 use crate::decode::frame::Mask;
+use crate::decode::note::StoredNote;
 use crate::error::{Error, Result, check_limit};
-use crate::note::StoredNote;
 use crate::report::ParseReport;
 use crate::{Document, ObjectType};
 use crate::{EndTagSource, StoredEndTag};

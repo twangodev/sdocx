@@ -1,5 +1,5 @@
-use crate::decode::binary::Reader;
-use crate::decode::frame::Mask;
+use super::binary::Reader;
+use super::frame::Mask;
 use crate::error::check_limit;
 use crate::{BoundingBox, Error, ParseLimits, Result};
 

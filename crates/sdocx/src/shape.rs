@@ -1,7 +1,7 @@
 use crate::decode::binary::Reader;
 use crate::decode::frame::{Frame, Mask};
+use crate::decode::note::parse_shape_text;
 use crate::decode::object::{ObjectPlacement, read_bbox};
-use crate::note::parse_shape_text;
 use crate::shape_paint_source::{
     ColorPaintRole, ColorPaintSource, ImagePaintSource, PatternPaintSource, ShapePaintSource,
 };

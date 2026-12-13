@@ -26,8 +26,6 @@ mod layer;
 mod layout;
 mod math;
 mod model;
-mod note;
-mod note_metadata;
 mod page;
 #[cfg(feature = "pdf")]
 pub mod pdf;
@@ -38,7 +36,6 @@ mod report;
 mod shape;
 mod shape_paint_source;
 mod storage;
-mod table;
 /// Restricted source-driven TapePen pattern rasterization.
 pub mod tapepen_pattern;
 
@@ -69,11 +66,6 @@ pub use layout::{
 };
 pub use math::{MathAngleType, MathMargins, MathMetadata, PlotGraph, PlotMetadata};
 pub use model::*;
-pub use note::{StoredNote, StoredNoteHeader, parse_note_bytes, parse_note_bytes_with_limits};
-pub use note_metadata::{
-    NoteApplicationVersion, NoteAttachment, NoteAuthor, NoteLocation, NoteMetadata, NotePageEdit,
-    NotePenExtension, NotePenSettings, NoteStringId, NoteStringTable, NoteVoice, NoteVoiceEvent,
-};
 #[cfg(feature = "pdf")]
 pub use pdf::{
     PdfError, PdfOptions, PdfOutput, PdfPageDiagnostics, render_document_pdf,
@@ -113,7 +105,6 @@ pub use storage::{
     parse_page_manifest_bytes_with_limits, parse_stored_page_bytes,
     parse_stored_page_bytes_with_limits,
 };
-pub use table::{TableAutoFit, TableBorder, TableEdgeStyle, TableRecordMetadata, TableStyle};
 
 use std::fs::File;
 use std::io::Cursor;

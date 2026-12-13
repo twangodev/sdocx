@@ -1,4 +1,4 @@
-use crate::decode::binary::{MetadataEntryBudget, Reader};
+use super::binary::{MetadataEntryBudget, Reader};
 use crate::error::check_limit;
 use crate::{Error, ParseLimits, Result, StoredNote};
 
@@ -416,6 +416,7 @@ impl NoteMetadataDecoder<'_> {
 
 #[cfg(test)]
 mod brushpen_setting11_tests {
+    use super::super::stroke::decode_stroke;
     use super::*;
 
     #[test]
@@ -437,8 +438,8 @@ mod brushpen_setting11_tests {
         let table = decoder
             .string_table(&mut Reader::new(&encoded, "string table"))
             .unwrap();
-        let mut stroke = crate::decode::decode_stroke(
-            include_bytes!("../tests/fixtures/native/ink_brush/brushpen-v10.bin"),
+        let mut stroke = decode_stroke(
+            include_bytes!("../../tests/fixtures/native/ink_brush/brushpen-v10.bin"),
             &limits,
         )
         .unwrap();

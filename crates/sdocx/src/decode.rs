@@ -2,14 +2,22 @@
 
 pub(crate) mod binary;
 pub(crate) mod frame;
+pub(crate) mod note;
+pub(crate) mod note_metadata;
 pub(crate) mod object;
 pub(crate) mod object_flexible;
 pub(crate) mod stroke;
 pub(crate) mod stroke_metadata;
+pub(crate) mod table;
 
 pub(crate) use binary::Reader;
 pub(crate) use stroke::{decode_stroke, decode_stroke_after_base, validate_stroke_after_base};
 
+pub use note::{StoredNote, StoredNoteHeader, parse_note_bytes, parse_note_bytes_with_limits};
+pub use note_metadata::{
+    NoteApplicationVersion, NoteAttachment, NoteAuthor, NoteLocation, NoteMetadata, NotePageEdit,
+    NotePenExtension, NotePenSettings, NoteStringId, NoteStringTable, NoteVoice, NoteVoiceEvent,
+};
 pub use object::{ObjectMetadata, ObjectResizeMode};
 pub use object_flexible::{
     ObjectBundle, ObjectBundleEntry, ObjectBundleValue, ObjectFlexibleMetadata, ObjectLayoutType,
@@ -18,3 +26,4 @@ pub use object_flexible::{
 pub use stroke_metadata::{
     StrokeMetadata, StrokeProperties, StrokeRendering, StrokeResources, StrokeStyle,
 };
+pub use table::{TableAutoFit, TableBorder, TableEdgeStyle, TableRecordMetadata, TableStyle};

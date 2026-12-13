@@ -4,7 +4,7 @@ use crate::{
     RichTextObjectContent, RichTextObjectSpan,
 };
 
-#[path = "../../../tests/support/binary_records.rs"]
+#[path = "../../../../tests/support/binary_records.rs"]
 mod binary_records;
 
 fn text_object(value: &str, margins: [f32; 4]) -> Vec<u8> {
