@@ -7,13 +7,13 @@ use super::{
     gradient,
 };
 use crate::Color;
-use crate::shape::native_path::{SavedModelPath, command_fits_f32, normalize_model_path};
+use crate::decode::shape::native_path::{SavedModelPath, command_fits_f32, normalize_model_path};
 
 // Both shape and line writers serialize the drawing path in page coordinates,
 // including rotation. Reject an unsupported path as a whole, never draw a prefix.
 pub(super) fn native_svg_path(bytes: &[u8]) -> Result<Data, GeometryDiagnosticKind> {
     let mut commands = Vec::new();
-    let parsed = crate::shape::native_path::visit_drawing_path(bytes, |command| {
+    let parsed = crate::decode::shape::native_path::visit_drawing_path(bytes, |command| {
         commands.push(command);
     });
     let (size, supported) = parsed.map_err(|_| GeometryDiagnosticKind::InvalidPath)?;
@@ -27,9 +27,9 @@ pub(super) fn native_svg_path(bytes: &[u8]) -> Result<Data, GeometryDiagnosticKi
 }
 
 fn native_svg_commands(
-    commands: impl IntoIterator<Item = crate::shape::NativePathCommand>,
+    commands: impl IntoIterator<Item = crate::decode::shape::NativePathCommand>,
 ) -> Result<Data, GeometryDiagnosticKind> {
-    use crate::shape::NativePathCommand;
+    use crate::decode::shape::NativePathCommand;
 
     fn coordinates<const N: usize>(values: [f64; N]) -> Option<[f32; N]> {
         let values = values.map(|value| value as f32);
@@ -96,10 +96,10 @@ fn native_svg_commands(
 fn matching_rotated_arc_sector(
     shape: &crate::NativeShape,
     source: &SavedModelPath,
-    commands: &[crate::shape::NativePathCommand],
+    commands: &[crate::decode::shape::NativePathCommand],
     bounds: [f32; 4],
 ) -> Option<Data> {
-    use crate::shape::NativePathCommand as C;
+    use crate::decode::shape::NativePathCommand as C;
     if !shape.rotation_degrees.is_finite() {
         return None;
     }
@@ -108,14 +108,18 @@ fn matching_rotated_arc_sector(
     let cy = (t + b) * 0.5;
     let mut base =
         normalize_model_path(source, bounds.map(f64::from), 0., false, false, true)?.commands;
-    crate::shape::native_path::rotate_model_commands(&mut base, bounds, -shape.rotation_degrees);
+    crate::decode::shape::native_path::rotate_model_commands(
+        &mut base,
+        bounds,
+        -shape.rotation_degrees,
+    );
     let angle = |p: [f64; 2]| {
         let x = p[0] as f32 - cx;
         let y = p[1] as f32 - cy;
         if !x.is_finite() || !y.is_finite() || (x == 0. && y == 0.) {
             None
         } else {
-            Some(crate::shape::model_arc::angle_from_vector(x, y))
+            Some(crate::decode::shape::model_arc::angle_from_vector(x, y))
         }
     };
     let first = match base.first()? {
@@ -135,7 +139,7 @@ fn matching_rotated_arc_sector(
         .iter()
         .map(|p| C::Move(*p))
         .collect::<Vec<_>>();
-    crate::shape::native_path::rotate_model_commands(
+    crate::decode::shape::native_path::rotate_model_commands(
         &mut controls,
         bounds,
         -shape.rotation_degrees,
@@ -150,7 +154,7 @@ fn matching_rotated_arc_sector(
         if sweep == 0. {
             return None;
         }
-        let points = crate::shape::model_arc::expand([l, t, r, b, angles[0], sweep])?;
+        let points = crate::decode::shape::model_arc::expand([l, t, r, b, angles[0], sweep])?;
         if points.len() != base.len() * 2 - 1 {
             return None;
         }
@@ -178,10 +182,10 @@ fn matching_rotated_arc_sector(
 fn matching_arc_sector(
     shape: &crate::NativeShape,
     source: &SavedModelPath,
-    commands: &[crate::shape::NativePathCommand],
+    commands: &[crate::decode::shape::NativePathCommand],
     rotated_arc_sector_approximation: bool,
 ) -> Option<Data> {
-    use crate::shape::NativePathCommand;
+    use crate::decode::shape::NativePathCommand;
     if shape.shape_type != 20
         || shape.horizontal_flip
         || shape.vertical_flip
@@ -246,7 +250,8 @@ fn matching_arc_sector(
     if sweep == 0.0 {
         return None;
     }
-    let points = crate::shape::model_arc::expand([left, top, right, bottom, angles[0], sweep])?;
+    let points =
+        crate::decode::shape::model_arc::expand([left, top, right, bottom, angles[0], sweep])?;
     let mut expected = vec![NativePathCommand::Move(points.first()?.map(f64::from))];
     for pair in points[1..].as_chunks::<2>().0 {
         expected.push(NativePathCommand::Quadratic([
@@ -299,7 +304,7 @@ fn prepare_shape_geometry(
 ) -> Result<PreparedShapeGeometry, GeometryDiagnosticKind> {
     if !shape.path_data.is_empty() {
         let mut coordinates_fit = true;
-        let (consumed, _) = crate::shape::visit_path(&shape.path_data, |command| {
+        let (consumed, _) = crate::decode::shape::visit_path(&shape.path_data, |command| {
             coordinates_fit = coordinates_fit && command_fits_f32(&command);
         })
         .map_err(|_| GeometryDiagnosticKind::InvalidPath)?;

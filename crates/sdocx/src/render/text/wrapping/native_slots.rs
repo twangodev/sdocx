@@ -6,7 +6,7 @@ use super::super::native_wrap::{
     NativeWrapKind, NativeWrapMetrics, NativeWrapWidths,
 };
 use super::*;
-use crate::text_index::{TextIndex, TextSource};
+use crate::model::text_index::{TextIndex, TextSource};
 
 pub(in crate::render) enum ParagraphMeasurementWidth {
     Constrained(f64),

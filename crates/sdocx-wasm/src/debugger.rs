@@ -466,17 +466,12 @@ impl Source {
                     }
                     _ => {
                         let strokes = parsed.document.pages[page_index]
-                            .composed_strokes_with_context()
-                            .into_iter()
-                            .map(|(object, stroke, native_allowed)| json!({
-                                "offset": object.source_offset,
-                                "geometry": if native_allowed || stroke.points.len() < 2 {
-                                    sdocx::prepare_stroke_for_page(stroke, false)
-                                } else {
-                                    sdocx::prepare_stroke(stroke, false)
-                                },
-                                "stroke": stroke,
-                                "milliseconds": stroke.rendering.as_ref().is_some_and(|rendering|
+                            .replay_strokes(false)
+                            .map(|item| json!({
+                                "offset": item.object.source_offset,
+                                "geometry": item.geometry,
+                                "stroke": item.stroke,
+                                "milliseconds": item.stroke.rendering.as_ref().is_some_and(|rendering|
                                     rendering.properties.millisecond_timestamps)
                             }))
                             .collect::<Vec<_>>();
@@ -583,18 +578,14 @@ mod source_tests {
         assert_eq!(items[0]["geometry"]["support"], "reconstructed");
         assert_eq!(items[1]["geometry"]["profile"], "FountainPen");
         assert_eq!(items[1]["geometry"]["support"], "approximate");
-        for (item, (_, stroke, native_allowed)) in items
+        for (item, (_, stroke)) in items
             .iter()
-            .zip(parsed.document.pages[0].composed_strokes_with_context())
+            .zip(parsed.document.pages[0].composed_strokes())
         {
             // Include the debugger's raw-time normalization and wire roundtrip.
             let mut expected = json!({
                 "stroke": stroke,
-                "geometry": if native_allowed || stroke.points.len() < 2 {
-                    sdocx::prepare_stroke_for_page(stroke, false)
-                } else {
-                    sdocx::prepare_stroke(stroke, false)
-                }
+                "geometry": sdocx::prepare_stroke_for_page(stroke, false)
             });
             safe_numbers(&mut expected);
             let expected: Value = serde_json::from_str(&expected.to_string()).unwrap();
@@ -822,8 +813,16 @@ mod source_tests {
         let mut top = sdocx::PageObject::from(stroke.clone());
         top.render_layer = sdocx::ObjectRenderLayer::Top;
         top.source_offset = Some(offsets[2]);
-        let mut child = sdocx::PageObject::from(stroke.clone());
-        child.source_offset = Some(offsets[1]);
+        let mut singleton = stroke.clone();
+        singleton.points.truncate(1);
+        singleton.timestamps.truncate(1);
+        let child = sdocx::PageObject {
+            render_layer: sdocx::ObjectRenderLayer::Base,
+            source_offset: Some(offsets[1]),
+            content: sdocx::PageObjectContent::Descendant(Box::new(
+                sdocx::PageObjectContent::Stroke(singleton),
+            )),
+        };
         let mut container = sdocx::PageObject::from(stroke.clone());
         container.source_offset = Some(offsets[0]);
         container.content = sdocx::PageObjectContent::Container(vec![child]);
@@ -866,6 +865,23 @@ mod source_tests {
                 .collect::<Vec<_>>(),
             [offsets[2] as u64, offsets[1] as u64]
         );
+        assert_eq!(strokes[1]["stroke"]["points"], json!([{"x":10.,"y":10.}]));
+        assert_eq!(strokes[1]["geometry"]["points"], json!([]));
+        assert_eq!(strokes[1]["geometry"]["sample_ends"], json!([0]));
+        let preview: Value = serde_json::from_str(
+            &source
+                .request(&parsed, &layout, r#"{"kind":"replay-svg","page":0}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        let svg = preview["svg"].as_str().unwrap();
+        let ids: Vec<_> = svg
+            .split("data-replay-stroke=\"")
+            .skip(1)
+            .map(|group| group.split_once('"').unwrap().0)
+            .collect();
+        // The base-pass singleton paints nothing but still owns timeline index 1.
+        assert_eq!(ids, ["1", "0"]);
         assert!(source.stroke_resources.is_none());
     }
 

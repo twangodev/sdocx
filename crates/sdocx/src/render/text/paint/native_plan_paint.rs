@@ -3,8 +3,8 @@ use std::ops::Range;
 
 use crate::Color;
 use crate::render::Viewport;
-use crate::render::color_hex;
 use crate::render::table::native_placement::NativeCellTextPlacement;
+use crate::render::vector::color_hex;
 use crate::render::vector::{Clip, Definition, FontFamily, Group, Scene, Styled, Text, TextAnchor};
 
 use super::super::layout::{TextLayout, TextLine};

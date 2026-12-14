@@ -8,6 +8,7 @@ use svg::{
 mod font;
 mod path;
 mod values;
+pub(super) use crate::theme::color_hex;
 pub(super) use path::{BoundedContours, Data, ReplayPath, coordinate, polyline};
 pub(super) use values::*;
 
@@ -303,6 +304,13 @@ impl Scene {
             self.draw_in_container(element, draw);
         }
     }
+    /// Keep a timeline position for a saved stroke that emits no paint.
+    pub fn empty_replay_stroke(&mut self, replay_index: Option<usize>) {
+        if let Some(index) = replay_index {
+            self.push(Group::new().replay_stroke(StrokeIndex(index)));
+        }
+    }
+
     pub fn with_replay_stroke<R>(
         &mut self,
         replay_index: Option<usize>,

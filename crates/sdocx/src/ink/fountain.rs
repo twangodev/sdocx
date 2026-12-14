@@ -5,6 +5,7 @@ use crate::{Point, Stroke};
 
 // FountainPen V16 getInverseScale, canonical canvas inverse scale = 1.
 const REPEAT: f32 = 0.82;
+const MAX_RAINBOW_STAMPS: usize = 32_000;
 
 /// Native GLV16's uniform inverse canvas scale: length of the X basis, then
 /// reciprocal. Keep the float32 multiply/add/sqrt/divide sequence explicit.
@@ -229,9 +230,6 @@ struct Pass<'a> {
     ratio_count: &'a mut usize,
     history: &'a mut History,
     rainbow: Option<RainbowState<'a>>,
-    rainbow_rgb: Vec<[f32; 3]>,
-    rainbow_stamp_budget: usize,
-    store_rainbow_rgb: bool,
     dots: Dots,
 }
 impl Pass<'_> {
@@ -251,17 +249,17 @@ impl Pass<'_> {
                     None => rainbow.invalid = true,
                 }
             }
-            if self.store_rainbow_rgb {
-                if self.dots.points.len() >= self.rainbow_stamp_budget
-                    || self.rainbow_rgb.len() >= self.rainbow_stamp_budget
+            if let Some(colors) = &mut self.dots.rgb {
+                if self.dots.points.len() >= MAX_RAINBOW_STAMPS
+                    || colors.len() >= MAX_RAINBOW_STAMPS
                 {
                     rainbow.invalid = true;
                     return;
                 } else if let Some(rgb) = rainbow.current_rgb {
-                    self.rainbow_rgb.push(rgb);
+                    colors.push(rgb);
                 } else {
                     rainbow.invalid = true;
-                    self.rainbow_rgb.push([0.0; 3]);
+                    colors.push([0.0; 3]);
                 }
             }
         }
@@ -509,7 +507,9 @@ pub(super) fn prepare(s: &Stroke, mode: Preparation<'_>) -> Option<Dots> {
     if distance > 400_000. || s.points.len() > 100_000 {
         return None;
     }
-    if rainbow.is_some() && (distance > f64::from(REPEAT) * 32_000.0 || s.points.len() > 32_768) {
+    if rainbow.is_some()
+        && (distance > f64::from(REPEAT) * MAX_RAINBOW_STAMPS as f64 || s.points.len() > 32_768)
+    {
         return None;
     }
     if v14 {
@@ -559,7 +559,7 @@ pub(super) fn prepare(s: &Stroke, mode: Preparation<'_>) -> Option<Dots> {
     let mut output = None;
     let mut attempted_scaled_stamps = 0;
     for _ in 0..2 {
-        let store_rainbow_rgb = history.replay;
+        let rgb = (history.replay && rainbow.is_some()).then(Vec::new);
         let width = history.width(s.timestamps[0], (size * 0.5) * pressure_at(0).min(1.));
         let mut pass = Pass {
             size,
@@ -587,19 +587,12 @@ pub(super) fn prepare(s: &Stroke, mode: Preparation<'_>) -> Option<Dots> {
                 #[cfg(test)]
                 path_offsets: Vec::new(),
             }),
-            rainbow_rgb: if store_rainbow_rgb {
-                Vec::with_capacity(32_000)
-            } else {
-                Vec::new()
-            },
-            rainbow_stamp_budget: 32_000,
-            store_rainbow_rgb,
             dots: Dots {
                 directions: None,
                 points: vec![],
                 radii: vec![],
                 sample_ends: vec![0; s.points.len()],
-                rgb: None,
+                rgb,
                 rainbow_final_offset: None,
                 #[cfg(test)]
                 rainbow_path_offsets: Vec::new(),
@@ -634,8 +627,7 @@ pub(super) fn prepare(s: &Stroke, mode: Preparation<'_>) -> Option<Dots> {
             if rainbow.invalid {
                 return None;
             }
-            if store_rainbow_rgb {
-                pass.dots.rgb = Some(pass.rainbow_rgb);
+            if pass.dots.rgb.is_some() {
                 pass.dots.rainbow_final_offset = Some(rainbow.offset);
                 #[cfg(test)]
                 {
@@ -658,6 +650,9 @@ pub(super) fn prepare(s: &Stroke, mode: Preparation<'_>) -> Option<Dots> {
     }
     Some(output)
 }
+
+#[cfg(test)]
+mod preparation_tests;
 
 #[cfg(test)]
 mod tests {

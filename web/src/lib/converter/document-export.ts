@@ -58,6 +58,7 @@ export async function buildDocumentExport({
 				const json = await client.exportJson();
 				assertCurrent();
 				yield { name: 'document.json', bytes: textBytes(json) };
+				assertCurrent();
 				const manifest = createExportManifest(sourceName, pageCount, colorMode, pngScale);
 				yield { name: 'manifest.json', bytes: textBytes(JSON.stringify(manifest, null, 2)) };
 			}
@@ -69,6 +70,7 @@ export async function buildDocumentExport({
 				reports.push(pageReport(result));
 				if (format === 'svg' || format === 'everything') {
 					yield { name: pageFilename(stem, index, 'svg'), bytes: textBytes(result.svg) };
+					assertCurrent();
 				}
 				if (format === 'png' || format === 'everything') {
 					onWork(pendingProgress('encoding'));
@@ -78,6 +80,7 @@ export async function buildDocumentExport({
 					const bytes = new Uint8Array(await png.arrayBuffer());
 					assertCurrent();
 					yield { name: pageFilename(stem, index, 'png'), bytes };
+					assertCurrent();
 				}
 				onWork(pendingProgress('packaging'));
 			}

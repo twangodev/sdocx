@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ConverterClientPort } from './client';
+import type { ConverterClientPort, ProgressListener } from './client';
 import { DocumentSession } from './document-session.svelte';
-import type { DocumentSummary, PdfRenderResult, SvgRenderResult } from './protocol';
+import type { ConverterProgress, DocumentSummary, PdfRenderResult, SvgRenderResult } from './protocol';
 import * as files from './files';
 
 afterEach(() => vi.restoreAllMocks());
@@ -45,8 +45,48 @@ function pdfResult(indices: number[]): PdfRenderResult {
 }
 
 const emptySummary: DocumentSummary = { pageCount: 0, inspection: {} };
+const renderProgress: ConverterProgress = {
+	type: 'progress', id: 2, generation: 1, operation: 'renderPage', phase: 'rendering',
+	message: 'Composing vector objects', progress: { stage: 'rendering', completed: 1, total: 2 }
+};
 
 describe('DocumentSession loading', () => {
+	it('ignores the old worker while the replacement file is still being read', async () => {
+		const reading = deferred<ArrayBuffer>();
+		const first = deferred<DocumentSummary>();
+		const started = deferred<number>();
+		const load = vi.fn<ConverterClientPort['load']>()
+			.mockImplementationOnce((_, generation) => {
+				started.resolve(generation);
+				return first.promise;
+			})
+			.mockResolvedValueOnce(emptySummary);
+		let progress!: ProgressListener;
+		const session = new DocumentSession({ createClient: (listener) => {
+			progress = listener;
+			return clientWith(load);
+		} });
+		session.start();
+
+		const previous = session.load(file('old.sdocx', Promise.resolve(new ArrayBuffer(1))));
+		const generation = await started.promise;
+		const replacement = session.load(file('new.sdocx', reading.promise));
+		const current = session.progress;
+		progress({ ...renderProgress, generation, operation: 'load' });
+		first.reject(new Error('Late worker failure'));
+		await previous;
+
+		expect(session.activeFile?.name).toBe('new.sdocx');
+		expect(session.phase).toBe('loading');
+		expect(session.progress).toBe(current);
+		expect(session.parsing).toBe(true);
+		expect(session.error).toBe('');
+		reading.resolve(new ArrayBuffer(2));
+		await replacement;
+		expect(session.summary).toBe(emptySummary);
+		session.destroy();
+	});
+
 	it('ignores an older file read that finishes after a newer selection', async () => {
 		const olderBytes = deferred<ArrayBuffer>();
 		const load = vi.fn(async () => emptySummary);
@@ -96,6 +136,46 @@ describe('DocumentSession loading', () => {
 
 		expect(session.activeFile?.name).toBe('newer.sdocx');
 		expect(session.summary).toBe(emptySummary);
+	});
+});
+
+describe('document-scoped worker requests', () => {
+	it('rejects a debugger result after close with the debugger message', async () => {
+		const result = deferred<unknown>();
+		const client = clientWith(vi.fn(async () => emptySummary));
+		client.debug = vi.fn(() => result.promise);
+		const session = new DocumentSession({ createClient: () => client });
+		const stop = session.start();
+		try {
+			await session.load(file('note.sdocx', Promise.resolve(new ArrayBuffer(1))));
+			const request = { kind: 'index' } as const;
+			const rejection = expect(session.debug(request)).rejects.toThrow(/^Document replaced$/);
+			expect(client.debug).toHaveBeenCalledWith(request);
+			await session.close();
+			result.resolve({ entries: [] });
+			await rejection;
+		} finally {
+			stop();
+		}
+	});
+
+	it('rejects stale page resolution even when the same file is reopened', async () => {
+		const indices = deferred<number[]>();
+		const client = clientWith(vi.fn(async () => emptySummary));
+		const session = new DocumentSession({ createClient: () => client });
+		const stop = session.start();
+		try {
+			const source = file('note.sdocx', Promise.resolve(new ArrayBuffer(1)));
+			await session.load(source);
+			vi.mocked(client.resolvePages).mockReturnValueOnce(indices.promise).mockResolvedValueOnce([1, 0]);
+			const rejection = expect(session.resolvePages('1')).rejects.toThrow(/^Document replaced\.$/);
+			await session.load(source);
+			indices.resolve([0]);
+			await rejection;
+			await expect(session.resolvePages('2,1')).resolves.toEqual([1, 0]);
+		} finally {
+			stop();
+		}
 	});
 });
 
@@ -214,8 +294,13 @@ describe('render report scopes', () => {
 			...svgResult(index), object_diagnostics: [{ kind: 'LightNotice', anchor_utf16: 0 }]
 		});
 		const darkRender = session.setColorMode('dark');
+		const [, , reportDarkProgress] = vi.mocked(client.renderPage).mock.calls[0];
+		reportDarkProgress?.(renderProgress);
+		expect(session.progress).toEqual(renderProgress.progress);
 		await session.setColorMode('light');
 		const urls = [...session.previewUrls];
+		reportDarkProgress?.(renderProgress);
+		expect(session.progress).toBeNull();
 		darkPage.resolve({ ...svgResult(), object_diagnostics: [{ kind: 'StaleDarkNotice', anchor_utf16: 0 }] });
 		await darkRender;
 		expect(session.previewUrls).toEqual(urls);
@@ -342,11 +427,11 @@ describe('canonical thumbnail rendering', () => {
 		session.start();
 		const source = file('old.sdocx', Promise.resolve(new ArrayBuffer(1)));
 		await session.load(source);
-		const pending = expect(session.renderThumbnailSvg(source)).rejects.toThrow('Document replaced');
+		const pending = expect(session.renderThumbnailSvg(source)).rejects.toThrow(/^Document replaced\.$/);
 		await session.load(file('new.sdocx', Promise.resolve(new ArrayBuffer(1))));
 		rendered.resolve(svgResult());
 		await pending;
-		await expect(session.renderThumbnailSvg(source)).rejects.toThrow('Document replaced');
+		await expect(session.renderThumbnailSvg(source)).rejects.toThrow(/^Document replaced\.$/);
 		session.destroy();
 	});
 });
@@ -372,17 +457,27 @@ describe('export preview colors', () => {
 		session.destroy();
 	});
 
-	it('rejects invalid pages and previews completed after document replacement', async () => {
+	it('rejects invalid previews and reports progress only for the current document', async () => {
 		const client = clientWith(vi.fn(async () => ({ pageCount: 1, inspection: {} })));
 		client.renderPage = vi.fn(async index => svgResult(index));
 		const session = new DocumentSession({ createClient: () => client });
 		session.start();
+		await expect(session.renderExportPreview(0, 'auto')).rejects.toThrow('No document loaded.');
 		await session.load(file('note.sdocx', Promise.resolve(new ArrayBuffer(1))));
 		await expect(session.renderExportPreview(1, 'auto')).rejects.toThrow('valid preview page');
 		const result = deferred<SvgRenderResult>();
-		client.renderPage = vi.fn(() => result.promise);
-		const pending = expect(session.renderExportPreview(0, 'dark')).rejects.toThrow('Document replaced');
+		vi.mocked(client.renderPage).mockClear().mockReturnValueOnce(result.promise);
+		const onProgress = vi.fn();
+		const pending = expect(session.renderExportPreview(0, 'dark', onProgress)).rejects.toThrow(/^Document replaced\.$/);
+		const [, , reportPreviewProgress] = vi.mocked(client.renderPage).mock.calls[0];
+		await session.setColorMode('light');
+		reportPreviewProgress?.(renderProgress);
+		expect(onProgress).toHaveBeenCalledWith(renderProgress.progress);
+		expect(session.progress).toBeNull();
+		expect(session.exportWork).toBeNull();
 		session.cancel();
+		reportPreviewProgress?.(renderProgress);
+		expect(onProgress).toHaveBeenCalledOnce();
 		result.resolve(svgResult());
 		await pending;
 		session.destroy();
@@ -392,7 +487,7 @@ describe('export preview colors', () => {
 it('keeps vector rendering progress separate from export progress and clears it on cancellation', async () => {
 	const client = clientWith(vi.fn(async () => ({ pageCount: 1, inspection: {} })));
 	client.renderPage = vi.fn(async (_index, _mode, listener) => {
-		listener?.({ type: 'progress', id: 2, generation: 1, operation: 'renderPage', phase: 'rendering', message: 'Composing vector objects', progress: { stage: 'rendering', completed: 1, total: 2 } });
+		listener?.(renderProgress);
 		return svgResult();
 	});
 	const session = new DocumentSession({ createClient: () => client });
@@ -414,6 +509,37 @@ it('keeps vector rendering progress separate from export progress and clears it 
 	expect(session.error).toBe('');
 	session.destroy();
 });
+
+it.each(['document.json', 'note-page-001.svg', 'note-page-001.png'])(
+	'stops work when the ZIP writer cancels after %s',
+	async (lastEntry) => {
+		const client = clientWith(vi.fn(async () => ({ pageCount: 1, inspection: {} })));
+		client.renderPage = vi.fn(async index => svgResult(index));
+		client.exportJson = vi.fn(async () => '{}');
+		const session = new DocumentSession({ createClient: () => client });
+		session.start();
+		await session.load(file('note.sdocx', Promise.resolve(new ArrayBuffer(1))));
+		const rasterize = vi.spyOn(files, 'svgToPng').mockResolvedValue(new Blob(['png']));
+		const download = vi.spyOn(files, 'downloadBlob').mockImplementation(() => {});
+		const written: string[] = [];
+		vi.spyOn(files, 'createZip').mockImplementation(async (entries) => {
+			for await (const entry of entries) {
+				written.push(entry.name);
+				if (entry.name === lastEntry) session.cancel();
+			}
+			return new Blob();
+		});
+
+		await session.downloadExport({ format: 'everything', pageIndices: [], pngScale: 1 });
+		expect(written.at(-1)).toBe(lastEntry);
+		expect(rasterize).toHaveBeenCalledTimes(lastEntry.endsWith('.png') ? 1 : 0);
+		expect(download).not.toHaveBeenCalled();
+		expect(session.exportWork).toBeNull();
+		expect(session.exportProgress).toBe('');
+		expect(session.error).toBe('');
+		session.destroy();
+	}
+);
 
 it('stops archive packaging when cancelled while reading encoded PNG bytes', async () => {
 	const client = clientWith(vi.fn(async () => ({ pageCount: 1, inspection: {} })));

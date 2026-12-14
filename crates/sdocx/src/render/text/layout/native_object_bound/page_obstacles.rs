@@ -1,4 +1,4 @@
-use crate::{BoundingBox, Document};
+use crate::{BoundingBox, Document, PageMode};
 
 use super::super::{ExclusionKind, TextFrame};
 
@@ -19,7 +19,7 @@ impl NativeObjectPageObstacles {
             return None;
         };
         let source = document.metadata.note_text.as_ref()?;
-        if document.metadata.page_mode != Some(0)
+        if document.metadata.page_mode() != Some(PageMode::PageList)
             || document.metadata.document_density() != 1.0
             || document.metadata.flow_page_padding != Some((0, 0))
             || !page.objects.is_empty()

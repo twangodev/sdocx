@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::TextSettings;
-use crate::text_index::TextIndex;
+use crate::model::text_index::TextIndex;
 use crate::{
     BoundingBox, ObjectSpanLayoutOption, RichTextBox, RichTextObjectContent, RichTextObjectSpan,
 };

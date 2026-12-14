@@ -13,94 +13,53 @@
 #[cfg(feature = "render")]
 extern crate alloc;
 
-mod archive_resource;
-mod archive_tail;
-mod binary;
-#[cfg(feature = "render")]
-mod composition;
-mod container;
+mod archive;
 mod decode;
-mod end_tag;
 mod error;
-mod formula;
-mod frame;
-mod image;
 #[cfg(feature = "render")]
 mod ink;
 #[cfg(feature = "render")]
 mod ink_raster;
-mod integrity;
-mod layer;
 mod layout;
-mod math;
-mod media;
-mod note;
-mod note_metadata;
-mod object;
-mod object_flexible;
-mod page;
-mod page_background;
-mod page_objects;
-mod page_selection;
+mod model;
 #[cfg(feature = "pdf")]
 pub mod pdf;
 mod progress;
 #[cfg(feature = "render")]
 mod render;
 mod report;
-mod shape;
-mod shape_paint_source;
-mod storage;
-mod stroke_metadata;
-mod table;
 /// Restricted source-driven TapePen pattern rasterization.
 pub mod tapepen_pattern;
-mod text_index;
-mod types;
+#[cfg(feature = "render")]
+mod theme;
 
-pub use archive_resource::{
+pub use archive::{
     ArchiveResource, ArchiveResourceContent, ArchiveResourceError, ArchiveResourceResolver,
-    ResolvedArchiveResource,
+    EndTagDisplayTimestamps, EndTagEncryption, EndTagFixedStyle, EndTagSource, IntegrityCounts,
+    IntegrityReport, MediaManifest, MediaManifestEntry, ResolvedArchiveResource, StoredEndTag,
+    archive_zip_length, parse_end_tag_bytes, parse_end_tag_bytes_with_limits,
+    parse_media_manifest_bytes, parse_media_manifest_bytes_with_limits,
 };
-pub use end_tag::{
-    EndTagDisplayTimestamps, EndTagEncryption, EndTagFixedStyle, EndTagSource, StoredEndTag,
-    parse_end_tag_bytes, parse_end_tag_bytes_with_limits,
-};
+pub use decode::*;
 pub use error::{Error, Result};
-pub use formula::{
-    FormulaLabel, FormulaLabelGraph, FormulaLabelRelation, FormulaLabelRelationKind,
-    FormulaMetadata, FormulaStroke,
-};
 #[cfg(feature = "render")]
 pub use ink::{
     CoverageMesh, CoverageTriangle, CoverageVertex, Crayon2HostGrid, Crayon2HostMaterial,
     InkSupport, OrderedDiskReplay, PEN_PROFILES, PenProfile, PreparedInkPen2V9, PreparedStroke,
-    RectStamp, prepare_stroke, render_crayon2_host_grid_svg, render_crayon2_host_svg,
-    sample_brushpen_glv10_host,
+    RectStamp, StrokePaint, prepare_stroke, render_crayon2_host_grid_svg, render_crayon2_host_svg,
+    sample_brushpen_glv10_host, stroke_paint,
 };
-pub use integrity::{IntegrityCounts, IntegrityReport};
-pub use layer::LayerMetadata;
+#[cfg(feature = "render")]
+pub use ink_raster::{
+    BrushPenPaintContext, BrushPenTexture, FountainV14Prepared, FountainV14Scene, InkRasterCanvas,
+    InkRasterContext, InkRasterDepthContext, InkRasterError, InkRasterInverseScale,
+    InkRasterOrigin, InkRasterProfile, Pencil2V14HostGrainState, pencil2_v14_host_grain_offset,
+};
 pub use layout::{
     BodyTextCaptureWindow, BodyTextReflow, BodyTextSlice, LayoutDocument, LayoutPage,
-    layout_document, layout_document_with_progress,
+    PageSelectionError, layout_document, layout_document_with_progress, parse_page_selection,
 };
-pub use math::{MathAngleType, MathMargins, MathMetadata, PlotGraph, PlotMetadata};
-pub use media::{
-    MediaManifest, MediaManifestEntry, parse_media_manifest_bytes,
-    parse_media_manifest_bytes_with_limits,
-};
-pub use note::{StoredNote, StoredNoteHeader, parse_note_bytes, parse_note_bytes_with_limits};
-pub use note_metadata::{
-    NoteApplicationVersion, NoteAttachment, NoteAuthor, NoteLocation, NoteMetadata, NotePageEdit,
-    NotePenExtension, NotePenSettings, NoteStringId, NoteStringTable, NoteVoice, NoteVoiceEvent,
-};
-pub use object::{ObjectMetadata, ObjectResizeMode};
-pub use object_flexible::{
-    ObjectBundle, ObjectBundleEntry, ObjectBundleValue, ObjectFlexibleMetadata, ObjectLayoutType,
-    ObjectPageSize, ObjectRenderLayer, ObjectSize, ObjectSpanSnapshot,
-};
-pub use page_objects::{PageObject, PageObjectContent};
-pub use page_selection::{PageSelectionError, parse_page_selection};
+pub use model::*;
 #[cfg(feature = "pdf")]
 pub use pdf::{
     PdfError, PdfOptions, PdfOutput, PdfPageDiagnostics, render_document_pdf,
@@ -119,32 +78,16 @@ pub use render::{
     GeometryDiagnosticKind, InkPen2HalfGridViewport, InkPen2RenderProfile, InkPen2V1OutputScale,
     InkPenRenderProfile, LegacyMarkerCenterlineProfile, Marker3OutputScale, MontblancRenderProfile,
     ObjectDiagnostic, ObjectDiagnosticKind, PaintDiagnostic, PaintDiagnosticKind, PaintRole,
-    Pencil3PaperSampler, Pencil3RenderProfile, PointMarkerTarget, RenderColorMode, RenderOptions,
-    RenderTheme, RenderedPage, SimpleBrushRenderProfile, StrokePaint, TextDiagnostic,
-    TextDiagnosticKind, fonts, prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
+    Pencil3PaperSampler, Pencil3RenderProfile, PointMarkerTarget, RenderOptions, RenderedPage,
+    ReplayStroke, SimpleBrushRenderProfile, TextDiagnostic, TextDiagnosticKind, fonts,
+    prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
     prepare_stroke_for_viewport_with_theme, render_document_svg, render_document_svg_with_fonts,
     render_layout_page_replay_svg, render_layout_page_replay_svg_with_fonts,
-    render_layout_page_svg, render_layout_page_svg_with_fonts, render_page_svg, stroke_paint,
+    render_layout_page_svg, render_layout_page_svg_with_fonts, render_page_svg,
 };
 pub use report::{DiagnosticCode, DiagnosticSeverity, ParseDiagnostic, ParseReport};
-pub use shape::{
-    LineLegacyPenSource, NativeLine, NativeShape, ShapeBaseSource, ShapePaint, ShapeStyle,
-};
-pub use shape_paint_source::{
-    ColorPaintSource, GradientStopSource, ImagePaintSource, NinePatchSource, PaintFloat32,
-    PatternPaintSource, ShapePaintSource,
-};
-pub use storage::{
-    PageManifest, PageManifestEntry, ParsedDocument, StoredArchivePage, StoredLayer, StoredObject,
-    StoredPage, StoredPageHeader, StoredPageLayers, parse_page_manifest_bytes,
-    parse_page_manifest_bytes_with_limits, parse_stored_page_bytes,
-    parse_stored_page_bytes_with_limits,
-};
-pub use stroke_metadata::{
-    StrokeMetadata, StrokeProperties, StrokeRendering, StrokeResources, StrokeStyle,
-};
-pub use table::{TableAutoFit, TableBorder, TableEdgeStyle, TableRecordMetadata, TableStyle};
-pub use types::*;
+#[cfg(feature = "render")]
+pub use theme::{RenderColorMode, RenderTheme};
 
 use std::fs::File;
 use std::io::Cursor;
@@ -225,7 +168,7 @@ pub fn parse(path: impl AsRef<Path>) -> Result<Document> {
 /// Parse a `.sdocx` file from a filesystem path with explicit options.
 pub fn parse_with_options(path: impl AsRef<Path>, options: &ParseOptions) -> Result<Document> {
     let file = File::open(path)?;
-    container::parse_from_reader(file, options)
+    archive::parse_from_reader(file, options)
 }
 
 /// Parse a `.sdocx` file and retain its physical page structure and diagnostics.
@@ -239,7 +182,7 @@ pub fn parse_detailed_with_options(
     options: &ParseOptions,
 ) -> Result<ParsedDocument> {
     let file = File::open(path)?;
-    container::parse_detailed_from_reader(file, options)
+    archive::parse_detailed_from_reader(file, options)
 }
 
 /// Parse a `.sdocx` file from in-memory bytes.
@@ -250,7 +193,7 @@ pub fn parse_bytes(bytes: &[u8]) -> Result<Document> {
 /// Parse in-memory `.sdocx` bytes with explicit options.
 pub fn parse_bytes_with_options(bytes: &[u8], options: &ParseOptions) -> Result<Document> {
     let cursor = Cursor::new(bytes);
-    container::parse_from_reader(cursor, options)
+    archive::parse_from_reader(cursor, options)
 }
 
 /// Parse in-memory `.sdocx` bytes and retain physical structure and diagnostics.
@@ -264,7 +207,7 @@ pub fn parse_bytes_detailed_with_options(
     options: &ParseOptions,
 ) -> Result<ParsedDocument> {
     let cursor = Cursor::new(bytes);
-    container::parse_detailed_from_reader(cursor, options)
+    archive::parse_detailed_from_reader(cursor, options)
 }
 
 /// Parse using the same decoder while observing completed archive and object work.
@@ -273,17 +216,5 @@ pub fn parse_bytes_detailed_with_progress(
     options: &ParseOptions,
     observer: &mut dyn FnMut(Progress),
 ) -> Result<ParsedDocument> {
-    container::parse_detailed_from_reader_with_progress(Cursor::new(bytes), options, observer)
+    archive::parse_detailed_from_reader_with_progress(Cursor::new(bytes), options, observer)
 }
-
-/// Length of the ZIP portion, excluding Samsung's appended end tag.
-pub fn archive_zip_length(bytes: &[u8]) -> Result<u64> {
-    Ok(archive_tail::ArchiveTail::read(&mut std::io::Cursor::new(bytes))?.archive_length)
-}
-
-#[cfg(feature = "render")]
-pub use ink_raster::{
-    BrushPenPaintContext, BrushPenTexture, FountainV14Prepared, FountainV14Scene, InkRasterCanvas,
-    InkRasterContext, InkRasterDepthContext, InkRasterError, InkRasterInverseScale,
-    InkRasterOrigin, InkRasterProfile, Pencil2V14HostGrainState, pencil2_v14_host_grain_offset,
-};

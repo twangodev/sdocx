@@ -14,10 +14,10 @@ rendering target. Bounded Fountain V14/V16 witnesses also render in Firefox.
 
 ## Object types and locations
 
-The [object identifiers](../crates/sdocx/src/types.rs) and
-[physical page decoder](../crates/sdocx/src/page.rs) define the first boundary.
+The [object identifiers](../crates/sdocx/src/model/page.rs) and
+[physical page decoder](../crates/sdocx/src/decode/page.rs) define the first boundary.
 Every stored object retains its declared type, payload location and child
-structure through [storage](../crates/sdocx/src/storage.rs). Borrowing its original
+structure through [storage](../crates/sdocx/src/decode/storage.rs). Borrowing its original
 payload requires the original uncompressed page bytes. Retention does not imply
 that the object has semantic content or a renderer.
 
@@ -49,9 +49,9 @@ that the object has semantic content or a renderer.
 | 100 | StrokeGroup | Stored/common metadata and children | No group renderer; supported children can be traversed separately |
 | Other IDs | Future/unrecognized objects | Stored structure and unknown-type diagnostics | No own renderer; supported children can be traversed separately |
 
-Rich-text routing is separate: [initial table/code decoding](../crates/sdocx/src/note.rs),
-[image resolution](../crates/sdocx/src/image.rs), and
-[embedded rendering](../crates/sdocx/src/render.rs) support only image, table and
+Rich-text routing is separate: [initial table/code decoding](../crates/sdocx/src/decode/note.rs),
+[image resolution](../crates/sdocx/src/decode/image.rs), and
+[embedded rendering](../crates/sdocx/src/render/object_drawing.rs) support only image, table and
 code content. A table inside a text box therefore differs from a physical
 type-22 page record. Flattened supported children under an unsupported parent
 do not establish that parent's transform or composition semantics.
@@ -91,7 +91,7 @@ dispatch, not complete version coverage or visual parity.
 An explicit host raster profile describes particular inputs and drawing state.
 Matching a sampled geometry or isolated RGBA frame does not establish overall
 Samsung Notes or device appearance. For the accepted profiles and required
-arguments, see the [SDK rendering options](../crates/sdocx/src/render.rs)
+arguments, see the [SDK rendering options](../crates/sdocx/src/render/options.rs)
 and the [ink canvas](../crates/sdocx/src/ink_raster.rs).
 
 ## Text and embedded layout
@@ -121,7 +121,7 @@ extending its guarantees.
 | Shapes and lines | Solid-filled Arcs with a simple solid-color outline of positive finite width and a supported named dash use a center-closed fill and separate open stroke when reconstructed geometry exactly matches the saved outline; native Drawing recordings cover default controls and moved controls cover bounded oblique, seam and off-ellipse cases, dashed outlines cover all seven named dash types, and cap and join controls cover the supported cap and join values and two dashed combinations. Positive finite widths and solid outline colors beyond the captured cases are extrapolated; nonmatching cases fall back. Native pixels, device and native PDF parity remain unverified. Basic templates, saved move/line/quadratic/cubic/close and bounded Arc/Oval paths (Model normalization for shapes, Drawing semantics for lines), rotation, solid fills/outlines and embedded text; bounded type-7 linear/radial fill/outline gradients and simple type-8 linear/radial outlines with bounded linear and radial line-paint metadata rotation; named positive-width dashes and bounded straight-line arrowheads | Native helper/load captures verify admitted path geometry separately from paired appearance. Gradients require admitted common frames and consumed stops. Rotatable linear/radial line paint follows metadata rotation without transforming saved body geometry; radial V4 pins the off-center center/radius and cache, with its native 0°/30° pair changing RGB while alpha stays fixed; descending two-stop cache steps preserve partial-alpha stop colors, with four synthetic `.75`/`.5` controls confirming the same 128/128 split across alpha/RGB variants, plus native bucket-zero and off-grid controls. Paired synthetic 0°/30° captures verify geometry and visible paint change; SVG/PDF sampling residuals remain. Two-stop type-8 radial-line cache steps preserve captured stop alpha and RGB, including cache bucket 0, zero-alpha and nonprimary controls. Synthetic source-grid SVG matches V35–V37 and opaque V41 exactly, and V38/V42 within 1 LSB; vector PDFs retain measured MuPDF color residuals. The corpus still has no saved-gradient witness. Rectangular/other gradients, other type-8 styles and saved radial-gradient appearance, image fills, specialized templates, connectors, pen simulation and compound styles remain incomplete. Arrowheads require simple solid-color straight lines with admitted coordinates, widths, lengths and separate cleanup regions; curved/short/overlapping contexts remain diagnosed. Style inputs and SDK vector transport are checked separately from paired appearance coverage. See outline styles, arrow admission, paint admission and shape/line findings. |
 | Images | Media resolution, placement, rotation, original-placement cropping and in-bounds source-pixel crop geometry; exact source-pixel crop for simple unrotated RGB8/RGBA8 PNGs, preserving sBIT/sRGB metadata and using displayed bounds even when original placement is stored; field 17 original bounds use native integer conversion | Empty and inverted crop rectangles use the native inactive-crop path. The native nonuniform-alpha upscale control confirms crop-edge-clamped sampling; exact source-row copying improves the paired crop-edge result. The PDF pair reduced MuPDF alpha error from 1,006 to 137 (maximum error 31 to 1); PDFium remained at 203. The real fixture 03 crop reduces page-3 changed pixels from 0.0822% to 0.0118% and crop-interior RGB error from 3.33 to 1.92 bytes; its other pages are unchanged. This does not establish full sampler or rounding parity. Other image inputs retain the geometry path; native filtering, out-of-bounds crops, border/original references, fill transforms, tiling and active nine-patch remain incomplete. Nonrectangular inherited image paths produce diagnostics; the traced native effect route uses a rectangle. See image findings and image-filled vector shapes. |
 | GIF image sources | No typed GIF asset admission or animation renderer | Native animation opens the current main file; reader replacement has separate loader/restart gates. |
-| Page paper | Solid color and supported built-in ruled/dotted templates | Image/URI-backed and rotated paper are rejected by [template admission](../crates/sdocx/src/page_background.rs); other templates are retained without drawing. |
+| Page paper | Solid color and supported built-in ruled/dotted templates | Image/URI-backed and rotated paper are rejected by [template admission](../crates/sdocx/src/model/page_background.rs); other templates are retained without drawing. |
 | Page custom objects | No typed custom-list decoding or rendering | Separate from layer objects and their diagnostics. Sticky notes can bind nested `.sdocx` source; original page/archive bytes remain required. |
 | Physical layers and visibility | Saved current layer; hidden recognized objects/subtrees omitted | Inactive layers remain structurally available; no captured multilayer appearance comparison. |
 | Object order and containers | Stored order within Base/Top/Masking root passes; selected containers recurse in place | Child render IDs do not reselect root passes. Saved child rotation is not applied again through a parent transform. Full mixed-container pixel parity remains unverified. |

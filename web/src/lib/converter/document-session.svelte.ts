@@ -21,7 +21,6 @@ import { toInspectionView, type InspectionView } from './view-model';
 import { pageReport } from './render-reports';
 import { pendingProgress, type ProcessingProgress, type WorkListener } from './progress';
 
-
 export interface RenderedPage {
 	file: File;
 	pageIndex: number;
@@ -55,8 +54,8 @@ export class DocumentSession {
 	exportWork = $state<ProcessingProgress | null>(null);
 
 	private client: ConverterClientPort | undefined;
-	private loadGeneration = 0;
-	private renderGeneration = 0;
+	private documentGeneration = 0;
+	private previewGeneration = 0;
 	private readonly onResetView?: () => void;
 	private readonly onPageRendered?: (page: RenderedPage) => void;
 	private readonly createClient: (onProgress: ProgressListener) => ConverterClientPort;
@@ -77,7 +76,7 @@ export class DocumentSession {
 
 	start(): () => void {
 		this.client = this.createClient((event) => {
-			if (event.generation !== this.loadGeneration || event.operation !== 'load') return;
+			if (event.operation !== 'load' || !this.isCurrentDocument(event.generation)) return;
 			this.phase = event.phase;
 			this.status = event.message;
 			this.progress = event.progress;
@@ -86,7 +85,7 @@ export class DocumentSession {
 	}
 
 	destroy(): void {
-		this.loadGeneration += 1;
+		this.documentGeneration += 1;
 		this.resetWork();
 		this.client?.destroy();
 		this.client = undefined;
@@ -114,7 +113,7 @@ export class DocumentSession {
 			return;
 		}
 
-		const generation = ++this.loadGeneration;
+		const generation = ++this.documentGeneration;
 		try {
 			this.clearDocument();
 			this.activeFile = file;
@@ -123,9 +122,9 @@ export class DocumentSession {
 			this.phase = 'loading';
 			this.progress = pendingProgress('reading');
 			const bytes = await file.arrayBuffer();
-			if (generation !== this.loadGeneration) return;
+			if (!this.isCurrentDocument(generation)) return;
 			const nextSummary = await this.requireClient().load(bytes, generation);
-			if (generation !== this.loadGeneration) return;
+			if (!this.isCurrentDocument(generation)) return;
 			this.summary = nextSummary;
 			this.details = toInspectionView(nextSummary.inspection);
 			this.status = `${nextSummary.pageCount} ${nextSummary.pageCount === 1 ? 'page' : 'pages'} ready`;
@@ -134,30 +133,28 @@ export class DocumentSession {
 
 			if (nextSummary.pageCount > 0) await this.renderPreviews();
 		} catch (cause) {
-			if (generation !== this.loadGeneration) return;
+			if (!this.isCurrentDocument(generation)) return;
 			this.clearDocument();
 			this.error = messageFrom(cause);
 			this.status = 'Could not open document';
 		} finally {
-			if (generation === this.loadGeneration) this.parsing = false;
+			if (this.isCurrentDocument(generation)) this.parsing = false;
 		}
 	}
 
-	async debug(request: DebugRequest): Promise<unknown> {
-		const generation = this.loadGeneration;
-		const client = this.requireClient();
-		if (!client.debug) throw new Error('Debugger unavailable');
-		const result = await client.debug(request);
-		if (generation !== this.loadGeneration) throw new Error('Document replaced');
-		return result;
+	debug(request: DebugRequest): Promise<unknown> {
+		return this.requestCurrentDocument((client) => {
+			if (!client.debug) throw new Error('Debugger unavailable');
+			return client.debug(request);
+		}, 'Document replaced');
 	}
 
 	async close(): Promise<void> {
-		const generation = ++this.loadGeneration;
+		const generation = ++this.documentGeneration;
 		try {
 			await this.requireClient().dispose(generation);
 		} finally {
-			if (generation === this.loadGeneration) {
+			if (this.isCurrentDocument(generation)) {
 				this.clearDocument();
 				this.status = 'Waiting for a document';
 			}
@@ -165,7 +162,7 @@ export class DocumentSession {
 	}
 
 	cancel(): void {
-		this.loadGeneration += 1;
+		this.documentGeneration += 1;
 		try {
 			this.client?.cancel();
 		} finally {
@@ -179,41 +176,27 @@ export class DocumentSession {
 		await this.renderPreviews();
 	}
 
-
 	async renderThumbnailSvg(file: File): Promise<string> {
 		if (this.activeFile !== file) throw new Error('Document replaced.');
-		const generation = this.loadGeneration;
-		const result = await this.requireClient().renderPage(0, 'auto');
-		if (generation !== this.loadGeneration) throw new Error('Document replaced.');
+		const result = await this.renderCurrentPage(0, 'auto');
 		return result.svg;
 	}
-
 
 	async renderExportPreview(pageIndex: number, colorMode: ColorMode, onProgress?: WorkListener): Promise<SvgRenderResult> {
 		if (!this.summary || !this.activeFile) throw new Error('No document loaded.');
 		if (!Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= this.summary.pageCount) {
 			throw new Error('Select a valid preview page.');
 		}
-		const generation = this.loadGeneration;
-		const client = this.requireClient();
-		const result = await (onProgress ? client.renderPage(pageIndex, colorMode, event => {
-			if (generation === this.loadGeneration) onProgress(event.progress);
-		}) : client.renderPage(pageIndex, colorMode));
-		if (generation !== this.loadGeneration) throw new Error('Document replaced.');
-		return result;
+		return this.renderCurrentPage(pageIndex, colorMode, onProgress);
 	}
 
-
-	async resolvePages(selection: string): Promise<number[]> {
-		const generation = this.loadGeneration;
-		const indices = await this.requireClient().resolvePages(selection);
-		if (generation !== this.loadGeneration) throw new Error('Document replaced.');
-		return indices;
+	resolvePages(selection: string): Promise<number[]> {
+		return this.requestCurrentDocument((client) => client.resolvePages(selection));
 	}
 
 	async downloadExport(request: ExportRequest): Promise<void> {
 		if (!this.summary || !this.activeFile || this.exporting) return;
-		const generation = this.loadGeneration;
+		const isCurrent = this.captureDocumentCheck();
 		const stem = this.stem;
 		const sourceName = this.activeFile.name;
 		const pageCount = this.summary.pageCount;
@@ -225,14 +208,15 @@ export class DocumentSession {
 			: [...request.pageIndices];
 		const { filename } = exportDetails({ format, pageIndices: indices, pngScale }, pageCount, stem);
 		const assertCurrent = () => {
-			if (generation !== this.loadGeneration) throw new Error('Export cancelled.');
+			if (!isCurrent()) throw new Error('Export cancelled.');
 		};
-		const onProgress: ProgressListener = (event) => {
-			if (generation === this.loadGeneration && this.exporting) this.exportWork = event.progress;
-		};
+		const onProgress = forwardProgressWhile(
+			() => isCurrent() && this.exporting,
+			(progress) => { this.exportWork = progress; }
+		);
 		this.exportReports = [];
 		this.exportColorMode = colorMode;
-		await this.withExport(async () => {
+		await this.withExport(isCurrent, async () => {
 			const { blob, reports } = await buildDocumentExport({
 				client, format, pngScale, indices, pageCount, colorMode, stem, sourceName,
 				assertCurrent, onProgress,
@@ -247,12 +231,13 @@ export class DocumentSession {
 
 	private async renderPreviews(): Promise<void> {
 		if (!this.summary || this.summary.pageCount === 0) return;
-		const generation = ++this.renderGeneration;
-		const loadGeneration = this.loadGeneration;
+		const previewGeneration = ++this.previewGeneration;
+		const isCurrentDocument = this.captureDocumentCheck();
+		const isCurrent = () => previewGeneration === this.previewGeneration && isCurrentDocument();
+		const onProgress = forwardProgressWhile(isCurrent, (progress) => { this.progress = progress; });
 		const pageCount = this.summary.pageCount;
 		const colorMode = this.colorMode;
 		const file = this.activeFile;
-		const isCurrent = () => generation === this.renderGeneration && loadGeneration === this.loadGeneration;
 		this.rendering = true;
 		this.phase = 'rendering';
 		this.progress = pendingProgress('preparing');
@@ -264,9 +249,7 @@ export class DocumentSession {
 		try {
 			for (let index = 0; index < pageCount; index += 1) {
 				this.status = `Rendering page ${index + 1} of ${pageCount}`;
-				const result = await this.requireClient().renderPage(index, colorMode, (event) => {
-					if (isCurrent()) this.progress = event.progress;
-				});
+				const result = await this.requireClient().renderPage(index, colorMode, onProgress);
 				if (!isCurrent()) return;
 				this.previewReports = [...this.previewReports, pageReport(result)];
 				if (file) this.onPageRendered?.({ file, pageIndex: index, svg: result.svg });
@@ -287,7 +270,7 @@ export class DocumentSession {
 	}
 
 	private resetWork(): void {
-		this.renderGeneration += 1;
+		this.previewGeneration += 1;
 		this.parsing = false;
 		this.rendering = false;
 		this.exporting = false;
@@ -315,19 +298,18 @@ export class DocumentSession {
 		this.previewUrls = [];
 	}
 
-	private async withExport(task: () => Promise<void>): Promise<void> {
-		const generation = this.loadGeneration;
+	private async withExport(isCurrent: () => boolean, task: () => Promise<void>): Promise<void> {
 		this.exporting = true;
 		this.error = '';
 		this.exportProgress = 'Preparing download';
 		this.exportWork = pendingProgress('preparing');
 		try {
 			await task();
-			if (generation === this.loadGeneration) this.status = 'Download started';
+			if (isCurrent()) this.status = 'Download started';
 		} catch (cause) {
-			if (generation === this.loadGeneration) this.error = messageFrom(cause);
+			if (isCurrent()) this.error = messageFrom(cause);
 		} finally {
-			if (generation === this.loadGeneration) {
+			if (isCurrent()) {
 				this.exporting = false;
 				this.exportProgress = '';
 				this.exportWork = null;
@@ -335,10 +317,46 @@ export class DocumentSession {
 		}
 	}
 
+	private isCurrentDocument(generation: number): boolean {
+		return generation === this.documentGeneration;
+	}
+
+	private captureDocumentCheck(): () => boolean {
+		const generation = this.documentGeneration;
+		return () => this.isCurrentDocument(generation);
+	}
+
+	private async requestCurrentDocument<T>(
+		request: (client: ConverterClientPort, isCurrent: () => boolean) => Promise<T>,
+		replacedMessage = 'Document replaced.'
+	): Promise<T> {
+		const isCurrent = this.captureDocumentCheck();
+		const result = await request(this.requireClient(), isCurrent);
+		if (!isCurrent()) throw new Error(replacedMessage);
+		return result;
+	}
+
+	private renderCurrentPage(
+		pageIndex: number,
+		colorMode: ColorMode,
+		onWork?: WorkListener
+	): Promise<SvgRenderResult> {
+		return this.requestCurrentDocument((client, isCurrent) => {
+			if (!onWork) return client.renderPage(pageIndex, colorMode);
+			return client.renderPage(pageIndex, colorMode, forwardProgressWhile(isCurrent, onWork));
+		});
+	}
+
 	private requireClient(): ConverterClientPort {
 		if (!this.client) throw new Error('The converter is not ready yet.');
 		return this.client;
 	}
+}
+
+function forwardProgressWhile(isCurrent: () => boolean, onWork: WorkListener): ProgressListener {
+	return ({ progress }) => {
+		if (isCurrent()) onWork(progress);
+	};
 }
 
 function messageFrom(cause: unknown): string {

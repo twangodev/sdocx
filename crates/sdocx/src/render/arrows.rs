@@ -4,7 +4,7 @@ use super::vector::{
 };
 use crate::{
     NativeLine,
-    shape::{NativePathCommand, visit_path},
+    decode::shape::{NativePathCommand, visit_path},
 };
 
 struct Arrow {

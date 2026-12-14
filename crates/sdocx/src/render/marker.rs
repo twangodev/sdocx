@@ -322,7 +322,7 @@ impl PreparedNumber {
         svg.scope(
             Group::new().transformed(Transform::translate(x, top, 5)),
             |svg| {
-                super::paint_text_layout(svg, &styled, &self.layout, &[], theme, &child);
+                super::text::paint_text_layout(svg, &styled, &self.layout, &[], theme, &child);
             },
         );
         Some(())

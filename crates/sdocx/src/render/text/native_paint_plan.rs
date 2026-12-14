@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use crate::fonts::{Direction, FontSynthesis, RegisteredFontSource, ResolvedFace};
+use crate::model::text_index::TextSource;
 use crate::render::RenderTheme;
-use crate::text_index::TextSource;
 
 use super::layout::TextLayout;
 use super::measurement::{MeasuredGlyph, MeasuredRun};
@@ -104,7 +104,7 @@ impl NativePaintPlan {
                 }
             }
         }
-        let index = crate::text_index::TextIndex::new(&self.source);
+        let index = crate::model::text_index::TextIndex::new(&self.source);
         if index.char_to_utf16(index.len()) != Some(end) {
             return Err(NativePaintPlanUnavailable::InvalidSource);
         }

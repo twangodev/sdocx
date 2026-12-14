@@ -1835,6 +1835,112 @@ fn public_pdf_paper_route_rejects_unproven_objects_transforms_and_partial_select
 }
 
 #[test]
+fn public_pdf_paper_requires_explicit_continuous_mode_and_portrait_orientation() {
+    let mut note = document(true, None, 0, 1);
+    for (page_mode, orientation) in [
+        (None, Some(0)),
+        (Some(0), Some(0)),
+        (Some(99), Some(0)),
+        (Some(1), None),
+        (Some(1), Some(1)),
+        (Some(1), Some(99)),
+    ] {
+        note.metadata.page_mode = page_mode;
+        note.metadata.orientation = orientation;
+        for fixed_axis_size in [None, Some(1_080)] {
+            let error = export_with_fixed_axis(&note, &[0], 96.0, fixed_axis_size).unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    PdfError::UnsupportedPdfPaper {
+                        output_page_index: 0,
+                        source_page_index: 0,
+                        record_count: 1,
+                    }
+                ),
+                "mode={page_mode:?}, orientation={orientation:?}, fixed axis={fixed_axis_size:?}: {error:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn public_pdf_paper_requires_one_selection_of_the_first_source_page() {
+    let note = document(true, None, 0, 1);
+    let mut layout = sdocx::layout_document(&note);
+    let fonts = FontBook::default();
+    let mut options = PdfOptions::from_font_book(&fonts);
+    for fixed_axis_size in [None, Some(1_080)] {
+        options.pdf_paper_fixed_axis_size = fixed_axis_size;
+        let render = |layout: &sdocx::LayoutDocument, indices: &[usize]| {
+            render_layout_pages_pdf_detailed_with_fonts(
+                &note,
+                layout,
+                indices,
+                &Default::default(),
+                &options,
+                &fonts,
+            )
+        };
+        layout.pages[0].source_page_index = 0;
+        let error = render(&layout, &[0, 1]).unwrap_err();
+        assert!(
+            matches!(error, PdfError::InvalidPageIndex { page_index: 1 }),
+            "fixed axis={fixed_axis_size:?}: {error:?}"
+        );
+
+        for (indices, source_page_index) in [(&[0, 0][..], 0), (&[0][..], 1)] {
+            layout.pages[0].source_page_index = source_page_index;
+            let error = render(&layout, indices).unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    PdfError::UnsupportedPdfPaper {
+                        output_page_index: 0,
+                        source_page_index: actual_source_page_index,
+                        record_count: 1,
+                    } if actual_source_page_index == source_page_index
+                ),
+                "indices={indices:?}, source page={source_page_index}, fixed axis={fixed_axis_size:?}: {error:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn public_pdf_paper_reports_the_output_ordinal_of_a_later_selected_page() {
+    let records = [
+        [PDF_BINDING as i32, 0, 0, 0, NOTE_WIDTH as i32, 1485],
+        [PDF_BINDING as i32, 1, 0, 1485, NOTE_WIDTH as i32, 3012],
+    ];
+    let sizes = [[SOURCE_WIDTH, SOURCE_HEIGHT], [640.0, 480.0]];
+    let mut note = document_with_records(true, None, 0, 1, false, &records, &sizes);
+    note.pages
+        .insert(0, document(false, None, 0, 1).pages.remove(0));
+
+    for fixed_axis_size in [None, Some(1_080)] {
+        let ordinary = export_with_fixed_axis(&note, &[0], 96.0, fixed_axis_size).unwrap();
+        assert_eq!(ordinary.pages, [sdocx::PdfPageDiagnostics::new(0, 0)]);
+        let pdf = PdfDocument::load_mem(&ordinary.bytes).unwrap();
+        assert_eq!(pdf.get_pages().len(), 1);
+
+        let error =
+            export_with_fixed_axis(&note, &[0, 0, 0, 1], 96.0, fixed_axis_size).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                PdfError::UnsupportedPdfPaper {
+                    output_page_index: 3,
+                    source_page_index: 1,
+                    record_count: 2,
+                }
+            ),
+            "fixed axis={fixed_axis_size:?}: {error:?}"
+        );
+    }
+}
+
+#[test]
 fn public_pdf_paper_preserves_non_annotation_dictionary_reference() {
     let mut document = document(true, None, 0, 1);
     let ArchiveResourceContent::Opaque { data } =

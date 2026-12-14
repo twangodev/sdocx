@@ -3,11 +3,12 @@ use std::{cell::OnceCell, ops::Range};
 use crate::fonts::{FontSynthesis, fontdb};
 use unicode_bidi::{BidiClass, bidi_class};
 
+use super::drawing::{push_text_span, render_flow_line, styled_tspan};
+use crate::render::RenderTheme;
 use crate::render::vector::{
     Data, FontFamily, Group, Paint, Path, Rectangle, Scene, Styled, Text, TextAnchor, Transform,
     decimal,
 };
-use crate::render::{RenderTheme, push_text_span, render_flow_line, styled_tspan};
 use crate::{ParagraphAlignment, PredefinedTextStyle};
 
 use super::NativeTextVisualTransform;
@@ -1085,7 +1086,7 @@ pub(super) struct ParagraphBidiContexts {
 }
 
 impl ParagraphBidiContexts {
-    pub fn new(index: &crate::text_index::TextIndex<'_>) -> Self {
+    pub fn new(index: &crate::model::text_index::TextIndex<'_>) -> Self {
         Self {
             paragraphs: index
                 .native_paragraphs()
@@ -1097,7 +1098,11 @@ impl ParagraphBidiContexts {
         }
     }
 
-    fn at(&self, index: &crate::text_index::TextIndex<'_>, source_start: usize) -> &[Range<usize>] {
+    fn at(
+        &self,
+        index: &crate::model::text_index::TextIndex<'_>,
+        source_start: usize,
+    ) -> &[Range<usize>] {
         let Some(paragraph) = index
             .paragraph_index(source_start)
             .and_then(|ordinal| self.paragraphs.get(ordinal as usize))
@@ -1179,7 +1184,7 @@ fn bidi_contexts(text: &str, source_start: usize) -> Vec<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::text_index::TextIndex;
+    use crate::model::text_index::TextIndex;
 
     fn synthetic_italic_span(offset_y: f64) -> PositionedSpan {
         PositionedSpan {

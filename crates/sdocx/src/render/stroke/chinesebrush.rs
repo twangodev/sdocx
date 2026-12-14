@@ -1,0 +1,907 @@
+//! Approximate ChineseBrush vector paint from parsed source records and the
+//! native intrinsic atlas. Optional output-scale masks approximate native
+//! screen-space `fwidth` coverage.
+use super::{StrokeDispatch, StrokeRequest};
+use crate::Stroke;
+use crate::render::vector::{
+    Circle, Clip, ClipPath, ColorValue, Data, Definition, Definitions, Gradient, Group, Image,
+    ImageId, Mask, Paint, Path, RadialGradient, ReplayPart, Scene, Stop, Styled, SvgMask,
+    Transform, Use,
+};
+use crate::render::{ChineseBrushFwidthOutputProfile, ChineseBrushRenderProfile};
+use std::collections::HashMap;
+
+const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SOURCE_EVENTS: usize = 65_536;
+const MAX_OUTPUT_RECORDS: usize = 32_768;
+const MAX_ESTIMATED_MARKUP_BYTES: usize = 32 * 1024 * 1024;
+const STAMP_FIXED_MARKUP_BUDGET: usize = 1_024;
+const TILE_DEFINITION_FIXED_MARKUP_BUDGET: usize = 256;
+const FWIDTH_SECTORS: usize = 64;
+const FWIDTH_SECTOR_BUDGET: usize = 4_096;
+const FWIDTH_STAMP_BUDGET: usize = 512;
+const ATLAS_WIDTH: usize = 144;
+const TILE_SIZE: usize = 48;
+const TILE_COUNT: usize = 7;
+// Captured native RGBA atlas: seven 48x48 cells occupy slots 0..6 of a
+// zero-filled row-major 3x3 texture. The shader uses its alpha only and gets
+// stroke RGB from a separate uniform; retaining the full image pins that split.
+const SOURCE_ATLAS: &[u8; ATLAS_WIDTH * ATLAS_WIDTH * 4] =
+    include_bytes!("chinesebrush/assets/chinesebrush_atlas_rgba_144x144.bin");
+
+pub(super) fn try_render(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
+    let StrokeRequest {
+        page,
+        stroke,
+        replay_index,
+    } = request;
+    if let Some(profile) = page.options.chinesebrush_profile
+        && let Some(ink) = prepare(
+            stroke,
+            profile,
+            page.options.chinesebrush_fwidth_output_profile,
+        )
+    {
+        render(svg, &ink, replay_index);
+        return StrokeDispatch::Handled;
+    }
+    StrokeDispatch::Fallback
+}
+
+fn estimated_markup_bytes(
+    stamp_count: usize,
+    tiles: &[(usize, Vec<u8>)],
+    mask_count: usize,
+) -> Option<usize> {
+    stamp_count
+        .checked_mul(STAMP_FIXED_MARKUP_BUDGET)?
+        .checked_add(mask_count.checked_mul(FWIDTH_SECTORS.checked_mul(FWIDTH_SECTOR_BUDGET)?)?)?
+        .checked_add(if mask_count == 0 {
+            0
+        } else {
+            stamp_count.checked_mul(FWIDTH_STAMP_BUDGET)?
+        })?
+        .checked_add(tiles.iter().try_fold(0usize, |total, (_, png)| {
+            let base64_len = png.len().checked_add(2)?.checked_div(3)?.checked_mul(4)?;
+            total
+                .checked_add(TILE_DEFINITION_FIXED_MARKUP_BUDGET)?
+                .checked_add(base64_len)
+        })?)
+}
+
+fn source_alpha(x: usize, y: usize) -> u8 {
+    SOURCE_ATLAS[(y * ATLAS_WIDTH + x) * 4 + 3]
+}
+
+#[derive(Debug)]
+struct Stamp {
+    x: f64,
+    y: f64,
+    radius: f64,
+    tile: usize,
+    opacity: f64,
+    mask: Option<usize>,
+}
+
+#[derive(Debug)]
+struct FringeMask {
+    widths: [f64; FWIDTH_SECTORS],
+    core_radius: f64,
+}
+
+#[derive(Debug)]
+struct Prepared {
+    sample_ends: Vec<usize>,
+    stamps: Vec<Stamp>,
+    tiles: Vec<(usize, Vec<u8>)>,
+    fringe_masks: Vec<FringeMask>,
+}
+
+fn gl_version(setting: Option<&str>) -> Option<i32> {
+    // The setting is the stored Pen getter. V4 is admitted only because the
+    // pinned paired Drawing capture verifies getter 4 selecting the same
+    // GLV3 drawable, AddPoint stream and complete host-Mesa frame as getter 3.
+    match setting {
+        None | Some("0;" | "1;") => Some(1),
+        Some("2;") => Some(2),
+        Some("" | "3;") => Some(3),
+        Some("4;" | "5;") => Some(3),
+        _ => None,
+    }
+}
+
+fn png_tile(tile: usize, rgb: [u8; 3]) -> Option<Vec<u8>> {
+    if tile >= TILE_COUNT {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(TILE_SIZE * TILE_SIZE * 4);
+    for y in 0..TILE_SIZE {
+        for x in 0..TILE_SIZE {
+            let atlas_x = (tile % 3) * TILE_SIZE + x;
+            let atlas_y = (tile / 3) * TILE_SIZE + y;
+            let alpha = source_alpha(atlas_x, atlas_y);
+            // Native RTV1 subtracts a small RGB bias selected by sampled alpha.
+            // RGBA8 output quantizes these exact deltas to three or one bytes.
+            let correction = if alpha < 128 {
+                4
+            } else if alpha < 141 {
+                1
+            } else {
+                0
+            };
+            rgba.extend(rgb.map(|channel| channel.saturating_sub(correction)));
+            rgba.push(alpha);
+        }
+    }
+    crate::ink_raster::encode_rgba8_png(TILE_SIZE as u32, TILE_SIZE as u32, &rgba).ok()
+}
+
+fn tile_opacity(phase: f32, scalar: f32) -> Option<(usize, f32)> {
+    if !phase.is_finite()
+        || !(0.0..=(TILE_COUNT - 1) as f32).contains(&phase)
+        || phase.fract() != 0.0
+        || !scalar.is_finite()
+        || !(0.0..=255.0).contains(&scalar)
+        || scalar.fract() != 0.0
+    {
+        return None;
+    }
+    let selector = phase + scalar * 0.001;
+    if !selector.is_finite() {
+        return None;
+    }
+    let tile = selector.floor() as usize;
+    let opacity = ((selector - tile as f32) * (1000.0 / 255.0)).clamp(0.0, 1.0);
+    (tile < TILE_COUNT).then_some((tile, opacity))
+}
+
+/// Build all source geometry and every raster payload before the caller emits
+/// SVG. Returning None means the whole stroke must use generic rendering.
+fn prepare(
+    stroke: &Stroke,
+    profile: ChineseBrushRenderProfile,
+    output_profile: Option<ChineseBrushFwidthOutputProfile>,
+) -> Option<Prepared> {
+    let pixels_per_page_unit =
+        output_profile.map(|profile| f64::from(profile.pixels_per_page_unit));
+    if pixels_per_page_unit.is_some_and(|scale| !scale.is_finite() || scale <= 0.0) {
+        return None;
+    }
+    let rendering = stroke.rendering.as_ref()?;
+    if rendering.metadata.is_none()
+        || rendering.pen_name.as_deref()
+            != Some("com.samsung.android.sdk.pen.pen.preload.ChineseBrush")
+        || rendering.tool_type_raw > 3
+        || rendering.properties.eraser
+        || rendering.properties.fixed_width
+        || rendering.properties.fixed_opacity
+        || rendering.properties.rainbow_effect
+        || rendering.properties.alpha_lock
+        || rendering.properties.straighten
+        || rendering.properties.reveal_mode
+        || rendering.properties.replay_only
+        || rendering.style.stroke_type_raw.unwrap_or(0) != 0
+        || rendering.style.line_type_raw.unwrap_or(0) != 0
+        || profile.screen_width == 0
+        || profile.screen_height == 0
+        || profile.screen_width > i32::MAX as u32
+        || profile.screen_height > i32::MAX as u32
+    {
+        return None;
+    }
+    let version = gl_version(rendering.advanced_settings.as_deref())?;
+    let n = stroke.points.len();
+    if !(2..=MAX_SOURCE_EVENTS).contains(&n)
+        || n.checked_mul(48)
+            .is_none_or(|bytes| bytes > MAX_SOURCE_BYTES)
+        || stroke.pressures.len() != n
+        || stroke.timestamps.len() != n
+    {
+        return None;
+    }
+    let size = rendering.style.pen_size?;
+    // The shared native Pen::SetSize clamps finite sizes to [0.4, 800] before
+    // this model's redraw call, so retain the same bounded source behavior.
+    if !size.is_finite() {
+        return None;
+    }
+    let xy: Vec<[f32; 2]> = stroke
+        .points
+        .iter()
+        .map(|p| [p.x as f32, p.y as f32])
+        .collect();
+    let pressure: Vec<f32> = stroke.pressures.iter().map(|p| *p as f32).collect();
+    let times: Vec<i32> = stroke
+        .timestamps
+        .iter()
+        .map(|t| i32::try_from(*t).ok())
+        .collect::<Option<_>>()?;
+    let sample = crate::ink::chinesebrush_glv123::run_model_bounded_with_sample_ends(
+        &xy,
+        &pressure,
+        &times,
+        size,
+        version,
+        profile.screen_width as i32,
+        profile.screen_height as i32,
+        i32::from(rendering.tool_type_raw),
+        rendering.properties.compressed,
+        MAX_OUTPUT_RECORDS,
+    )
+    .ok()?;
+    if sample.records.is_empty()
+        || sample.records.len() > MAX_OUTPUT_RECORDS
+        || sample.sample_ends.len() != n
+        || sample.sample_ends.windows(2).any(|ends| ends[0] > ends[1])
+        || sample.sample_ends.last().copied()? != sample.records.len()
+    {
+        return None;
+    }
+
+    let argb = rendering.style.color_argb.unwrap_or(0xff00_0000);
+    let rgb = [
+        ((argb >> 16) & 0xff) as u8,
+        ((argb >> 8) & 0xff) as u8,
+        (argb & 0xff) as u8,
+    ];
+    let mut stamps = Vec::with_capacity(sample.records.len());
+    let mut fringe_masks = Vec::new();
+    let mut fringe_indices = HashMap::<u64, usize>::new();
+    let mut used_tiles = [false; TILE_COUNT];
+    for [x, y, radius, phase, scalar] in sample.records {
+        if ![x, y, radius, phase, scalar]
+            .into_iter()
+            .all(f32::is_finite)
+            || radius <= 0.0
+            || phase.fract() != 0.0
+            || scalar.fract() != 0.0
+        {
+            return None;
+        }
+        let (tile, opacity) = tile_opacity(phase, scalar)?;
+        used_tiles[tile] = true;
+        let (x, y, radius) = (f64::from(x), f64::from(y), f64::from(radius));
+        let mask = if let Some(scale) = pixels_per_page_unit {
+            let device_radius = radius * scale;
+            if !device_radius.is_finite() || device_radius <= 0.0 {
+                return None;
+            }
+            let key = radius.to_bits();
+            Some(if let Some(index) = fringe_indices.get(&key) {
+                *index
+            } else {
+                let inverse_radius = device_radius.recip();
+                if !inverse_radius.is_finite() || inverse_radius <= 0.0 {
+                    return None;
+                }
+                let widths = std::array::from_fn(|sector| {
+                    let angle =
+                        (sector as f64 + 0.5) * (std::f64::consts::TAU / FWIDTH_SECTORS as f64);
+                    (angle.cos().abs() + angle.sin().abs()) * inverse_radius
+                });
+                if widths.iter().any(|width| {
+                    !width.is_finite() || *width <= 0.0 || (*width < 1.0 && 1.0 - *width == 1.0)
+                }) {
+                    return None;
+                }
+                let core_radius = (1.0 - std::f64::consts::SQRT_2 * inverse_radius).max(0.0);
+                if !core_radius.is_finite() || core_radius >= 1.0 {
+                    return None;
+                }
+                let index = fringe_masks.len();
+                fringe_masks.push(FringeMask {
+                    widths,
+                    core_radius,
+                });
+                fringe_indices.insert(key, index);
+                index
+            })
+        } else {
+            None
+        };
+        stamps.push(Stamp {
+            x,
+            y,
+            radius,
+            tile,
+            opacity: f64::from(opacity),
+            mask,
+        });
+    }
+    let mut tiles = Vec::new();
+    for (tile, used) in used_tiles.into_iter().enumerate() {
+        if used {
+            tiles.push((tile, png_tile(tile, rgb)?));
+        }
+    }
+    // Each intrinsic PNG appears once in defs; stamp references only add
+    // bounded transform, opacity, clip, replay, and href markup.
+    let estimated = estimated_markup_bytes(stamps.len(), &tiles, fringe_masks.len())?;
+    if estimated > MAX_ESTIMATED_MARKUP_BYTES {
+        return None;
+    }
+    Some(Prepared {
+        sample_ends: sample.sample_ends,
+        stamps,
+        tiles,
+        fringe_masks,
+    })
+}
+
+/// Emit only after `prepare` has validated every record, tile and budget. Sibling
+/// stamp groups retain native VBO order and therefore source-over overlap order.
+fn render(svg: &mut Scene, prepared: &Prepared, replay_index: Option<usize>) {
+    svg.with_replay_stroke(replay_index, |svg, replay| {
+        render_stamps(svg, prepared, replay)
+    });
+}
+
+fn render_stamps(svg: &mut Scene, prepared: &Prepared, replay: bool) {
+    let clip: Definition<Clip> = svg.definition();
+    let tile_definitions: Vec<_> = prepared
+        .tiles
+        .iter()
+        .map(|(tile, _)| (*tile, svg.definition::<ImageId>()))
+        .collect();
+    let fringe_definitions: Vec<_> = prepared
+        .fringe_masks
+        .iter()
+        .map(|_| {
+            (
+                svg.definition::<Mask>(),
+                std::array::from_fn::<_, FWIDTH_SECTORS, _>(|_| svg.definition::<Gradient>()),
+            )
+        })
+        .collect();
+    svg.scope(Definitions::new(), |svg| {
+        svg.scope(ClipPath::new(&clip), |svg| {
+            svg.push(
+                Circle::new()
+                    .cx(0.0)
+                    .cy(0.0)
+                    .r(1.0)
+                    .fill(Paint::from_hex("#ffffff")),
+            );
+        });
+        for ((_, image), (_, definition)) in prepared.tiles.iter().zip(&tile_definitions) {
+            svg.push(
+                Image::embedded(image, "image/png")
+                    .id(&definition.id_text())
+                    .x(-1.0)
+                    .y(-1.0)
+                    .width(2.0)
+                    .height(2.0)
+                    .stretched()
+                    .pixelated(),
+            );
+        }
+        for (mask, (mask_definition, gradients)) in
+            prepared.fringe_masks.iter().zip(&fringe_definitions)
+        {
+            let mut definition = SvgMask::alpha(&mask_definition.id_text(), -1.0, -1.0, 2.0, 2.0);
+            for (sector, (width, gradient_id)) in mask.widths.iter().zip(gradients).enumerate() {
+                let gradient = if *width < 1.0 {
+                    RadialGradient::new(gradient_id)
+                        .cx(0.0)
+                        .cy(0.0)
+                        .r(1.0)
+                        .add(Stop::new(0.0, Some(ColorValue::WHITE)).opacity(1.0))
+                        .add(Stop::new(1.0 - *width, Some(ColorValue::WHITE)).opacity(1.0))
+                        .add(Stop::new(1.0, Some(ColorValue::WHITE)).opacity(0.0))
+                } else {
+                    RadialGradient::new(gradient_id)
+                        .cx(0.0)
+                        .cy(0.0)
+                        .r(1.0)
+                        .add(Stop::new(0.0, Some(ColorValue::WHITE)).opacity(1.0 / *width))
+                        .add(Stop::new(1.0, Some(ColorValue::WHITE)).opacity(0.0))
+                };
+                svg.push(gradient);
+                let start = sector as f64 * (std::f64::consts::TAU / FWIDTH_SECTORS as f64);
+                let end = (sector + 1) as f64 * (std::f64::consts::TAU / FWIDTH_SECTORS as f64);
+                let wedge = Data::new()
+                    .move_to((0.0, 0.0))
+                    .line_to((start.cos(), start.sin()))
+                    .elliptical_arc_by((
+                        1.0,
+                        1.0,
+                        0.0,
+                        false,
+                        true,
+                        (end.cos() - start.cos()) as f32,
+                        (end.sin() - start.sin()) as f32,
+                    ))
+                    .close();
+                definition =
+                    definition.add(Path::new().data(wedge).fill(Paint::Gradient(*gradient_id)));
+            }
+            if mask.core_radius > 0.0 {
+                definition = definition.add(
+                    Circle::new()
+                        .cx(0.0)
+                        .cy(0.0)
+                        .r(mask.core_radius)
+                        .fill(Paint::from_hex("#ffffff")),
+                );
+            }
+            svg.push(definition);
+        }
+    });
+    for (record_index, stamp) in prepared.stamps.iter().enumerate() {
+        let Some((_, definition)) = tile_definitions
+            .iter()
+            .find(|(tile, _)| *tile == stamp.tile)
+        else {
+            unreachable!("all referenced atlas cells were prepared before emission");
+        };
+        let transform =
+            Transform::matrix_unrounded([stamp.radius, 0.0, 0.0, stamp.radius, stamp.x, stamp.y]);
+        let source_event = prepared
+            .sample_ends
+            .partition_point(|&end| end <= record_index);
+        svg.scope(
+            Group::new()
+                .transformed(transform)
+                .opacity(stamp.opacity)
+                .replay_part(replay.then_some(ReplayPart(source_event + 1))),
+            |svg| {
+                let image = Use::image(definition);
+                if let Some(mask) = stamp.mask {
+                    svg.push(image.masked(&fringe_definitions[mask].0));
+                } else {
+                    svg.push(image.clipped(&clip));
+                }
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ATLAS_WIDTH, MAX_ESTIMATED_MARKUP_BYTES, Prepared, SOURCE_ATLAS, TILE_COUNT, TILE_SIZE,
+        estimated_markup_bytes, png_tile, prepare, source_alpha, tile_opacity,
+    };
+    use crate::render::ChineseBrushRenderProfile;
+    use crate::{
+        BoundingBox, Color, ObjectMetadata, Point, Stroke, StrokeProperties, StrokeRendering,
+        StrokeStyle,
+    };
+    use png::{BitDepth, ColorType, Decoder};
+    use sha2::{Digest, Sha256};
+    use std::io::Cursor;
+
+    fn captured_stroke(setting: &str) -> Stroke {
+        let size = f32::from_bits(0x4049_374c);
+        let bbox = BoundingBox {
+            x_min: 1.0,
+            y_min: -2.0,
+            x_max: 6.0,
+            y_max: 4.0,
+        };
+        let metadata = ObjectMetadata {
+            format_version: 1,
+            uuid: "synthetic-native-glv3-pair".into(),
+            modified_time_raw: 0,
+            bbox,
+            replay_timestamp_raw: 0,
+            resize_mode_raw: 0,
+            rotatable: true,
+            selectable: true,
+            movable: true,
+            visible: true,
+            replayable: true,
+            out_of_canvas_enabled: false,
+            template: false,
+            flip_enabled: false,
+            float_drawn_rect: false,
+            locked: false,
+            removable: true,
+            rotation_degrees: None,
+            property_mask: Vec::new(),
+            field_mask: Vec::new(),
+            fixed_trailing_data: Vec::new(),
+            flexible_trailing_data: Vec::new(),
+        };
+        let argb = 0xff6c_dd8f;
+        Stroke {
+            rendering: Some(StrokeRendering {
+                metadata: Some(Box::new(metadata)),
+                pen_name: Some("com.samsung.android.sdk.pen.pen.preload.ChineseBrush".into()),
+                advanced_settings: Some(setting.to_owned()),
+                tool_type_raw: 2,
+                properties: StrokeProperties {
+                    compressed: true,
+                    replay_only: false,
+                    stylus_channels: true,
+                    eraser: false,
+                    fixed_width: false,
+                    millisecond_timestamps: true,
+                    top_layer_pen: false,
+                    alpha_lock: false,
+                    binary_added: true,
+                    generated: false,
+                    fixed_opacity: false,
+                    rainbow_effect: false,
+                    straighten: false,
+                    reveal_mode: false,
+                },
+                style: StrokeStyle {
+                    color_argb: Some(argb),
+                    pen_size: Some(size),
+                    stroke_type_raw: Some(0),
+                    line_type_raw: Some(0),
+                    ..StrokeStyle::default()
+                },
+            }),
+            bbox,
+            points: vec![
+                Point { x: 1.0, y: -2.0 },
+                Point { x: 3.0, y: 1.0 },
+                Point { x: 6.0, y: 4.0 },
+            ],
+            pressures: vec![0.3, 0.6, 0.85],
+            timestamps: vec![300, 315, 340],
+            tilts: vec![0.12, 0.32, 0.55],
+            orientations: vec![0.2, 0.35, 0.55],
+            color: Some(Color {
+                r: (argb >> 16) as u8,
+                g: (argb >> 8) as u8,
+                b: argb as u8,
+            }),
+            pen_width: size,
+        }
+    }
+
+    fn stamp_fingerprint(prepared: &Prepared) -> Vec<(u64, u64, u64, usize, u64, Option<usize>)> {
+        prepared
+            .stamps
+            .iter()
+            .map(|stamp| {
+                (
+                    stamp.x.to_bits(),
+                    stamp.y.to_bits(),
+                    stamp.radius.to_bits(),
+                    stamp.tile,
+                    stamp.opacity.to_bits(),
+                    stamp.mask,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn captured_glv3_stream_and_setting_four_stamps_match_setting_three() {
+        let profile = ChineseBrushRenderProfile {
+            screen_width: 1920,
+            screen_height: 1080,
+        };
+        let records = crate::ink::chinesebrush_glv123::run_model_bounded(
+            &[[1.0, -2.0], [3.0, 1.0], [6.0, 4.0]],
+            &[0.3, 0.6, 0.85],
+            &[300, 315, 340],
+            f32::from_bits(0x4049_374c),
+            3,
+            1920,
+            1080,
+            2,
+            true,
+            1024,
+        )
+        .unwrap();
+        let mut hash = Sha256::new();
+        for [x, y, radius, phase, scalar] in records {
+            for value in [
+                x,
+                y,
+                radius,
+                crate::ink::chinesebrush_glv123::packed_w(phase, scalar),
+            ] {
+                hash.update(value.to_le_bytes());
+            }
+        }
+        assert_eq!(
+            format!("{:x}", hash.finalize()),
+            "43ab5d696b12aa9cf8085b7773bb25c35f22a0e754b1d5cec061267a8309c23b"
+        );
+
+        let mut prepared = Vec::new();
+        for setting in ["3;", "4;"] {
+            let stroke = captured_stroke(setting);
+            assert_eq!(
+                stroke
+                    .rendering
+                    .as_ref()
+                    .unwrap()
+                    .style
+                    .pen_size
+                    .unwrap()
+                    .to_bits(),
+                0x4049_374c
+            );
+            prepared.push(
+                prepare(&stroke, profile, None)
+                    .expect("captured saved setting routes through bounded GLV3 paint"),
+            );
+        }
+        assert_eq!(prepared[0].stamps.len(), 5);
+        assert_eq!(
+            stamp_fingerprint(&prepared[0]),
+            stamp_fingerprint(&prepared[1])
+        );
+        assert_eq!(prepared[0].sample_ends, prepared[1].sample_ends);
+        assert_eq!(prepared[0].tiles, prepared[1].tiles);
+        assert!(prepared[0].fringe_masks.is_empty() && prepared[1].fringe_masks.is_empty());
+        assert!(prepare(&captured_stroke("6;"), profile, None).is_none());
+    }
+
+    #[test]
+    fn setting45_color_background_replay_and_slice_aliases() {
+        let mut source = captured_stroke("4;");
+        source.points = [
+            (0., 0.),
+            (6., 3.),
+            (9., 12.),
+            (17., 13.),
+            (23., 15.),
+            (31., 18.),
+            (36., 28.),
+            (45., 34.),
+        ]
+        .map(|(x, y)| Point { x, y })
+        .into();
+        source.pressures = vec![0.3, 0.55, 0.75, 0.35, 0.95, 0.5, 0.7, 0.4];
+        source.timestamps = vec![300, 311, 324, 338, 355, 376, 390, 407];
+        source.tilts = vec![0.12, 0.13, 0.14, 0.15, 0.16, 0.17, 0.18, 0.19];
+        source.orientations = vec![0.2, 0.22, 0.24, 0.26, 0.28, 0.30, 0.32, 0.34];
+        let options = crate::RenderOptions {
+            chinesebrush_profile: Some(ChineseBrushRenderProfile {
+                screen_width: 1920,
+                screen_height: 1080,
+            }),
+            ..Default::default()
+        };
+        for color in [
+            0xff6c_dd8f,
+            0xff00_0000,
+            0xffe2_315a,
+            0x4044_aaee,
+            0x0044_aaee,
+        ] {
+            for background in [
+                None,
+                Some(crate::Color {
+                    r: 19,
+                    g: 27,
+                    b: 37,
+                }),
+            ] {
+                let document = |setting| {
+                    let mut stroke = source.clone();
+                    stroke.rendering.as_mut().unwrap().advanced_settings =
+                        Some(String::from(setting));
+                    stroke.rendering.as_mut().unwrap().style.color_argb = Some(color);
+                    crate::Document {
+                        pages: vec![crate::Page {
+                            uuid: "alias-colors".into(),
+                            width: 1920,
+                            height: 1080,
+                            objects: vec![stroke.into()],
+                            background_color: background,
+                            content_bbox: crate::BoundingBox::default(),
+                            template: None,
+                            background: Default::default(),
+                        }],
+                        metadata: Default::default(),
+                    }
+                };
+                let four = document("4;");
+                let five = document("5;");
+                let svg = |doc: &crate::Document, opts: &crate::RenderOptions| {
+                    crate::render_document_svg(doc, opts)[0].svg.clone()
+                };
+                let profiled = svg(&five, &options);
+                assert_eq!(svg(&four, &options), profiled);
+                assert_ne!(profiled, svg(&five, &Default::default()));
+                assert!(profiled.contains("<image"));
+                #[cfg(feature = "pdf")]
+                {
+                    let pdf = |doc: &crate::Document, opts: &crate::RenderOptions| {
+                        crate::render_document_pdf(doc, opts, &Default::default()).unwrap()
+                    };
+                    assert_eq!(pdf(&four, &options), pdf(&five, &options));
+                    assert_ne!(pdf(&five, &options), pdf(&five, &Default::default()));
+                }
+                let replay = |doc: &crate::Document, opts: &crate::RenderOptions| {
+                    let layout = crate::layout_document(doc);
+                    crate::render::render_layout_page_replay_svg(doc, &layout, 0, opts)
+                        .unwrap()
+                        .svg
+                };
+                let profiled_replay = replay(&five, &options);
+                assert_eq!(replay(&four, &options), profiled_replay);
+                assert_ne!(profiled_replay, replay(&five, &Default::default()));
+                assert!(profiled_replay.contains("data-replay-part"));
+                assert!(profiled_replay.contains("<image"));
+                #[cfg(feature = "pdf")]
+                {
+                    let slice = |doc: &crate::Document, opts: &crate::RenderOptions| {
+                        let layout = crate::layout_document(doc);
+                        let request =
+                            crate::render::PageSceneRequest::sliced(&layout.pages[0], 0, 256, true)
+                                .unwrap();
+                        let mut cache = crate::render::DocumentTextCache::default();
+                        cache
+                            .render_layout_page_scene_requests(
+                                doc,
+                                &[request],
+                                opts,
+                                &crate::render::fonts::FontBook::default(),
+                                &mut |_| {},
+                            )
+                            .remove(0)
+                            .page
+                            .svg
+                    };
+                    let profiled_slice = slice(&five, &options);
+                    assert_eq!(slice(&four, &options), profiled_slice);
+                    assert_ne!(profiled_slice, slice(&five, &Default::default()));
+                    assert!(profiled_slice.contains("<image"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn setting_five_preserves_setting_four_exports_and_rejects_unknown_profiles() {
+        let doc = |setting: &str| crate::Document {
+            pages: vec![crate::Page {
+                uuid: "pair".into(),
+                width: 1920,
+                height: 1080,
+                objects: vec![captured_stroke(setting).into()],
+                background_color: None,
+                content_bbox: crate::BoundingBox::default(),
+                template: None,
+                background: Default::default(),
+            }],
+            metadata: Default::default(),
+        };
+        let options = crate::RenderOptions {
+            chinesebrush_profile: Some(ChineseBrushRenderProfile {
+                screen_width: 1920,
+                screen_height: 1080,
+            }),
+            ..Default::default()
+        };
+        let svg = |d: &crate::Document, o: &crate::RenderOptions| {
+            crate::render_document_svg(d, o).remove(0).svg
+        };
+        let four = doc("4;");
+        let five = doc("5;");
+        assert_eq!(svg(&four, &options), svg(&five, &options));
+        assert_ne!(svg(&five, &options), svg(&five, &Default::default()));
+        #[cfg(feature = "pdf")]
+        assert_eq!(
+            crate::render_document_pdf(&four, &options, &Default::default()).unwrap(),
+            crate::render_document_pdf(&five, &options, &Default::default()).unwrap()
+        );
+        #[cfg(feature = "pdf")]
+        assert_ne!(
+            crate::render_document_pdf(&five, &options, &Default::default()).unwrap(),
+            crate::render_document_pdf(&five, &Default::default(), &Default::default()).unwrap()
+        );
+        for setting in ["6;", "05;", "5;0;"] {
+            let rejected = doc(setting);
+            assert_eq!(
+                svg(&rejected, &options),
+                svg(&rejected, &Default::default())
+            );
+            #[cfg(feature = "pdf")]
+            assert_eq!(
+                crate::render_document_pdf(&rejected, &options, &Default::default()).unwrap(),
+                crate::render_document_pdf(&rejected, &Default::default(), &Default::default())
+                    .unwrap()
+            );
+        }
+        let invalid = crate::RenderOptions {
+            chinesebrush_profile: Some(ChineseBrushRenderProfile {
+                screen_width: 0,
+                screen_height: 1080,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(svg(&five, &invalid), svg(&five, &Default::default()));
+        #[cfg(feature = "pdf")]
+        assert_eq!(
+            crate::render_document_pdf(&five, &invalid, &Default::default()).unwrap(),
+            crate::render_document_pdf(&five, &Default::default(), &Default::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn atlas_rgba_and_row_major_cells_are_pinned_to_native_asset() {
+        use sha2::{Digest, Sha256};
+        assert_eq!((ATLAS_WIDTH, TILE_SIZE, TILE_COUNT), (144, 48, 7));
+        let digest = Sha256::digest(SOURCE_ATLAS);
+        let hex = digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        assert_eq!(
+            hex,
+            "da75f5d1190e6fe086aa11007b7ed739421cf5d4522e34cb246df273353d2942"
+        );
+        for tile in 0..TILE_COUNT {
+            let origin_x = (tile % 3) * TILE_SIZE;
+            let origin_y = (tile / 3) * TILE_SIZE;
+            for y in 0..TILE_SIZE {
+                for x in 0..TILE_SIZE {
+                    let offset = ((origin_y + y) * ATLAS_WIDTH + origin_x + x) * 4;
+                    assert_eq!(
+                        source_alpha(origin_x + x, origin_y + y),
+                        SOURCE_ATLAS[offset + 3]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tile_preserves_native_alpha_and_rgb_bias_thresholds() {
+        let rgb = [100, 150, 200];
+        let bytes = png_tile(6, rgb).unwrap();
+        let decoder = Decoder::new(Cursor::new(bytes));
+        let mut reader = decoder.read_info().unwrap();
+        assert_eq!((reader.info().width, reader.info().height), (48, 48));
+        assert_eq!(reader.info().color_type, ColorType::Rgba);
+        assert_eq!(reader.info().bit_depth, BitDepth::Eight);
+        let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut decoded).unwrap();
+        for y in 0..TILE_SIZE {
+            for x in 0..TILE_SIZE {
+                let alpha = source_alpha(x, 2 * TILE_SIZE + y);
+                let correction: u8 = if alpha < 128 {
+                    4
+                } else if alpha < 141 {
+                    1
+                } else {
+                    0
+                };
+                let offset = (y * TILE_SIZE + x) * 4;
+                assert_eq!(decoded[offset..offset + 3], rgb.map(|c| c - correction));
+                assert_eq!(decoded[offset + 3], alpha);
+            }
+        }
+        assert_eq!(info.buffer_size(), decoded.len());
+    }
+
+    #[test]
+    fn atlas_selector_preserves_cell_and_byte_opacity() {
+        let (tile, opacity) = tile_opacity(3.0, 128.0).unwrap();
+        assert_eq!(tile, 3);
+        assert!((opacity - 128.0 / 255.0).abs() < 1e-6);
+        let (tile, opacity) = tile_opacity(6.0, 255.0).unwrap();
+        assert_eq!(tile, 6);
+        assert!((opacity - 1.0).abs() < 1e-6);
+        assert!(tile_opacity(7.0, 0.0).is_none());
+        assert!(tile_opacity(6.0, 255.5).is_none());
+    }
+
+    #[test]
+    fn fwidth_definition_budget_bounds_unique_masks_before_emission() {
+        let tiles = vec![(0, vec![0; 48 * 48 * 4])];
+        let one_mask = estimated_markup_bytes(33, &tiles, 1).unwrap();
+        let two_masks = estimated_markup_bytes(33, &tiles, 2).unwrap();
+        assert_eq!(two_masks - one_mask, 64 * 4_096);
+        let many_unique_masks = estimated_markup_bytes(33, &tiles, 129).unwrap();
+        assert!(many_unique_masks > MAX_ESTIMATED_MARKUP_BYTES);
+        assert!(estimated_markup_bytes(usize::MAX, &tiles, 1).is_none());
+    }
+}
+
+#[cfg(test)]
+mod export_tests;
+
+#[cfg(test)]
+mod fringe_tests;

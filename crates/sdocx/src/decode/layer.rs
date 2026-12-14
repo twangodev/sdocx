@@ -1,0 +1,87 @@
+use super::binary::Reader;
+use super::frame::Mask;
+use crate::{Error, ParseLimits, Result};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct LayerMetadata {
+    pub number: u32,
+    pub visible: bool,
+    pub event_forwardable: bool,
+    pub locked: bool,
+    pub alpha_locked: bool,
+    pub shadow_visible: bool,
+    pub transparency: Option<u8>,
+    pub background_color: Option<u32>,
+    pub name: Option<String>,
+    pub uuid: Option<String>,
+    pub modified_time: Option<i64>,
+    pub thumbnail_media_id: Option<u32>,
+    pub shadow_effect: Option<Vec<u8>>,
+    pub property_mask: Vec<u8>,
+    pub field_mask: Vec<u8>,
+    pub fixed_trailing_data: Vec<u8>,
+    pub flexible_trailing_data: Vec<u8>,
+}
+
+pub(crate) fn parse_layer_metadata(
+    header: &[u8],
+    header_offset: usize,
+    limits: &ParseLimits,
+) -> Result<LayerMetadata> {
+    let mut reader = Reader::new(header, "layer metadata header");
+    let declared_size = reader.read_u32("header size")? as usize;
+    if declared_size != header.len() {
+        return Err(Error::Format(
+            "layer metadata: inconsistent header size".into(),
+        ));
+    }
+    let absolute_flexible_offset = reader.read_u32("flexible offset")? as usize;
+    let properties = Mask::read(&mut reader)?;
+    let fields = Mask::read(&mut reader)?;
+    let flexible_offset = match fields.explicit_flexible_offset(absolute_flexible_offset) {
+        Some(offset) => offset.checked_sub(header_offset).ok_or_else(|| {
+            Error::Format("layer metadata: flexible offset precedes the layer".into())
+        })?,
+        None => header.len(),
+    };
+    if flexible_offset < reader.position() || flexible_offset > header.len() {
+        return Err(Error::Format(
+            "layer metadata: flexible offset is outside the header".into(),
+        ));
+    }
+    let mut fixed = Reader::new(
+        &header[reader.position()..flexible_offset],
+        "layer fixed fields",
+    );
+    let number = fixed.read_u32("number")?;
+    let mut flexible = Reader::new(&header[flexible_offset..], "layer flexible fields");
+    Ok(LayerMetadata {
+        number,
+        visible: !properties.contains(0),
+        event_forwardable: properties.contains(1),
+        locked: properties.contains(2),
+        alpha_locked: properties.contains(3),
+        shadow_visible: properties.contains(4),
+        transparency: fields.read_if_present(0, || flexible.read_u8("transparency"))?,
+        background_color: fields.read_if_present(1, || flexible.read_u32("background color"))?,
+        name: fields.read_if_present(2, || {
+            flexible.read_utf16_u16_with_limit("name", limits.max_text_characters)
+        })?,
+        uuid: fields.read_if_present(3, || {
+            flexible.read_utf16_u16_with_limit("UUID", limits.max_text_characters)
+        })?,
+        modified_time: fields.read_if_present(4, || flexible.read_i64("modified time"))?,
+        thumbnail_media_id: fields
+            .read_if_present(5, || flexible.read_u32("thumbnail media ID"))?,
+        shadow_effect: fields.read_if_present(6, || {
+            let length = flexible.read_u32("shadow effect size")? as usize;
+            Ok(flexible.read_bytes(length, "shadow effect")?.to_vec())
+        })?,
+        property_mask: properties.bytes().to_vec(),
+        field_mask: fields.bytes().to_vec(),
+        fixed_trailing_data: fixed.remaining_bytes().to_vec(),
+        flexible_trailing_data: flexible.remaining_bytes().to_vec(),
+    })
+}

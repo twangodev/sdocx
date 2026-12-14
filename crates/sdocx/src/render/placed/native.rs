@@ -1,4 +1,4 @@
-use crate::shape::{NativePathCommand, visit_path};
+use crate::decode::shape::{NativePathCommand, visit_path};
 use crate::{BoundingBox, NativeShape};
 
 use super::ShapeTextFrameIssue;

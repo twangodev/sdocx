@@ -1,9 +1,8 @@
-use super::text::{StyledText, TextRenderer};
+use super::text::{StyledText, TextRenderer, is_preparation_issue, render_flow_line};
 use super::vector::{Group, ObjectKind, Scene, Styled, Transform};
 use super::viewport::Viewport;
 use super::{
-    ObjectDiagnostic, ObjectDiagnosticKind, RenderTheme, code, embedded, images,
-    is_preparation_issue, render_flow_line, table, text,
+    ObjectDiagnostic, ObjectDiagnosticKind, RenderTheme, code, embedded, images, table, text,
 };
 use crate::{
     BoundingBox, MediaAsset, ParagraphAlignment, PredefinedTextStyle, RichTextObjectContent,

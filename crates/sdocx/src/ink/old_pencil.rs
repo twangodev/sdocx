@@ -396,7 +396,7 @@ mod tests {
 
     #[test]
     fn atlas_matches_native_rgba_upload() {
-        let atlas = include_bytes!("../render/old_pencil_atlas.bin");
+        let atlas = include_bytes!("../render/stroke/old_pencil/assets/old_pencil_atlas.bin");
         assert_eq!(atlas.len(), 144 * 144 * 4);
         assert_eq!(
             format!("{:x}", Sha256::digest(atlas)),
