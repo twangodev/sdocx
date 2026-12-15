@@ -68,6 +68,29 @@ jobs:
           report_type: test_results
           files: target/nextest/ci/junit.xml
 
+  sdk-features:
+    name: SDK feature combinations
+    needs: [fmt, clippy, msrv]
+    runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: taiki-e/install-action@nextest
+      - name: Test the SDK independently of the CLI and WASM features
+        run: |
+          for features in "" serde render render,serde pdf; do
+            echo "::group::SDK ${features:-parser only}"
+            cargo nextest run --locked -p sdocx --no-default-features --features "$features" --no-fail-fast
+            echo "::endgroup::"
+          done
+      - name: Compile and test documentation examples
+        run: cargo test --locked --workspace --all-features --doc
+
   coverage:
     name: Coverage
     needs: [msrv]
@@ -145,6 +168,8 @@ jobs:
         run: bun ci
       - name: Build browser WASM
         run: bun run build:wasm
+      - name: Test the browser package API
+        run: node ../crates/sdocx-wasm/tests/web_package.mjs static/wasm/sdocx_wasm.js
       - name: Test Node WASM canvas bindings
         run: |
           wasm-pack build ../crates/sdocx-wasm --target nodejs --out-dir /tmp/sdocx-wasm-node
@@ -194,7 +219,7 @@ jobs:
 
   deploy-web:
     name: Deploy web
-    needs: [test, coverage, web-check, web-test, web-build, web-e2e]
+    needs: [test, sdk-features, coverage, web-check, web-test, web-build, web-e2e]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:

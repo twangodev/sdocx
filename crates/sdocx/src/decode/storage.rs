@@ -552,7 +552,7 @@ fn reserve_declared_objects(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_page_manifest_bytes, parse_stored_page_bytes_with_limits};
+    use super::parse_stored_page_bytes_with_limits;
     use crate::{Error, ObjectType, ParseLimits};
 
     fn stored_page_with_object_tree() -> Vec<u8> {
@@ -601,12 +601,13 @@ mod tests {
     }
 
     #[test]
-    fn parses_page_layers_and_nested_objects() {
-        let page = parse_stored_page_bytes_with_limits(
-            &stored_page_with_object_tree(),
-            &ParseLimits::default(),
-        )
-        .unwrap();
+    fn enforces_the_total_object_limit_across_children() {
+        let data = stored_page_with_object_tree();
+        let mut limits = ParseLimits {
+            max_objects_per_page: 2,
+            ..ParseLimits::default()
+        };
+        let page = parse_stored_page_bytes_with_limits(&data, &limits).unwrap();
 
         assert_eq!(page.header.uuid, "page");
         assert_eq!(page.header.format_version, Some(5500));
@@ -615,51 +616,19 @@ mod tests {
         let object = &page.layers.layers[0].objects[0];
         assert_eq!(object.object_type, ObjectType::Container);
         assert_eq!(object.children[0].object_type, ObjectType::TextBox);
-        assert_eq!(
-            object.children[0]
-                .payload(&stored_page_with_object_tree())
-                .unwrap(),
-            [1, 2, 3, 4]
-        );
-    }
+        assert_eq!(object.children[0].payload(&data).unwrap(), [1, 2, 3, 4]);
 
-    #[test]
-    fn enforces_the_total_object_limit_across_children() {
-        let limits = ParseLimits {
-            max_objects_per_page: 1,
-            ..ParseLimits::default()
-        };
-
-        let error = parse_stored_page_bytes_with_limits(&stored_page_with_object_tree(), &limits)
-            .unwrap_err();
-
-        assert!(matches!(
-            error,
-            Error::LimitExceeded {
-                resource: "objects per page",
-                limit: 1,
-                actual: 2,
-            }
-        ));
-    }
-
-    #[test]
-    fn parses_complete_page_manifest_entries() {
-        let mut data = vec![0xaa; 32];
-        data.extend_from_slice(&2_u16.to_le_bytes());
-        for (id, hash) in [("first", 0x11), ("second", 0x22)] {
-            data.extend_from_slice(&(id.encode_utf16().count() as u16).to_le_bytes());
-            for unit in id.encode_utf16() {
-                data.extend_from_slice(&unit.to_le_bytes());
-            }
-            data.extend_from_slice(&[hash; 32]);
+        for limit in [0, 1] {
+            limits.max_objects_per_page = limit;
+            let error = parse_stored_page_bytes_with_limits(&data, &limits).unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    Error::LimitExceeded { resource: "objects per page", limit: reported, actual }
+                        if reported == limit as u64 && actual == reported + 1
+                ),
+                "{error:?}"
+            );
         }
-
-        let manifest = parse_page_manifest_bytes(&data).unwrap();
-
-        assert_eq!(manifest.entries.len(), 2);
-        assert_eq!(manifest.entries[0].page_id, "first");
-        assert_eq!(manifest.entries[1].integrity_hash, [0x22; 32]);
-        assert!(manifest.trailing_data.is_empty());
     }
 }

@@ -182,6 +182,9 @@ fn prepare_bounded(s: &Stroke, max_stamps: usize) -> Option<Ink> {
 mod tests {
     use super::*;
     use crate::{BoundingBox, StrokeProperties, StrokeRendering, StrokeStyle};
+
+    const TURN: &[[f64; 2]] = &[[0., 0.], [10., 0.], [20., 10.]];
+
     fn stroke(samples: &[[f64; 2]], width: f32, tool: u16) -> Stroke {
         Stroke {
             rendering: Some(StrokeRendering {
@@ -234,70 +237,82 @@ mod tests {
         source
     }
 
+    type RenderingEdit = fn(&mut StrokeRendering);
+
+    fn assert_rejected_rendering_edits(source: &Stroke, edits: &[(&str, RenderingEdit)]) {
+        for &(reason, edit) in edits {
+            let mut rejected = source.clone();
+            edit(rejected.rendering.as_mut().unwrap());
+            assert!(prepare_for_page(&rejected).is_none(), "{reason}");
+        }
+    }
+
     #[test]
     fn captured_v5_positions_radii_and_replay_boundaries() {
+        use crate::ink::{InkRenderContext::CanonicalPage, prepare_stroke_for_context};
         use sha2::{Digest, Sha256};
-        let turn: &[[f64; 2]] = &[[0., 0.], [10., 0.], [20., 10.]];
         let line: &[[f64; 2]] = &[[0., 0.], [6., 0.], [20., 0.]];
-        for (samples, tool, ends, expected) in [
+        let selectors = [
+            (PEN, "5;", true),
+            (PEN, "", false),
+            (STRAIGHT_PEN, "5;", false),
+            (STRAIGHT_PEN, "", true),
+        ];
+        for (samples, tools, ends, expected) in [
             (
-                turn,
-                2,
+                TURN,
+                &[2][..],
                 [1, 6, 25],
                 "edbe3a084f107dbb7378c6f49dfa451616ef049b8f78c9deb5b8a08457d13ed5",
             ),
             (
                 line,
-                1,
+                &[1][..],
                 [1, 1, 22],
                 "8e7589f8e1c3d6faff01120bf5d07b32dbc70c6cb21c8ef808500d35a3147168",
             ),
             (
                 line,
-                2,
-                [1, 4, 22],
-                "d7d62bd2ac04c9caa80578a3690fe4db2155d751721615e62d3f2578c4ed30bd",
-            ),
-            (
-                line,
-                3,
+                &[2, 3][..],
                 [1, 4, 22],
                 "d7d62bd2ac04c9caa80578a3690fe4db2155d751721615e62d3f2578c4ed30bd",
             ),
         ] {
-            for pen in [PEN, STRAIGHT_PEN] {
-                for setting in ["", "5;"] {
-                    for curve in [false, true] {
-                        let mut source = page_stroke(samples, 8., tool);
-                        let rendering = source.rendering.as_mut().unwrap();
-                        rendering.pen_name = Some(pen.into());
-                        rendering.advanced_settings = Some(setting.into());
-                        rendering.properties.compressed = curve;
-                        rendering.style.color_argb = Some(0x80336699);
-                        let ink = prepare_for_page(&source).unwrap();
-                        assert_eq!(ink.sample_ends, ends);
-                        assert_eq!(ink.points.len(), ink.radii.len());
-                        let mut hash = Sha256::new();
-                        for (point, radius) in ink.points.iter().zip(&ink.radii) {
-                            for word in [point.x as f32, point.y as f32, *radius as f32] {
-                                hash.update(word.to_le_bytes());
-                            }
+            for &tool in tools {
+                let mut source = page_stroke(samples, 8., tool);
+                source.rendering.as_mut().unwrap().style.color_argb = Some(0x80336699);
+                for (pen, setting, curve) in selectors {
+                    let rendering = source.rendering.as_mut().unwrap();
+                    rendering.pen_name = Some(pen.into());
+                    rendering.advanced_settings = Some(setting.into());
+                    rendering.properties.compressed = curve;
+                    let page = prepare_stroke_for_context(&source, false, CanonicalPage);
+                    let case = format!("{pen}, tool {tool}, setting {setting:?}, curve {curve}");
+                    assert_eq!(page.support, crate::InkSupport::Reconstructed, "{case}");
+                    assert_eq!(page.sample_ends.as_deref(), Some(ends.as_slice()), "{case}");
+                    assert_eq!(page.opacity, f64::from(128.0_f32 / 255.), "{case}");
+                    let radii = page.dot_radii.as_ref().expect("canonical Marker3 stamps");
+                    assert_eq!(page.points.len(), radii.len(), "{case}");
+                    let mut hash = Sha256::new();
+                    for (point, radius) in page.points.iter().zip(radii) {
+                        for word in [point.x as f32, point.y as f32, *radius as f32] {
+                            hash.update(word.to_le_bytes());
                         }
-                        assert_eq!(format!("{:x}", hash.finalize()), expected);
-                        let page = crate::ink::prepare_stroke_for_context(
-                            &source,
-                            false,
-                            crate::ink::InkRenderContext::CanonicalPage,
-                        );
-                        assert_eq!(page.support, crate::InkSupport::Reconstructed);
-                        assert_eq!(page.sample_ends.as_deref(), Some(ends.as_slice()));
-                        assert_eq!(page.opacity, f64::from(128.0_f32 / 255.));
-                        let preview = crate::ink::prepare_stroke(&source, false);
-                        assert_eq!(preview.support, crate::InkSupport::Approximate);
-                        assert!(preview.sample_ends.is_none());
                     }
+                    assert_eq!(format!("{:x}", hash.finalize()), expected, "{case}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn context_free_preview_keeps_marker3_and_straight_marker_approximate() {
+        let mut source = page_stroke(TURN, 8., 2);
+        for pen in [PEN, STRAIGHT_PEN] {
+            source.rendering.as_mut().unwrap().pen_name = Some(pen.into());
+            let preview = crate::ink::prepare_stroke(&source, false);
+            assert_eq!(preview.support, crate::InkSupport::Approximate, "{pen}");
+            assert!(preview.sample_ends.is_none(), "{pen}");
         }
     }
 
@@ -339,31 +354,19 @@ mod tests {
         }
         let valid = page_stroke(&[[0., 0.], [20., 0.]], 8., 2);
         assert!(prepare_for_page(&valid).is_some());
-
-        let mut rejected = valid.clone();
-        rejected.rendering.as_mut().unwrap().properties.eraser = true;
-        assert!(prepare_for_page(&rejected).is_none());
-
-        let mut rejected = valid.clone();
-        rejected.rendering.as_mut().unwrap().advanced_settings = None;
-        assert!(prepare_for_page(&rejected).is_none());
-
-        let mut rejected = valid.clone();
-        rejected.rendering.as_mut().unwrap().tool_type_raw = 4;
-        assert!(prepare_for_page(&rejected).is_none());
-
-        let mut rejected = valid.clone();
-        rejected.rendering.as_mut().unwrap().pen_name =
-            Some("com.samsung.android.sdk.pen.pen.preload.Marker".to_owned());
-        assert!(prepare_for_page(&rejected).is_none());
-
-        let mut rejected = valid.clone();
-        rejected.rendering.as_mut().unwrap().properties.fixed_width = true;
-        assert!(prepare_for_page(&rejected).is_none());
-
-        let mut rejected = valid.clone();
-        rejected.rendering.as_mut().unwrap().style.color_argb = None;
-        assert!(prepare_for_page(&rejected).is_none());
+        assert_rejected_rendering_edits(
+            &valid,
+            &[
+                ("eraser", |r| r.properties.eraser = true),
+                ("missing version", |r| r.advanced_settings = None),
+                ("tool 4", |r| r.tool_type_raw = 4),
+                ("legacy Marker", |r| {
+                    r.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.Marker".into());
+                }),
+                ("fixed width", |r| r.properties.fixed_width = true),
+                ("missing color", |r| r.style.color_argb = None),
+            ],
+        );
 
         let mut tap = valid;
         tap.points.truncate(1);
@@ -414,18 +417,16 @@ mod tests {
                 assert!(!paint.radii.is_empty() && paint.radii.iter().all(|radius| *radius == 0.0));
             }
         }
-        for change in 0..6 {
-            let mut rejected = stroke.clone();
-            let rendering = rejected.rendering.as_mut().unwrap();
-            match change {
-                0 => rendering.tool_type_raw = 1,
-                1 => rendering.advanced_settings = None,
-                2 => rendering.advanced_settings = Some("4;".into()),
-                3 => rendering.style.pen_size = Some(-0.01),
-                4 => rendering.style.pen_size = Some(f32::NAN),
-                _ => rendering.properties.eraser = true,
-            }
-            assert!(prepare_for_page(&rejected).is_none(), "gate {change}");
-        }
+        assert_rejected_rendering_edits(
+            &stroke,
+            &[
+                ("tool 1", |r| r.tool_type_raw = 1),
+                ("missing version", |r| r.advanced_settings = None),
+                ("version 4", |r| r.advanced_settings = Some("4;".into())),
+                ("negative size", |r| r.style.pen_size = Some(-0.01)),
+                ("nonfinite size", |r| r.style.pen_size = Some(f32::NAN)),
+                ("eraser", |r| r.properties.eraser = true),
+            ],
+        );
     }
 }

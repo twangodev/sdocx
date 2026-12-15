@@ -75,4 +75,24 @@ mod tests {
             .count();
         assert_eq!(mismatches, 24);
     }
+
+    // Independent native Marker4 drawables, bounded to one Mesa host control.
+    #[test]
+    fn marker4_independent_colors_composite_in_draw_order() {
+        let pixels = include_bytes!("../../tests/assets/marker4-independent-colors.rgba");
+        assert_eq!(pixels.len(), 282 * 24);
+        let background = [32, 64, 128, 255];
+        let mut different = 0;
+        for record in pixels.as_chunks::<24>().0 {
+            let pixel =
+                |index: usize| -> [u8; 4] { record[index * 4..index * 4 + 4].try_into().unwrap() };
+            let [a, b, ab, ba, bg, bg0] = std::array::from_fn(pixel);
+            assert_eq!(over(a, b), ab);
+            assert_eq!(over(b, a), ba);
+            assert_eq!(over(background, a), bg0);
+            assert_eq!(over(bg0, b), bg);
+            different += usize::from(ab != ba);
+        }
+        assert!(different > 0);
+    }
 }

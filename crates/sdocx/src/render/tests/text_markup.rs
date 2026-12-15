@@ -1,22 +1,13 @@
 use super::{document, page_with_uncolored_stroke};
 use crate::render::{self, RenderOptions, render_document_svg, sanitize_hyperlink_target};
 use crate::{
-    BoundingBox, PageElement, RichTextBox, RichTextParagraph, RichTextParagraphType,
-    RichTextSection, RichTextSpan, RichTextSpanType, layout_document,
+    PageElement, RichTextBox, RichTextParagraph, RichTextParagraphType, RichTextSection,
+    RichTextSpan, RichTextSpanType, layout_document,
 };
 
 fn empty_bullet_body(kind: u32) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: String::new(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(18.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
         paragraphs: vec![RichTextParagraph {
             kind: RichTextParagraphType::Bullet,
             start_paragraph: 0,
@@ -26,13 +17,11 @@ fn empty_bullet_body(kind: u32) -> RichTextBox {
                 .flat_map(u32::to_le_bytes)
                 .collect(),
         }],
-        object_spans: Vec::new(),
         text_sections: vec![RichTextSection {
             start_utf16: 0,
             length_utf16: 0,
         }],
-        margins: None,
-        gravity: None,
+        ..crate::render::tests::plain_text("")
     }
 }
 
@@ -109,15 +98,7 @@ fn renders_hyperlink_color_and_target_from_sdk_span() {
     page.clear_strokes();
     page.objects.push(
         PageElement::TextBox(RichTextBox {
-            text_area_type: None,
-            bbox: BoundingBox::default(),
-            rotation_degrees: None,
-            text: "Example link".into(),
-            color: None,
-            highlight_color: None,
-            underline: false,
             font_size: Some(15.0),
-            runs: Vec::new(),
             spans: vec![RichTextSpan {
                 kind: RichTextSpanType::Hyperlink,
                 start_utf16: 0,
@@ -125,11 +106,7 @@ fn renders_hyperlink_color_and_target_from_sdk_span() {
                 interval_type: crate::SpanIntervalType::from(0),
                 payload,
             }],
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..crate::render::tests::plain_text("Example link")
         })
         .into(),
     );

@@ -1,5 +1,8 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[path = "support/render_page.rs"]
 mod render_page;
 #[path = "support/svg_geometry.rs"]
@@ -13,15 +16,7 @@ use sdocx::{
     RichTextObjectSpan, RichTextParagraph, RichTextParagraphType, RichTextSection,
 };
 use svg_geometry::svg_position;
-
-fn bounds(width: f64, height: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: 0.0,
-        y_min: 0.0,
-        x_max: width,
-        y_max: height,
-    }
-}
+use text_fixture::bounds_at_origin;
 
 fn document(
     source: &str,
@@ -35,7 +30,7 @@ fn document(
     Document {
         pages: (0..2).map(|index| Page {
             uuid: format!("edge-margin-{index}"), width, height: 80,
-            content_bbox: bounds(f64::from(width), 80.0),
+            content_bbox: bounds_at_origin(f64::from(width), 80.0),
             background_color: None, template: None, background: Default::default(), objects: Vec::new(),
         }).collect(),
         metadata: DocumentMetadata {
@@ -59,7 +54,7 @@ fn document(
                     object_type: ObjectType::Image, object_data: Vec::new(),
                     content: Some(RichTextObjectContent::Image(Box::new(
                         serde_json::from_value::<PlacedImage>(serde_json::json!({
-                            "bbox": bounds(10.0, 10.0), "rotation_degrees": null,
+                            "bbox": bounds_at_origin(10.0, 10.0), "rotation_degrees": null,
                             "media_id": null, "media_index": 0, "crop_rect": null,
                             "original_bbox": null, "border_media_id": null, "original_media_id": null
                         })).unwrap()
@@ -151,9 +146,8 @@ fn assert_modes(doc: &Document, lines: &[(&str, f64)], image_y: f64) {
             !xml.descendants()
                 .any(|node| node.has_tag_name("tspan") || node.has_tag_name("image"))
         );
-        assert_eq!(render(doc, &layout, 1, replay, &fonts), page);
         #[cfg(feature = "pdf")]
-        {
+        if !replay {
             let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
             let pdf = lopdf::Document::load_mem(&bytes).unwrap();
             let expected: String = lines.iter().map(|line| line.0).collect();

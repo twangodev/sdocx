@@ -1,7 +1,22 @@
 use std::io::{Cursor, Write};
 
-#[allow(dead_code)]
 pub mod binary_records;
+
+#[allow(dead_code)]
+#[track_caller]
+pub fn assert_rejects_truncated_field<T>(
+    bit: impl std::fmt::Display,
+    data: &[u8],
+    decode: impl Fn(&[u8]) -> sdocx::Result<T>,
+) {
+    for end in 0..data.len() {
+        assert!(
+            matches!(decode(&data[..end]), Err(sdocx::Error::Format(_))),
+            "expected a format error for field {bit} with {end} of {} bytes",
+            data.len()
+        );
+    }
+}
 
 pub fn object(kind: u8, payload: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
     let mut bytes = vec![kind];

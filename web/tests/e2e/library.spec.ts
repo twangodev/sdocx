@@ -54,10 +54,6 @@ test('batch import keeps successes, identifies duplicates, and reports invalid f
 		'2 imported · 1 duplicates · 1 failed'
 	);
 	await expect(page.locator('article.note')).toHaveCount(2);
-	await page.getByRole('searchbox', { name: 'Search notes' }).fill('second');
-	await expect(page.locator('article.note')).toHaveCount(1);
-	await page.getByRole('radio', { name: 'List view' }).click();
-	await expect(page.locator('.notes')).toHaveClass(/list/);
 });
 
 test('concurrent tabs deduplicate imports and refresh their libraries', async ({
@@ -76,22 +72,6 @@ test('concurrent tabs deduplicate imports and refresh their libraries', async ({
 	await expect(page.getByRole('button', { name: 'Cancel import' })).toHaveCount(0);
 	await expect(other.getByRole('button', { name: 'Cancel import' })).toHaveCount(0);
 	await other.close();
-});
-
-test('mobile navigation and themes remain usable', async ({ page }) => {
-	await page.setViewportSize({ width: 390, height: 844 });
-	await page.getByRole('button', { name: 'Library navigation', exact: true }).click();
-	await page
-		.getByRole('navigation', { name: 'Library', exact: true })
-		.getByRole('button', { name: /Favorites/ })
-		.click();
-	await expect(page.getByRole('heading', { name: 'Favorites', exact: true })).toBeVisible();
-	await expect(page.getByRole('complementary', { name: 'Library sidebar' })).toBeHidden();
-	expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-	await page.getByRole('button', { name: 'Use light theme' }).click();
-	await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-	await page.getByRole('button', { name: 'Use dark theme' }).click();
-	await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 });
 
 test('organizes notes without copying originals and distinguishes collection removal from deletion', async ({
@@ -211,24 +191,4 @@ test('unsupported storage retains the temporary converter workflow', async ({ pa
 	await expect(page.getByRole('region', { name: 'Document converter' })).toContainText(
 		'Temporary note · not saved'
 	);
-});
-
-test('library controls support keyboard use in both themes and mobile layouts', async ({
-	page
-}, testInfo) => {
-	await page.locator('input[type=file]').setInputFiles([note(), note('second.sdocx', true)]);
-	await expect(page.locator('article.note')).toHaveCount(2);
-	await expect(page.getByRole('button', { name: 'Cancel import' })).toHaveCount(0);
-	await page.getByRole('button', { name: 'Dismiss import results' }).click();
-	const firstSelection = page.locator('article.note [role=checkbox]').first();
-	await firstSelection.focus();
-	await page.keyboard.press('Space');
-	await expect(firstSelection).toBeChecked();
-	await page.getByRole('button', { name: 'Clear selection' }).click();
-	await page.screenshot({ path: testInfo.outputPath('library-dark.png') });
-	await page.getByRole('button', { name: 'Use light theme' }).click();
-	await page.screenshot({ path: testInfo.outputPath('library-light.png') });
-	await page.setViewportSize({ width: 390, height: 844 });
-	await page.screenshot({ path: testInfo.outputPath('library-mobile.png') });
-	expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

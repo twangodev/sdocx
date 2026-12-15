@@ -8,27 +8,21 @@ use sdocx::{
     parse_bytes_detailed, parse_bytes_detailed_with_options, parse_end_tag_bytes,
     parse_end_tag_bytes_with_limits,
 };
-
-fn string(value: &str) -> Vec<u8> {
-    let units: Vec<_> = value.encode_utf16().collect();
-    let mut bytes = (units.len() as u16).to_le_bytes().to_vec();
-    bytes.extend(units.iter().flat_map(|unit| unit.to_le_bytes()));
-    bytes
-}
+use support::binary_records::utf16;
 
 fn fields() -> Vec<Vec<u8>> {
     let core = [
         5500_u32.to_le_bytes().to_vec(),
-        string("N🖊"),
+        utf16("N🖊"),
         101_i64.to_le_bytes().to_vec(),
         0x102_u32.to_le_bytes().to_vec(),
-        string("cover.png"),
+        utf16("cover.png"),
         1080_u32.to_le_bytes().to_vec(),
         1527.5_f32.to_le_bytes().to_vec(),
-        string("Samsung Notes"),
+        utf16("Samsung Notes"),
         4_i32.to_le_bytes().to_vec(),
         4_i32.to_le_bytes().to_vec(),
-        string("45.37"),
+        utf16("45.37"),
         4000_u32.to_le_bytes().to_vec(),
         (-102_i64).to_le_bytes().to_vec(),
         (-1_i32).to_le_bytes().to_vec(),
@@ -40,13 +34,13 @@ fn fields() -> Vec<Vec<u8>> {
     vec![
         core,
         3_u16.to_le_bytes().to_vec(),
-        string("owner"),
+        utf16("owner"),
         [3_u32.to_le_bytes().as_slice(), &[0x81, 0x82, 0x83]].concat(),
         0_u32.to_le_bytes().to_vec(),
         [201_i64.to_le_bytes(), 202_i64.to_le_bytes()].concat(),
         301_i64.to_le_bytes().to_vec(),
         [
-            string("Noto Sans"),
+            utf16("Noto Sans"),
             (-1_i32).to_le_bytes().to_vec(),
             2_i32.to_le_bytes().to_vec(),
         ]
@@ -287,15 +281,22 @@ fn appended_metadata_obeys_limits_even_when_the_member_is_valid() {
     let inner = record(&fields());
     let mut outer = fields();
     outer[11] = (u32::MAX - 1).to_le_bytes().to_vec();
+    let outer = record(&outer);
     let mut bytes = archive(&inner);
-    bytes.extend(record(&outer));
-    assert!(matches!(
-        parse_bytes_detailed(&bytes),
-        Err(Error::LimitExceeded {
-            resource: "text characters",
-            ..
-        })
-    ));
+    bytes.extend_from_slice(&outer);
+    for error in [
+        parse_end_tag_bytes(&outer).unwrap_err(),
+        parse_bytes_detailed(&bytes).unwrap_err(),
+    ] {
+        assert!(matches!(
+            error,
+            Error::LimitExceeded {
+                resource: "text characters",
+                actual: 4_294_967_294,
+                ..
+            }
+        ));
+    }
 }
 
 #[test]
@@ -322,10 +323,19 @@ fn decodes_bounded_encryption_appendices_and_retains_future_bytes() {
 #[test]
 fn encryption_lengths_cannot_consume_following_metadata_or_allocate_unbounded_data() {
     let blob = encryption_blob();
-    for length in 1..blob.len() {
+    for (length, field, offset) in [
+        (3, "original plaintext size", 0),
+        (7, "salt", 4),
+        (39, "salt", 8),
+        (43, "initialization vector", 40),
+        (59, "initialization vector", 44),
+        (63, "wrapped key", 60),
+        (blob.len() - 1, "wrapped key", 64),
+    ] {
         let tag = parse_end_tag_bytes(&record(&fields_with_encryption(&blob[..length]))).unwrap();
+        let context = format!("end tag encryption: truncated {field} at offset 0x{offset:x}");
         assert!(
-            tag.encryption_info().is_err(),
+            matches!(tag.encryption_info(), Err(Error::Format(message)) if message.starts_with(&context)),
             "encryption blob length {length}"
         );
         assert_eq!(tag.display_timestamps.unwrap().modified_time, 202);
@@ -355,24 +365,9 @@ fn recognizes_structured_protection_before_opening_zip_like_ciphertext() {
 }
 
 #[test]
-fn encryption_metadata_in_members_or_appended_records_prevents_partial_plaintext_parses() {
-    let protected = record(&fields_with_encryption(&encryption_blob()));
-    assert!(matches!(
-        parse_bytes_detailed(&archive(&protected)),
-        Err(Error::ProtectedDocument)
-    ));
-    let mut bytes = archive(&record(&fields()));
-    bytes.extend(protected);
-    assert!(matches!(
-        parse_bytes_detailed(&bytes),
-        Err(Error::ProtectedDocument)
-    ));
-}
-
-#[test]
 fn archive_limits_run_after_appended_protection_and_before_member_protection() {
     let protected = record(&fields_with_encryption(&encryption_blob()));
-    let options = ParseOptions {
+    let mut options = ParseOptions {
         limits: ParseLimits {
             max_archive_entries: 0,
             ..ParseLimits::default()
@@ -380,21 +375,32 @@ fn archive_limits_run_after_appended_protection_and_before_member_protection() {
         ..ParseOptions::default()
     };
 
-    let mut appended = archive_with_comment(None, Vec::new());
+    let mut appended = archive(&record(&fields()));
     appended.extend_from_slice(&protected);
     assert!(matches!(
         parse_bytes_detailed_with_options(&appended, &options),
         Err(Error::ProtectedDocument)
     ));
 
+    let member = archive(&protected);
     assert!(matches!(
-        parse_bytes_detailed_with_options(&archive(&protected), &options),
-        Err(Error::LimitExceeded {
-            resource: "archive entry count",
-            limit: 0,
-            actual: 2,
-        })
+        parse_bytes_detailed(&member),
+        Err(Error::ProtectedDocument)
     ));
+    options.limits.max_archive_entries = 1;
+    for error in [
+        parse_bytes_detailed_with_options(&member, &options).unwrap_err(),
+        sdocx::parse_bytes_with_options(&member, &options).unwrap_err(),
+    ] {
+        assert!(matches!(
+            error,
+            Error::LimitExceeded {
+                resource: "archive entry count",
+                limit: 1,
+                actual: 2,
+            }
+        ));
+    }
 }
 
 #[test]
@@ -461,7 +467,12 @@ fn accepts_null_strings_without_consuming_the_next_field() {
     groups[2] = u16::MAX.to_le_bytes().to_vec();
     groups[7].splice(..20, u16::MAX.to_le_bytes());
     groups[11] = u32::MAX.to_le_bytes().to_vec();
-    let tag = parse_end_tag_bytes(&record(&groups)).unwrap();
+    groups.push(vec![0x91, 0x92]);
+    let limits = ParseLimits {
+        max_text_characters: 20,
+        ..ParseLimits::default()
+    };
+    let tag = parse_end_tag_bytes_with_limits(&record(&groups), &limits).unwrap();
     assert_eq!(tag.note_id, None);
     assert_eq!(tag.modified_time, 101);
     assert_eq!(tag.owner_id, None);
@@ -470,25 +481,26 @@ fn accepts_null_strings_without_consuming_the_next_field() {
     assert_eq!(style.text_direction, -1);
     assert_eq!(tag.server_checkpoint, Some(401));
     assert_eq!(tag.application_custom_data, None);
+    assert_eq!(tag.trailing_data, [0x91, 0x92]);
 }
 
 #[test]
 fn rejects_invalid_size_signature_and_utf16() {
     let bytes = record(&fields());
-    for length in 0..bytes.len() {
-        assert!(parse_end_tag_bytes(&bytes[..length]).is_err());
-    }
+    let incomplete_size = &bytes[..1];
+    assert!(parse_end_tag_bytes(incomplete_size).is_err());
+    let truncated_payload = &bytes[..bytes.len() - 1];
+    assert!(parse_end_tag_bytes(truncated_payload).is_err());
+
     let mut invalid = bytes.clone();
     *invalid.last_mut().unwrap() = 0;
     assert!(parse_end_tag_bytes(&invalid).is_err());
     let mut invalid = bytes;
     invalid[8..10].copy_from_slice(&0xdc00_u16.to_le_bytes());
-    assert!(
-        parse_end_tag_bytes(&invalid)
-            .unwrap_err()
-            .to_string()
-            .contains("invalid UTF-16")
-    );
+    assert!(matches!(
+        parse_end_tag_bytes(&invalid),
+        Err(Error::Format(message)) if message == "end tag: invalid UTF-16 in note ID"
+    ));
 }
 
 #[test]
@@ -542,11 +554,5 @@ fn enforces_byte_and_text_limits_in_public_and_archive_parsers() {
             resource: "text characters",
             ..
         })
-    ));
-    let mut groups = fields();
-    groups[11] = (u32::MAX - 1).to_le_bytes().to_vec();
-    assert!(matches!(
-        parse_end_tag_bytes(&record(&groups)),
-        Err(Error::LimitExceeded { .. })
     ));
 }

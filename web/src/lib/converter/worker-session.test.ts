@@ -91,23 +91,6 @@ describe('ConverterWorkerSession generations', () => {
 		).resolves.toEqual(replacement.summary());
 		expect(session.dispose).toHaveBeenCalledOnce();
 	});
-
-	it('disposes a session that finishes after a newer close', async () => {
-		const pending = deferred<ReturnType<typeof fakeSession>>();
-		const worker = new ConverterWorkerSession(vi.fn(), () => pending.promise);
-		const loading = worker.handle({
-			id: 1,
-			generation: 1,
-			type: 'load',
-			bytes: new ArrayBuffer(1)
-		});
-		await worker.handle({ id: 2, generation: 2, type: 'dispose' });
-		const staleSession = fakeSession('stale');
-		pending.resolve(staleSession);
-
-		await expect(loading).rejects.toThrow(/superseded/i);
-		expect(staleSession.dispose).toHaveBeenCalledOnce();
-	});
 });
 
 it('routes debugger requests only to the current session', async () => {
@@ -135,15 +118,6 @@ it('routes PDF requests through the active session and rejects superseded export
 	await expect(exporting).rejects.toThrow(/superseded/);
 });
 
-it('uses shared WASM validation for page ranges', async () => {
-	const session = fakeSession('range');
-	const worker = new ConverterWorkerSession(vi.fn(), async () => session);
-	await worker.handle({ id: 1, generation: 1, type: 'load', bytes: new ArrayBuffer(1) });
-	await expect(worker.handle({ id: 2, generation: 1, type: 'resolvePages', selection: '1' })).resolves.toEqual([0]);
-	expect(session.resolvePages).toHaveBeenCalledWith('1');
-	await expect(worker.handle({ id: 3, generation: 0, type: 'resolvePages', selection: '1' })).rejects.toThrow(/superseded/);
-});
-
 it('emits live counters with their request identity and ignores superseded observers', async () => {
 	const pending = deferred<ReturnType<typeof fakeSession>>();
 	const observers: import('./progress').WorkListener[] = [];
@@ -162,6 +136,8 @@ it('emits live counters with their request identity and ignores superseded obser
 	const count = progress.mock.calls.length;
 	observers[0]({ stage: 'objects', completed: 40, total: 40 });
 	expect(progress).toHaveBeenCalledTimes(count);
-	pending.resolve(fakeSession('old'));
+	const staleSession = fakeSession('old');
+	pending.resolve(staleSession);
 	await expect(loading).rejects.toThrow(/superseded/);
+	expect(staleSession.dispose).toHaveBeenCalledOnce();
 });

@@ -1,6 +1,4 @@
-#[path = "text_fixture.rs"]
-mod text_fixture;
-
+use super::text_fixture;
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, Page, PageElement, RichTextParagraph,
     RichTextParagraphType,

@@ -168,23 +168,6 @@ fn native_latin_ligature_policy_reaches_the_svg_pdf_shaper() {
 }
 
 #[test]
-fn positioned_latin_glyphs_keep_paragraph_kerning() {
-    for &context in CONTEXTS {
-        let page = render(context, text("AV"), 500);
-        let actual = glyphs(&page);
-        assert_eq!(
-            actual.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
-            [38, 59]
-        );
-        let (left, baseline) = origin(context);
-        close(actual[0].x, left);
-        close(actual[1].x, left + 1249.0 / UNITS * SIZE);
-        close(actual[0].y, baseline);
-        close(actual[1].y, baseline);
-    }
-}
-
-#[test]
 fn explicit_spacing_reaches_positioned_glyphs_in_placed_and_flow_text() {
     for &context in CONTEXTS {
         for (kind, spacing, first, second) in [
@@ -399,44 +382,6 @@ fn decorations_cover_retained_advances_continuously_across_paint_spans() {
             xml.descendants()
                 .filter(|node| node.has_tag_name("tspan"))
                 .all(|node| node.attribute("text-decoration").is_none())
-        );
-    }
-}
-
-#[test]
-fn unsupported_rtl_clusters_keep_logical_source_and_report_the_fallback() {
-    for &context in CONTEXTS {
-        let source = "A\u{202e}(AV)\u{202c}Z";
-        let page = render(context, text(source), 500);
-        assert_eq!(svg_text(&page.svg), source);
-        assert!(
-            page.text_diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.kind
-                    == sdocx::TextDiagnosticKind::UnsupportedGlyphPositioning),
-            "{context:?}: {:?}",
-            page.text_diagnostics
-        );
-        let xml = roxmltree::Document::parse(&page.svg).unwrap();
-        let spans: Vec<_> = xml
-            .descendants()
-            .filter(|node| node.has_tag_name("tspan"))
-            .collect();
-        assert_eq!(
-            spans
-                .iter()
-                .map(|node| node.text().unwrap())
-                .collect::<Vec<_>>(),
-            ["A", "\u{202e}(AV)\u{202c}", "Z"]
-        );
-        assert!(spans.iter().all(|node| node.attribute("x").is_some()));
-        assert_eq!(
-            glyphs(&page)
-                .iter()
-                .filter(|glyph| matches!(glyph.text.as_str(), "A" | "V" | "Z"))
-                .map(|glyph| glyph.id)
-                .collect::<Vec<_>>(),
-            [38, 59, 38, 63]
         );
     }
 }

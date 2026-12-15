@@ -1,6 +1,8 @@
 mod highlighter_composition;
 mod images;
 mod line_gradients;
+#[cfg(feature = "serde")]
+mod options;
 mod radial_line_gradients;
 mod stroke_fixtures;
 mod svg_pages;
@@ -68,28 +70,37 @@ pub(super) fn page_with_uncolored_stroke() -> Page {
     }
 }
 
-pub(super) fn theme_test_text() -> RichTextBox {
+pub(super) fn plain_text(source: &str) -> RichTextBox {
     RichTextBox {
         text_area_type: None,
+        bbox: Default::default(),
+        rotation_degrees: None,
+        text: source.into(),
+        color: None,
+        highlight_color: None,
+        underline: false,
+        font_size: None,
+        runs: Vec::new(),
+        spans: Vec::new(),
+        paragraphs: Vec::new(),
+        object_spans: Vec::new(),
+        text_sections: Vec::new(),
+        margins: None,
+        gravity: None,
+    }
+}
+
+pub(super) fn theme_test_text() -> RichTextBox {
+    RichTextBox {
         bbox: BoundingBox {
             x_min: 10.,
             y_min: 20.,
             x_max: 95.,
             y_max: 90.,
         },
-        rotation_degrees: None,
-        text: "visible".into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
         font_size: Some(12.),
-        runs: vec![],
-        spans: vec![],
-        paragraphs: vec![],
-        object_spans: vec![],
-        text_sections: vec![],
-        margins: None,
-        gravity: None,
+        ..plain_text("visible")
     }
 }
 

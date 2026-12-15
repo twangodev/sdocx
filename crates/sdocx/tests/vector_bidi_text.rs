@@ -38,17 +38,16 @@ fn span(kind: RichTextSpanType, start: u32, end: u32, payload: &[u8]) -> RichTex
     }
 }
 
-fn render(content: RichTextBox, width: u32, flow: bool, replay: bool) -> RenderedPage {
-    render_with_fonts(content, width, flow, replay, &FontBook::default())
+fn render(content: RichTextBox, width: u32, flow: bool) -> [RenderedPage; 2] {
+    render_with_fonts(content, width, flow, &FontBook::default())
 }
 
 fn render_with_fonts(
     mut content: RichTextBox,
     width: u32,
     flow: bool,
-    replay: bool,
     fonts: &FontBook,
-) -> RenderedPage {
+) -> [RenderedPage; 2] {
     content.bbox.x_max = content.bbox.x_min + f64::from(width);
     if flow {
         content.bbox = BoundingBox::default();
@@ -75,7 +74,9 @@ fn render_with_fonts(
         }],
     };
     let layout = sdocx::layout_document(&document);
-    if replay {
+    [
+        sdocx::render_layout_page_svg_with_fonts(&document, &layout, 0, &Default::default(), fonts)
+            .unwrap(),
         sdocx::render_layout_page_replay_svg_with_fonts(
             &document,
             &layout,
@@ -83,10 +84,8 @@ fn render_with_fonts(
             &Default::default(),
             fonts,
         )
-    } else {
-        sdocx::render_layout_page_svg_with_fonts(&document, &layout, 0, &Default::default(), fonts)
-    }
-    .unwrap()
+        .unwrap(),
+    ]
 }
 
 #[derive(Debug)]
@@ -137,11 +136,22 @@ fn assert_source(page: &RenderedPage, source: &str) {
     );
 }
 
+fn assert_positioned_glyphs(actual: &[Glyph], origin: f64, expected: &[(&str, u16, f64)]) {
+    assert_eq!(actual.len(), expected.len());
+    for (glyph, &(text, id, x)) in actual.iter().zip(expected) {
+        assert_eq!((glyph.text.as_str(), glyph.id), (text, id));
+        close(glyph.x, origin + x);
+        close(glyph.y, actual[0].y);
+    }
+}
+
+const RTL_OVERRIDE: &str = "A\u{202e}BC\u{202c}D";
+
 #[test]
 fn overrides_preserve_source_and_pinned_native_glyph_positions() {
     for (source, expected) in [
         (
-            "A\u{202e}BC\u{202c}D",
+            RTL_OVERRIDE,
             [
                 ("A", 38, 0.0),
                 ("B", 39, 58.64501953125),
@@ -169,8 +179,7 @@ fn overrides_preserve_source_and_pinned_native_glyph_positions() {
         ),
     ] {
         for flow in [false, true] {
-            for replay in [false, true] {
-                let page = render(text(source), 500, flow, replay);
+            for page in render(text(source), 500, flow) {
                 assert!(
                     page.text_diagnostics.is_empty(),
                     "{:?}",
@@ -178,12 +187,11 @@ fn overrides_preserve_source_and_pinned_native_glyph_positions() {
                 );
                 assert_source(&page, source);
                 let actual = glyphs(&page);
-                assert_eq!(actual.len(), expected.len());
                 let origin = if flow { 48.0 } else { 10.0 };
-                for (glyph, (text, id, x)) in actual.iter().zip(expected) {
-                    assert_eq!((glyph.text.as_str(), glyph.id), (text, id));
-                    close(glyph.x, origin + x);
-                    close(glyph.y, actual[0].y);
+                assert_positioned_glyphs(&actual, origin, &expected);
+                #[cfg(feature = "pdf")]
+                if source == RTL_OVERRIDE {
+                    assert_pdf_override(&page, origin, &expected);
                 }
             }
         }
@@ -194,8 +202,7 @@ fn overrides_preserve_source_and_pinned_native_glyph_positions() {
 fn wrapping_filters_paragraph_order_without_resetting_trailing_override_space() {
     let source = "A\u{202e}B C\u{202c}D";
     for flow in [false, true] {
-        for replay in [false, true] {
-            let page = render(text(source), 85, flow, replay);
+        for page in render(text(source), 85, flow) {
             assert!(
                 page.text_diagnostics.is_empty(),
                 "{:?}",
@@ -247,8 +254,7 @@ fn rtl_style_boundaries_keep_foreground_sizes_and_native_positions() {
         span(RichTextSpanType::FontSize, 3, 4, &30.0_f32.to_le_bytes()),
     ];
     for flow in [false, true] {
-        for replay in [false, true] {
-            let page = render(content.clone(), 500, flow, replay);
+        for page in render(content.clone(), 500, flow) {
             assert!(
                 page.text_diagnostics.is_empty(),
                 "{:?}",
@@ -294,8 +300,7 @@ fn partial_underline_and_background_follow_disjoint_visual_intervals() {
         ),
     ];
     for flow in [false, true] {
-        for replay in [false, true] {
-            let page = render(content.clone(), 500, flow, replay);
+        for page in render(content.clone(), 500, flow) {
             assert!(
                 page.text_diagnostics.is_empty(),
                 "{:?}",
@@ -334,44 +339,62 @@ fn partial_underline_and_background_follow_disjoint_visual_intervals() {
     }
 }
 
+fn assert_contextual_fallback(page: &RenderedPage) {
+    let has_issue = |kind| page.text_diagnostics.iter().any(|issue| issue.kind == kind);
+    assert!(has_issue(TextDiagnosticKind::UnsupportedGlyphPositioning));
+    assert!(!has_issue(TextDiagnosticKind::MissingGlyphs));
+}
+
 #[test]
-fn mirrored_glyphs_and_rtl_combining_clusters_remain_explicit_fallbacks() {
-    for source in ["A\u{202e}(BC)\u{202c}D", "A\u{202e}e\u{301}\u{202c}D"] {
-        for flow in [false, true] {
-            for replay in [false, true] {
-                let page = render(text(source), 500, flow, replay);
-                assert_source(&page, source);
-                assert!(
-                    page.text_diagnostics
-                        .iter()
-                        .any(|issue| issue.kind == TextDiagnosticKind::UnsupportedGlyphPositioning)
-                );
-                assert!(
-                    !page
-                        .text_diagnostics
-                        .iter()
-                        .any(|issue| issue.kind == TextDiagnosticKind::MissingGlyphs)
-                );
-            }
+fn mirrored_glyphs_keep_logical_spans_and_latin_glyph_order() {
+    let source = "A\u{202e}(AV)\u{202c}Z";
+    for flow in [false, true] {
+        for page in render(text(source), 500, flow) {
+            assert_contextual_fallback(&page);
+            let xml = roxmltree::Document::parse(&page.svg).unwrap();
+            let spans: Vec<_> = xml
+                .descendants()
+                .filter(|node| node.has_tag_name("tspan"))
+                .collect();
+            assert_eq!(
+                spans
+                    .iter()
+                    .map(|node| node.text().unwrap())
+                    .collect::<Vec<_>>(),
+                ["A", "\u{202e}(AV)\u{202c}", "Z"]
+            );
+            assert!(spans.iter().all(|node| node.attribute("x").is_some()));
+            assert_eq!(
+                glyphs(&page)
+                    .iter()
+                    .filter(|glyph| matches!(glyph.text.as_str(), "A" | "V" | "Z"))
+                    .map(|glyph| glyph.id)
+                    .collect::<Vec<_>>(),
+                [38, 59, 38, 63]
+            );
+        }
+    }
+}
+
+#[test]
+fn rtl_combining_clusters_remain_explicit_fallbacks() {
+    let source = "A\u{202e}e\u{301}\u{202c}D";
+    for flow in [false, true] {
+        for page in render(text(source), 500, flow) {
+            assert_source(&page, source);
+            assert_contextual_fallback(&page);
         }
     }
 }
 
 fn covered_test_font() -> FontBook {
-    use sha2::{Digest, Sha256};
     use std::sync::Arc;
 
     let bytes = include_bytes!("assets/fonts/DejaVuSans.ttf");
-    assert_eq!(bytes.len(), 759_720);
-    assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
-        "57f73e11f51999432bf7ab22ce55b6f945d5eca1bf824404cfa9ec2e3718c84e"
-    );
     let mut database = sdocx::fonts::fontdb::Database::new();
     database.load_font_data(include_bytes!("../assets/fonts/Roboto-Regular.ttf").to_vec());
     database.load_font_data(bytes.to_vec());
     database.set_sans_serif_family("DejaVu Sans");
-    assert_eq!(database.faces().count(), 2);
     FontBook::new(Arc::new(database))
 }
 
@@ -415,8 +438,7 @@ fn covered_hebrew_scalars_and_numbers_keep_pinned_visual_positions() {
     let fonts = covered_test_font();
     let source = "אב 123";
     for flow in [false, true] {
-        for replay in [false, true] {
-            let page = render_with_fonts(covered_text(source), 500, flow, replay, &fonts);
+        for page in render_with_fonts(covered_text(source), 500, flow, &fonts) {
             assert_source(&page, source);
             assert_custom_font_measurement_diagnostic(&page, source);
             let actual = glyphs_with_fonts(&page, &fonts);
@@ -428,13 +450,8 @@ fn covered_hebrew_scalars_and_numbers_keep_pinned_visual_positions() {
                 ("2", 21, 28.63037109375),
                 ("3", 22, 57.2607421875),
             ];
-            assert_eq!(actual.len(), expected.len());
             let origin = if flow { 48.0 } else { 10.0 };
-            for (glyph, (text, id, x)) in actual.iter().zip(expected) {
-                assert_eq!((glyph.text.as_str(), glyph.id), (text, id));
-                close(glyph.x, origin + x);
-                close(glyph.y, actual[0].y);
-            }
+            assert_positioned_glyphs(&actual, origin, &expected);
         }
     }
 }
@@ -444,20 +461,9 @@ fn covered_arabic_clusters_and_ltr_override_keep_diagnosed_contextual_fallbacks(
     let fonts = covered_test_font();
     for source in ["لا", "\u{202d}ال\u{202c}"] {
         for flow in [false, true] {
-            for replay in [false, true] {
-                let page = render_with_fonts(covered_text(source), 500, flow, replay, &fonts);
+            for page in render_with_fonts(covered_text(source), 500, flow, &fonts) {
                 assert_source(&page, source);
-                assert!(
-                    page.text_diagnostics
-                        .iter()
-                        .any(|issue| issue.kind == TextDiagnosticKind::UnsupportedGlyphPositioning)
-                );
-                assert!(
-                    !page
-                        .text_diagnostics
-                        .iter()
-                        .any(|issue| issue.kind == TextDiagnosticKind::MissingGlyphs)
-                );
+                assert_contextual_fallback(&page);
             }
         }
     }
@@ -506,18 +512,12 @@ fn native_isolate_base_direction_moves_outer_numbers_but_not_strong_latin() {
         ),
     ] {
         for flow in [false, true] {
-            for replay in [false, true] {
-                let page = render_with_fonts(covered_text(source), 500, flow, replay, &fonts);
+            for page in render_with_fonts(covered_text(source), 500, flow, &fonts) {
                 assert_source(&page, source);
                 assert_custom_font_measurement_diagnostic(&page, source);
                 let actual = glyphs_with_fonts(&page, &fonts);
-                assert_eq!(actual.len(), expected.len());
                 let origin = if flow { 48.0 } else { 10.0 };
-                for (glyph, (text, id, x)) in actual.iter().zip(&expected) {
-                    assert_eq!((glyph.text.as_str(), glyph.id), (*text, *id));
-                    close(glyph.x, origin + x);
-                    close(glyph.y, actual[0].y);
-                }
+                assert_positioned_glyphs(&actual, origin, &expected);
             }
         }
     }
@@ -528,49 +528,30 @@ fn native_isolate_base_direction_moves_outer_numbers_but_not_strong_latin() {
 mod pdf_geometry;
 
 #[cfg(feature = "pdf")]
-mod pdf {
-    use super::*;
-
-    #[test]
-    fn pdf_keeps_native_visible_positions_and_logical_control_metadata() {
-        for flow in [false, true] {
-            for replay in [false, true] {
-                let source = "A\u{202e}BC\u{202c}D";
-                let page = render(text(source), 500, flow, replay);
-                assert_source(&page, source);
-                let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
-                let pdf = pdf_geometry::read(&bytes, 96.0);
-                assert_eq!(
-                    pdf.extracted_text
-                        .chars()
-                        .filter(|character| *character != '\n' && !formatting(*character))
-                        .collect::<String>(),
-                    "ABCD"
-                );
-                assert_eq!(pdf.image_resources, 0);
-                assert!(pdf.images.is_empty());
-                assert!(pdf.actual_text.iter().any(|text| text.contains('\u{202c}')));
-                assert_eq!(pdf.source, source);
-                let visible = pdf
-                    .text
-                    .iter()
-                    .filter(|(text, _, _)| {
-                        text.chars().any(|character| matches!(character, 'A'..='D'))
-                    })
-                    .collect::<Vec<_>>();
-                assert_eq!(visible.len(), 4);
-                let origin = if flow { 48.0 } else { 10.0 };
-                for ((text, x, y), (expected, offset)) in visible.iter().zip([
-                    ("A", 0.0),
-                    ("B", 58.64501953125),
-                    ("C", 29.35546875),
-                    ("D", 86.66015625),
-                ]) {
-                    assert_eq!(text, expected);
-                    close(*x, origin + offset);
-                    close(*y, visible[0].2);
-                }
-            }
-        }
+fn assert_pdf_override(page: &RenderedPage, origin: f64, expected: &[(&str, u16, f64)]) {
+    let bytes =
+        sdocx::render_svg_pages_pdf(std::slice::from_ref(page), &Default::default()).unwrap();
+    let pdf = pdf_geometry::read(&bytes, 96.0);
+    assert_eq!(
+        pdf.extracted_text
+            .chars()
+            .filter(|character| *character != '\n' && !formatting(*character))
+            .collect::<String>(),
+        "ABCD"
+    );
+    assert_eq!(pdf.image_resources, 0);
+    assert!(pdf.images.is_empty());
+    assert!(pdf.actual_text.iter().any(|text| text.contains('\u{202c}')));
+    assert_eq!(pdf.source, RTL_OVERRIDE);
+    let visible = pdf
+        .text
+        .iter()
+        .filter(|(text, _, _)| text.chars().any(|character| matches!(character, 'A'..='D')))
+        .collect::<Vec<_>>();
+    assert_eq!(visible.len(), expected.len());
+    for ((text, x, y), &(character, _, offset)) in visible.iter().zip(expected) {
+        assert_eq!(text, character);
+        close(*x, origin + offset);
+        close(*y, visible[0].2);
     }
 }

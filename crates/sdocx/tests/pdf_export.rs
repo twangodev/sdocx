@@ -1,5 +1,8 @@
 #![cfg(feature = "pdf")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[path = "support/pdf_objects.rs"]
 mod pdf_objects;
 
@@ -309,23 +312,7 @@ fn document_export_uses_visible_layout_and_color_options() {
             page_mode: Some(0),
             flow_dimensions: Some((200, 200)),
             flow_page_padding: Some((0, 0)),
-            note_text: Some(sdocx::RichTextBox {
-                text_area_type: None,
-                bbox: Default::default(),
-                rotation_degrees: None,
-                text: "AV".into(),
-                color: None,
-                highlight_color: None,
-                underline: false,
-                font_size: Some(45.0),
-                runs: vec![],
-                spans: vec![],
-                paragraphs: vec![],
-                object_spans: vec![],
-                text_sections: vec![],
-                margins: None,
-                gravity: None,
-            }),
+            note_text: Some(text_fixture::plain_text("AV", Default::default(), 45.0)),
             ..Default::default()
         },
     };

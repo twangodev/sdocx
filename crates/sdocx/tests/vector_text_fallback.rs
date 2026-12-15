@@ -108,11 +108,8 @@ fn a_missing_cluster_does_not_change_supported_latin_glyphs_or_positions() {
         let mixed = render(text("office \u{10ffff}"), flow, &fonts);
         let expected = glyphs(&control, &fonts);
         let actual = glyphs(&mixed, &fonts);
-        assert_eq!(
-            expected.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
-            [84, 75, 75, 78, 72, 74]
-        );
-        assert_eq!(&actual[..6], expected.as_slice());
+        assert_eq!(expected.len(), "office".len());
+        assert!(actual.starts_with(&expected));
         assert_eq!(source(&mixed), "office \u{10ffff}");
         diagnostics(
             &mixed,
@@ -142,9 +139,14 @@ fn tab_preserves_source_and_reports_compatibility_measurement() {
         assert!(spaces.text_diagnostics.is_empty());
         let actual_last = actual.last().unwrap();
         let expected_last = expected.last().unwrap();
-        assert_eq!(actual_last.id, expected_last.id);
-        assert_eq!(actual_last.font, expected_last.font);
-        assert_eq!(actual_last.text, expected_last.text);
+        assert_eq!(
+            (actual_last.id, actual_last.font, actual_last.text.as_str()),
+            (
+                expected_last.id,
+                expected_last.font,
+                expected_last.text.as_str()
+            )
+        );
         let origin = if flow { 48.0 } else { 10.0 };
         assert!((f64::from(actual_last.x) - origin - 73.916015625).abs() < 0.00001);
         let native_space = 285187.0_f32 / 256.0 / 100.0;

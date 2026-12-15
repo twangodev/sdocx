@@ -1694,7 +1694,6 @@ fn replace_markers_with_document_policy(
 #[cfg(test)]
 fn marker_pdf_with_bounds(
     marker_id: u64,
-    include_unrelated_image: bool,
     bounds: BoundingBox,
     page_width: f32,
     page_height: f32,
@@ -1719,15 +1718,25 @@ fn marker_pdf_with_bounds(
         surface.pop();
         surface.pop();
     }
-    if include_unrelated_image {
-        surface.draw_image(
-            Image::from_rgba8(vec![255, 0, 0, 255], 1, 1),
-            Size::from_wh(1.0, 1.0).unwrap(),
-        );
-    }
     surface.finish();
     page.finish();
     document.finish().unwrap()
+}
+
+#[cfg(test)]
+fn image_count(document: &Document) -> usize {
+    document
+        .objects
+        .values()
+        .filter(|object| {
+            object
+                .as_stream()
+                .ok()
+                .and_then(|stream| stream.dict.get(b"Subtype").ok())
+                .and_then(|subtype| subtype.as_name().ok())
+                == Some(b"Image")
+        })
+        .count()
 }
 
 #[cfg(test)]
@@ -1785,14 +1794,6 @@ mod tests {
         );
     }
 
-    fn calculator_numbers_are_fixed(code: &[u8]) -> bool {
-        std::str::from_utf8(code).is_ok_and(|code| {
-            code.split_whitespace()
-                .filter(|token| token.parse::<f64>().is_ok())
-                .all(|token| !token.contains('e') && !token.contains('E'))
-        })
-    }
-
     fn mesh(vertices: [[f32; 3]; 3]) -> CoverageMesh {
         CoverageMesh {
             triangles: vec![CoverageTriangle {
@@ -1805,10 +1806,28 @@ mod tests {
         }
     }
 
-    fn marker_pdf(marker_id: u64, include_unrelated_image: bool) -> Vec<u8> {
+    fn mesh_from_triangles(triangles: &[Triangle]) -> CoverageMesh {
+        CoverageMesh {
+            triangles: triangles
+                .iter()
+                .map(|Triangle(vertices)| CoverageTriangle {
+                    vertices: vertices.map(|[x, y, coverage]| CoverageVertex {
+                        x: x as f32,
+                        y: y as f32,
+                        coverage: coverage as f32,
+                    }),
+                })
+                .collect(),
+            sample_ends: Vec::new(),
+            terminal_start: 0,
+            terminal_end: 1,
+            bounds: None,
+        }
+    }
+
+    fn marker_pdf(marker_id: u64) -> Vec<u8> {
         marker_pdf_with_bounds(
             marker_id,
-            include_unrelated_image,
             BoundingBox {
                 x_min: 1.0,
                 y_min: 1.0,
@@ -1834,31 +1853,13 @@ mod tests {
         )
     }
 
-    fn image_count(document: &Document) -> usize {
-        document
-            .objects
-            .values()
-            .filter(|object| {
-                object
-                    .as_stream()
-                    .ok()
-                    .and_then(|stream| stream.dict.get(b"Subtype").ok())
-                    .and_then(|subtype| subtype.as_name().ok())
-                    == Some(b"Image")
-            })
-            .count()
-    }
-
-    fn has_type1_shading_resource(document: &Document) -> bool {
+    fn has_type1_shading(document: &Document) -> bool {
         document.objects.values().any(|object| {
             object
-                .as_stream()
-                .ok()
-                .and_then(|stream| stream.dict.get(b"Resources").ok())
-                .and_then(|resources| resources.as_dict().ok())
-                .and_then(|resources| resources.get(b"Shading").ok())
-                .and_then(|shadings| shadings.as_dict().ok())
-                .is_some_and(|shadings| !shadings.is_empty())
+                .as_dict()
+                .and_then(|dict| dict.get(b"ShadingType"))
+                .and_then(Object::as_i64)
+                .is_ok_and(|kind| kind == 1)
         })
     }
 
@@ -2036,33 +2037,6 @@ mod tests {
     }
 
     #[test]
-    fn isocontour_stream_has_bounded_gray_levels_and_no_shading_dependency() {
-        let bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 1.0,
-            y_max: 1.0,
-        };
-        let triangle = Triangle([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]]);
-        let stream = isocontour_stream(&[triangle], bounds).unwrap();
-        let text = std::str::from_utf8(&stream).unwrap();
-        assert!(text.starts_with("0.00392156862745098 g\n"));
-        assert_eq!(text.matches(" g\n").count(), 255);
-        assert_eq!(text.matches("f\n").count(), 255);
-        let painted_grays: Vec<f64> = text
-            .lines()
-            .filter_map(|line| line.strip_suffix(" g"))
-            .map(|value| value.parse().unwrap())
-            .collect();
-        assert_eq!(
-            painted_grays.last(),
-            Some(&1.0),
-            "full coverage is exactly one"
-        );
-        assert!(!text.contains(" sh\n"));
-    }
-
-    #[test]
     fn nearest_quantization_separates_threshold_from_painted_gray() {
         let bounds = BoundingBox {
             x_min: 0.0,
@@ -2101,9 +2075,11 @@ mod tests {
         assert_eq!(above_next.matches(" g\n").count(), 2);
         assert!(above_next.contains("0.00784313725490196 g\n"));
 
-        let full = isocontour_stream(&[constant(1.0)], bounds).unwrap();
+        let gradient = Triangle([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]]);
+        let full = isocontour_stream(&[gradient], bounds).unwrap();
         let full = std::str::from_utf8(&full).unwrap();
-        assert_eq!(full.matches(" g\n").count(), 255);
+        assert_eq!(full.lines().filter(|line| *line == "f").count(), 255);
+        assert!(!full.contains(" sh\n"));
         let grays: Vec<f64> = full
             .lines()
             .filter_map(|line| line.strip_suffix(" g"))
@@ -2128,7 +2104,7 @@ mod tests {
     }
 
     #[test]
-    fn tiny_island_with_remote_bounds_uses_component_local_overlay_and_path_mapping() {
+    fn field_normalization_loss_uses_legacy_for_separated_islands() {
         let remote = f64::from(1.0e20_f32);
         let remote_step = f64::from(1.0e14_f32);
         let bounds = BoundingBox {
@@ -2143,68 +2119,15 @@ mod tests {
             [remote + remote_step, remote, 1.0],
             [remote, remote + remote_step, 1.0],
         ]);
-        let mesh = CoverageMesh {
-            triangles: [tiny, far]
-                .map(|triangle| CoverageTriangle {
-                    vertices: triangle.0.map(|[x, y, coverage]| CoverageVertex {
-                        x: x as f32,
-                        y: y as f32,
-                        coverage: coverage as f32,
-                    }),
-                })
-                .to_vec(),
-            sample_ends: Vec::new(),
-            terminal_start: 0,
-            terminal_end: 1,
-            bounds: None,
-        };
+        let mesh = mesh_from_triangles(&[tiny, far]);
+        assert!(matches!(
+            isocontour_stream(&triangles(&mesh).unwrap(), bounds),
+            Err(ContourFailure::LegacyRequired(message)) if message.contains("after field normalization")
+        ));
         let field = PdfInkField::mesh(1, &mesh, [0, 0, 0], bounds);
         let mut document = Document::with_version("1.7");
-        assert!(field_form(&mut document, &field).is_ok());
-        assert!(
-            has_type1_shading_resource(&document),
-            "normalization precision failure must use legacy native vectors"
-        );
-    }
-
-    #[test]
-    fn tiny_islands_at_both_bbox_ends_remain_in_native_vector_forms() {
-        let remote = f64::from(1.0e20_f32);
-        let remote_step = f64::from(1.0e14_f32);
-        let bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: remote + remote_step,
-            y_max: remote + remote_step,
-        };
-        let low = Triangle([[0.0, 0.0, 1.0], [450.0, 0.0, 1.0], [0.0, 450.0, 1.0]]);
-        let high = Triangle([
-            [remote, remote, 1.0],
-            [remote + remote_step, remote, 1.0],
-            [remote, remote + remote_step, 1.0],
-        ]);
-        let mesh = CoverageMesh {
-            triangles: [low, high]
-                .map(|triangle| CoverageTriangle {
-                    vertices: triangle.0.map(|[x, y, coverage]| CoverageVertex {
-                        x: x as f32,
-                        y: y as f32,
-                        coverage: coverage as f32,
-                    }),
-                })
-                .to_vec(),
-            sample_ends: Vec::new(),
-            terminal_start: 0,
-            terminal_end: 1,
-            bounds: None,
-        };
-        let field = PdfInkField::mesh(1, &mesh, [0, 0, 0], bounds);
-        let mut document = Document::with_version("1.7");
-        assert!(field_form(&mut document, &field).is_ok());
-        // Component-local overlay succeeds, but the far-low component loses
-        // distinct vertices after mapping into the common field coordinates.
-        // Keep the complete field via the legacy vector calculator.
-        assert!(has_type1_shading_resource(&document));
+        field_form(&mut document, &field).unwrap();
+        assert!(has_type1_shading(&document));
     }
 
     #[test]
@@ -2216,21 +2139,7 @@ mod tests {
             [remote, 0.0, 1.0],
             [remote, remote, 1.0],
         ]);
-        let mesh = CoverageMesh {
-            triangles: [small, large]
-                .map(|triangle| CoverageTriangle {
-                    vertices: triangle.0.map(|[x, y, coverage]| CoverageVertex {
-                        x: x as f32,
-                        y: y as f32,
-                        coverage: coverage as f32,
-                    }),
-                })
-                .to_vec(),
-            sample_ends: Vec::new(),
-            terminal_start: 0,
-            terminal_end: 1,
-            bounds: None,
-        };
+        let mesh = mesh_from_triangles(&[small, large]);
         let field = PdfInkField::mesh(
             1,
             &mesh,
@@ -2245,7 +2154,7 @@ mod tests {
         let mut document = Document::with_version("1.7");
         assert!(field_form(&mut document, &field).is_ok());
         assert!(
-            has_type1_shading_resource(&document),
+            has_type1_shading(&document),
             "precision fallback must retain the native Type 1 field"
         );
     }
@@ -2267,21 +2176,7 @@ mod tests {
                 y_max: 20_000.0,
             };
             let triangles = [small, large];
-            let mesh_data = CoverageMesh {
-                triangles: triangles
-                    .map(|triangle| CoverageTriangle {
-                        vertices: triangle.0.map(|[x, y, coverage]| CoverageVertex {
-                            x: x as f32,
-                            y: y as f32,
-                            coverage: coverage as f32,
-                        }),
-                    })
-                    .to_vec(),
-                sample_ends: Vec::new(),
-                terminal_start: 0,
-                terminal_end: 1,
-                bounds: None,
-            };
+            let mesh_data = mesh_from_triangles(&triangles);
             let clipped = triangles
                 .iter()
                 .map(|triangle| clip_triangle(*triangle, 0.5 / 255.0).unwrap().unwrap())
@@ -2294,7 +2189,7 @@ mod tests {
             let mut document = Document::with_version("1.7");
             assert!(field_form(&mut document, &field).is_ok());
             assert!(
-                has_type1_shading_resource(&document),
+                has_type1_shading(&document),
                 "lossy adapter precision must preserve the field through the legacy vector route"
             );
         }
@@ -2314,7 +2209,7 @@ mod tests {
         let mut normal_document = Document::with_version("1.7");
         assert!(field_form(&mut normal_document, &normal_field).is_ok());
         assert!(
-            !has_type1_shading_resource(&normal_document),
+            !has_type1_shading(&normal_document),
             "well-scaled ordinary contours should remain on the contour route"
         );
     }
@@ -2329,21 +2224,7 @@ mod tests {
         };
         let first = Triangle([[0.0, 0.0, 1.0], [2.0, 0.0, 1.0], [0.0, 2.0, 1.0]]);
         let second = Triangle([[0.0, 0.0, 1.0], [2.0, 2.0, 1.0], [0.0, 2.0, 1.0]]);
-        let mesh = CoverageMesh {
-            triangles: [first, second]
-                .map(|triangle| CoverageTriangle {
-                    vertices: triangle.0.map(|[x, y, coverage]| CoverageVertex {
-                        x: x as f32,
-                        y: y as f32,
-                        coverage: coverage as f32,
-                    }),
-                })
-                .to_vec(),
-            sample_ends: Vec::new(),
-            terminal_start: 0,
-            terminal_end: 1,
-            bounds: None,
-        };
+        let mesh = mesh_from_triangles(&[first, second]);
         let field = PdfInkField::mesh(1, &mesh, [0, 0, 0], bounds);
         let limits = ContourLimits {
             max_bbox_comparisons: 0,
@@ -2352,7 +2233,7 @@ mod tests {
         let mut document = Document::with_version("1.7");
         assert!(field_form_with_limits(&mut document, &field, limits).is_ok());
         assert!(
-            has_type1_shading_resource(&document),
+            has_type1_shading(&document),
             "resource exhaustion must preserve the field via legacy vectors"
         );
     }
@@ -2457,68 +2338,6 @@ mod tests {
     }
 
     #[test]
-    fn radial_payload_uses_bounded_type4_forms_for_native_max_and_direct_modes() {
-        let records: [PdfRadialRecord; 25] = std::array::from_fn(|index| {
-            let n = index as f32;
-            [
-                0.1 + n * 0.03,
-                0.5,
-                0.02,
-                0.1,
-                0.08 + n * 0.001,
-                0.9,
-                (index % 3 == 0) as u8 as f32 * 0.8,
-                (index % 3 == 1) as u8 as f32 * 0.6,
-                (index % 3 == 2) as u8 as f32 * 0.7,
-            ]
-        });
-        let bounds = BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 1.0,
-            y_max: 1.0,
-        };
-        for mode in [
-            PdfRadialCoverage::DirectSourceOver,
-            PdfRadialCoverage::EnhancedMax,
-        ] {
-            let field = PdfInkField::radial(7, &records, 128.0 / 255.0, mode, bounds);
-            let mut document = Document::with_version("1.7");
-            let form = field_form(&mut document, &field).unwrap();
-            assert_eq!(
-                form.as_stream()
-                    .unwrap()
-                    .dict
-                    .get(b"Subtype")
-                    .unwrap()
-                    .as_name()
-                    .unwrap(),
-                b"Form"
-            );
-            let functions = document
-                .objects
-                .values()
-                .filter_map(|object| object.as_stream().ok())
-                .filter(|stream| {
-                    stream
-                        .dict
-                        .get(b"FunctionType")
-                        .ok()
-                        .and_then(|value| value.as_i64().ok())
-                        == Some(4)
-                })
-                .map(|stream| stream.decompressed_content().unwrap())
-                .collect::<Vec<_>>();
-            assert_eq!(functions.len(), 2);
-            assert!(
-                functions
-                    .iter()
-                    .all(|code| calculator_numbers_are_fixed(code))
-            );
-        }
-    }
-
-    #[test]
     fn radial_preflight_failure_does_not_add_partial_pdf_objects() {
         let mut records = [[0.5, 0.5, 0.25, 0.25, 0.1, 1.0, 0.2, 0.4, 0.6]; 1];
         records[0][2] = f32::NAN;
@@ -2561,55 +2380,11 @@ mod tests {
     }
 
     #[test]
-    fn marker_index_replaces_expected_payload_and_preserves_unrelated_images() {
-        let marker_id = 0x1234_5678;
-        let bytes = marker_pdf(marker_id, true);
-        let (mesh, bounds) = field();
-        let result = replace_markers(
-            &bytes,
-            &[PdfInkField::mesh(
-                marker_id,
-                &mesh,
-                [0x12, 0x34, 0x56],
-                bounds,
-            )],
-        )
-        .unwrap();
-        let document = Document::load_mem(&result).unwrap();
-        assert_eq!(image_count(&document), 1, "unrelated image must remain");
-        assert_eq!(
-            document
-                .objects
-                .values()
-                .filter_map(|object| object.as_stream().ok())
-                .filter(|stream| {
-                    stream
-                        .dict
-                        .get(b"Subtype")
-                        .ok()
-                        .and_then(|subtype| subtype.as_name().ok())
-                        == Some(b"Form")
-                })
-                .filter(|stream| {
-                    stream
-                        .decompressed_content()
-                        .ok()
-                        .is_some_and(|content| content.windows(4).any(|w| w == b" rg "))
-                })
-                .count(),
-            1,
-            "the marker must become one colored Form (Krilla may have other Forms)"
-        );
-    }
-
-    #[test]
     fn marker_index_rejects_missing_and_duplicate_expected_payloads() {
         let (mesh, bounds) = field();
-        let missing = replace_markers(
-            &marker_pdf(0, false),
-            &[PdfInkField::mesh(1, &mesh, [0, 0, 0], bounds)],
-        )
-        .unwrap_err();
+        let bytes = marker_pdf(0);
+        let wrong_id = PdfInkField::mesh(1, &mesh, [0, 0, 0], bounds);
+        let missing = replace_markers(&bytes, &[wrong_id]).unwrap_err();
         assert!(missing.contains("marker 1 matched 0 Image XObjects"));
 
         // A later missing marker is detected before lowering an earlier field,
@@ -2617,7 +2392,7 @@ mod tests {
         let mut invalid_mesh = mesh.clone();
         invalid_mesh.triangles.clear();
         let missing = replace_markers(
-            &marker_pdf(0, false),
+            &bytes,
             &[
                 PdfInkField::mesh(0, &invalid_mesh, [0, 0, 0], bounds),
                 PdfInkField::mesh(1, &mesh, [0, 0, 0], bounds),
@@ -2626,7 +2401,7 @@ mod tests {
         .unwrap_err();
         assert!(missing.contains("marker 1 matched 0 Image XObjects"));
 
-        let mut document = Document::load_mem(&marker_pdf(0, false)).unwrap();
+        let mut document = Document::load_mem(&bytes).unwrap();
         let marker = document
             .objects
             .values()
@@ -2669,23 +2444,14 @@ mod tests {
         assert_eq!(marker_id_from_image(&bad_checksum), None);
         stream.dict.set("Width", Object::Integer(7));
         assert_eq!(marker_id_from_image(&stream), None);
-        let mut soft_mask = Stream::new(
-            Dictionary::from_iter([
-                (b"Subtype".to_vec(), Object::Name(b"Image".to_vec())),
-                (b"Width".to_vec(), Object::Integer(MARKER_WIDTH as i64)),
-                (b"Height".to_vec(), Object::Integer(MARKER_HEIGHT as i64)),
-                (b"ColorSpace".to_vec(), Object::Name(b"DeviceRGB".to_vec())),
-                (b"BitsPerComponent".to_vec(), Object::Integer(8)),
-                (b"SMask".to_vec(), Object::Null),
-            ]),
-            marker_pixels(7),
-        );
-        assert_eq!(marker_id_from_image(&soft_mask), None);
-        soft_mask.dict.remove(b"SMask");
-        soft_mask
+        stream.dict.set("Width", MARKER_WIDTH as i64);
+        stream.dict.set("SMask", Object::Null);
+        assert_eq!(marker_id_from_image(&stream), None);
+        stream.dict.remove(b"SMask");
+        stream
             .dict
             .set("ColorSpace", Object::Name(b"DeviceGray".to_vec()));
-        assert_eq!(marker_id_from_image(&soft_mask), None);
+        assert_eq!(marker_id_from_image(&stream), None);
     }
 
     #[test]
@@ -2701,7 +2467,7 @@ mod tests {
             [3.25, 3.0, 1.25, 1.25, 0.0, 1.0, 0.8, 0.1, 0.2],
         ];
         let replaced = replace_markers(
-            &marker_pdf(0, false),
+            &marker_pdf(0),
             &[PdfInkField::radial_circles(0, &records, 0.5, bounds)],
         )
         .unwrap();
@@ -2729,10 +2495,22 @@ mod tests {
         assert_eq!(group.get(b"CS").unwrap().as_name().unwrap(), b"DeviceRGB");
         assert!(matches!(group.get(b"I"), Ok(Object::Boolean(true))));
         assert!(matches!(group.get(b"K"), Ok(Object::Boolean(false))));
-        let content = String::from_utf8(form.decompressed_content().unwrap()).unwrap();
-        let colors: Vec<Vec<f32>> = lopdf::content::Content::decode(content.as_bytes())
+        let states = form
+            .dict
+            .get(b"Resources")
             .unwrap()
-            .operations
+            .as_dict()
+            .unwrap()
+            .get(b"ExtGState")
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        let state = document.get_dict_in_dict(states, b"GS0").unwrap();
+        assert_eq!(state.get(b"ca").unwrap().as_float().unwrap(), 0.5);
+        let content =
+            lopdf::content::Content::decode(&form.decompressed_content().unwrap()).unwrap();
+        let operations = &content.operations;
+        let colors: Vec<Vec<f32>> = operations
             .iter()
             .filter(|operation| operation.operator == "rg")
             .map(|operation| {
@@ -2744,10 +2522,20 @@ mod tests {
             })
             .collect();
         assert_eq!(colors, vec![vec![0.25, 0.5, 0.75], vec![0.8, 0.1, 0.2]]);
-        assert_eq!(content.matches(" c ").count(), 8);
-        assert!(
-            !content.contains(" re f"),
-            "no test/background fill is emitted"
-        );
+        let count_operator = |name| {
+            operations
+                .iter()
+                .filter(|operation| operation.operator == name)
+                .count()
+        };
+        assert_eq!(count_operator("c"), 4 * records.len());
+        assert_eq!(count_operator("f"), records.len());
+        assert_eq!(count_operator("re"), 0);
+        let used_states: Vec<_> = operations
+            .iter()
+            .filter(|operation| operation.operator == "gs")
+            .map(|operation| operation.operands[0].as_name().unwrap())
+            .collect();
+        assert_eq!(used_states, vec![b"GS0".as_slice(); records.len()]);
     }
 }

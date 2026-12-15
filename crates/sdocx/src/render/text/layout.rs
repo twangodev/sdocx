@@ -1697,21 +1697,8 @@ mod tests {
 
     fn text(value: &str) -> RichTextBox {
         RichTextBox {
-            text_area_type: None,
-            bbox: BoundingBox::default(),
-            rotation_degrees: None,
-            text: value.into(),
-            color: None,
-            highlight_color: None,
-            underline: false,
             font_size: Some(10.0),
-            runs: Vec::new(),
-            spans: Vec::new(),
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..crate::render::tests::plain_text(value)
         }
     }
 
@@ -1792,6 +1779,8 @@ mod tests {
     fn display_paragraphs_retain_each_native_separator_line() {
         for (value, sources) in [
             ("A\n", vec![0..1, 2..2]),
+            ("A\r", vec![0..1, 2..2]),
+            ("A\r\r\n", vec![0..1, 2..2, 3..3, 4..4]),
             ("\nA", vec![0..0, 1..2]),
             ("\n\n", vec![0..0, 1..1, 2..2]),
             ("A\r\nB", vec![0..1, 2..2, 3..4]),
@@ -1863,13 +1852,20 @@ mod tests {
     }
 
     #[test]
-    fn entirely_empty_text_has_no_measured_lines_or_height() {
+    fn empty_text_has_no_measured_lines_or_height_even_with_exclusions() {
+        let bands = [VerticalExclusion::obstacle(105.0, 120.0)];
         let mut content = text("");
         content.font_size = Some(20.0);
-        content.margins = Some([2.0, 3.0, 5.0, 7.0]);
-        for gravity in [None, Some(1), Some(2)] {
+        for (gravity, bottom, exclusions) in [
+            (None, 7.0, &[][..]),
+            (Some(1), 7.0, &[]),
+            (Some(2), 7.0, &[]),
+            (Some(1), 3.0, &bands),
+            (Some(1), -3.0, &bands),
+        ] {
             content.gravity = gravity;
-            let plan = measure(&content, &[]);
+            content.margins = Some([2.0, 3.0, 5.0, bottom]);
+            let plan = measure(&content, exclusions);
             assert!(plan.lines.is_empty());
             assert_eq!(plan.height(), 0.0);
         }
@@ -1991,11 +1987,11 @@ mod tests {
     }
 
     #[test]
-    fn full_line_advance_crossing_a_band_retries_at_its_bottom() {
-        for top in [112.0, 113.499] {
+    fn lines_starting_inside_or_crossing_a_band_retry_at_its_bottom() {
+        for top in [90.0, 112.0, 113.499] {
             let plan = measure(&text("ABC"), &[VerticalExclusion::obstacle(top, 130.0)]);
-            assert_eq!(plan.lines[0].baseline, 140.0);
-            assert_eq!(plan.height(), 43.5);
+            assert_eq!(plan.lines[0].baseline, 140.0, "obstacle starts at {top}");
+            assert_eq!(plan.height(), 43.5, "obstacle starts at {top}");
         }
     }
 
@@ -2021,13 +2017,6 @@ mod tests {
     }
 
     #[test]
-    fn starting_inside_a_band_skips_only_the_remaining_height() {
-        let plan = measure(&text("ABC"), &[VerticalExclusion::obstacle(90.0, 120.0)]);
-        assert_eq!(plan.lines[0].baseline, 130.0);
-        assert_eq!(plan.height(), 33.5);
-    }
-
-    #[test]
     fn spacing_before_is_applied_once_and_skipped_height_counts_toward_layout() {
         let mut content = text("ABC");
         content.margins = Some([0.0, 2.0, 0.0, 3.0]);
@@ -2046,17 +2035,8 @@ mod tests {
     }
 
     #[test]
-    fn exclusions_preserve_empty_height_and_measured_gravity() {
+    fn gravity_centers_text_using_the_height_after_exclusions() {
         let bands = [VerticalExclusion::obstacle(105.0, 120.0)];
-        let mut empty = text("");
-        empty.margins = Some([0.0, 2.0, 0.0, 3.0]);
-        empty.gravity = Some(1);
-        let plan = measure(&empty, &bands);
-        assert!(plan.lines.is_empty());
-        assert_eq!(plan.height(), 0.0);
-        empty.margins = Some([0.0, 2.0, 0.0, -3.0]);
-        assert_eq!(measure(&empty, &bands).height(), 0.0);
-
         let mut centered = text("ABC");
         centered.gravity = Some(1);
         let plan = measure(&centered, &bands);
@@ -2065,33 +2045,23 @@ mod tests {
     }
 
     #[test]
-    fn native_percent_spacing_baseline_uses_the_full_line_advance() {
-        let mut content = text("ABC");
-        content.font_size = Some(45.0);
-        content.paragraphs.push(RichTextParagraph {
-            kind: RichTextParagraphType::LineSpacing,
-            start_paragraph: 0,
-            end_paragraph: 1,
-            payload: [1_u32.to_le_bytes(), 1.6_f32.to_le_bytes()].concat(),
-        });
-        let native = measure(&content, &[]);
-        assert!((native.lines[0].baseline - 156.25).abs() < 0.00001);
-        assert!((native.height() - 72.0).abs() < 0.00001);
-    }
-
-    #[test]
-    fn native_pixel_spacing_baseline_preserves_the_extra_leading() {
-        let mut content = text("ABC");
-        content.font_size = Some(45.0);
-        content.paragraphs.push(RichTextParagraph {
-            kind: RichTextParagraphType::LineSpacing,
-            start_paragraph: 0,
-            end_paragraph: 1,
-            payload: [0_u32.to_le_bytes(), 20.0_f32.to_le_bytes()].concat(),
-        });
-        let native = measure(&content, &[]);
-        assert_eq!(native.lines[0].baseline, 149.25);
-        assert_eq!(native.height(), 65.0);
+    fn line_spacing_controls_the_native_baseline_and_full_advance() {
+        let measure_spacing = |kind: u32, value: f32| {
+            let mut content = text("ABC");
+            content.font_size = Some(45.0);
+            content.paragraphs.push(RichTextParagraph {
+                kind: RichTextParagraphType::LineSpacing,
+                start_paragraph: 0,
+                end_paragraph: 1,
+                payload: [kind.to_le_bytes(), value.to_le_bytes()].concat(),
+            });
+            let plan = measure(&content, &[]);
+            (plan.lines[0].baseline, plan.height())
+        };
+        let (baseline, height) = measure_spacing(1, 1.6);
+        assert!((baseline - 156.25).abs() < 0.00001);
+        assert!((height - 72.0).abs() < 0.00001);
+        assert_eq!(measure_spacing(0, 20.0), (149.25, 65.0));
     }
 
     fn object_line(font_size: f64, inline: bool, margins: [f64; 2]) -> WrappedLine {
@@ -2571,28 +2541,6 @@ mod tests {
             let plan = measure(&content, &[]);
             assert_eq!(plan.lines[0].baseline, 114.0);
             assert_eq!(plan.lines[1].baseline, second_baseline, "raw bullet {raw}");
-        }
-    }
-
-    #[test]
-    fn all_layout_contexts_keep_terminal_carriage_return_paragraphs() {
-        for (source, sources) in [
-            ("A\r", vec![0..1, 2..2]),
-            ("A\r\r\n", vec![0..1, 2..2, 3..3, 4..4]),
-        ] {
-            let content = text(source);
-            let placed = measure(&content, &[]);
-            let flow = measure_with_context(&content, &[], LayoutContext::Flow);
-            for plan in [placed, flow] {
-                assert_eq!(
-                    plan.lines
-                        .iter()
-                        .map(|line| line.line.source.clone())
-                        .collect::<Vec<_>>(),
-                    sources,
-                );
-                assert_eq!(plan.height(), sources.len() as f64 * 13.5);
-            }
         }
     }
 

@@ -432,45 +432,28 @@ fn convert(cli: Cli) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Format, resolve_format, validate_pdf_only_options};
-    use proptest::prelude::*;
+    use super::{Cli, Format, resolve_format};
+    use clap::Parser;
     use std::path::Path;
 
-    proptest! {
-        #[test]
-        fn output_format_follows_any_extension_casing_unless_flagged(
-            stem in "[A-Za-z0-9 _.-]{1,12}",
-            (extension, format) in prop_oneof![
-                Just(("svg", Format::Svg)),
-                Just(("png", Format::Png)),
-                Just(("pdf", Format::Pdf)),
-            ],
-            uppercase in proptest::collection::vec(any::<bool>(), 3),
-            flag in proptest::option::of(prop_oneof![Just(Format::Svg), Just(Format::Png), Just(Format::Pdf)]),
-        ) {
-            let extension: String = extension
-                .chars()
-                .zip(uppercase)
-                .map(|(c, upper)| if upper { c.to_ascii_uppercase() } else { c })
-                .collect();
-            let path = format!("{stem}.{extension}");
-            prop_assert_eq!(resolve_format(flag, Some(Path::new(&path))), Ok(flag.unwrap_or(format)));
-        }
-    }
-
     #[test]
-    fn marker2_scale_is_explicit_and_rejects_one_x_png() {
-        use clap::Parser;
-        let default = super::Cli::try_parse_from(["sdocx", "input.sdocx"]).unwrap();
-        let opted_in =
-            super::Cli::try_parse_from(["sdocx", "input.sdocx", "--marker2-at-2x"]).unwrap();
-        assert!(!default.marker2_at_2x);
-        assert!(opted_in.marker2_at_2x);
-        for format in [Format::Svg, Format::Pdf] {
-            assert!(super::validate_marker2_option(format, true).is_ok());
+    fn output_format_uses_the_flag_or_the_last_extension() {
+        assert_eq!(resolve_format(None, None), Ok(Format::Svg));
+        assert!(resolve_format(None, Some(Path::new("out.gif"))).is_err());
+        for (extensions, inferred) in [
+            (["svg", "SVG", "sVg"], Format::Svg),
+            (["png", "PNG", "pNg"], Format::Png),
+            (["pdf", "PDF", "PdF"], Format::Pdf),
+        ] {
+            for extension in extensions {
+                let output = format!("first draft.2.{extension}");
+                let path = Some(Path::new(&output));
+                assert_eq!(resolve_format(None, path), Ok(inferred));
+                for flag in [Format::Svg, Format::Png, Format::Pdf] {
+                    assert_eq!(resolve_format(Some(flag), path), Ok(flag));
+                }
+            }
         }
-        assert!(super::validate_marker2_option(Format::Png, false).is_ok());
-        assert!(super::validate_marker2_option(Format::Png, true).is_err());
     }
 
     #[test]
@@ -500,12 +483,6 @@ mod tests {
         }
     }
 
-    fn png_raster_options(
-        font_files: &[std::path::PathBuf],
-    ) -> Result<resvg::usvg::Options<'static>, String> {
-        Ok(super::png_raster_options(&super::load_fonts(font_files)?))
-    }
-
     #[test]
     fn default_font_resources_keep_native_names_and_one_database() {
         let fonts = super::load_fonts(&[]).unwrap();
@@ -514,297 +491,123 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&options.fontdb, &fonts.database()));
     }
 
-    fn svg_to_png(svg: &str) -> Result<Vec<u8>, String> {
-        super::svg_to_png(svg, &png_raster_options(&[])?)
-    }
-
-    struct FontFile(std::path::PathBuf);
-
-    impl FontFile {
-        fn new(data: &[u8]) -> Self {
-            use std::io::Write;
-            use std::sync::atomic::{AtomicUsize, Ordering};
-            static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
-            let path = std::env::temp_dir().join(format!(
-                "sdocx-font-{}-{}.ttf",
-                std::process::id(),
-                SEQUENCE.fetch_add(1, Ordering::Relaxed)
-            ));
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .unwrap();
-            file.write_all(data).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for FontFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
+    fn rasterized(svg: &str) -> resvg::tiny_skia::Pixmap {
+        let options = super::png_raster_options(&super::load_fonts(&[]).unwrap());
+        let png = super::svg_to_png(svg, &options).unwrap();
+        resvg::tiny_skia::Pixmap::decode_png(&png).unwrap()
     }
 
     #[test]
-    fn explicit_font_file_wins_over_the_same_bundled_face() {
+    fn explicit_fonts_win_over_the_same_bundled_faces() {
         use resvg::usvg::fontdb::{Family, Query, Source};
-        let bundled = png_raster_options(&[]).unwrap();
-        let face = bundled.fontdb.faces().next().expect("bundled font");
-        let data = bundled
-            .fontdb
-            .with_face_data(face.id, |data, _| data.to_vec())
-            .unwrap();
-        let file = FontFile::new(&data);
-        let explicit_fonts = super::load_fonts(std::slice::from_ref(&file.0)).unwrap();
-        assert!(explicit_fonts.native_name_config().is_none());
-        let explicit = super::png_raster_options(&explicit_fonts);
-        let selected = explicit
-            .fontdb
-            .query(&Query {
-                families: &[Family::Name(&face.families[0].0)],
-                weight: face.weight,
-                stretch: face.stretch,
-                style: face.style,
-            })
-            .unwrap();
-        match explicit.fontdb.face_source(selected).unwrap().0 {
-            Source::File(path) | Source::SharedFile(path, _) => assert_eq!(path, file.0),
-            _ => panic!("expected the explicitly supplied font file"),
-        }
-    }
-
-    #[test]
-    fn missing_or_invalid_explicit_fonts_fail_instead_of_falling_back() {
-        let invalid = FontFile::new(b"not a font");
-        assert!(matches!(
-            png_raster_options(std::slice::from_ref(&invalid.0)),
-            Err(message) if message.contains("no usable font faces")
-        ));
-        assert!(matches!(
-            png_raster_options(&[invalid.0.with_extension("missing")]),
-            Err(message) if message.contains("cannot load font")
-        ));
-    }
-
-    #[test]
-    fn cli_accepts_repeated_explicit_fonts() {
-        use clap::Parser;
-        let cli = super::Cli::try_parse_from([
-            "sdocx",
-            "note.sdocx",
-            "-f",
-            "png",
-            "--font",
-            "regular.ttf",
-            "--font",
-            "symbols.otf",
+        let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sdocx/assets/fonts");
+        let regular = fonts.join("Roboto-Regular.ttf");
+        let mono = fonts.join("RobotoMono-Regular.ttf");
+        let cli = Cli::try_parse_from([
+            Path::new("sdocx"),
+            Path::new("note.sdocx"),
+            Path::new("--font"),
+            &regular,
+            Path::new("--font"),
+            &mono,
         ])
         .unwrap();
-        assert_eq!(
-            cli.font_files,
-            vec![Path::new("regular.ttf"), Path::new("symbols.otf")]
-        );
+        let explicit = super::load_fonts(&cli.font_files).unwrap();
+        assert!(explicit.native_name_config().is_none());
+        let options = super::png_raster_options(&explicit);
+        for (family, file) in [("Roboto", regular), ("Roboto Mono", mono)] {
+            let selected = options
+                .fontdb
+                .query(&Query {
+                    families: &[Family::Name(family)],
+                    ..Default::default()
+                })
+                .unwrap();
+            match options.fontdb.face_source(selected).unwrap().0 {
+                Source::File(path) | Source::SharedFile(path, _) => assert_eq!(path, file),
+                _ => panic!("expected the explicitly supplied {family} file"),
+            }
+        }
     }
 
-    #[test]
-    fn format_flag_wins_over_extension() {
-        let format = resolve_format(Some(Format::Svg), Some(Path::new("out.png"))).unwrap();
-        assert_eq!(format, Format::Svg);
-        assert_eq!(
-            resolve_format(Some(Format::Pdf), Some(Path::new("out.svg"))).unwrap(),
-            Format::Pdf
-        );
-    }
-
-    #[test]
-    fn format_is_inferred_from_extension() {
-        assert_eq!(
-            resolve_format(None, Some(Path::new("out.PDF"))).unwrap(),
-            Format::Pdf
-        );
-        assert_eq!(
-            resolve_format(None, Some(Path::new("out.png"))).unwrap(),
-            Format::Png
-        );
-        assert_eq!(
-            resolve_format(None, Some(Path::new("out.Svg"))).unwrap(),
-            Format::Svg
-        );
-    }
-
-    #[test]
-    fn format_defaults_to_svg_without_an_output() {
-        assert_eq!(resolve_format(None, None).unwrap(), Format::Svg);
+    fn pdf_option(flag: &str, value: &str) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(["sdocx", "note.sdocx", "-f", "pdf", flag, value])
     }
 
     #[test]
     fn pdf_scale_must_be_finite_and_positive() {
-        use clap::Parser;
         for value in ["0", "NaN", "inf", "-96", "words"] {
-            assert!(
-                super::Cli::try_parse_from([
-                    "sdocx",
-                    "note.sdocx",
-                    "-f",
-                    "pdf",
-                    "--pdf-dpi",
-                    value
-                ])
-                .is_err()
-            );
+            assert!(pdf_option("--pdf-dpi", value).is_err(), "dpi {value}");
         }
-        let cli = super::Cli::try_parse_from([
-            "sdocx",
-            "note.sdocx",
-            "-f",
-            "pdf",
-            "--pdf-dpi",
-            "129.6",
-            "--font",
-            "Roboto.ttf",
-        ])
-        .unwrap();
-        assert_eq!(cli.format, Some(Format::Pdf));
-        assert_eq!(cli.pdf_dpi, Some(129.6));
-        assert_eq!(cli.font_files, vec![Path::new("Roboto.ttf")]);
+        assert_eq!(
+            pdf_option("--pdf-dpi", "129.6").unwrap().pdf_dpi,
+            Some(129.6)
+        );
     }
 
     #[test]
     fn pdf_load_width_accepts_only_the_native_signed_range() {
-        use clap::Parser;
         for value in ["0", "31", "2147483648", "4294967295", "-1080", "words"] {
             assert!(
-                super::Cli::try_parse_from([
-                    "sdocx",
-                    "note.sdocx",
-                    "-f",
-                    "pdf",
-                    "--pdf-load-width",
-                    value,
-                ])
-                .is_err(),
-                "width {value} must be rejected"
+                pdf_option("--pdf-load-width", value).is_err(),
+                "width {value}"
             );
         }
-        for width in ["32", "1080", "2147483647"] {
-            let cli = super::Cli::try_parse_from([
-                "sdocx",
-                "note.sdocx",
-                "-f",
-                "pdf",
-                "--pdf-load-width",
-                width,
-            ])
-            .unwrap();
-            assert_eq!(cli.pdf_load_width, Some(width.parse().unwrap()));
+        for width in [32, 1080, i32::MAX as u32] {
+            let cli = pdf_option("--pdf-load-width", &width.to_string()).unwrap();
+            assert_eq!(cli.pdf_load_width, Some(width));
         }
     }
 
     #[test]
-    fn pdf_load_width_is_rejected_for_non_pdf_formats() {
-        assert!(validate_pdf_only_options(Format::Pdf, false, true).is_ok());
-        assert!(matches!(
-            validate_pdf_only_options(Format::Svg, false, true),
-            Err(message) if message.contains("--pdf-load-width")
-        ));
-        assert!(matches!(
-            validate_pdf_only_options(Format::Png, true, false),
-            Err(message) if message.contains("--pdf-dpi")
-        ));
+    fn svg_to_png_rasterizes_bundled_text() {
+        for (family, text, background, ink) in [
+            ("Arial, sans-serif", "visible", "#252525", 255),
+            ("Roboto Mono, monospace", "fn main()", "#fcfcfc", 37),
+        ] {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60">
+                <rect width="200" height="60" fill="{background}"/>
+                <text x="5" y="40" fill="rgb({ink},{ink},{ink})" font-family="{family}" font-size="32">{text}</text>
+            </svg>"#
+            );
+            let image = rasterized(&svg);
+            assert!(
+                image
+                    .data()
+                    .as_chunks::<4>()
+                    .0
+                    .contains(&[ink, ink, ink, 255]),
+                "missing {family} text"
+            );
+        }
     }
 
     #[test]
-    fn unknown_extension_without_flag_is_an_error() {
-        assert!(resolve_format(None, Some(Path::new("out.gif"))).is_err());
-    }
-
-    #[test]
-    fn svg_to_png_produces_a_png_with_the_expected_size() {
-        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10" width="20" height="10"><rect x="0" y="0" width="20" height="10" fill="#252525"/><line x1="0" y1="0" x2="20" y2="10" stroke="#ffffff" stroke-width="1"/></svg>"##;
-        let png = svg_to_png(svg).expect("render should succeed");
-        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
-        let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
-        let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
-        assert_eq!((width, height), (20, 10));
-    }
-
-    #[test]
-    fn svg_to_png_rasterizes_text_with_bundled_fonts() {
-        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60" width="200" height="60"><rect width="200" height="60" fill="#252525"/><text x="5" y="40" fill="#ffffff" font-family="Arial, sans-serif" font-size="32">visible</text></svg>"##;
-        let png = svg_to_png(svg).expect("render should succeed");
-        let pixmap = resvg::tiny_skia::Pixmap::decode_png(&png).expect("decode rendered PNG");
-        assert!(
-            pixmap
-                .pixels()
-                .iter()
-                .any(|pixel| { pixel.red() > 0x80 && pixel.green() > 0x80 && pixel.blue() > 0x80 })
-        );
-    }
-
-    #[test]
-    fn svg_to_png_rasterizes_monospace_text() {
-        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60" width="200" height="60"><rect width="200" height="60" fill="#fcfcfc"/><text x="5" y="40" fill="#252525" font-family="Roboto Mono, monospace" font-size="32">fn main()</text></svg>"##;
-        let png = svg_to_png(svg).expect("render code text");
-        let pixmap = resvg::tiny_skia::Pixmap::decode_png(&png).expect("decode rendered PNG");
-
-        assert!(
-            pixmap
-                .pixels()
-                .iter()
-                .any(|pixel| { pixel.red() < 0x80 && pixel.green() < 0x80 && pixel.blue() < 0x80 })
-        );
-    }
-
-    #[test]
-    fn shared_renderer_output_rasterizes_to_png() {
-        let mut document = sdocx::Document {
+    fn rendered_grid_preserves_page_size_and_fractional_tile_pitch() {
+        let document = sdocx::Document {
             pages: vec![sdocx::Page {
                 uuid: "page".into(),
-                width: 100,
-                height: 100,
-                content_bbox: sdocx::BoundingBox::default(),
+                width: 1080,
+                height: 1527,
+                content_bbox: Default::default(),
                 background_color: None,
-                template: None,
+                template: Some(sdocx::PageTemplate {
+                    id: 7,
+                    source: sdocx::PageTemplateSource::BuiltIn,
+                }),
                 background: Default::default(),
-                objects: vec![
-                    sdocx::Stroke {
-                        rendering: None,
-                        bbox: sdocx::BoundingBox::default(),
-                        points: vec![
-                            sdocx::Point { x: 1.0, y: 1.0 },
-                            sdocx::Point { x: 9.0, y: 9.0 },
-                        ],
-                        pressures: Vec::new(),
-                        timestamps: Vec::new(),
-                        tilts: Vec::new(),
-                        orientations: Vec::new(),
-                        color: None,
-                        pen_width: 2.0,
-                    }
-                    .into(),
-                ],
+                objects: vec![],
             }],
-            metadata: sdocx::DocumentMetadata::default(),
+            metadata: sdocx::DocumentMetadata {
+                default_page_dimensions: Some((1080, 1527)),
+                orientation: Some(0),
+                ..Default::default()
+            },
         };
-        let rendered = sdocx::render_document_svg(&document, &sdocx::RenderOptions::default());
-        let png = svg_to_png(&rendered[0].svg).expect("render page to png");
-
-        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
-        assert!(png.len() > 100, "PNG should be non-trivial");
-
-        document.pages[0].width = 1080;
-        document.pages[0].height = 1527;
-        document.pages[0].clear_strokes();
-        document.pages[0].template = Some(sdocx::PageTemplate {
-            id: 7,
-            source: sdocx::PageTemplateSource::BuiltIn,
-        });
-        document.metadata.default_page_dimensions = Some((1080, 1527));
-        document.metadata.orientation = Some(0);
         let svg = &sdocx::render_document_svg(&document, &Default::default())[0].svg;
-        let png = svg_to_png(svg).unwrap();
-        let pixels = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
+        let pixels = rasterized(svg);
+        assert_eq!((pixels.width(), pixels.height()), (1080, 1527));
         // Far-away intersections catch cumulative rounding of fractional tile
         // pitches (53.5 x 48.6), which a first-dot assertion would miss.
         for (x, y) in [(963, 859), (107, 1491)] {

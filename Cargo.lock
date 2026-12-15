@@ -1085,7 +1085,6 @@ dependencies = [
  "base64",
  "clap",
  "lopdf",
- "proptest",
  "resvg",
  "sdocx",
  "zip",

@@ -77,7 +77,7 @@ use viewport::Viewport;
 
 use crate::theme::argb_rgb;
 #[cfg(test)]
-use shapes::{native_svg_path, shape_paint};
+use shapes::shape_paint;
 #[cfg(test)]
 pub(crate) use stroke::inkpen::inkpen_v1_vector_candidate_svg;
 #[cfg(test)]

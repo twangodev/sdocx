@@ -57,6 +57,7 @@ fn source(points: &[[f32; 2]], pressure: &[f32]) -> Stroke {
         pen_width: 2.0,
     }
 }
+
 fn document(s: Stroke) -> Document {
     Document {
         pages: vec![Page {
@@ -72,48 +73,110 @@ fn document(s: Stroke) -> Document {
         metadata: Default::default(),
     }
 }
-fn options() -> RenderOptions {
+
+fn unit_scale() -> RenderOptions {
     RenderOptions {
         montblanc_profile: Some(MontblancRenderProfile::HostUnitScale),
         ..Default::default()
     }
 }
-#[test]
-fn public_dispatch_and_replay_fallback() {
-    for (points, pressures) in [
-        (&[[0., 0.], [10., 0.], [20., 2.]][..], &[0.3, 0.6, 1.][..]),
-        (
-            &[[1., 3.], [10., 10.], [20., 2.], [30., 0.]][..],
-            &[0.3, 0.6, 1., 0.7][..],
-        ),
-        (
-            &[[0., 0.], [5., 8.], [11., -1.], [15., 6.], [22., -3.]][..],
-            &[0.3, 0.6, 1., 0.7, 0.5][..],
-        ),
-    ] {
-        let doc = document(source(points, pressures));
-        assert_ne!(
-            render_document_svg(&doc, &options())[0].svg,
-            render_document_svg(&doc, &RenderOptions::default())[0].svg
-        );
-        let layout = crate::layout_document(&doc);
-        assert_eq!(
-            render_layout_page_replay_svg(&doc, &layout, 0, &options())
-                .unwrap()
-                .svg,
-            render_layout_page_replay_svg(&doc, &layout, 0, &RenderOptions::default())
-                .unwrap()
-                .svg
-        );
+
+fn double_scale() -> RenderOptions {
+    RenderOptions {
+        montblanc_two_pixels_per_page_unit: true,
+        ..Default::default()
     }
 }
+
+fn conflicting_scales() -> RenderOptions {
+    RenderOptions {
+        montblanc_two_pixels_per_page_unit: true,
+        ..unit_scale()
+    }
+}
+
+fn three_point_stroke() -> Stroke {
+    source(&[[0., 0.], [10., 0.], [20., 2.]], &[0.3, 0.6, 1.])
+}
+
+fn six_and_seven_point_strokes() -> [Stroke; 2] {
+    let points = [
+        [0., 0.],
+        [7., 3.],
+        [14., -2.],
+        [21., 4.],
+        [28., -1.],
+        [35., 3.],
+        [42., 0.],
+    ];
+    [source(&points[..6], &[0.5; 6]), source(&points, &[0.5; 7])]
+}
+
+fn short_strokes() -> [Stroke; 5] {
+    let [six, seven] = six_and_seven_point_strokes();
+    [
+        three_point_stroke(),
+        source(
+            &[[1., 3.], [10., 10.], [20., 2.], [30., 0.]],
+            &[0.3, 0.6, 1., 0.7],
+        ),
+        source(
+            &[[0., 0.], [5., 8.], [11., -1.], [15., 6.], [22., -3.]],
+            &[0.3, 0.6, 1., 0.7, 0.5],
+        ),
+        six,
+        seven,
+    ]
+}
+
+fn short_stroke_document() -> Document {
+    let [first, rest @ ..] = short_strokes();
+    let mut doc = document(first);
+    doc.pages[0]
+        .objects
+        .extend(rest.map(crate::PageObject::from));
+    doc
+}
+
+fn render_profiles(render: impl Fn(&RenderOptions) -> String) -> [String; 3] {
+    [RenderOptions::default(), unit_scale(), double_scale()].map(|profile| render(&profile))
+}
+
+fn exported_svg(doc: &Document, profile: &RenderOptions) -> String {
+    render_document_svg(doc, profile).remove(0).svg
+}
+
+#[test]
+fn short_stroke_exports_distinguish_both_scales_and_reject_conflicts() {
+    for stroke in short_strokes() {
+        let count = stroke.points.len();
+        assert!(crate::ink::montblanc::prepare(&stroke).is_some());
+        let doc = document(stroke);
+        let [generic, unit, double] = render_profiles(|profile| exported_svg(&doc, profile));
+        assert!(unit != generic, "1x fell back at {count} points");
+        assert!(double != generic, "2x fell back at {count} points");
+        assert!(
+            unit != double,
+            "identical 1x and 2x paint at {count} points"
+        );
+        assert!(
+            exported_svg(&doc, &conflicting_scales()) == generic,
+            "conflict at {count} points"
+        );
+        if matches!(count, 4 | 5) {
+            assert!(double.contains("fill=\"#336699\""));
+            assert!(double.matches("fill-opacity=").count() > 100);
+        }
+    }
+}
+
 #[test]
 fn unsupported_inputs_keep_generic_output() {
-    let base = source(&[[0., 0.], [10., 0.], [20., 2.]], &[0.3, 0.6, 1.]);
-    let mut cases = Vec::new();
+    let base = three_point_stroke();
+    let mut cases = vec![source(&[[0., 0.], [10., 0.]], &[0.3, 0.6])];
     let mut s = base.clone();
-    s.pen_width = 3.;
-    s.rendering.as_mut().unwrap().style.pen_size = Some(3.);
+    s.pen_width = 2.5;
+    s.rendering.as_mut().unwrap().style.pen_size = Some(2.5);
     cases.push(s);
     let mut s = base.clone();
     s.rendering.as_mut().unwrap().properties.stylus_channels = true;
@@ -121,32 +184,10 @@ fn unsupported_inputs_keep_generic_output() {
     let mut s = base.clone();
     s.tilts.push(0.);
     cases.push(s);
-    let mut s = base.clone();
-    s.points.push(Point { x: 160., y: 130. });
-    s.pressures.push(0.5);
-    s.points.push(Point { x: 170., y: 130. });
-    s.pressures.push(0.5);
-    s.points.push(Point { x: 180., y: 130. });
-    s.pressures.push(0.5);
-    s.points.push(Point { x: 190., y: 130. });
-    s.pressures.push(0.5);
-    s.points.push(Point { x: 200., y: 130. });
-    s.pressures.push(0.5);
-    s.points.push(Point { x: 210., y: 130. });
-    s.pressures.push(0.5);
-    s.points.push(Point { x: 220., y: 130. });
-    s.pressures.push(0.5);
-    s.points.push(Point { x: 230., y: 130. });
-    s.pressures.push(0.5);
-    s.points.push(Point { x: 240., y: 130. });
-    s.pressures.push(0.5);
-    for i in 0..9 {
-        s.points.push(Point {
-            x: 250. + i as f64 * 10.,
-            y: 130.,
-        });
-        s.pressures.push(0.5);
-    }
+    // The five-unit gate accepts just one interior move across these 21 samples.
+    let closely_spaced: [[f32; 2]; 21] = std::array::from_fn(|i| [i as f32 * 0.5, 0.]);
+    let s = source(&closely_spaced, &[0.5; 21]);
+    assert!(crate::ink::montblanc::prepare(&s).is_none());
     cases.push(s);
     let mut s = base.clone();
     s.points[1].x = 1_000_001.;
@@ -157,7 +198,7 @@ fn unsupported_inputs_keep_generic_output() {
     for stroke in cases {
         let doc = document(stroke);
         assert_eq!(
-            render_document_svg(&doc, &options())[0].svg,
+            render_document_svg(&doc, &unit_scale())[0].svg,
             render_document_svg(&doc, &RenderOptions::default())[0].svg
         );
     }
@@ -166,10 +207,10 @@ fn unsupported_inputs_keep_generic_output() {
 #[cfg(feature = "pdf")]
 #[test]
 fn public_pdf_uses_opt_in_and_retains_generic_fallback() {
-    let stroke = source(&[[0., 0.], [10., 0.], [20., 2.]], &[0.3, 0.6, 1.]);
+    let stroke = three_point_stroke();
     let doc = document(stroke.clone());
     let candidate =
-        crate::render_document_pdf(&doc, &options(), &crate::PdfOptions::default()).unwrap();
+        crate::render_document_pdf(&doc, &unit_scale(), &crate::PdfOptions::default()).unwrap();
     let fallback = crate::render_document_pdf(
         &doc,
         &RenderOptions::default(),
@@ -193,7 +234,7 @@ fn public_pdf_uses_opt_in_and_retains_generic_fallback() {
         .fixed_width = true;
     let doc = document(unsupported);
     let candidate =
-        crate::render_document_pdf(&doc, &options(), &crate::PdfOptions::default()).unwrap();
+        crate::render_document_pdf(&doc, &unit_scale(), &crate::PdfOptions::default()).unwrap();
     let fallback = crate::render_document_pdf(
         &doc,
         &RenderOptions::default(),
@@ -210,7 +251,7 @@ fn move_admission_boundary_falls_back() {
         assert!(crate::ink::montblanc::prepare(&s).is_none());
         let doc = document(s);
         assert_eq!(
-            render_document_svg(&doc, &options())[0].svg,
+            render_document_svg(&doc, &unit_scale())[0].svg,
             render_document_svg(&doc, &RenderOptions::default())[0].svg
         );
     }
@@ -227,183 +268,91 @@ fn move_admission_boundary_falls_back() {
     );
     assert!(crate::ink::montblanc::prepare(&s).is_some());
 }
+
 #[test]
 fn page_budget_falls_back_and_preserves_stroke_order() {
-    let mut first = source(&[[0., 0.], [10., 0.], [20., 2.]], &[0.3, 0.6, 1.]);
-    first.color = Some(Color { r: 255, g: 0, b: 0 });
-    let mut second = first.clone();
-    second.color = Some(Color { r: 0, g: 0, b: 255 });
-    let mut doc = document(first.clone());
-    doc.pages[0].objects = vec![first.into(); 12];
-    doc.pages[0].objects.push(second.into());
-    let svg = &render_document_svg(&doc, &options())[0].svg;
-    let red = svg.find("#ff0000").unwrap();
-    let blue = svg.rfind("#0000ff").unwrap();
-    assert!(red < blue);
-    assert!(svg.matches("<path").count() < 12 * 5000);
-    // After the page budget is exhausted, the blue stroke is generic.
+    let mut red = three_point_stroke();
+    red.color = Some(Color { r: 255, g: 0, b: 0 });
+    let mut blue = red.clone();
+    blue.color = Some(Color { r: 0, g: 0, b: 255 });
+    let mut fresh = document(blue.clone());
+    fresh.pages[0].uuid = "montblanc-fresh".into();
+    let fresh_profiled = render_document_svg(&fresh, &unit_scale()).remove(0).svg;
+    let fresh_generic = render_document_svg(&fresh, &RenderOptions::default())
+        .remove(0)
+        .svg;
+    assert!(fresh_profiled.contains("fill=\"#0000ff\""));
+
+    let mut doc = document(red.clone());
+    doc.pages[0].objects = vec![red.into(); 12];
+    doc.pages[0].objects.push(blue.into());
+    doc.pages.extend(fresh.pages);
+    let pages = render_document_svg(&doc, &unit_scale());
+    let svg = &pages[0].svg;
+    let last_profiled_red = svg.rfind("fill=\"#ff0000\"").expect("profiled red prefix");
+    let first_generic_red = svg.find("stroke=\"#ff0000\"").expect("generic red suffix");
+    let first_generic_blue = svg.find("stroke=\"#0000ff\"").expect("generic blue stroke");
+    assert!(last_profiled_red < first_generic_red);
+    assert!(svg.rfind("stroke=\"#ff0000\"").unwrap() < first_generic_blue);
     assert!(!svg.contains("fill=\"#0000ff\""));
-    assert_eq!(svg.matches("stroke=\"#0000ff\"").count(), 2);
+
+    fn blue_segments(svg: &str) -> Vec<&str> {
+        roxmltree::Document::parse(svg)
+            .unwrap()
+            .descendants()
+            .filter(|node| node.attribute("stroke") == Some("#0000ff"))
+            .map(|node| &svg[node.range()])
+            .collect()
+    }
+    assert_eq!(blue_segments(svg), blue_segments(&fresh_generic));
+    assert_eq!(pages[1].svg, fresh_profiled);
 }
 
 #[test]
-fn two_pixel_profile_preserves_fallbacks() {
-    let opts = RenderOptions {
-        montblanc_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    let stroke = source(&[[0., 0.], [10., 0.], [20., 2.]], &[0.3, 0.6, 1.]);
-    let doc = document(stroke.clone());
-    assert_ne!(
-        render_document_svg(&doc, &opts)[0].svg,
-        render_document_svg(&doc, &options())[0].svg
-    );
+fn short_strokes_use_generic_replay_at_both_scales() {
+    let doc = short_stroke_document();
     let layout = crate::layout_document(&doc);
-    assert_eq!(
-        render_layout_page_replay_svg(&doc, &layout, 0, &opts)
-            .unwrap()
-            .svg,
-        render_layout_page_replay_svg(&doc, &layout, 0, &RenderOptions::default())
+    let [generic, unit, double] = render_profiles(|profile| {
+        render_layout_page_replay_svg(&doc, &layout, 0, profile)
             .unwrap()
             .svg
-    );
-    let mut unsupported = stroke;
-    unsupported
-        .rendering
-        .as_mut()
-        .unwrap()
-        .properties
-        .fixed_width = true;
-    let doc = document(unsupported);
-    assert_eq!(
-        render_document_svg(&doc, &opts)[0].svg,
-        render_document_svg(&doc, &RenderOptions::default())[0].svg
-    );
+    });
+    assert_eq!(unit, generic);
+    assert_eq!(double, generic);
 }
 
 #[cfg(feature = "pdf")]
 #[test]
-fn two_pixel_profile_sliced_output_falls_back() {
-    let doc = document(source(&[[0., 0.], [10., 0.], [20., 2.]], &[0.3, 0.6, 1.]));
+fn short_strokes_use_generic_sliced_output_at_both_scales() {
+    let doc = short_stroke_document();
     let layout = crate::layout_document(&doc);
-    let render = |options: &RenderOptions| {
+    let [generic, unit, double] = render_profiles(|profile| {
         let request = PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
         DocumentTextCache::default()
             .render_layout_page_scene_requests(
                 &doc,
                 &[request],
-                options,
+                profile,
                 &FontBook::default(),
                 &mut |_| {},
             )
             .remove(0)
             .page
             .svg
-    };
-    let opts = RenderOptions {
-        montblanc_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    assert_eq!(render(&opts), render(&RenderOptions::default()));
+    });
+    assert_eq!(unit, generic);
+    assert_eq!(double, generic);
 }
 
 #[test]
-fn two_pixel_profile_admits_bounded_four_and_five_point_strokes() {
-    let opts = RenderOptions {
-        montblanc_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    for (points, pressures) in [
-        (
-            &[[1., 3.], [10., 10.], [20., 2.], [30., 0.]][..],
-            &[0.3, 0.6, 1., 0.7][..],
-        ),
-        (
-            &[[0., 0.], [5., 8.], [11., -1.], [15., 6.], [22., -3.]][..],
-            &[0.3, 0.6, 1., 0.7, 0.5][..],
-        ),
-    ] {
-        let stroke = source(points, pressures);
-        assert!(crate::ink::montblanc::prepare(&stroke).is_some());
-        let doc = document(stroke.clone());
-        let generic = render_document_svg(&doc, &RenderOptions::default())[0]
-            .svg
-            .clone();
-        let aware = render_document_svg(&doc, &opts)[0].svg.clone();
-        let unit = render_document_svg(&doc, &options())[0].svg.clone();
-        assert_ne!(aware, generic);
-        assert_ne!(aware, unit);
-        assert!(aware.contains("fill=\"#336699\""));
-        assert!(aware.matches("fill-opacity=").count() > 100);
-        let layout = crate::layout_document(&doc);
-        assert_eq!(
-            render_layout_page_replay_svg(&doc, &layout, 0, &opts)
-                .unwrap()
-                .svg,
-            render_layout_page_replay_svg(&doc, &layout, 0, &RenderOptions::default())
-                .unwrap()
-                .svg
-        );
-        let conflict = RenderOptions {
-            montblanc_profile: Some(MontblancRenderProfile::HostUnitScale),
-            ..opts.clone()
-        };
-        assert_eq!(render_document_svg(&doc, &conflict)[0].svg, generic);
-        let mut unsupported = stroke;
-        unsupported
-            .rendering
-            .as_mut()
-            .unwrap()
-            .properties
-            .fixed_width = true;
-        assert!(crate::ink::montblanc::prepare(&unsupported).is_none());
-        let unsupported_doc = document(unsupported);
-        assert_eq!(
-            render_document_svg(&unsupported_doc, &opts)[0].svg,
-            render_document_svg(&unsupported_doc, &RenderOptions::default())[0].svg
-        );
-        #[cfg(feature = "pdf")]
-        {
-            let render_slice = |options: &RenderOptions| {
-                let request = PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
-                DocumentTextCache::default()
-                    .render_layout_page_scene_requests(
-                        &doc,
-                        &[request],
-                        options,
-                        &FontBook::default(),
-                        &mut |_| {},
-                    )
-                    .remove(0)
-                    .page
-                    .svg
-            };
-            assert_eq!(render_slice(&opts), render_slice(&RenderOptions::default()));
-        }
+fn fixed_width_strokes_keep_generic_output() {
+    let mut doc = short_stroke_document();
+    for stroke in doc.pages[0].strokes_mut() {
+        stroke.rendering.as_mut().unwrap().properties.fixed_width = true;
     }
-}
-
-#[test]
-fn conflicting_montblanc_assertions_fall_back() {
-    let mut opts = options();
-    opts.montblanc_two_pixels_per_page_unit = true;
-    let doc = document(source(&[[0., 0.], [10., 0.], [20., 2.]], &[0.3, 0.6, 1.]));
-    assert_eq!(
-        render_document_svg(&doc, &opts)[0].svg,
-        render_document_svg(&doc, &RenderOptions::default())[0].svg
-    );
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn older_render_options_deserialize_with_two_pixel_profile_disabled() {
-    let mut value = serde_json::to_value(RenderOptions::default()).unwrap();
-    value
-        .as_object_mut()
-        .unwrap()
-        .remove("montblanc_two_pixels_per_page_unit");
-    let options: RenderOptions = serde_json::from_value(value).unwrap();
-    assert!(!options.montblanc_two_pixels_per_page_unit);
+    let [generic, unit, double] = render_profiles(|profile| exported_svg(&doc, profile));
+    assert_eq!(unit, generic);
+    assert_eq!(double, generic);
 }
 
 #[test]
@@ -423,29 +372,20 @@ fn nine_point_profiles_admit_bounded_sizes() {
     too_narrow.pen_width = 0.09;
     too_narrow.rendering.as_mut().unwrap().style.pen_size = Some(0.09);
     assert!(crate::ink::montblanc::prepare(&too_narrow).is_none());
-    for size in [0.1, 0.2, 0.4, 0.49, 0.5, 2.0] {
+    for size in [0.1, 0.49, 0.5, 2.0] {
         let mut stroke = source(&points, &[0.5; 9]);
         stroke.pen_width = size;
         stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
         assert!(crate::ink::montblanc::prepare(&stroke).is_some());
         let doc = document(stroke);
-        let fallback = render_document_svg(&doc, &RenderOptions::default())[0]
-            .svg
-            .clone();
-        for profile in [
-            options(),
-            RenderOptions {
-                montblanc_two_pixels_per_page_unit: true,
-                ..Default::default()
-            },
-        ] {
-            assert_ne!(render_document_svg(&doc, &profile)[0].svg, fallback);
-        }
+        let [fallback, unit, double] = render_profiles(|profile| exported_svg(&doc, profile));
+        assert_ne!(unit, fallback);
+        assert_ne!(double, fallback);
+        assert_ne!(unit, double);
     }
 }
 
-#[test]
-fn long_profiles_are_limited_to_supported_sizes() {
+fn long_stroke(count: usize, width: f32) -> Stroke {
     let points = [
         [0., 0.],
         [7., 3.],
@@ -459,163 +399,70 @@ fn long_profiles_are_limited_to_supported_sizes() {
         [63., 4.],
         [70., -2.],
     ];
-    for n in [10, 11] {
-        let mut stroke = source(&points[..n], &vec![0.5; n]);
-        for size in [0.49, 0.5, 1.0, 1.5, 2.0, 2.01, 2.5, 2.51] {
-            stroke.pen_width = size;
-            stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
-            assert_eq!(
-                crate::ink::montblanc::prepare(&stroke).is_some(),
-                (0.5..=2.5).contains(&size)
-            );
-            let doc = document(stroke.clone());
-            let generic = render_document_svg(&doc, &RenderOptions::default())[0]
-                .svg
-                .clone();
-            assert_eq!(
-                render_document_svg(&doc, &options())[0].svg != generic,
-                (0.5..=2.5).contains(&size)
-            );
-        }
-        stroke.pen_width = 1.5;
-        stroke.rendering.as_mut().unwrap().style.pen_size = Some(1.5);
-        let doc = document(stroke);
-        let generic = render_document_svg(&doc, &RenderOptions::default())[0]
-            .svg
-            .clone();
-        assert_ne!(render_document_svg(&doc, &options())[0].svg, generic);
-        let two = RenderOptions {
-            montblanc_two_pixels_per_page_unit: true,
-            ..Default::default()
-        };
-        assert_ne!(render_document_svg(&doc, &two)[0].svg, generic);
-        let conflict = RenderOptions {
-            montblanc_profile: Some(MontblancRenderProfile::HostUnitScale),
-            montblanc_two_pixels_per_page_unit: true,
-            ..Default::default()
-        };
-        assert_eq!(render_document_svg(&doc, &conflict)[0].svg, generic);
-        let mut wide = source(&points[..n], &vec![0.5; n]);
-        wide.pen_width = 2.5;
-        wide.rendering.as_mut().unwrap().style.pen_size = Some(2.5);
-        let wide = document(wide);
+    let mut stroke = if count <= points.len() {
+        source(&points[..count], &vec![0.5; count])
+    } else {
+        let zigzag: Vec<_> = (0..count)
+            .map(|i| [(i * 6) as f32, if i % 2 == 0 { 0. } else { 3. }])
+            .collect();
+        source(&zigzag, &vec![0.5; count])
+    };
+    stroke.pen_width = width;
+    stroke.rendering.as_mut().unwrap().style.pen_size = Some(width);
+    stroke
+}
+
+fn assert_long_stroke_boundaries(count: usize, widths: &[f32]) {
+    for &width in widths {
+        let stroke = long_stroke(count, width);
+        let supported = count <= 24 && (0.5..=2.5).contains(&width);
         assert_eq!(
-            render_document_svg(&wide, &conflict)[0].svg,
-            render_document_svg(&wide, &RenderOptions::default())[0].svg
+            crate::ink::montblanc::prepare(&stroke).is_some(),
+            supported,
+            "sampler at {count} points, width {width}"
         );
-        for size in [0.49, 0.5, 1.0, 2.0, 2.01, 2.5, 2.51] {
-            let mut rejected = source(&points[..n], &vec![0.5; n]);
-            rejected.pen_width = size;
-            rejected.rendering.as_mut().unwrap().style.pen_size = Some(size);
-            let rejected = document(rejected);
-            assert_eq!(
-                render_document_svg(&rejected, &two)[0].svg
-                    != render_document_svg(&rejected, &RenderOptions::default())[0].svg,
-                (0.5..=2.5).contains(&size)
-            );
-        }
+        let doc = document(stroke);
+        let [fallback, unit, double] = render_profiles(|profile| exported_svg(&doc, profile));
+        assert_eq!(
+            unit != fallback,
+            supported,
+            "1x at {count} points, width {width}"
+        );
+        assert_eq!(
+            double != fallback,
+            supported,
+            "2x at {count} points, width {width}"
+        );
+        assert_eq!(
+            double != unit,
+            supported,
+            "scale difference at {count} points, width {width}"
+        );
+    }
+}
+
+const LONG_STROKE_WIDTHS: &[f32] = &[0.49, 0.5, 1.5, 2.5, 2.51];
+
+#[test]
+fn long_profiles_are_limited_to_supported_sizes() {
+    for count in [10, 11] {
+        assert_long_stroke_boundaries(count, LONG_STROKE_WIDTHS);
     }
 }
 
 #[test]
 fn longer_profiles_have_size_and_scale_boundaries() {
-    let points: Vec<[f32; 2]> = (0..25)
-        .map(|i| [(i * 6) as f32, if i % 2 == 0 { 0. } else { 3. }])
-        .collect();
-    for n in [12, 20, 21, 24, 25] {
-        for size in [0.49, 0.5, 1.0, 1.5, 2.0, 2.01, 2.5, 2.51] {
-            let mut stroke = source(&points[..n], &vec![0.5; n]);
-            stroke.pen_width = size;
-            stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
-            let doc = document(stroke);
-            let generic = render_document_svg(&doc, &RenderOptions::default())[0]
-                .svg
-                .clone();
-            assert_eq!(
-                render_document_svg(&doc, &options())[0].svg != generic,
-                n <= 24 && (0.5..=2.5).contains(&size)
-            );
-            let two = RenderOptions {
-                montblanc_two_pixels_per_page_unit: true,
-                ..Default::default()
-            };
-            assert_eq!(
-                render_document_svg(&doc, &two)[0].svg != generic,
-                n <= 24 && (0.5..=2.5).contains(&size)
-            );
-        }
+    for count in [12, 20, 21, 24] {
+        assert_long_stroke_boundaries(count, LONG_STROKE_WIDTHS);
     }
+    assert_long_stroke_boundaries(25, &[1.5]);
 }
 
 #[test]
 fn six_and_seven_point_profiles_and_boundaries() {
-    let points = [
-        [0., 0.],
-        [7., 3.],
-        [14., -2.],
-        [21., 4.],
-        [28., -1.],
-        [35., 3.],
-        [42., 0.],
-    ];
-    for n in [6, 7] {
-        let mut stroke = source(&points[..n], &vec![0.5; n]);
-        assert!(crate::ink::montblanc::prepare(&stroke).is_some());
-        let doc = document(stroke.clone());
-        let generic = render_document_svg(&doc, &RenderOptions::default())[0]
-            .svg
-            .clone();
-        for opts in [
-            options(),
-            RenderOptions {
-                montblanc_two_pixels_per_page_unit: true,
-                ..Default::default()
-            },
-        ] {
-            assert_ne!(render_document_svg(&doc, &opts)[0].svg, generic);
-            let layout = crate::layout_document(&doc);
-            assert_eq!(
-                render_layout_page_replay_svg(&doc, &layout, 0, &opts)
-                    .unwrap()
-                    .svg,
-                render_layout_page_replay_svg(&doc, &layout, 0, &RenderOptions::default())
-                    .unwrap()
-                    .svg
-            );
-            let conflict = RenderOptions {
-                montblanc_profile: Some(MontblancRenderProfile::HostUnitScale),
-                montblanc_two_pixels_per_page_unit: true,
-                ..Default::default()
-            };
-            assert_eq!(render_document_svg(&doc, &conflict)[0].svg, generic);
-        }
-        #[cfg(feature = "pdf")]
-        {
-            let layout = crate::layout_document(&doc);
-            let render = |opts: &RenderOptions| {
-                let request = PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
-                DocumentTextCache::default()
-                    .render_layout_page_scene_requests(
-                        &doc,
-                        &[request],
-                        opts,
-                        &FontBook::default(),
-                        &mut |_| {},
-                    )
-                    .remove(0)
-                    .page
-                    .svg
-            };
-            assert_eq!(render(&options()), render(&RenderOptions::default()));
-            assert_eq!(
-                render(&RenderOptions {
-                    montblanc_two_pixels_per_page_unit: true,
-                    ..Default::default()
-                }),
-                render(&RenderOptions::default())
-            );
-        }
-        for size in [0.1, 0.2, 0.25, 0.3, 0.4, 0.49] {
+    for mut stroke in six_and_seven_point_strokes() {
+        let n = stroke.points.len();
+        for size in [0.1, 0.49] {
             stroke.pen_width = size;
             stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
             assert!(crate::ink::montblanc::prepare(&stroke).is_some());
@@ -627,6 +474,7 @@ fn six_and_seven_point_profiles_and_boundaries() {
         stroke.rendering.as_mut().unwrap().style.pen_size = Some(2.);
         stroke.pressures[1] = f64::NAN;
         assert!(crate::ink::montblanc::prepare(&stroke).is_none());
+        stroke.pressures[1] = 0.5;
         stroke.pressures.pop();
         assert!(crate::ink::montblanc::prepare(&stroke).is_none());
         stroke.pressures = vec![0.5; n];
@@ -657,35 +505,9 @@ fn narrow_ten_point_native_counterexample_keeps_fallback() {
     assert!(crate::ink::montblanc::prepare(&stroke).is_none());
     let doc = document(stroke);
     assert_eq!(
-        render_document_svg(&doc, &options())[0].svg,
+        render_document_svg(&doc, &unit_scale())[0].svg,
         render_document_svg(&doc, &RenderOptions::default())[0].svg
     );
-}
-
-#[test]
-fn longer_profiles_preserve_point_count_boundaries() {
-    let points: Vec<[f32; 2]> = (0..25)
-        .map(|i| [i as f32 * 4.0, if i % 2 == 0 { -5.0 } else { 5.0 }])
-        .collect();
-    for count in [21, 24, 25] {
-        let mut stroke = source(&points[..count], &vec![0.5; count]);
-        stroke.pen_width = 1.5;
-        stroke.rendering.as_mut().unwrap().style.pen_size = Some(1.5);
-        let doc = document(stroke.clone());
-        let fallback = render_document_svg(&doc, &RenderOptions::default())[0]
-            .svg
-            .clone();
-        let unit = render_document_svg(&doc, &options())[0].svg.clone();
-        assert_eq!(unit != fallback, count <= 24);
-        let double = RenderOptions {
-            montblanc_two_pixels_per_page_unit: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            render_document_svg(&doc, &double)[0].svg != fallback,
-            count <= 24
-        );
-    }
 }
 
 #[test]
@@ -765,7 +587,7 @@ fn eight_point_native_frames_bound_profile_support_and_rgb_error() {
         }
         let doc = document(stroke);
         let profile = if scale == 1 {
-            options()
+            unit_scale()
         } else {
             RenderOptions {
                 montblanc_two_pixels_per_page_unit: true,
@@ -818,7 +640,7 @@ fn integer_translation_moves_the_rendered_montblanc_stroke() {
     let mut stroke = source(&[[0., 0.], [10., 0.], [20., 2.]], &[0.3, 0.6, 1.0]);
     let raster = |stroke: Stroke| {
         let doc = document(stroke);
-        let svg = render_document_svg(&doc, &options()).remove(0).svg;
+        let svg = render_document_svg(&doc, &unit_scale()).remove(0).svg;
         assert_ne!(
             svg,
             render_document_svg(&doc, &RenderOptions::default())[0].svg

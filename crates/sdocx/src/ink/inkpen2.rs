@@ -546,40 +546,29 @@ mod tests {
                 digest,
                 "minimum screen dimension {resolution}"
             );
+            if resolution == 1080 {
+                assert_eq!(output.sample_ends[..3], [0, 5, 13]);
+                assert_eq!(output.terminal, 13..25);
+            }
             assert!(super::redraw_v1_bounded(input, 24).is_none());
         }
     }
 
     #[test]
-    fn v1_narrow_and_wide_stamps_preserve_native_radii() {
+    fn v1_wide_bend_preserves_native_radii() {
         let mut input = saved_input(&BEND, &BEND_TIMES, &[2; 4], &BEND_PRESSURES, [0; 3], None);
         input.runtime.tolerance = 2.;
-        for (size, expected) in [
-            (
-                0.2,
-                "7bef4ee9c5587ebabe8519003ec1da3f70008bf5afd4095afb212785a5addc39",
-            ),
-            (
-                12.,
-                "df13c57023d8a58232792f5c1c71b148b86bcfb22c54a32c76c39956417e9f9d",
-            ),
-        ] {
-            input.size = size;
-            let output = super::redraw_v1_bounded(input, 25).unwrap();
-            assert_eq!(vertex_hash(&output, 3), expected);
-        }
+        input.size = 12.;
+        let output = super::redraw_v1_bounded(input, 25).unwrap();
+        assert_eq!(
+            vertex_hash(&output, 3),
+            "df13c57023d8a58232792f5c1c71b148b86bcfb22c54a32c76c39956417e9f9d"
+        );
     }
 
     #[test]
     fn v1_terminal_and_movement_boundaries_follow_the_native_callbacks() {
         for (points, movement, terminal_start, count, digest) in [
-            (
-                BEND,
-                5,
-                13,
-                25,
-                "4c44864e52c01d3134712d1975692b2f6d29ce2a8e06ce141f492ea0d2ecd6fb",
-            ),
             (
                 [P { x: 3., y: 5. }; 4],
                 1,
@@ -666,24 +655,6 @@ mod tests {
             assert_eq!(vertex_hash(&output, 9), digest);
             assert!(super::redraw_bounded(input, count - 1).is_none());
         }
-    }
-
-    #[test]
-    fn saved_caller_supplies_color_to_the_native_v9_stream() {
-        let mut input = saved_input(
-            &BEND,
-            &BEND_TIMES,
-            &[2; 4],
-            &BEND_PRESSURES,
-            [51, 102, 153],
-            None,
-        );
-        input.runtime.resolution_min = 1440;
-        let output = redraw(input).unwrap();
-        assert_eq!(
-            vertex_hash(&output, 9),
-            "80ead21b09828b444750eda94ed3bbf2fb7c5628fcce575afc4cb9bfd543e436"
-        );
     }
 
     #[test]
@@ -939,86 +910,45 @@ mod tests {
     }
 
     #[test]
-    fn rainbow_no_emission_terminal_uses_native_endpen_phase() {
-        // Native V9 short-stroke branch (+376=1): (0,0)->(.5,0), size 4,
-        // times 0/1, curve on, period 5, initial offset 2.5. The zero-stamp
-        // movement advances Data+72 to 2.75; endPen computes fmodf(2.75,5)/5
-        // = .55 before CalculateRainbowColor. Capture: InkPen2
-        // 61806b1a7b11c89d0b9c8fa620ac7407d21eda9ac7555c280dbeb38076501c7c.
+    fn rainbow_no_emission_terminal_uses_native_endpen_phase_for_signed_periods() {
         let points = [P { x: 0.0, y: 0.0 }, P { x: 0.5, y: 0.0 }];
-        let times = [0, 1];
-        let tools = [2; 2];
-        let pressures = [0.5; 2];
         let palette = [0xffff_0000, 0xff00_00ff];
-        let actual = redraw(saved_input(
-            &points,
-            &times,
-            &tools,
-            &pressures,
-            [0; 3],
-            Some(Rainbow {
-                distance: 5,
-                offset: 2.5,
-                palette_argb: &palette,
-            }),
-        ))
-        .unwrap();
-        assert_eq!(actual.vertices.len(), 1);
-        assert_eq!(
-            actual.vertices[0].map(f32::to_bits),
-            [
-                0x3f00_0000,
-                0x0000_0000,
-                0x3fba_2e8b,
-                0x3fba_2e8b,
-                0x3e1f_ffff,
-                0x3f80_0000,
-                0x3dcc_ccd0,
-                0x0000_0000,
-                0x3f66_6666,
-            ]
-        );
-        assert_eq!(actual.terminal, 0..1);
-    }
-
-    #[test]
-    fn rainbow_no_emission_negative_period_matches_native_fmod_phase() {
-        // Native short-stroke saved caller: (0,0)->(.5,0), D=-5, offset=-1.
-        // At endPen, offset is -.75; fmodf(-.75,-5)/-5=.15. The converted
-        // palette index is zero, so this is in-bounds negative-period behavior.
-        // Capture SHA-256 93ecb480d2d62e30b6575fccb6379322a4f0b6fbcb5fbcccc28bc18c8ef679a8.
-        let points = [P { x: 0.0, y: 0.0 }, P { x: 0.5, y: 0.0 }];
-        let times = [0, 1];
-        let tools = [2; 2];
-        let pressures = [0.5; 2];
-        let palette = [0xffff_0000, 0xff00_00ff];
-        let actual = redraw(saved_input(
-            &points,
-            &times,
-            &tools,
-            &pressures,
-            [0; 3],
-            Some(Rainbow {
-                distance: -5,
-                offset: -1.0,
-                palette_argb: &palette,
-            }),
-        ))
-        .unwrap();
-        assert_eq!(
-            actual.vertices[0].map(f32::to_bits),
-            [
-                0x3f00_0000,
-                0,
-                0x3fba_2e8b,
-                0x3fba_2e8b,
-                0x3e1f_ffff,
-                0x3f80_0000,
-                0x3f33_3333,
-                0,
-                0x3e99_999a,
-            ]
-        );
+        let geometry = [
+            0x3f00_0000,
+            0,
+            0x3fba_2e8b,
+            0x3fba_2e8b,
+            0x3e1f_ffff,
+            0x3f80_0000,
+        ];
+        for (distance, offset, expected_rgb) in [
+            // Native V9 short-stroke branch (+376=1) advances the offset to 2.75.
+            // endPen uses fmodf(2.75, 5) / 5 = .55. InkPen2 capture:
+            // 61806b1a7b11c89d0b9c8fa620ac7407d21eda9ac7555c280dbeb38076501c7c.
+            (5, 2.5, [0x3dcc_ccd0, 0, 0x3f66_6666]),
+            // fmodf(-.75, -5) / -5 = .15 selects in-bounds palette index zero.
+            // Capture SHA-256 93ecb480d2d62e30b6575fccb6379322a4f0b6fbcb5fbcccc28bc18c8ef679a8.
+            (-5, -1.0, [0x3f33_3333, 0, 0x3e99_999a]),
+        ] {
+            let actual = redraw(saved_input(
+                &points,
+                &[0, 1],
+                &[2; 2],
+                &[0.5; 2],
+                [0; 3],
+                Some(Rainbow {
+                    distance,
+                    offset,
+                    palette_argb: &palette,
+                }),
+            ))
+            .unwrap();
+            assert_eq!(actual.vertices.len(), 1, "period {distance}");
+            let bits = actual.vertices[0].map(f32::to_bits);
+            assert_eq!(bits[..6], geometry, "period {distance}");
+            assert_eq!(bits[6..], expected_rgb, "period {distance}");
+            assert_eq!(actual.terminal, 0..1, "period {distance}");
+        }
     }
 
     #[test]

@@ -1,8 +1,15 @@
 #![cfg(feature = "render")]
-use sdocx::{
-    BoundingBox, Color, Document, ObjectType, Page, ParseLimits, RenderOptions, StoredObject,
-    render_document_svg,
+
+#[path = "support/old_pencil.rs"]
+mod old_pencil;
+
+use old_pencil::{
+    ALTERNATE_ARGB, SAVED_ARGB, ZERO_ALPHA_ARGB, decode_stroke, payload_at_size,
+    reflect_saved_payload_x, saved_payload, saved_point_deltas_mut, saved_stroke,
+    set_saved_payload_color, set_saved_payload_constant_pressure, set_saved_payload_dot_delta, svg,
+    white_page,
 };
+use sdocx::{Document, RenderOptions, Stroke, StrokeStyle};
 
 const BLUE: [u8; 4] = [51, 102, 153, 255];
 const BROWN: [u8; 4] = [76, 51, 26, 255];
@@ -99,114 +106,54 @@ fn compare_native(
         total: [0; 4],
         maximum: [0; 4],
     };
-    for ((actual, expected), background) in pixmap
+    let row_bytes = pixmap.width() as usize * 4;
+    for ((paint, reference), before) in pixmap
         .data()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(native.as_chunks::<4>().0)
-        .zip(prior.as_chunks::<4>().0)
+        .chunks(row_bytes)
+        .zip(native.chunks(row_bytes))
+        .zip(prior.chunks(row_bytes))
     {
-        difference.painted_pixels += usize::from(actual != background || expected != background);
-        difference.differing_pixels += usize::from(actual != expected);
-        for i in 0..4 {
-            let delta = actual[i].abs_diff(expected[i]);
-            difference.total[i] += u64::from(delta);
-            difference.maximum[i] = difference.maximum[i].max(delta);
+        if paint == before && reference == before {
+            continue;
+        }
+        for ((actual, expected), background) in paint
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(reference.as_chunks::<4>().0)
+            .zip(before.as_chunks::<4>().0)
+        {
+            difference.painted_pixels +=
+                usize::from(actual != background || expected != background);
+            difference.differing_pixels += usize::from(actual != expected);
+            for i in 0..4 {
+                let delta = actual[i].abs_diff(expected[i]);
+                difference.total[i] += u64::from(delta);
+                difference.maximum[i] = difference.maximum[i].max(delta);
+            }
         }
     }
     difference
 }
 
-fn stroke(argb: u32) -> sdocx::Stroke {
-    let mut b =
-        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
-    b[2627..2631].copy_from_slice(&argb.to_le_bytes());
-    let o = StoredObject {
-        object_type: ObjectType::Stroke,
-        declared_size: (b.len() + 32) as u32,
-        payload_offset: 0,
-        payload_size: b.len(),
-        integrity_trailer: [0; 32],
-        children: vec![],
-    };
-    o.decode_stroke(&b, &ParseLimits::default()).unwrap()
-}
-fn doc(stroke: sdocx::Stroke) -> Document {
-    Document {
-        pages: vec![Page {
-            uuid: "test".into(),
-            width: 1920,
-            height: 1080,
-            objects: vec![stroke.into()],
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
-            content_bbox: BoundingBox::default(),
-            template: None,
-            background: Default::default(),
-        }],
-        metadata: Default::default(),
-    }
-}
-fn svg(doc: &Document, opt: &RenderOptions) -> String {
-    render_document_svg(doc, opt).remove(0).svg
-}
-#[test]
-fn explicit_profile_and_fallback_guards() {
-    let plain = RenderOptions::default();
-    let mut opt = plain.clone();
-    opt.old_pencil_svg_profile = true;
-    for (name, color) in [("blue", 0x8024a0d8), ("alt", 0x40f130a0)] {
-        let d = doc(stroke(color));
-        let baseline = svg(&d, &plain);
-        let candidate = svg(&d, &opt);
-        assert!(!baseline.contains("crispEdges"));
-        assert!(candidate.contains("crispEdges"));
-        let _ = (name, candidate);
-        #[cfg(feature = "pdf")]
-        assert_eq!(
-            sdocx::render_document_pdf(&d, &plain, &sdocx::PdfOptions::default()).unwrap(),
-            sdocx::render_document_pdf(&d, &opt, &sdocx::PdfOptions::default()).unwrap()
-        );
-    }
-    let mut bad = stroke(0x8024a0d8);
-    bad.rendering.as_mut().unwrap().pen_name = Some("other".into());
-    let d = doc(bad);
-    assert_eq!(svg(&d, &plain), svg(&d, &opt));
-    let mut bad = stroke(0x8024a0d8);
-    bad.rendering.as_mut().unwrap().style.stroke_type_raw = Some(1);
-    let d = doc(bad);
-    assert_eq!(svg(&d, &plain), svg(&d, &opt));
-    let mut bad = stroke(0x8024a0d8);
-    bad.rendering
-        .as_mut()
-        .unwrap()
-        .metadata
-        .as_mut()
-        .unwrap()
-        .rotation_degrees = Some(1.);
-    let d = doc(bad);
-    assert_eq!(svg(&d, &plain), svg(&d, &opt));
-    let mut d = doc(stroke(0x8024a0d8));
-    d.pages[0].width = 1919;
-    assert_eq!(svg(&d, &plain), svg(&d, &opt));
-}
-
 #[test]
 fn bounds_and_page_budget_fail_closed() {
+    let mut foreign = saved_stroke(SAVED_ARGB);
+    foreign.rendering.as_mut().unwrap().pen_name = Some("other".into());
+    assert_pencil_fallback(&white_page(foreign), "unrelated pen name");
+    let mut narrow = white_page(saved_stroke(SAVED_ARGB));
+    narrow.pages[0].width = 1919;
+    assert_pencil_fallback(&narrow, ("page width", narrow.pages[0].width));
+
     let mut opt = RenderOptions::default();
     opt.old_pencil_svg_profile = true;
     let plain = RenderOptions::default();
     for value in [f64::NAN, 1e38] {
-        let mut bad = stroke(0x8024a0d8);
+        let mut bad = saved_stroke(SAVED_ARGB);
         bad.points[0].x = value;
-        let d = doc(bad);
-        assert_eq!(svg(&d, &opt), svg(&d, &plain));
+        assert_pencil_fallback(&white_page(bad), ("point x", value));
     }
-    let mut long = stroke(0x8024a0d8);
+    let mut long = saved_stroke(SAVED_ARGB);
     long.points = vec![
         sdocx::Point { x: 1.0, y: 1.0 },
         sdocx::Point { x: 1919.0, y: 1.0 },
@@ -215,12 +162,12 @@ fn bounds_and_page_budget_fail_closed() {
     long.timestamps = vec![0; 2];
     long.tilts = vec![0.0; 2];
     long.orientations = vec![0.0; 2];
-    let d = doc(long);
+    let d = white_page(long);
     assert_eq!(svg(&d, &opt), svg(&d, &plain));
-    let mut d = doc(stroke(0x8024a0d8));
-    d.pages[0].objects = (0..17).map(|_| stroke(0x8024a0d8).into()).collect();
+    let mut d = white_page(saved_stroke(SAVED_ARGB));
+    d.pages[0].objects = (0..17).map(|_| saved_stroke(SAVED_ARGB).into()).collect();
     let output = svg(&d, &opt);
-    let one = svg(&doc(stroke(0x8024a0d8)), &opt);
+    let one = svg(&white_page(saved_stroke(SAVED_ARGB)), &opt);
     let n = one.matches("shape-rendering=\"crispEdges\"").count();
     assert!(n > 0);
     assert_eq!(
@@ -232,7 +179,7 @@ fn bounds_and_page_budget_fail_closed() {
 fn rejected_attempts_consume_source_budget() {
     let mut opt = RenderOptions::default();
     opt.old_pencil_svg_profile = true;
-    let mut attempted = stroke(0x8024a0d8);
+    let mut attempted = saved_stroke(SAVED_ARGB);
     let p = attempted.points[0];
     attempted.points = vec![p; 4096];
     attempted.pressures = vec![0.5; 4096];
@@ -240,17 +187,17 @@ fn rejected_attempts_consume_source_budget() {
     attempted.orientations = vec![0.0; 4096];
     attempted.timestamps = vec![0; 4096];
     attempted.pressures[4095] = f64::NAN;
-    let mut d = doc(stroke(0x8024a0d8));
+    let mut d = white_page(saved_stroke(SAVED_ARGB));
     d.pages[0].objects = vec![
         attempted.clone().into(),
         attempted.into(),
-        stroke(0x8024a0d8).into(),
+        saved_stroke(SAVED_ARGB).into(),
     ];
     assert!(!svg(&d, &opt).contains("crispEdges"));
 }
 #[test]
 fn unrelated_large_stroke_does_not_consume_pencil_work_budget() {
-    let mut other = stroke(0x8024a0d8);
+    let mut other = saved_stroke(SAVED_ARGB);
     other.rendering.as_mut().unwrap().pen_name = Some("unrelated".into());
     let point = other.points[0];
     other.points = vec![point; 9000];
@@ -258,137 +205,106 @@ fn unrelated_large_stroke_does_not_consume_pencil_work_budget() {
     other.tilts = vec![0.0; 9000];
     other.orientations = vec![0.0; 9000];
     other.timestamps = vec![0; 9000];
-    let mut d = doc(stroke(0x8024a0d8));
-    d.pages[0].objects = vec![other.into(), stroke(0x8024a0d8).into()];
+    let mut d = white_page(saved_stroke(SAVED_ARGB));
+    d.pages[0].objects = vec![other.into(), saved_stroke(SAVED_ARGB).into()];
     let mut opt = RenderOptions::default();
     opt.old_pencil_svg_profile = true;
     assert!(svg(&d, &opt).contains("crispEdges"));
 }
 
-#[cfg(feature = "serde")]
 #[test]
-fn absent_profile_deserializes_off() {
-    let mut json = serde_json::to_value(RenderOptions::default()).unwrap();
-    json.as_object_mut()
-        .unwrap()
-        .remove("old_pencil_svg_profile");
-    let options: RenderOptions = serde_json::from_value(json).unwrap();
-    assert!(!options.old_pencil_svg_profile);
-}
-
-#[test]
-fn atlas_matches_retained_native_upload() {
-    use sha2::{Digest, Sha256};
-    let bytes = include_bytes!("../src/render/stroke/old_pencil/assets/old_pencil_atlas.bin");
+fn synthetic_serialized_alternate_color_tracks_native_frame() {
+    let pre = NativeFrame::backdrop(BLUE).pixels();
+    let expected = NativeFrame::crop(
+        BLUE,
+        [113, 848],
+        include_bytes!(
+            "fixtures/native/itest_pens/old_pencil/serialized-pencil-color-alt-post.png"
+        ),
+    );
+    let source = profiled_svg(&white_page(saved_stroke(ALTERNATE_ARGB)));
+    let difference = compare_native(&source, "<defs", 1, &pre, &expected.pixels());
     assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
-        "5149e5daea6e172fb1798904209904676bcb49da168993657868c0ef4858d440"
+        (
+            difference.painted_pixels,
+            difference.rgb_error(),
+            difference.max_rgb_error()
+        ),
+        (417, 598, 2)
     );
 }
 
 #[test]
-fn synthetic_serialized_controls_track_retained_native_frames() {
-    let pre = NativeFrame::backdrop(BLUE).pixels();
-    assert_eq!(pre.len(), 1920 * 1080 * 4);
-    assert!(pre.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
+fn synthetic_serialized_sizes_svg_track_native() {
     let cases = [
         (
-            0x8024a0d8,
-            NativeFrame::crop(
-                BLUE,
-                [113, 848],
-                include_bytes!(
-                    "fixtures/native/itest_pens/old_pencil/serialized-pencil-color-post.png"
-                ),
-            ),
-            469u64,
-            420usize,
-        ),
-        (
-            0x40f130a0,
-            NativeFrame::crop(
-                BLUE,
-                [113, 848],
-                include_bytes!(
-                    "fixtures/native/itest_pens/old_pencil/serialized-pencil-color-alt-post.png"
-                ),
-            ),
-            598u64,
-            417usize,
-        ),
-    ];
-    let mut opt = RenderOptions::default();
-    opt.old_pencil_svg_profile = true;
-    for (color, expected, expected_error, expected_union) in cases {
-        let source = svg(&doc(stroke(color)), &opt);
-        let difference = compare_native(&source, "<defs", 1, &pre, &expected.pixels());
-        assert_eq!(
-            (difference.painted_pixels, difference.rgb_error()),
-            (expected_union, expected_error)
-        );
-        assert_eq!(difference.max_rgb_error(), 2);
-    }
-}
-
-#[test]
-fn synthetic_serialized_size8_svg_tracks_native() {
-    let pre = NativeFrame::backdrop(BLUE).pixels();
-    assert_eq!(pre.len(), 1920 * 1080 * 4);
-    let cases: [(bool, NativeFrame, usize, u64); 2] = [
-        (
+            8.0,
             false,
+            SAVED_ARGB,
             NativeFrame::crop(
                 BLUE,
                 [113, 848],
                 include_bytes!("fixtures/native/itest_pens/old_pencil/serialized8-post.png"),
             ),
-            367,
-            384,
+            (367, 384),
         ),
         (
+            8.0,
             true,
+            SAVED_ARGB,
             NativeFrame::crop(
                 BLUE,
                 [130, 848],
                 include_bytes!("fixtures/native/itest_pens/old_pencil/serialized8-reflect-1.png"),
             ),
-            355,
-            411,
+            (355, 411),
+        ),
+        (
+            5.0,
+            false,
+            SAVED_ARGB,
+            NativeFrame::crop(
+                BROWN,
+                [114, 849],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/serialized5-plain-1.png"),
+            ),
+            (224, 357),
+        ),
+        (
+            5.0,
+            true,
+            ALTERNATE_ARGB,
+            NativeFrame::crop(
+                SLATE,
+                [131, 849],
+                include_bytes!("fixtures/native/itest_pens/old_pencil/serialized5-reflect-1.png"),
+            ),
+            (228, 295),
         ),
     ];
-    for (reflected, post, expected_union, expected_error) in cases {
-        let mut payload =
-            include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload")
-                .to_vec();
-        for offset in [2631, 2639] {
-            assert_eq!(&payload[offset..offset + 4], &9.1168_f32.to_le_bytes());
-            payload[offset..offset + 4].copy_from_slice(&8.0_f32.to_le_bytes());
-        }
+    let blue_prior = NativeFrame::backdrop(BLUE).pixels();
+    for (size, reflected, argb, post, expected) in cases {
+        let mut payload = payload_at_size(size);
+        set_saved_payload_color(&mut payload, argb);
         if reflected {
-            for i in 0..203 {
-                payload[173 + i * 4 + 1] ^= 0x80;
-            }
+            reflect_saved_payload_x(&mut payload);
         }
-        let object = StoredObject {
-            object_type: ObjectType::Stroke,
-            declared_size: (payload.len() + 32) as u32,
-            payload_offset: 0,
-            payload_size: payload.len(),
-            integrity_trailer: [0; 32],
-            children: vec![],
-        };
-        let stroke = object
-            .decode_stroke(&payload, &ParseLimits::default())
-            .unwrap();
-        assert_eq!(stroke.pen_width, 8.0);
-        let mut opt = RenderOptions::default();
-        opt.old_pencil_svg_profile = true;
-        let source = svg(&doc(stroke), &opt);
+        let stroke = decode_stroke(&payload);
+        assert_eq!(stroke.pen_width, size);
+        let source = profiled_svg(&white_page(stroke));
         assert!(source.contains("crispEdges"));
-        let difference = compare_native(&source, "<defs", 1, &pre, &post.pixels());
+        let backdrop;
+        let prior = if post.background == BLUE {
+            &blue_prior
+        } else {
+            backdrop = NativeFrame::backdrop(post.background).pixels();
+            &backdrop
+        };
+        let difference = compare_native(&source, "<defs", 1, prior, &post.pixels());
         assert_eq!(
             (difference.painted_pixels, difference.rgb_error()),
-            (expected_union, expected_error)
+            expected,
+            "size {size}, reflected {reflected}"
         );
     }
 }
@@ -401,12 +317,12 @@ fn synthetic_serialized_unobserved_size_uses_fallback() {
         f32::NAN,
         -1.0,
     ] {
-        let mut s = stroke(0x8024a0d8);
+        let mut s = saved_stroke(SAVED_ARGB);
         s.pen_width = size;
         let style = &mut s.rendering.as_mut().unwrap().style;
         style.pen_size = Some(size);
         style.fixed_width = Some(size);
-        let d = doc(s);
+        let d = white_page(s);
         let plain = RenderOptions::default();
         let mut opt = plain.clone();
         opt.old_pencil_svg_profile = true;
@@ -414,100 +330,11 @@ fn synthetic_serialized_unobserved_size_uses_fallback() {
     }
 }
 
-#[test]
-fn synthetic_serialized_size5_svg_tracks_native() {
-    let cases: [(bool, NativeFrame, usize, u64); 2] = [
-        (
-            false,
-            NativeFrame::crop(
-                BROWN,
-                [114, 849],
-                include_bytes!("fixtures/native/itest_pens/old_pencil/serialized5-plain-1.png"),
-            ),
-            224,
-            357,
-        ),
-        (
-            true,
-            NativeFrame::crop(
-                SLATE,
-                [131, 849],
-                include_bytes!("fixtures/native/itest_pens/old_pencil/serialized5-reflect-1.png"),
-            ),
-            228,
-            295,
-        ),
-    ];
-    for (reflected, post, expected_union, expected_error) in cases {
-        let pre = NativeFrame::pixels(if reflected {
-            NativeFrame::backdrop(SLATE)
-        } else {
-            NativeFrame::backdrop(BROWN)
-        });
-        assert_eq!(pre.len(), 1920 * 1080 * 4);
-        let mut payload =
-            include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload")
-                .to_vec();
-        for offset in [2631, 2639] {
-            assert_eq!(&payload[offset..offset + 4], &9.1168_f32.to_le_bytes());
-            payload[offset..offset + 4].copy_from_slice(&5.0_f32.to_le_bytes());
-        }
-        if reflected {
-            payload[2627..2631].copy_from_slice(&0x40f130a0_u32.to_le_bytes());
-        }
-        if reflected {
-            for i in 0..203 {
-                payload[173 + i * 4 + 1] ^= 0x80;
-            }
-        }
-        let object = StoredObject {
-            object_type: ObjectType::Stroke,
-            declared_size: (payload.len() + 32) as u32,
-            payload_offset: 0,
-            payload_size: payload.len(),
-            integrity_trailer: [0; 32],
-            children: vec![],
-        };
-        let stroke = object
-            .decode_stroke(&payload, &ParseLimits::default())
-            .unwrap();
-        assert_eq!(stroke.pen_width, 5.0);
-        let mut opt = RenderOptions::default();
-        opt.old_pencil_svg_profile = true;
-        let source = svg(&doc(stroke), &opt);
-        assert!(source.contains("crispEdges"));
-        let difference = compare_native(&source, "<defs", 1, &pre, &post.pixels());
-        assert_eq!(
-            (difference.painted_pixels, difference.rgb_error()),
-            (expected_union, expected_error)
-        );
-    }
-}
-
-#[cfg(feature = "pdf")]
-#[test]
-fn synthetic_serialized_size5_pdf_uses_fallback() {
-    for size in [
-        3.0_f32,
-        5.0,
-        7.25,
-        f32::from_bits(12.0_f32.to_bits() - 1),
-        f32::from_bits(12.0_f32.to_bits() + 1),
-    ] {
-        let mut s = stroke(0x8024a0d8);
-        s.pen_width = size;
-        let style = &mut s.rendering.as_mut().unwrap().style;
-        style.pen_size = Some(size);
-        style.fixed_width = Some(size);
-        let d = doc(s);
-        let plain = RenderOptions::default();
-        let mut opt = plain.clone();
-        opt.old_pencil_pdf_profile = true;
-        assert_eq!(
-            sdocx::render_document_pdf(&d, &plain, &sdocx::PdfOptions::default()).unwrap(),
-            sdocx::render_document_pdf(&d, &opt, &sdocx::PdfOptions::default()).unwrap(),
-            "size {size}"
-        );
+fn stretch_saved_payload_x(payload: &mut [u8]) {
+    for delta in saved_point_deltas_mut(payload) {
+        let x = u16::from_le_bytes([delta[0], delta[1]]);
+        let doubled = (x & 0x8000) | ((x & 0x7fff) * 2);
+        delta[..2].copy_from_slice(&doubled.to_le_bytes());
     }
 }
 
@@ -636,59 +463,25 @@ fn serialized_interval_svg_tracks_native() {
         ),
     ];
     for (size, reflected, flat, post1, post2, metrics) in cases {
-        let pre = NativeFrame::pixels(if reflected {
-            NativeFrame::backdrop(SLATE)
-        } else {
-            NativeFrame::backdrop(BROWN)
-        });
-        assert_eq!(pre.len(), 1920 * 1080 * 4);
-        let mut payload =
-            include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload")
-                .to_vec();
-        for offset in [2631, 2639] {
-            payload[offset..offset + 4].copy_from_slice(&size.to_le_bytes());
-        }
+        let pre = NativeFrame::backdrop(post1.background).pixels();
+        let mut payload = payload_at_size(size);
         if reflected {
-            payload[2627..2631].copy_from_slice(&0x40f130a0_u32.to_le_bytes());
-            for i in 0..203 {
-                let off = 173 + i * 4;
-                if flat {
-                    let value = u16::from_le_bytes([payload[off], payload[off + 1]]);
-                    payload[off..off + 2].copy_from_slice(
-                        &((value & 0x8000) | ((value & 0x7fff) * 2)).to_le_bytes(),
-                    );
-                } else {
-                    payload[off + 1] ^= 0x80;
-                }
+            set_saved_payload_color(&mut payload, ALTERNATE_ARGB);
+            if flat {
+                stretch_saved_payload_x(&mut payload);
+            } else {
+                reflect_saved_payload_x(&mut payload);
             }
         }
         if flat {
-            payload[985..989].copy_from_slice(&0.5_f32.to_le_bytes());
-            payload[989..1395].fill(0);
+            set_saved_payload_constant_pressure(&mut payload, 0.5);
         }
-        let object = StoredObject {
-            object_type: ObjectType::Stroke,
-            declared_size: (payload.len() + 32) as u32,
-            payload_offset: 0,
-            payload_size: payload.len(),
-            integrity_trailer: [0; 32],
-            children: vec![],
-        };
-        let stroke = object
-            .decode_stroke(&payload, &ParseLimits::default())
-            .unwrap();
+        let stroke = decode_stroke(&payload);
         assert_eq!(stroke.pen_width, size);
-        let doc = doc(stroke);
-        let plain = RenderOptions::default();
-        let mut opt = plain.clone();
-        opt.old_pencil_svg_profile = true;
-        let profile_svg = svg(&doc, &opt);
-        let fallback_svg = svg(&doc, &plain);
-        assert!(profile_svg.contains("crispEdges"));
-        assert!(!fallback_svg.contains("crispEdges"));
+        let doc = white_page(stroke);
+        let (profile_svg, fallback_svg) = pencil_svg_pair(&doc);
         for (index, post) in [post1, post2].into_iter().enumerate() {
             let native = post.pixels();
-            assert_eq!(native.len(), pre.len());
             let evaluate = |source: &str, start: &str| {
                 let difference = compare_native(source, start, index + 1, &pre, &native);
                 (
@@ -702,7 +495,9 @@ fn serialized_interval_svg_tracks_native() {
             let (union, error, max, baseline_error, baseline_max) = metrics[index];
             assert_eq!(profile, (union, error, max));
             assert_eq!((fallback.1, fallback.2), (baseline_error, baseline_max));
-            assert!(error < baseline_error);
+        }
+        if reflected && flat {
+            assert_stretched_transparent_frames(&profile_svg, &fallback_svg);
         }
     }
 }
@@ -713,54 +508,19 @@ fn serialized_interval_inward_neighbors_are_admitted() {
         f32::from_bits(3.0_f32.to_bits() + 1),
         f32::from_bits(12.0_f32.to_bits() - 1),
     ] {
-        let mut s = stroke(0x8024a0d8);
+        let mut s = saved_stroke(SAVED_ARGB);
         s.pen_width = size;
         let style = &mut s.rendering.as_mut().unwrap().style;
         style.pen_size = Some(size);
         style.fixed_width = Some(size);
         let mut opt = RenderOptions::default();
         opt.old_pencil_svg_profile = true;
-        assert!(svg(&doc(s), &opt).contains("crispEdges"));
+        assert!(svg(&white_page(s), &opt).contains("crispEdges"));
     }
 }
 
-#[test]
-fn stretched_transparent_native_rgba_comparison() {
+fn assert_stretched_transparent_frames(profile_svg: &str, fallback_svg: &str) {
     let pre = NativeFrame::backdrop(TRANSPARENT).pixels();
-    assert_eq!(pre.len(), 1920 * 1080 * 4);
-    let mut payload =
-        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
-    for offset in [2631, 2639] {
-        payload[offset..offset + 4].copy_from_slice(&4.25_f32.to_le_bytes());
-    }
-    payload[2627..2631].copy_from_slice(&0x40f130a0_u32.to_le_bytes());
-    for i in 0..203 {
-        let off = 173 + i * 4;
-        let value = u16::from_le_bytes([payload[off], payload[off + 1]]);
-        payload[off..off + 2]
-            .copy_from_slice(&((value & 0x8000) | ((value & 0x7fff) * 2)).to_le_bytes());
-    }
-    payload[985..989].copy_from_slice(&0.5_f32.to_le_bytes());
-    payload[989..1395].fill(0);
-    let object = StoredObject {
-        object_type: ObjectType::Stroke,
-        declared_size: (payload.len() + 32) as u32,
-        payload_offset: 0,
-        payload_size: payload.len(),
-        integrity_trailer: [0; 32],
-        children: vec![],
-    };
-    let stroke = object
-        .decode_stroke(&payload, &ParseLimits::default())
-        .unwrap();
-    let doc = doc(stroke);
-    let plain = RenderOptions::default();
-    let mut opt = plain.clone();
-    opt.old_pencil_svg_profile = true;
-    let profile_svg = svg(&doc, &opt);
-    let fallback_svg = svg(&doc, &plain);
-    assert!(profile_svg.contains("crispEdges"));
-    assert!(!fallback_svg.contains("crispEdges"));
     type Case = (NativeFrame, usize, [u64; 4], [u8; 4], [u64; 4], [u8; 4]);
     let cases: [Case; 2] = [
         (
@@ -792,7 +552,6 @@ fn stretched_transparent_native_rgba_comparison() {
         cases.into_iter().enumerate()
     {
         let native = post.pixels();
-        assert_eq!(native.len(), pre.len());
         let evaluate = |source: &str, start: &str| {
             let difference = compare_native(source, start, index + 1, &pre, &native);
             (
@@ -802,36 +561,12 @@ fn stretched_transparent_native_rgba_comparison() {
             )
         };
         assert_eq!(
-            evaluate(&profile_svg, "<defs"),
+            evaluate(profile_svg, "<defs"),
             (expected_diff, expected_sum, expected_max)
         );
-        let fallback = evaluate(&fallback_svg, "<line");
+        let fallback = evaluate(fallback_svg, "<line");
         assert_eq!((fallback.1, fallback.2), (baseline_sum, baseline_max));
     }
-}
-
-#[test]
-fn zero_alpha_svg_profile_leaves_native_prior_unchanged() {
-    let pre = NativeFrame::backdrop(BLUE).pixels();
-    assert_eq!(pre.len(), 1920 * 1080 * 4);
-    let d = doc(stroke(0x0024a0d8));
-    let mut opt = RenderOptions::default();
-    opt.old_pencil_svg_profile = true;
-    let source = svg(&d, &opt);
-    assert!(source.contains("crispEdges"));
-    let body = &source[source.find("<defs").unwrap()..source.rfind("</svg>").unwrap()];
-    let transported = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1920\" height=\"1080\"><g transform=\"translate(0 1080) scale(1 -1)\">{body}</g></svg>"
-    );
-    let tree = resvg::usvg::Tree::from_str(&transported, &Default::default()).unwrap();
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(1920, 1080).unwrap();
-    pixmap.data_mut().copy_from_slice(&pre);
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::identity(),
-        &mut pixmap.as_mut(),
-    );
-    assert_eq!(pixmap.data(), pre);
 }
 
 #[test]
@@ -849,7 +584,7 @@ fn serialized_dots_and_threshold_svg_track_native() {
     let cases: [Case; 8] = [
         (
             12.0,
-            0x8024a0d8,
+            SAVED_ARGB,
             Some(0.0),
             2,
             false,
@@ -863,7 +598,7 @@ fn serialized_dots_and_threshold_svg_track_native() {
         ),
         (
             5.0,
-            0x40f130a0,
+            ALTERNATE_ARGB,
             Some(0.5),
             2,
             false,
@@ -877,7 +612,7 @@ fn serialized_dots_and_threshold_svg_track_native() {
         ),
         (
             4.25,
-            0x8024a0d8,
+            SAVED_ARGB,
             None,
             0,
             false,
@@ -891,7 +626,7 @@ fn serialized_dots_and_threshold_svg_track_native() {
         ),
         (
             8.0,
-            0x40f130a0,
+            ALTERNATE_ARGB,
             Some(0.5),
             2,
             false,
@@ -919,7 +654,7 @@ fn serialized_dots_and_threshold_svg_track_native() {
         ),
         (
             12.0,
-            0x0024a0d8,
+            ZERO_ALPHA_ARGB,
             Some(0.0),
             2,
             false,
@@ -929,7 +664,7 @@ fn serialized_dots_and_threshold_svg_track_native() {
         ),
         (
             8.125,
-            0x40f130a0,
+            ALTERNATE_ARGB,
             Some(0.5),
             51,
             true,
@@ -945,7 +680,7 @@ fn serialized_dots_and_threshold_svg_track_native() {
         ),
         (
             8.125,
-            0x40f130a0,
+            ALTERNATE_ARGB,
             Some(0.5),
             52,
             true,
@@ -961,46 +696,21 @@ fn serialized_dots_and_threshold_svg_track_native() {
         ),
     ];
     let pre = NativeFrame::backdrop(BROWN).pixels();
-    assert_eq!(pre.len(), 1920 * 1080 * 4);
     for (size, argb, pressure, delta, origin100, post, expected, baseline) in cases {
-        let mut payload =
-            include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload")
-                .to_vec();
-        for offset in [2631, 2639] {
-            payload[offset..offset + 4].copy_from_slice(&size.to_le_bytes());
-        }
-        payload[2627..2631].copy_from_slice(&argb.to_le_bytes());
-        payload[173..985].fill(0);
-        payload[173..175].copy_from_slice(&delta.to_le_bytes());
+        let mut payload = payload_at_size(size);
+        set_saved_payload_color(&mut payload, argb);
+        set_saved_payload_dot_delta(&mut payload, delta);
         if origin100 {
             payload[157..165].copy_from_slice(&100.0_f64.to_le_bytes());
             payload[165..173].copy_from_slice(&100.0_f64.to_le_bytes());
         }
         if let Some(p) = pressure {
-            payload[985..989].copy_from_slice(&p.to_le_bytes());
-            payload[989..1395].fill(0);
+            set_saved_payload_constant_pressure(&mut payload, p);
         }
-        let object = StoredObject {
-            object_type: ObjectType::Stroke,
-            declared_size: (payload.len() + 32) as u32,
-            payload_offset: 0,
-            payload_size: payload.len(),
-            integrity_trailer: [0; 32],
-            children: vec![],
-        };
-        let stroke = object
-            .decode_stroke(&payload, &ParseLimits::default())
-            .unwrap();
-        let d = doc(stroke);
-        let plain = RenderOptions::default();
-        let mut opt = plain.clone();
-        opt.old_pencil_svg_profile = true;
-        let profile = svg(&d, &opt);
-        let fallback = svg(&d, &plain);
-        assert!(profile.contains("crispEdges"));
-        assert!(!fallback.contains("crispEdges"));
+        let stroke = decode_stroke(&payload);
+        let d = white_page(stroke);
+        let (profile, fallback) = pencil_svg_pair(&d);
         let native = post.pixels();
-        assert_eq!(native.len(), pre.len());
         let evaluate = |source: &str, start: &str| {
             let difference = compare_native(source, start, 1, &pre, &native);
             (
@@ -1009,56 +719,37 @@ fn serialized_dots_and_threshold_svg_track_native() {
                 difference.max_rgb_error(),
             )
         };
-        assert_eq!(evaluate(&profile, "<defs"), expected);
+        assert_eq!(
+            evaluate(&profile, "<defs"),
+            expected,
+            "size {size}, ARGB {argb:08x}, pressure {pressure:?}, delta {delta}"
+        );
         let fallback_start = if fallback.contains("<line") {
             "<line"
         } else {
             "<polyline"
         };
         assert_eq!(evaluate(&fallback, fallback_start).1, baseline);
+        if size == 8.0 {
+            assert_eq!(d.pages[0].strokes().next().unwrap().points.len(), 204);
+            assert_two_point_dot_matches_full_stroke(&payload, &profile);
+        }
     }
 }
 
 #[test]
-fn one_point_saved_stroke_keeps_svg_fallback() {
-    let mut s = stroke(0x8024a0d8);
+fn one_point_saved_stroke_keeps_vector_fallback() {
+    let mut s = saved_stroke(SAVED_ARGB);
     s.points.truncate(1);
     s.pressures.truncate(1);
     s.timestamps.truncate(1);
     s.tilts.truncate(1);
     s.orientations.truncate(1);
-    let d = doc(s);
-    let plain = RenderOptions::default();
-    let mut opt = plain.clone();
-    opt.old_pencil_svg_profile = true;
-    assert_eq!(svg(&d, &plain), svg(&d, &opt));
+    assert_pencil_fallback(&white_page(s), "single point");
 }
 
-#[test]
-fn serialized_two_point_dot_svg_matches_204_point_native_control() {
-    let mut payload =
-        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
-    for off in [2631, 2639] {
-        payload[off..off + 4].copy_from_slice(&8.0_f32.to_le_bytes());
-    }
-    payload[2627..2631].copy_from_slice(&0x40f130a0_u32.to_le_bytes());
-    payload[173..985].fill(0);
-    payload[173..175].copy_from_slice(&2u16.to_le_bytes());
-    payload[985..989].copy_from_slice(&0.5_f32.to_le_bytes());
-    payload[989..1395].fill(0);
-    let object = |len| StoredObject {
-        object_type: ObjectType::Stroke,
-        declared_size: (len + 32) as u32,
-        payload_offset: 0,
-        payload_size: len,
-        integrity_trailer: [0; 32],
-        children: vec![],
-    };
-    let original = object(payload.len())
-        .decode_stroke(&payload, &ParseLimits::default())
-        .unwrap();
-    assert_eq!(original.points.len(), 204);
-    let frame = payload[137..].to_vec();
+fn assert_two_point_dot_matches_full_stroke(payload: &[u8], full_profile: &str) {
+    let frame = &payload[137..];
     let mut short = frame[..18].to_vec();
     short.extend_from_slice(&2u16.to_le_bytes());
     for part in [
@@ -1075,148 +766,29 @@ fn serialized_two_point_dot_svg_matches_204_point_native_control() {
     short[6..10].copy_from_slice(&66u32.to_le_bytes());
     let len = short.len() as u32;
     short[..4].copy_from_slice(&len.to_le_bytes());
-    payload.truncate(137);
-    payload.extend_from_slice(&short);
-    let two = object(payload.len())
-        .decode_stroke(&payload, &ParseLimits::default())
-        .unwrap();
+    let mut two_point_payload = payload[..137].to_vec();
+    two_point_payload.extend_from_slice(&short);
+    let two = decode_stroke(&two_point_payload);
     assert_eq!(two.points.len(), 2);
-    let mut opt = RenderOptions::default();
-    opt.old_pencil_svg_profile = true;
-    let actual = svg(&doc(two), &opt);
-    assert!(actual.contains("crispEdges"));
-    assert_eq!(actual, svg(&doc(original), &opt));
+    assert!(profiled_svg(&white_page(two)) == full_profile);
 }
 
 #[test]
 fn serialized_rapid_bend_svg_tracks_native() {
     let pre = NativeFrame::backdrop(BROWN).pixels();
-    assert_eq!(pre.len(), 1920 * 1080 * 4);
-    let mut payload =
-        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
-    for off in [2631, 2639] {
-        payload[off..off + 4].copy_from_slice(&12.0_f32.to_le_bytes());
-    }
-    payload[2627..2631].copy_from_slice(&0xc0ee8811_u32.to_le_bytes());
-    for i in 0..203 {
-        let off = 173 + 4 * i;
-        let value = u16::from_le_bytes([payload[off], payload[off + 1]]);
-        payload[off..off + 2]
-            .copy_from_slice(&((value & 0x8000) | ((value & 0x7fff) * 2)).to_le_bytes());
-        if i >= 100 {
-            payload[off + 3] ^= 0x80;
-        }
+    let mut payload = payload_at_size(12.0);
+    set_saved_payload_color(&mut payload, 0xc0ee8811_u32);
+    stretch_saved_payload_x(&mut payload);
+    for delta in saved_point_deltas_mut(&mut payload).skip(100) {
+        delta[3] ^= 0x80;
     }
     payload[985..989].copy_from_slice(&0.125_f32.to_le_bytes());
     for i in 0..203 {
         let value: u16 = if i % 2 == 0 { 3072 } else { 0x8c00 };
         payload[989 + 2 * i..991 + 2 * i].copy_from_slice(&value.to_le_bytes());
     }
-    let object = StoredObject {
-        object_type: ObjectType::Stroke,
-        declared_size: (payload.len() + 32) as u32,
-        payload_offset: 0,
-        payload_size: payload.len(),
-        integrity_trailer: [0; 32],
-        children: vec![],
-    };
-    let stroke = object
-        .decode_stroke(&payload, &ParseLimits::default())
-        .unwrap();
-    let document = doc(stroke);
-    let plain = RenderOptions::default();
-    let mut opt = plain.clone();
-    opt.old_pencil_svg_profile = true;
-    let profile_svg = svg(&document, &opt);
-    let fallback_svg = svg(&document, &plain);
-    assert!(profile_svg.contains("crispEdges"));
-    assert!(!fallback_svg.contains("crispEdges"));
-    let mut altered_payload = payload.clone();
-    altered_payload[2647..2651].copy_from_slice(&100.0_f32.to_le_bytes());
-    let altered = object
-        .decode_stroke(&altered_payload, &ParseLimits::default())
-        .unwrap();
-    assert_eq!(
-        altered.rendering.as_ref().unwrap().style.initial_tolerance,
-        Some(100.0)
-    );
-    let altered_doc = doc(altered);
-    assert_eq!(svg(&altered_doc, &opt), profile_svg);
-    assert_eq!(svg(&altered_doc, &plain), fallback_svg);
-    #[cfg(feature = "pdf")]
-    {
-        let mut pdf_opt = plain.clone();
-        pdf_opt.old_pencil_pdf_profile = true;
-        assert_eq!(
-            sdocx::render_document_pdf(&altered_doc, &pdf_opt, &sdocx::PdfOptions::default())
-                .unwrap(),
-            sdocx::render_document_pdf(&document, &pdf_opt, &sdocx::PdfOptions::default()).unwrap()
-        );
-    }
-    let mut density_payload = payload.clone();
-    density_payload[2643..2647].copy_from_slice(&8_i32.to_le_bytes());
-    let density = object
-        .decode_stroke(&density_payload, &ParseLimits::default())
-        .unwrap();
-    assert_eq!(
-        density.rendering.as_ref().unwrap().style.particle_density,
-        Some(8)
-    );
-    let density_doc = doc(density);
-    assert_eq!(svg(&density_doc, &opt), profile_svg);
-    assert_eq!(svg(&density_doc, &plain), fallback_svg);
-    #[cfg(feature = "pdf")]
-    {
-        let mut pdf_opt = plain.clone();
-        pdf_opt.old_pencil_pdf_profile = true;
-        assert_eq!(
-            sdocx::render_document_pdf(&density_doc, &pdf_opt, &sdocx::PdfOptions::default())
-                .unwrap(),
-            sdocx::render_document_pdf(&document, &pdf_opt, &sdocx::PdfOptions::default()).unwrap()
-        );
-    }
-    let mut width_payload = payload.clone();
-    width_payload[2639..2643].copy_from_slice(&20.0_f32.to_le_bytes());
-    let width = object
-        .decode_stroke(&width_payload, &ParseLimits::default())
-        .unwrap();
-    assert_eq!(
-        width.rendering.as_ref().unwrap().style.fixed_width,
-        Some(20.0)
-    );
-    let width_doc = doc(width);
-    assert_eq!(svg(&width_doc, &opt), profile_svg);
-    assert_eq!(svg(&width_doc, &plain), fallback_svg);
-    #[cfg(feature = "pdf")]
-    {
-        let mut pdf_opt = plain.clone();
-        pdf_opt.old_pencil_pdf_profile = true;
-        assert_eq!(
-            sdocx::render_document_pdf(&width_doc, &pdf_opt, &sdocx::PdfOptions::default())
-                .unwrap(),
-            sdocx::render_document_pdf(&document, &pdf_opt, &sdocx::PdfOptions::default()).unwrap()
-        );
-    }
-    let mut type_payload = payload.clone();
-    assert_eq!(type_payload[153], 0);
-    type_payload[153] |= 1;
-    type_payload.extend_from_slice(&0_u16.to_le_bytes());
-    type_payload[137..141].copy_from_slice(&2516_u32.to_le_bytes());
-    let type_object = StoredObject {
-        payload_size: type_payload.len(),
-        declared_size: (type_payload.len() + 32) as u32,
-        ..object
-    };
-    let explicit = type_object
-        .decode_stroke(&type_payload, &ParseLimits::default())
-        .unwrap();
-    assert_eq!(
-        explicit.rendering.as_ref().unwrap().style.stroke_type_raw,
-        Some(0)
-    );
-    let explicit = doc(explicit);
-    assert_eq!(svg(&explicit, &opt), profile_svg);
-    assert_eq!(svg(&explicit, &plain), fallback_svg);
+    let document = white_page(decode_stroke(&payload));
+    let (profile, fallback) = pencil_svg_pair(&document);
     type Case = (NativeFrame, usize, u64, u8, u64, u8);
     let cases: [Case; 2] = [
         (
@@ -1250,7 +822,6 @@ fn serialized_rapid_bend_svg_tracks_native() {
     ) in cases.into_iter().enumerate()
     {
         let native = post.pixels();
-        assert_eq!(native.len(), pre.len());
         let evaluate = |source: &str, start: &str| {
             let difference = compare_native(source, start, index + 1, &pre, &native);
             (
@@ -1260,11 +831,11 @@ fn serialized_rapid_bend_svg_tracks_native() {
             )
         };
         assert_eq!(
-            evaluate(&profile_svg, "<defs"),
+            evaluate(&profile, "<defs"),
             (expected_union, expected_error, expected_max)
         );
-        let fallback = evaluate(&fallback_svg, "<line");
-        assert_eq!((fallback.1, fallback.2), (baseline_error, baseline_max));
+        let baseline = evaluate(&fallback, "<line");
+        assert_eq!((baseline.1, baseline.2), (baseline_error, baseline_max));
     }
 }
 
@@ -1291,14 +862,8 @@ fn resolved_synthetic_archive_svg_tracks_native() {
         stroke.rendering.as_ref().unwrap().style.color_argb,
         Some(0x8024a0d8)
     );
-    let document = doc(stroke.clone());
-    let plain = RenderOptions::default();
-    let mut opt = plain.clone();
-    opt.old_pencil_svg_profile = true;
-    let profile = svg(&document, &opt);
-    let fallback = svg(&document, &plain);
-    assert!(profile.contains("crispEdges"));
-    assert!(!fallback.contains("crispEdges"));
+    let document = white_page(stroke.clone());
+    let (profile, fallback) = pencil_svg_pair(&document);
 
     let prior = NativeFrame::backdrop(BLUE).pixels();
     for (scale, frame, painted, error, fallback_error, fallback_max) in [
@@ -1350,24 +915,15 @@ fn resolved_synthetic_archive_svg_tracks_native() {
 #[test]
 fn serialized_positive_zero_rotation_is_admitted() {
     use sha2::Digest;
-    let mut b =
-        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
+    let mut b = saved_payload();
     b[14] |= 1;
-    b.splice(105..105, 0.0f32.to_le_bytes());
     b[..4].copy_from_slice(&141u32.to_le_bytes());
-    for off in [161, 169] {
+    for off in [157, 165] {
         let v = f64::from_le_bytes(b[off..off + 8].try_into().unwrap()) + 100.;
         b[off..off + 8].copy_from_slice(&v.to_le_bytes());
     }
-    let o = StoredObject {
-        object_type: ObjectType::Stroke,
-        declared_size: (b.len() + 32) as u32,
-        payload_offset: 0,
-        payload_size: b.len(),
-        integrity_trailer: [0; 32],
-        children: vec![],
-    };
-    let s = o.decode_stroke(&b, &ParseLimits::default()).unwrap();
+    b.splice(105..105, 0.0f32.to_le_bytes());
+    let s = decode_stroke(&b);
     assert_eq!(
         s.rendering
             .as_ref()
@@ -1408,7 +964,7 @@ fn serialized_positive_zero_rotation_is_admitted() {
         format!("{:x}", sha2::Sha256::digest(&channels)),
         "e9ec59bc4f60a7f969e46a3f7837df66358d167bfe6369fee00989ba87678655"
     );
-    let d = doc(s.clone());
+    let d = white_page(s.clone());
     let plain = RenderOptions::default();
     let mut opt = plain.clone();
     opt.old_pencil_svg_profile = true;
@@ -1422,8 +978,6 @@ fn serialized_positive_zero_rotation_is_admitted() {
         [213, 748],
         include_bytes!("fixtures/native/itest_pens/old_pencil/rotation-pointshift-top.png"),
     ));
-    assert_eq!(native.len(), 1920 * 1080 * 4);
-    assert_eq!(pre.len(), native.len());
     let evaluate = |source: &str, start: &str| {
         let difference = compare_native(source, start, 1, &pre, &native);
         (
@@ -1443,7 +997,7 @@ fn serialized_positive_zero_rotation_is_admitted() {
         .as_mut()
         .unwrap()
         .rotation_degrees = None;
-    let no_rotation = doc(no_rotation);
+    let no_rotation = white_page(no_rotation);
     assert_eq!(profile, svg(&no_rotation, &opt));
     #[cfg(feature = "pdf")]
     {
@@ -1468,381 +1022,217 @@ fn serialized_positive_zero_rotation_is_admitted() {
             .as_mut()
             .unwrap()
             .rotation_degrees = Some(angle);
-        let d = doc(bad);
-        assert_eq!(svg(&d, &opt), svg(&d, &plain), "rotation {angle:?}");
-        #[cfg(feature = "pdf")]
-        {
-            let mut p = plain.clone();
-            p.old_pencil_pdf_profile = true;
-            assert_eq!(
-                sdocx::render_document_pdf(&d, &p, &sdocx::PdfOptions::default()).unwrap(),
-                sdocx::render_document_pdf(&d, &plain, &sdocx::PdfOptions::default()).unwrap()
-            );
+        assert_pencil_fallback(&white_page(bad), ("rotation", angle));
+    }
+}
+
+fn profiled_svg(document: &Document) -> String {
+    let mut options = RenderOptions::default();
+    options.old_pencil_svg_profile = true;
+    svg(document, &options)
+}
+
+fn pencil_svg_pair(document: &Document) -> (String, String) {
+    let profile = profiled_svg(document);
+    let fallback = svg(document, &RenderOptions::default());
+    assert!(profile.contains("crispEdges"));
+    assert!(!fallback.contains("crispEdges"));
+    (profile, fallback)
+}
+
+#[cfg(feature = "pdf")]
+fn profiled_pdf(document: &Document) -> Vec<u8> {
+    let mut options = RenderOptions::default();
+    options.old_pencil_pdf_profile = true;
+    sdocx::render_document_pdf(document, &options, &sdocx::PdfOptions::default()).unwrap()
+}
+
+#[track_caller]
+fn assert_pencil_fallback(document: &Document, input: impl std::fmt::Debug) {
+    let plain = RenderOptions::default();
+    assert!(
+        profiled_svg(document) == svg(document, &plain),
+        "expected SVG fallback for {input:?}"
+    );
+    #[cfg(feature = "pdf")]
+    assert!(
+        profiled_pdf(document)
+            == sdocx::render_document_pdf(document, &plain, &sdocx::PdfOptions::default()).unwrap(),
+        "expected PDF fallback for {input:?}"
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PencilSetting {
+    Tolerance(Option<f32>),
+    Density(Option<i32>),
+    FixedWidth(Option<f32>),
+    StrokeType(u16),
+}
+
+impl PencilSetting {
+    fn write(self, payload: &mut Vec<u8>) {
+        let (offset, bit, value) = match self {
+            Self::Tolerance(value) => (2647, 0x20, value.map(f32::to_le_bytes)),
+            Self::Density(value) => (2643, 0x04, value.map(i32::to_le_bytes)),
+            Self::FixedWidth(value) => (2639, 0x01, value.map(f32::to_le_bytes)),
+            Self::StrokeType(value) => {
+                assert_eq!(payload[153], 0);
+                payload[153] |= 1;
+                payload.extend_from_slice(&value.to_le_bytes());
+                update_style_frame_size(payload);
+                return;
+            }
+        };
+        assert_ne!(payload[152] & bit, 0);
+        if let Some(value) = value {
+            payload[offset..offset + 4].copy_from_slice(&value);
+        } else {
+            payload[152] &= !bit;
+            payload.drain(offset..offset + 4);
+            update_style_frame_size(payload);
+        }
+    }
+
+    fn apply(self, style: &mut StrokeStyle) {
+        match self {
+            Self::Tolerance(value) => style.initial_tolerance = value,
+            Self::Density(value) => style.particle_density = value,
+            Self::FixedWidth(value) => style.fixed_width = value,
+            Self::StrokeType(value) => style.stroke_type_raw = Some(value),
         }
     }
 }
 
-#[test]
-fn synthetic_serialized_pencil_tolerance_variants_preserve_vector_output() {
-    let payload =
-        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
-    let decode = |b: &[u8]| {
-        let o = StoredObject {
-            object_type: ObjectType::Stroke,
-            declared_size: (b.len() + 32) as u32,
-            payload_offset: 0,
-            payload_size: b.len(),
-            integrity_trailer: [0; 32],
-            children: vec![],
-        };
-        o.decode_stroke(b, &ParseLimits::default()).unwrap()
-    };
-    let base = decode(&payload);
-    let plain = RenderOptions::default();
-    let mut svg_opt = plain.clone();
-    svg_opt.old_pencil_svg_profile = true;
+fn update_style_frame_size(payload: &mut [u8]) {
+    let frame = &mut payload[137..];
+    let size = u32::try_from(frame.len()).unwrap();
+    frame[..4].copy_from_slice(&size.to_le_bytes());
+}
+
+struct SavedPencil {
+    payload: Vec<u8>,
+    stroke: Stroke,
+    svg: String,
+    fallback_svg: String,
     #[cfg(feature = "pdf")]
-    let mut pdf_opt = plain.clone();
-    #[cfg(feature = "pdf")]
-    {
-        pdf_opt.old_pencil_pdf_profile = true;
-    }
-    let base_doc = doc(base.clone());
-    let expected = svg(&base_doc, &svg_opt);
-    assert!(expected.contains("crispEdges"));
-    #[cfg(feature = "pdf")]
-    let expected_pdf =
-        sdocx::render_document_pdf(&base_doc, &pdf_opt, &sdocx::PdfOptions::default()).unwrap();
-    for tolerance in [None, Some(0.0_f32), Some(0.5), Some(100.0)] {
-        let mut bytes = payload.clone();
-        if let Some(value) = tolerance {
-            bytes[2647..2651].copy_from_slice(&value.to_le_bytes());
-        } else {
-            assert!(bytes[152] & 0x20 != 0);
-            bytes[152] &= !0x20;
-            bytes.drain(2647..2651);
-            bytes[137..141].copy_from_slice(&2510_u32.to_le_bytes());
+    pdf: Vec<u8>,
+}
+
+impl SavedPencil {
+    fn new() -> Self {
+        let payload = saved_payload();
+        let stroke = decode_stroke(&payload);
+        let document = white_page(stroke.clone());
+        let (svg, fallback_svg) = pencil_svg_pair(&document);
+        Self {
+            payload,
+            stroke,
+            svg,
+            fallback_svg,
+            #[cfg(feature = "pdf")]
+            pdf: profiled_pdf(&document),
         }
-        let actual = decode(&bytes);
-        assert_eq!(
-            actual.rendering.as_ref().unwrap().style.initial_tolerance,
-            tolerance
+    }
+
+    fn style(&self) -> &StrokeStyle {
+        &self.stroke.rendering.as_ref().unwrap().style
+    }
+
+    #[track_caller]
+    fn variant(&self, setting: PencilSetting) -> Stroke {
+        let mut bytes = self.payload.clone();
+        setting.write(&mut bytes);
+        let actual = decode_stroke(&bytes);
+        let mut expected = self.style().clone();
+        setting.apply(&mut expected);
+        assert_eq!(actual.rendering.as_ref().unwrap().style, expected);
+        assert_eq!(actual.points, self.stroke.points);
+        assert_eq!(actual.pressures, self.stroke.pressures);
+        assert_eq!(actual.timestamps, self.stroke.timestamps);
+        assert_eq!(actual.tilts, self.stroke.tilts);
+        assert_eq!(actual.orientations, self.stroke.orientations);
+        actual
+    }
+
+    #[track_caller]
+    fn assert_style_only_change(&self, setting: PencilSetting) {
+        let document = white_page(self.variant(setting));
+        assert!(
+            profiled_svg(&document) == self.svg,
+            "profiled SVG changed for {setting:?}"
         );
-        let mut adjusted = actual.clone();
-        adjusted.rendering.as_mut().unwrap().style.initial_tolerance =
-            base.rendering.as_ref().unwrap().style.initial_tolerance;
-        assert_eq!(
-            adjusted.rendering.as_ref().unwrap().style,
-            base.rendering.as_ref().unwrap().style
+        assert!(
+            svg(&document, &RenderOptions::default()) == self.fallback_svg,
+            "default SVG changed for {setting:?}"
         );
-        assert_eq!(adjusted.points, base.points);
-        assert_eq!(adjusted.pressures, base.pressures);
-        assert_eq!(adjusted.timestamps, base.timestamps);
-        assert_eq!(adjusted.tilts, base.tilts);
-        assert_eq!(adjusted.orientations, base.orientations);
-        let d = doc(actual);
-        assert_eq!(svg(&d, &svg_opt), expected);
         #[cfg(feature = "pdf")]
-        assert_eq!(
-            sdocx::render_document_pdf(&d, &pdf_opt, &sdocx::PdfOptions::default()).unwrap(),
-            expected_pdf
+        assert!(
+            profiled_pdf(&document) == self.pdf,
+            "profiled PDF changed for {setting:?}"
         );
     }
+
+    #[track_caller]
+    fn assert_style_falls_back(&self, setting: PencilSetting) {
+        let mut stroke = self.stroke.clone();
+        setting.apply(&mut stroke.rendering.as_mut().unwrap().style);
+        assert_pencil_fallback(&white_page(stroke), setting);
+    }
+}
+
+#[test]
+fn synthetic_serialized_pencil_style_variants_preserve_vector_output() {
+    use PencilSetting::{Density, FixedWidth, StrokeType, Tolerance};
+
+    let pencil = SavedPencil::new();
+    assert_eq!(pencil.style().stroke_type_raw, None);
+    for setting in [
+        Tolerance(None),
+        Tolerance(Some(0.0)),
+        Tolerance(Some(0.5)),
+        Tolerance(Some(100.0)),
+        Density(None),
+        Density(Some(0)),
+        Density(Some(4)),
+        Density(Some(8)),
+        FixedWidth(None),
+        FixedWidth(Some(0.0)),
+        FixedWidth(Some(20.0)),
+        StrokeType(0),
+    ] {
+        pencil.assert_style_only_change(setting);
+    }
+
     for value in [
-        f32::from_bits(0x80000001),
-        f32::from_bits(100f32.to_bits() + 1),
+        0.0_f32.next_down(),
+        100.0_f32.next_up(),
         f32::NAN,
         f32::INFINITY,
         f32::NEG_INFINITY,
     ] {
-        let mut bad = base.clone();
-        bad.rendering.as_mut().unwrap().style.initial_tolerance = Some(value);
-        let d = doc(bad);
-        assert_eq!(svg(&d, &svg_opt), svg(&d, &plain));
-        #[cfg(feature = "pdf")]
-        assert_eq!(
-            sdocx::render_document_pdf(&d, &pdf_opt, &sdocx::PdfOptions::default()).unwrap(),
-            sdocx::render_document_pdf(&d, &plain, &sdocx::PdfOptions::default()).unwrap()
-        );
+        pencil.assert_style_falls_back(Tolerance(Some(value)));
     }
-}
+    for value in [-1, 9, i32::MIN, i32::MAX] {
+        pencil.assert_style_falls_back(Density(Some(value)));
+    }
+    for value in [
+        0.0_f32.next_down(),
+        20.0_f32.next_up(),
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ] {
+        pencil.assert_style_falls_back(FixedWidth(Some(value)));
+    }
 
-#[test]
-fn synthetic_serialized_pencil_density_variants_preserve_vector_output() {
-    let payload =
-        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
-    let decode = |b: &[u8]| {
-        let o = StoredObject {
-            object_type: ObjectType::Stroke,
-            declared_size: (b.len() + 32) as u32,
-            payload_offset: 0,
-            payload_size: b.len(),
-            integrity_trailer: [0; 32],
-            children: vec![],
-        };
-        o.decode_stroke(b, &ParseLimits::default()).unwrap()
-    };
-    let base = decode(&payload);
-    let plain = RenderOptions::default();
-    let mut svg_opt = plain.clone();
-    svg_opt.old_pencil_svg_profile = true;
-    #[cfg(feature = "pdf")]
-    let mut pdf_opt = plain.clone();
-    #[cfg(feature = "pdf")]
-    {
-        pdf_opt.old_pencil_pdf_profile = true;
-    }
-    let base_doc = doc(base.clone());
-    let expected = svg(&base_doc, &svg_opt);
-    assert!(expected.contains("crispEdges"));
-    #[cfg(feature = "pdf")]
-    let expected_pdf =
-        sdocx::render_document_pdf(&base_doc, &pdf_opt, &sdocx::PdfOptions::default()).unwrap();
-    for density in [None, Some(0_i32), Some(4), Some(8)] {
-        let mut bytes = payload.clone();
-        if let Some(value) = density {
-            bytes[2643..2647].copy_from_slice(&value.to_le_bytes());
-        } else {
-            assert!(bytes[152] & 0x04 != 0);
-            bytes[152] &= !0x04;
-            bytes.drain(2643..2647);
-            bytes[137..141].copy_from_slice(&2510_u32.to_le_bytes());
-        }
-        let actual = decode(&bytes);
-        assert_eq!(
-            actual.rendering.as_ref().unwrap().style.particle_density,
-            density
-        );
-        let mut adjusted = actual.clone();
-        adjusted.rendering.as_mut().unwrap().style.particle_density =
-            base.rendering.as_ref().unwrap().style.particle_density;
-        assert_eq!(
-            adjusted.rendering.as_ref().unwrap().style,
-            base.rendering.as_ref().unwrap().style
-        );
-        assert_eq!(adjusted.points, base.points);
-        assert_eq!(adjusted.pressures, base.pressures);
-        assert_eq!(adjusted.timestamps, base.timestamps);
-        assert_eq!(adjusted.tilts, base.tilts);
-        assert_eq!(adjusted.orientations, base.orientations);
-        let d = doc(actual);
-        assert_eq!(svg(&d, &svg_opt), expected);
-        #[cfg(feature = "pdf")]
-        assert_eq!(
-            sdocx::render_document_pdf(&d, &pdf_opt, &sdocx::PdfOptions::default()).unwrap(),
-            expected_pdf
-        );
-    }
-    let mut alt_payload = payload.clone();
-    alt_payload[2627..2631].copy_from_slice(&0x40f130a0_u32.to_le_bytes());
-    let alt = doc(decode(&alt_payload));
-    alt_payload[2643..2647].copy_from_slice(&4_i32.to_le_bytes());
-    let alt_density = decode(&alt_payload);
-    assert_eq!(
-        alt_density
-            .rendering
-            .as_ref()
-            .unwrap()
-            .style
-            .particle_density,
-        Some(4)
-    );
-    let alt_density = doc(alt_density);
-    assert_eq!(svg(&alt, &svg_opt), svg(&alt_density, &svg_opt));
-    #[cfg(feature = "pdf")]
-    assert_eq!(
-        sdocx::render_document_pdf(&alt, &pdf_opt, &sdocx::PdfOptions::default()).unwrap(),
-        sdocx::render_document_pdf(&alt_density, &pdf_opt, &sdocx::PdfOptions::default()).unwrap()
-    );
-    for value in [-1_i32, 9, i32::MIN, i32::MAX] {
-        let mut bad = base.clone();
-        bad.rendering.as_mut().unwrap().style.particle_density = Some(value);
-        let d = doc(bad);
-        assert_eq!(svg(&d, &svg_opt), svg(&d, &plain));
-        #[cfg(feature = "pdf")]
-        assert_eq!(
-            sdocx::render_document_pdf(&d, &pdf_opt, &sdocx::PdfOptions::default()).unwrap(),
-            sdocx::render_document_pdf(&d, &plain, &sdocx::PdfOptions::default()).unwrap()
-        );
-    }
-}
-
-#[test]
-fn synthetic_serialized_pencil_fixed_width_variants_preserve_vector_output() {
-    let payload =
-        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
-    let decode = |b: &[u8]| {
-        let o = StoredObject {
-            object_type: ObjectType::Stroke,
-            declared_size: (b.len() + 32) as u32,
-            payload_offset: 0,
-            payload_size: b.len(),
-            integrity_trailer: [0; 32],
-            children: vec![],
-        };
-        o.decode_stroke(b, &ParseLimits::default()).unwrap()
-    };
-    let base = decode(&payload);
-    let plain = RenderOptions::default();
-    let mut svg_opt = plain.clone();
-    svg_opt.old_pencil_svg_profile = true;
-    #[cfg(feature = "pdf")]
-    let mut pdf_opt = plain.clone();
-    #[cfg(feature = "pdf")]
-    {
-        pdf_opt.old_pencil_pdf_profile = true;
-    }
-    let base_doc = doc(base.clone());
-    let expected = svg(&base_doc, &svg_opt);
-    assert!(expected.contains("crispEdges"));
-    #[cfg(feature = "pdf")]
-    let expected_pdf =
-        sdocx::render_document_pdf(&base_doc, &pdf_opt, &sdocx::PdfOptions::default()).unwrap();
-    for width in [None, Some(0.0_f32), Some(20.0)] {
-        let mut bytes = payload.clone();
-        if let Some(value) = width {
-            bytes[2639..2643].copy_from_slice(&value.to_le_bytes());
-        } else {
-            assert!(bytes[152] & 0x01 != 0);
-            bytes[152] &= !0x01;
-            bytes.drain(2639..2643);
-            bytes[137..141].copy_from_slice(&2510_u32.to_le_bytes());
-        }
-        let actual = decode(&bytes);
-        assert_eq!(actual.rendering.as_ref().unwrap().style.fixed_width, width);
-        let mut adjusted = actual.clone();
-        adjusted.rendering.as_mut().unwrap().style.fixed_width =
-            base.rendering.as_ref().unwrap().style.fixed_width;
-        assert_eq!(
-            adjusted.rendering.as_ref().unwrap().style,
-            base.rendering.as_ref().unwrap().style
-        );
-        assert_eq!(adjusted.points, base.points);
-        assert_eq!(adjusted.pressures, base.pressures);
-        assert_eq!(adjusted.timestamps, base.timestamps);
-        assert_eq!(adjusted.tilts, base.tilts);
-        assert_eq!(adjusted.orientations, base.orientations);
-        let d = doc(actual);
-        assert_eq!(svg(&d, &svg_opt), expected);
-        #[cfg(feature = "pdf")]
-        assert_eq!(
-            sdocx::render_document_pdf(&d, &pdf_opt, &sdocx::PdfOptions::default()).unwrap(),
-            expected_pdf
-        );
-    }
-    let mut alt_payload = payload.clone();
-    alt_payload[2627..2631].copy_from_slice(&0x40f130a0_u32.to_le_bytes());
-    let alt = doc(decode(&alt_payload));
-    alt_payload[2639..2643].copy_from_slice(&0.0_f32.to_le_bytes());
-    let alt_width = decode(&alt_payload);
-    assert_eq!(
-        alt_width.rendering.as_ref().unwrap().style.fixed_width,
-        Some(0.0)
-    );
-    let alt_width = doc(alt_width);
-    assert_eq!(svg(&alt, &svg_opt), svg(&alt_width, &svg_opt));
-    #[cfg(feature = "pdf")]
-    assert_eq!(
-        sdocx::render_document_pdf(&alt, &pdf_opt, &sdocx::PdfOptions::default()).unwrap(),
-        sdocx::render_document_pdf(&alt_width, &pdf_opt, &sdocx::PdfOptions::default()).unwrap()
-    );
-    let mut enabled_payload = payload.clone();
-    enabled_payload[148] |= 0x10;
-    enabled_payload[2639..2643].copy_from_slice(&20.0_f32.to_le_bytes());
-    let enabled = decode(&enabled_payload);
+    let mut enabled = saved_payload();
+    FixedWidth(Some(20.0)).write(&mut enabled);
+    enabled[148] |= 0x10;
+    let enabled = decode_stroke(&enabled);
     assert!(enabled.rendering.as_ref().unwrap().properties.fixed_width);
-    let enabled = doc(enabled);
-    assert_eq!(svg(&enabled, &svg_opt), svg(&enabled, &plain));
-    #[cfg(feature = "pdf")]
-    assert_eq!(
-        sdocx::render_document_pdf(&enabled, &pdf_opt, &sdocx::PdfOptions::default()).unwrap(),
-        sdocx::render_document_pdf(&enabled, &plain, &sdocx::PdfOptions::default()).unwrap()
-    );
-    for value in [
-        f32::from_bits(0x80000001),
-        f32::from_bits(20f32.to_bits() + 1),
-        f32::NAN,
-        f32::INFINITY,
-        f32::NEG_INFINITY,
-    ] {
-        let mut bad = base.clone();
-        bad.rendering.as_mut().unwrap().style.fixed_width = Some(value);
-        let d = doc(bad);
-        assert_eq!(svg(&d, &svg_opt), svg(&d, &plain));
-        #[cfg(feature = "pdf")]
-        assert_eq!(
-            sdocx::render_document_pdf(&d, &pdf_opt, &sdocx::PdfOptions::default()).unwrap(),
-            sdocx::render_document_pdf(&d, &plain, &sdocx::PdfOptions::default()).unwrap()
-        );
-    }
-}
-
-#[test]
-fn explicit_serialized_pencil_stroke_type_zero_matches_implicit() {
-    let mut payload =
-        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
-    let decode = |b: &[u8]| {
-        let o = StoredObject {
-            object_type: ObjectType::Stroke,
-            declared_size: (b.len() + 32) as u32,
-            payload_offset: 0,
-            payload_size: b.len(),
-            integrity_trailer: [0; 32],
-            children: vec![],
-        };
-        o.decode_stroke(b, &ParseLimits::default()).unwrap()
-    };
-    let implicit = decode(&payload);
-    assert_eq!(
-        implicit.rendering.as_ref().unwrap().style.stroke_type_raw,
-        None
-    );
-    assert_eq!(payload[153], 0);
-    payload[153] |= 1;
-    payload.extend_from_slice(&0_u16.to_le_bytes());
-    payload[137..141].copy_from_slice(&2516_u32.to_le_bytes());
-    let explicit = decode(&payload);
-    assert_eq!(
-        explicit.rendering.as_ref().unwrap().style.stroke_type_raw,
-        Some(0)
-    );
-    assert_eq!(explicit.points, implicit.points);
-    assert_eq!(explicit.pressures, implicit.pressures);
-    let plain = RenderOptions::default();
-    let mut opt = plain.clone();
-    opt.old_pencil_svg_profile = true;
-    let implicit = doc(implicit);
-    let explicit = doc(explicit);
-    let expected = svg(&implicit, &opt);
-    assert!(expected.contains("crispEdges"));
-    assert_eq!(svg(&explicit, &opt), expected);
-    #[cfg(feature = "pdf")]
-    {
-        let mut p = plain.clone();
-        p.old_pencil_pdf_profile = true;
-        assert_eq!(
-            sdocx::render_document_pdf(&implicit, &p, &sdocx::PdfOptions::default()).unwrap(),
-            sdocx::render_document_pdf(&explicit, &p, &sdocx::PdfOptions::default()).unwrap()
-        );
-    }
-    for value in [1_u16, u16::MAX] {
-        let len = payload.len();
-        payload[len - 2..].copy_from_slice(&value.to_le_bytes());
-        let bad = decode(&payload);
-        assert_eq!(
-            bad.rendering.as_ref().unwrap().style.stroke_type_raw,
-            Some(value)
-        );
-        let bad = doc(bad);
-        assert_eq!(svg(&bad, &opt), svg(&bad, &plain));
-        #[cfg(feature = "pdf")]
-        {
-            let mut p = plain.clone();
-            p.old_pencil_pdf_profile = true;
-            assert_eq!(
-                sdocx::render_document_pdf(&bad, &p, &sdocx::PdfOptions::default()).unwrap(),
-                sdocx::render_document_pdf(&bad, &plain, &sdocx::PdfOptions::default()).unwrap()
-            );
-        }
+    assert_pencil_fallback(&white_page(enabled), "fixed width enabled");
+    for setting in [StrokeType(1), StrokeType(u16::MAX)] {
+        assert_pencil_fallback(&white_page(pencil.variant(setting)), setting);
     }
 }

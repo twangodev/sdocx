@@ -1,5 +1,16 @@
 //! Reverse-engineered parser for Samsung Notes `.sdocx` documents.
 //!
+//! # Read a note and count its visible pages
+//!
+//! ```no_run
+//! # fn main() -> sdocx::Result<()> {
+//! let doc = sdocx::parse("note.sdocx")?;
+//! let layout = sdocx::layout_document(&doc);
+//! println!("{} visible page(s)", layout.pages.len());
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! # Accuracy and compatibility
 //!
 //! Archive structure, format versions, page ordering, and supported packed
@@ -62,7 +73,7 @@ pub use layout::{
 pub use model::*;
 #[cfg(feature = "pdf")]
 pub use pdf::{
-    PdfError, PdfOptions, PdfOutput, PdfPageDiagnostics, render_document_pdf,
+    PdfError, PdfOptions, PdfOutput, PdfPageDiagnostics, PdfPaperPage, render_document_pdf,
     render_layout_pages_pdf_detailed_with_cache,
     render_layout_pages_pdf_detailed_with_cache_and_progress,
     render_layout_pages_pdf_detailed_with_fonts, render_layout_pages_pdf_with_fonts,

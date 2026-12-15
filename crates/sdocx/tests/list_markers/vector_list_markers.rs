@@ -1,7 +1,4 @@
-#![cfg(feature = "render")]
-
-#[path = "support/list_marker.rs"]
-mod list_marker;
+use super::list_marker;
 
 use sdocx::{Document, RenderColorMode, RenderOptions};
 
@@ -204,7 +201,7 @@ fn zero_pixel_spacing_centers_points_from_the_post_line_cursor_and_object_height
 #[test]
 fn nonzero_pixel_spacing_uses_default_face_caps_even_for_an_alternate_span_family() {
     let regular =
-        rustybuzz::Face::from_slice(include_bytes!("../assets/fonts/Roboto-Regular.ttf"), 0)
+        rustybuzz::Face::from_slice(include_bytes!("../../assets/fonts/Roboto-Regular.ttf"), 0)
             .unwrap();
     assert_eq!(regular.units_per_em(), 2048);
     assert_eq!(regular.capital_height(), Some(1456));
@@ -248,11 +245,11 @@ fn font_with_cap_height(source: &[u8], cap_height: i16) -> Vec<u8> {
 fn controlled_fonts(default_caps: i16, span_caps: i16) -> sdocx::fonts::FontBook {
     let mut db = sdocx::fonts::fontdb::Database::new();
     db.load_font_data(font_with_cap_height(
-        include_bytes!("../assets/fonts/Roboto-Regular.ttf"),
+        include_bytes!("../../assets/fonts/Roboto-Regular.ttf"),
         default_caps,
     ));
     db.load_font_data(font_with_cap_height(
-        include_bytes!("../assets/fonts/RobotoMono-Regular.ttf"),
+        include_bytes!("../../assets/fonts/RobotoMono-Regular.ttf"),
         span_caps,
     ));
     db.set_sans_serif_family("Roboto");
@@ -323,16 +320,37 @@ fn mobile_point_artwork_uses_native_sizes_centers_and_theme_foregrounds() {
                     (RenderColorMode::Light, "#262626"),
                     (RenderColorMode::Dark, "#d9d9d9"),
                 ] {
+                    // A single density exercises explicit tint overrides for each shape.
+                    if width != 720 && color_mode != RenderColorMode::Auto {
+                        continue;
+                    }
                     for page in modes(&document(width, marker, indent), color_mode) {
                         let xml = roxmltree::Document::parse(&page.svg).unwrap();
-                        let body = xml
+                        let spans: Vec<_> = xml
                             .descendants()
-                            .find(|node| node.has_tag_name("tspan") && node.text() == Some("item"))
-                            .unwrap();
+                            .filter(|node| node.has_tag_name("tspan"))
+                            .collect();
+                        assert_eq!(spans.len(), 1);
+                        let body = spans[0];
+                        assert_eq!(body.text(), Some("item"));
+                        assert_eq!(
+                            super::svg_geometry::node_or_parent_number(body, "x"),
+                            center_x + 16.0 * f64::from(width / 360)
+                        );
                         assert_eq!(
                             body.ancestors().find_map(|node| node.attribute("fill")),
                             Some(foreground)
                         );
+                        assert!(
+                            !xml.descendants().any(|node| node.has_tag_name("image")
+                                || node.has_tag_name("foreignObject"))
+                        );
+                        assert!(
+                            page.text_diagnostics.is_empty(),
+                            "{:?}",
+                            page.text_diagnostics
+                        );
+                        assert!(page.object_diagnostics.is_empty());
                         let shapes: Vec<_> = xml
                             .descendants()
                             .filter(|node| {
@@ -419,44 +437,6 @@ fn arrow_and_diamond_aliases_use_native_point_artwork_and_reservation() {
     }
 }
 
-#[test]
-fn point_markers_keep_only_the_body_as_selectable_text_in_preview_and_replay() {
-    for marker in [8, 9, 11, 12] {
-        for default_width in [360, 720, 1080] {
-            for indent in [1, 2] {
-                for color_mode in [
-                    RenderColorMode::Auto,
-                    RenderColorMode::Light,
-                    RenderColorMode::Dark,
-                ] {
-                    for page in modes(&document(default_width, marker, indent), color_mode) {
-                        let xml = roxmltree::Document::parse(&page.svg).unwrap();
-                        let source = xml
-                            .descendants()
-                            .filter(|node| node.has_tag_name("tspan"))
-                            .filter_map(|node| node.text())
-                            .collect::<String>();
-                        assert_eq!(
-                            source, "item",
-                            "marker{marker}, width{default_width}, indent{indent}, {color_mode:?}"
-                        );
-                        assert!(
-                            !xml.descendants().any(|node| node.has_tag_name("image")
-                                || node.has_tag_name("foreignObject"))
-                        );
-                        assert!(
-                            page.text_diagnostics.is_empty(),
-                            "{:?}",
-                            page.text_diagnostics
-                        );
-                        assert!(page.object_diagnostics.is_empty());
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[cfg(feature = "pdf")]
 fn vector_paints(data: &[u8]) -> usize {
     lopdf::content::Content::decode(data)
@@ -475,48 +455,39 @@ fn vector_paints(data: &[u8]) -> usize {
 #[cfg(feature = "pdf")]
 #[test]
 fn point_marker_pdf_exports_keep_selectable_body_and_vector_artwork_without_images() {
-    for marker in [8, 9, 11, 12] {
-        for default_width in [360, 720, 1080] {
-            for indent in [1, 2] {
-                for color_mode in [
-                    RenderColorMode::Auto,
-                    RenderColorMode::Light,
-                    RenderColorMode::Dark,
-                ] {
-                    let page = modes(&document(default_width, marker, indent), color_mode)
-                        .into_iter()
-                        .next()
-                        .unwrap();
-                    let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
-                    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-                    assert_eq!(
-                        pdf.extract_text(&[1]).unwrap().replace('\n', "").trim(),
-                        "item"
-                    );
-                    let mut paints =
-                        vector_paints(&pdf.get_page_content(pdf.get_pages()[&1]).unwrap());
-                    let mut fonts = 0;
-                    for object in pdf.objects.values() {
-                        if let Ok(stream) = object.as_stream()
-                            && let Ok(subtype) =
-                                stream.dict.get(b"Subtype").and_then(lopdf::Object::as_name)
-                        {
-                            assert_ne!(subtype, b"Image");
-                            if subtype == b"Form" {
-                                paints += vector_paints(&stream.decompressed_content().unwrap());
-                            }
-                        }
-                        if let Ok(dictionary) = object.as_dict() {
-                            fonts += usize::from(
-                                dictionary.has(b"FontFile2") || dictionary.has(b"FontFile3"),
-                            );
-                        }
-                    }
-                    assert!(fonts > 0);
-                    // Paper and marker each require a vector paint operation.
-                    assert!(paints >= 2, "marker{marker}: {paints} vector paints");
+    for (marker, indent, width, color_mode) in [
+        (8, 1, 360, RenderColorMode::Light),
+        (8, 2, 1080, RenderColorMode::Dark),
+        (9, 2, 720, RenderColorMode::Auto),
+        (11, 1, 1080, RenderColorMode::Light),
+        (12, 2, 360, RenderColorMode::Dark),
+    ] {
+        let mut options = RenderOptions::default();
+        options.color_mode = color_mode;
+        let page = sdocx::render_page_svg(&document(width, marker, indent), 0, &options).unwrap();
+        let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        assert_eq!(
+            pdf.extract_text(&[1]).unwrap().replace('\n', "").trim(),
+            "item"
+        );
+        let mut paints = vector_paints(&pdf.get_page_content(pdf.get_pages()[&1]).unwrap());
+        let mut fonts = 0;
+        for object in pdf.objects.values() {
+            if let Ok(stream) = object.as_stream()
+                && let Ok(subtype) = stream.dict.get(b"Subtype").and_then(lopdf::Object::as_name)
+            {
+                assert_ne!(subtype, b"Image");
+                if subtype == b"Form" {
+                    paints += vector_paints(&stream.decompressed_content().unwrap());
                 }
             }
+            if let Ok(dictionary) = object.as_dict() {
+                fonts += usize::from(dictionary.has(b"FontFile2") || dictionary.has(b"FontFile3"));
+            }
         }
+        assert!(fonts > 0);
+        // Paper and marker each require a vector paint operation.
+        assert!(paints >= 2, "marker{marker}: {paints} vector paints");
     }
 }

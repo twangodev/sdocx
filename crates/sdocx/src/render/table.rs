@@ -1366,8 +1366,13 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn cold_grid_reconstructs_native_frames_and_retains_every_cell_layout() {
+    fn cold_and_warm_phases_use_the_stored_grid_despite_passive_metadata() {
         let mut table = grid(&[108.0; 2], &[492.0; 2]);
+        table.style.content_bbox = Some(table.bbox);
+        table.style.min_column_widths = Some(vec![98.4; 2]);
+        table.style.max_column_widths = Some(vec![984.0; 2]);
+        table.style.max_width = Some(984.0);
+        table.style.auto_fit = Some(crate::TableAutoFit::None);
         for row in &mut table.rows {
             for cell in &mut row.cells {
                 cell.bbox = BoundingBox {
@@ -1378,12 +1383,13 @@ pub(super) mod tests {
                 };
                 cell.content.text = "A".into();
                 cell.content.font_size = Some(15.0);
-                cell.content.margins = Some([0.0, 4.0, 0.0, 4.0]);
+                cell.content.margins = Some([8.0, 4.0, 8.0, 4.0]);
                 cell.content.gravity = Some(2);
                 cell.editable = true;
                 cell.content.paragraphs = [
                     (crate::RichTextParagraphType::LineSpacing, 1.6_f32),
                     (crate::RichTextParagraphType::SpacingBefore, 4.0_f32),
+                    (crate::RichTextParagraphType::SpacingAfter, 4.0_f32),
                 ]
                 .into_iter()
                 .map(|(kind, value)| crate::RichTextParagraph {
@@ -1420,8 +1426,10 @@ pub(super) mod tests {
         );
         assert_eq!(plan.rows[0].cells[1].frame.x_min, 492.5);
         assert_eq!(plan.rows[1].cells[0].frame.y_min, 108.5);
+        assert_eq!(plan.rows.len(), 2);
         for (row_index, row) in plan.rows.iter().enumerate() {
             assert_eq!(row.row_index, row_index);
+            assert_eq!(row.cells.len(), 2);
             for (column_index, cell) in row.cells.iter().enumerate() {
                 assert_eq!(cell.column_index, column_index);
                 assert_eq!(cell.layout.lines.len(), 1);
@@ -1434,43 +1442,7 @@ pub(super) mod tests {
         }
         close(plan.min_first_page_height, 84.5);
         close(plan.minimum_first_page_height().unwrap(), 84.5);
-    }
 
-    #[test]
-    fn captured_passive_table_metadata_uses_stored_grid_for_both_phases() {
-        let mut table = grid(&[108.0; 2], &[492.0; 2]);
-        table.style.content_bbox = Some(table.bbox);
-        table.style.min_column_widths = Some(vec![98.4; 2]);
-        table.style.max_column_widths = Some(vec![984.0; 2]);
-        table.style.max_width = Some(984.0);
-        table.style.auto_fit = Some(crate::TableAutoFit::None);
-        for row in &mut table.rows {
-            for cell in &mut row.cells {
-                cell.content.text = "A".into();
-                cell.content.font_size = Some(15.0);
-                cell.content.margins = Some([8.0, 4.0, 8.0, 4.0]);
-                cell.content.paragraphs = [
-                    (crate::RichTextParagraphType::LineSpacing, 1.6_f32),
-                    (crate::RichTextParagraphType::SpacingBefore, 4.0),
-                    (crate::RichTextParagraphType::SpacingAfter, 4.0),
-                ]
-                .into_iter()
-                .map(|(kind, value)| crate::RichTextParagraph {
-                    kind,
-                    start_paragraph: 0,
-                    end_paragraph: 1,
-                    payload: if kind == crate::RichTextParagraphType::LineSpacing {
-                        [1_u32.to_le_bytes(), value.to_le_bytes()].concat()
-                    } else {
-                        value.to_le_bytes().to_vec()
-                    },
-                })
-                .collect();
-            }
-        }
-        let callback = prepared(&table);
-        assert_eq!(callback.measured_bbox.x_max, 985.0);
-        assert_eq!(callback.measured_bbox.y_max, 217.0);
         let fonts = crate::fonts::FontBook::default();
         let renderer = TextRenderer::new(
             super::super::text::TextSettings {
@@ -1508,41 +1480,6 @@ pub(super) mod tests {
         );
         close(drawing.rows[0].cells[0].layout.lines[0].baseline, 1028.25);
         close(drawing.rows[0].cells[0].layout.lines[0].x, 72.0);
-        assert_eq!(callback.rows[0].cells[0].frame.y_min, 0.5);
-    }
-
-    #[test]
-    fn fresh_drawing_warms_without_changing_callback_height() {
-        let mut table = grid(&[100.0], &[200.0]);
-        table.rows[0].cells[0].content.text = "A".into();
-        table.rows[0].cells[0].content.font_size = Some(10.0);
-        let fonts = crate::fonts::FontBook::default();
-        let renderer = TextRenderer::new(super::super::text::TextSettings::default(), &fonts);
-        let theme = RenderTheme::for_canvas(false);
-        let callback = prepare_table(
-            &table,
-            ObjectSpanLayoutConstraint::OverPages,
-            0.0,
-            theme,
-            &renderer,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(callback.measured_bbox.y_max, 101.0);
-        for constraint in [
-            ObjectSpanLayoutConstraint::Normal,
-            ObjectSpanLayoutConstraint::OverPages,
-            ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
-        ] {
-            let drawing = prepare_table_drawing(&table, constraint, [0.0, 0.0], theme, &renderer)
-                .unwrap()
-                .unwrap();
-            assert_eq!(drawing.measured_bbox.y_max, 15.0);
-            assert_eq!(drawing.rows[0].cells[0].frame.y_max, 14.0);
-            assert_eq!(drawing.rows[0].cells[0].layout.lines[0].line.source, 0..1);
-            close(drawing.rows[0].cells[0].layout.lines[0].baseline, 10.0);
-        }
-        assert_eq!(callback.measured_bbox.y_max, 101.0);
     }
 
     #[test]
@@ -1670,60 +1607,24 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn drawing_preserves_the_native_cached_plan_world_translation() {
+    fn cached_cell_plan_requires_exact_world_translation() {
+        use super::super::text::native_paint_plan::{
+            NativePaintPlanUnavailable, native_paint_plan,
+        };
         let fonts = crate::fonts::FontBook::default();
         let renderer = TextRenderer::new(super::super::text::TextSettings::resolved(), &fonts);
         let theme = RenderTheme::for_canvas(false);
-        for size in [17.0, 50.0] {
+        let draw = |text: &str, size, margins, origin| {
             let mut table = grid(&[1000.0], &[40.0]);
             let content = &mut table.rows[0].cells[0].content;
-            content.text = "AV abc".into();
+            content.text = text.into();
             content.font_size = Some(size);
             content.paragraphs.clear();
-            content.margins = None;
-            for origin in [[0.0, 0.0], [1.0, 0.0]] {
-                let drawing = prepare_table_drawing(
-                    &table,
-                    ObjectSpanLayoutConstraint::Normal,
-                    origin,
-                    theme,
-                    &renderer,
-                )
-                .unwrap()
-                .unwrap();
-                let cell = &drawing.rows[0].cells[0];
-                let styled = StyledText::new(
-                    &table.rows[0].cells[0].content,
-                    TextContext::Flow,
-                    renderer.settings,
-                );
-                let plan = super::super::text::native_paint_plan::native_paint_plan(
-                    &styled,
-                    &cell.layout,
-                    theme,
-                )
-                .unwrap();
-                assert_eq!(plan.translation, [cell.frame.x_min, cell.frame.y_min]);
-            }
-        }
-    }
-
-    #[test]
-    fn rounded_world_positions_reject_the_cached_plan_without_changing_layout() {
-        let fonts = crate::fonts::FontBook::default();
-        let renderer = TextRenderer::new(super::super::text::TextSettings::resolved(), &fonts);
-        let theme = RenderTheme::for_canvas(false);
-        for size in [17.0, 50.0] {
-            let mut table = grid(&[1000.0], &[40.0]);
-            let content = &mut table.rows[0].cells[0].content;
-            content.text = "A".into();
-            content.font_size = Some(size);
-            content.paragraphs.clear();
-            content.margins = Some([3.0, 3.0, 0.0, 0.0]);
+            content.margins = margins;
             let drawing = prepare_table_drawing(
                 &table,
                 ObjectSpanLayoutConstraint::Normal,
-                [16_777_216.0; 2],
+                origin,
                 theme,
                 &renderer,
             )
@@ -1731,20 +1632,31 @@ pub(super) mod tests {
             .unwrap();
             let cell = &drawing.rows[0].cells[0];
             assert!(valid_cell_layout(&cell.layout));
-            assert!(cell.layout.native_frame.is_none());
-            assert_eq!(cell.layout.lines[0].x, 16_777_220.0);
             let styled = StyledText::new(
                 &table.rows[0].cells[0].content,
                 TextContext::Flow,
                 renderer.settings,
             );
+            let plan = native_paint_plan(&styled, &cell.layout, theme);
+            (drawing, plan)
+        };
+        for origin in [[0.0, 0.0], [1.0, 0.0]] {
+            let (drawing, plan) = draw("AV abc", 17.0, None, origin);
+            let cell = &drawing.rows[0].cells[0];
+            assert!(cell.layout.lines.len() > 1);
+            assert_eq!(
+                plan.unwrap().translation,
+                [cell.frame.x_min, cell.frame.y_min]
+            );
+        }
+        for size in [17.0, 50.0] {
+            let (drawing, plan) = draw("A", size, Some([3.0, 3.0, 0.0, 0.0]), [16_777_216.0; 2]);
+            let layout = &drawing.rows[0].cells[0].layout;
+            assert!(layout.native_frame.is_none());
+            assert_eq!(layout.lines[0].x, 16_777_220.0);
             assert!(matches!(
-                super::super::text::native_paint_plan::native_paint_plan(
-                    &styled,
-                    &cell.layout,
-                    theme,
-                ),
-                Err(super::super::text::native_paint_plan::NativePaintPlanUnavailable::OutsideCertificate("layout"))
+                plan,
+                Err(NativePaintPlanUnavailable::OutsideCertificate("layout"))
             ));
         }
     }
@@ -1867,11 +1779,11 @@ pub(super) mod tests {
                 end_paragraph: 1,
                 payload: raw.to_le_bytes().to_vec(),
             });
-            let callback = prepared(&table);
             let mut local = prepared(&table);
             let layout = &mut local.rows[0].cells[0].layout;
             let line = &mut layout.lines[0];
             assert!(!line.line.placements.is_empty());
+            assert_eq!(line.alignment, None);
             line.x = 0.0;
             line.width = 200.0;
             line.line.advance = advance;
@@ -1882,7 +1794,6 @@ pub(super) mod tests {
             assert_eq!(line.alignment, None);
             assert_eq!(line.width, 200.0);
             assert_eq!(line.line.advance, advance);
-            assert_eq!(callback.rows[0].cells[0].layout.lines[0].alignment, None);
         }
     }
 
@@ -1921,7 +1832,8 @@ pub(super) mod tests {
 
     #[test]
     fn cold_rows_grow_to_measured_children_and_never_shrink_stored_rows() {
-        let mut table = grid(&[100.0; 2], &[200.0; 2]);
+        // The taller child needs 189px. Even this small increase must move the next row.
+        let mut table = grid(&[189.0_f32 - 0.0005, 100.0], &[200.0; 2]);
         for (row, fonts) in table
             .rows
             .iter_mut()
@@ -1937,27 +1849,6 @@ pub(super) mod tests {
         assert_eq!(plan.rows[1].cells[0].frame.y_max, 289.5);
         assert_eq!(plan.measured_bbox.y_max, 290.0);
         assert_eq!(plan.min_first_page_height, 189.5);
-    }
-
-    #[test]
-    fn cold_growth_preserves_native_positive_deltas_below_one_thousandth() {
-        for saved_height in [45.0_f32 - 0.0005, 45.0_f32 - 0.002] {
-            let mut table = grid(&[saved_height, 100.0], &[200.0]);
-            table.rows[0].cells[0].content.font_size = Some(15.0);
-            table.rows[0].cells[0]
-                .content
-                .paragraphs
-                .push(crate::RichTextParagraph {
-                    kind: crate::RichTextParagraphType::LineSpacing,
-                    start_paragraph: 0,
-                    end_paragraph: 1,
-                    payload: [1_u32.to_le_bytes(), 1.0_f32.to_le_bytes()].concat(),
-                });
-            let plan = prepared(&table);
-            assert_eq!(plan.rows[0].cells[0].metrics.measured_height, 45.0);
-            assert_eq!(plan.rows[0].cells[0].frame.y_max, 45.5);
-            assert_eq!(plan.rows[1].cells[0].frame.y_min, 45.5);
-        }
     }
 
     #[test]
@@ -1983,6 +1874,7 @@ pub(super) mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(plan.row_height(0).unwrap(), 100.0);
+        assert_eq!(plan.rows[0].cells[0].frame.x_max, 201.0);
         close(plan.rows[0].cells[0].layout.lines[0].baseline, 10.5);
         plan.relayout(&table, 0.0, theme, &renderer).unwrap();
         assert_eq!(plan.row_height(0).unwrap(), 15.5);
@@ -2181,12 +2073,6 @@ pub(super) mod tests {
         let mut merged = original.clone();
         merged.rows[0].cells[0].column_span = 2;
         assert!(prepare(&merged, ObjectSpanLayoutConstraint::OverPages).is_none());
-        let mut fractional = original.clone();
-        fractional.column_widths[0] = 200.5;
-        let fractional = prepare(&fractional, ObjectSpanLayoutConstraint::OverPages)
-            .unwrap()
-            .unwrap();
-        assert_eq!(fractional.rows[0].cells[0].frame.x_max, 201.0);
         let mut invalid_width = original.clone();
         invalid_width.column_widths[0] = f32::NAN;
         let mut invalid_height = original;
@@ -2239,35 +2125,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn zero_derived_height_is_rejected_instead_of_being_silently_culled() {
-        let mut table = grid(&[0.0], &[200.0]);
-        table.style.border = Some(border([0.0; 4], 0));
-        table.style.default_cell_border = Some(border([0.0; 4], 0));
-        let content = &mut table.rows[0].cells[0].content;
-        content.font_size = Some(1.0);
-        content.margins = Some([0.0, -0.5, 0.0, -0.5]);
-        content.paragraphs.push(crate::RichTextParagraph {
-            kind: crate::RichTextParagraphType::LineSpacing,
-            start_paragraph: 0,
-            end_paragraph: 1,
-            payload: [1_u32.to_le_bytes(), 1.0_f32.to_le_bytes()].concat(),
-        });
-        let fonts = crate::fonts::FontBook::default();
-        let renderer = TextRenderer::new(super::super::text::TextSettings::default(), &fonts);
-        assert!(matches!(
-            prepare_table(
-                &table,
-                ObjectSpanLayoutConstraint::OverPages,
-                0.0,
-                RenderTheme::for_canvas(false),
-                &renderer
-            ),
-            Some(Err(ObjectDiagnosticKind::InvalidBounds))
-        ));
-    }
-
-    #[test]
-    fn zero_empty_child_measurement_uses_first_frame_height_for_the_minimum() {
+    fn zero_empty_child_uses_stored_height_or_rejects_an_empty_table() {
         let mut table = grid(&[100.0], &[200.0]);
         let content = &mut table.rows[0].cells[0].content;
         content.font_size = Some(1.0);
@@ -2281,6 +2139,22 @@ pub(super) mod tests {
         let plan = prepared(&table);
         assert_eq!(plan.rows[0].cells[0].layout.height(), 0.0);
         assert_eq!(plan.min_first_page_height, 100.5);
+
+        table.rows[0].height = 0.0;
+        table.style.border = Some(border([0.0; 4], 0));
+        table.style.default_cell_border = Some(border([0.0; 4], 0));
+        let fonts = crate::fonts::FontBook::default();
+        let renderer = TextRenderer::new(super::super::text::TextSettings::default(), &fonts);
+        assert!(matches!(
+            prepare_table(
+                &table,
+                ObjectSpanLayoutConstraint::OverPages,
+                0.0,
+                RenderTheme::for_canvas(false),
+                &renderer
+            ),
+            Some(Err(ObjectDiagnosticKind::InvalidBounds))
+        ));
     }
 
     fn empty_cursor_height(

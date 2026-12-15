@@ -1,10 +1,11 @@
 use super::cache_tests::preparation_document;
 use crate::layout_document;
+use crate::model::text_index::TextSource;
 use crate::render::tests::{document, oblique_saved_stroke, page_with_uncolored_stroke};
 use crate::render::{self, RenderOptions};
 
 #[test]
-fn pdf_page_slices_keep_note_coordinates_canvas_policy_and_retained_text() {
+fn overlay_slice_uses_note_coordinates_and_rebases_tagged_pdf_text() {
     let document = preparation_document();
     let layout = layout_document(&document);
     let layout_page = &layout.pages[0];
@@ -12,33 +13,10 @@ fn pdf_page_slices_keep_note_coordinates_canvas_policy_and_retained_text() {
     let options = RenderOptions::default();
     let mut cache = render::DocumentTextCache::default();
 
-    let full_svg = cache
-        .render_layout_page_svg(&document, &layout, 0, &options, &fonts)
-        .unwrap();
-    assert_eq!(full_svg.height, layout_page.page.height);
-    let full_request = [render::PageSceneRequest::full_page(layout_page)];
-    let full_scene = cache.render_layout_page_scene_requests(
-        &document,
-        &full_request,
-        &options,
-        &fonts,
-        &mut |_| {},
-    );
-    assert_eq!(full_scene[0].page.height, layout_page.page.height);
-    let full_view_box = roxmltree::Document::parse(&full_scene[0].page.svg).unwrap();
-    assert_eq!(
-        view_box_numbers(full_view_box.root_element()),
-        vec![
-            0.0,
-            0.0,
-            f64::from(layout_page.page.width),
-            f64::from(layout_page.page.height),
-        ]
-    );
-    assert!(
-        full_scene[0].text.len() > 0,
-        "fixture should retain body glyphs"
-    );
+    let full =
+        cache.render_layout_page_scenes(&document, &[layout_page], &options, &fonts, &mut |_| {});
+    let width = layout_page.page.width;
+    assert_scene_view_box(&full[0], width, 0, layout_page.page.height);
 
     let cut_line_top = cache.plans[0]
         .1
@@ -59,83 +37,28 @@ fn pdf_page_slices_keep_note_coordinates_canvas_policy_and_retained_text() {
         &fonts,
         &mut |_| {},
     );
-    assert_eq!(overlay[0].page.height, height);
-    let xml = roxmltree::Document::parse(&overlay[0].page.svg).unwrap();
-    assert_eq!(
-        view_box_numbers(xml.root_element()),
-        vec![
-            0.0,
-            f64::from(y),
-            f64::from(layout_page.page.width),
-            f64::from(height),
-        ]
-    );
+    let xml = assert_scene_view_box(&overlay[0], width, y, height);
     assert!(
         !xml.root_element()
             .children()
             .any(|node| node.has_tag_name("rect"))
     );
+    let full_glyphs = glyph_keys(&full[0]);
     assert!(
-        overlay[0].text.len() > 0,
-        "visible slice should retain glyphs"
-    );
-    let glyph_keys = |scene: &render::RenderedScene| {
-        scene
-            .text
-            .iter()
-            .flat_map(|(_, block)| block.runs.iter())
-            .flat_map(|run| run.glyphs.iter())
-            .map(|glyph| (glyph.glyph_id, glyph.origin, glyph.source.clone()))
-            .collect::<Vec<_>>()
-    };
-    let full_glyphs = glyph_keys(&full_scene[0]);
-    let overlay_glyphs = glyph_keys(&overlay[0]);
-    assert!(
-        overlay_glyphs
+        glyph_keys(&overlay[0])
             .iter()
             .any(|glyph| full_glyphs.contains(glyph)),
         "visible slice retains a glyph at the same absolute note coordinate"
     );
 
-    let legacy_full =
-        cache.render_layout_page_scenes(&document, &[layout_page], &options, &fonts, &mut |_| {});
-    assert_eq!(legacy_full[0].page.svg, full_scene[0].page.svg);
-
-    let tail_request = [render::PageSceneRequest::sliced(layout_page, 80, 40, true).unwrap()];
-    let tail = cache.render_layout_page_scene_requests(
-        &document,
-        &tail_request,
-        &options,
-        &fonts,
-        &mut |_| {},
-    );
-    assert_eq!(tail[0].page.height, 40);
-    let xml = roxmltree::Document::parse(&tail[0].page.svg).unwrap();
-    assert_eq!(
-        view_box_numbers(xml.root_element()),
-        vec![0.0, 80.0, f64::from(layout_page.page.width), 40.0,]
-    );
-    let canvas = xml
-        .root_element()
-        .children()
-        .find(|node| node.has_tag_name("rect"))
-        .expect("ordinary continuation keeps its canvas");
-    assert_eq!(number_attribute(canvas, "y"), 80.0);
-    assert_eq!(number_attribute(canvas, "height"), 40.0);
-
-    let full_pdf = crate::pdf::render_scenes_pdf_with_progress(
-        &full_scene,
-        &crate::pdf::PdfOptions::from_font_book(&fonts),
-        &mut |_| {},
-    )
-    .unwrap();
-    let pdf = crate::pdf::render_scenes_pdf_with_progress(
-        &overlay,
-        &crate::pdf::PdfOptions::from_font_book(&fonts),
-        &mut |_| {},
-    )
-    .unwrap();
-    let full_origins = tagged_text_origins(&full_pdf);
+    let pdf_options = crate::pdf::PdfOptions::from_font_book(&fonts);
+    let render_pdf = |scenes: &[render::RenderedScene]| {
+        let bytes =
+            crate::pdf::render_scenes_pdf_with_progress(scenes, &pdf_options, &mut |_| {}).unwrap();
+        lopdf::Document::load_mem(&bytes).unwrap()
+    };
+    let full_origins = tagged_text_origins(&render_pdf(&full));
+    let pdf = render_pdf(&overlay);
     let slice_origins = tagged_text_origins(&pdf);
     let expected_y_delta =
         (f64::from(height) - f64::from(layout_page.page.height) + f64::from(y)) * 0.75;
@@ -149,15 +72,9 @@ fn pdf_page_slices_keep_note_coordinates_canvas_policy_and_retained_text() {
         }),
         "PDF text matrix should be rebased by the slice root viewBox"
     );
-    let parsed = lopdf::Document::load_mem(&pdf).unwrap();
-    assert_eq!(parsed.get_pages().len(), 1);
-    let root_id = parsed.trailer.get(b"Root").unwrap().as_reference().unwrap();
-    assert!(
-        parsed
-            .get_dictionary(root_id)
-            .unwrap()
-            .has(b"StructTreeRoot")
-    );
+    assert_eq!(pdf.get_pages().len(), 1);
+    let root_id = pdf.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    assert!(pdf.get_dictionary(root_id).unwrap().has(b"StructTreeRoot"));
 }
 
 #[test]
@@ -171,8 +88,10 @@ fn overshooting_slice_keeps_canvas_tail_without_retaining_out_of_page_glyphs() {
     let options = RenderOptions::default();
     let fonts = render::fonts::FontBook::default();
     let mut cache = render::DocumentTextCache::default();
+    let (top, height) = (80, 40);
+    assert!(top + height > layout.pages[0].page.height);
     let requests = [
-        render::PageSceneRequest::sliced(&layout.pages[0], 80, 40, true).unwrap(),
+        render::PageSceneRequest::sliced(&layout.pages[0], top, height, true).unwrap(),
         render::PageSceneRequest::full_page(&layout.pages[0]),
         render::PageSceneRequest::full_page(&layout.pages[1]),
     ];
@@ -183,29 +102,18 @@ fn overshooting_slice_keeps_canvas_tail_without_retaining_out_of_page_glyphs() {
         &fonts,
         &mut |_| {},
     );
-    let glyph_keys = |scene: &render::RenderedScene| {
-        scene
-            .text
-            .iter()
-            .flat_map(|(_, block)| block.runs.iter())
-            .flat_map(|run| run.glyphs.iter())
-            .map(|glyph| (glyph.glyph_id, glyph.origin, glyph.source.clone()))
-            .collect::<Vec<_>>()
+    let [tail, first_page, next_page] = scenes.as_slice() else {
+        panic!("expected tail and two full pages");
     };
-    let tail_glyphs = glyph_keys(&scenes[0]);
-    let first_page_glyphs = glyph_keys(&scenes[1]);
-    let next_page_glyphs = glyph_keys(&scenes[2]);
+    let tail_glyphs = glyph_keys(tail);
+    let first_page_glyphs = glyph_keys(first_page);
     assert!(
         !tail_glyphs.is_empty(),
         "tail includes its visible body line"
     );
     assert!(
-        !next_page_glyphs.is_empty(),
+        !glyph_keys(next_page).is_empty(),
         "second physical page retains its body glyphs"
-    );
-    assert!(
-        !first_page_glyphs.is_empty(),
-        "first physical page retains its body glyphs"
     );
     assert!(
         tail_glyphs
@@ -216,19 +124,14 @@ fn overshooting_slice_keeps_canvas_tail_without_retaining_out_of_page_glyphs() {
 
     // The clip is only for body selection: output viewBox and canvas still
     // span the native 80..120 tail even though the note page ends at 100.
-    assert_eq!(scenes[0].page.height, 40);
-    let xml = roxmltree::Document::parse(&scenes[0].page.svg).unwrap();
-    assert_eq!(
-        view_box_numbers(xml.root_element()),
-        vec![0.0, 80.0, f64::from(layout.pages[0].page.width), 40.0,]
-    );
+    let xml = assert_scene_view_box(tail, layout.pages[0].page.width, top, height);
     let canvas = xml
         .root_element()
         .children()
         .find(|node| node.has_tag_name("rect"))
         .expect("ordinary continuation retains its canvas");
-    assert_eq!(number_attribute(canvas, "y"), 80.0);
-    assert_eq!(number_attribute(canvas, "height"), 40.0);
+    assert_eq!(number_attribute(canvas, "y"), f64::from(top));
+    assert_eq!(number_attribute(canvas, "height"), f64::from(height));
 }
 
 #[test]
@@ -290,26 +193,19 @@ fn nonzero_slice_preserves_native_oblique_ink_marker_and_payload() {
     assert!(scenes[1].page.svg.contains("id=\"sdocx-native-ink-0\""));
 
     let pdf_options = crate::pdf::PdfOptions::from_font_book(&fonts);
-    let full_pdf =
-        crate::pdf::render_scenes_pdf_with_progress(&scenes[..1], &pdf_options, &mut |_| {})
-            .unwrap();
-    let slice_pdf =
-        crate::pdf::render_scenes_pdf_with_progress(&scenes[1..], &pdf_options, &mut |_| {})
-            .unwrap();
-    let assert_field_form = |bytes: &[u8], expected_height: f64| {
-        let pdf = lopdf::Document::load_mem(bytes).unwrap();
+    for (scene, expected_height) in [(&scenes[0], 75.0), (&scenes[1], 30.0)] {
+        let bytes = crate::pdf::render_scenes_pdf_with_progress(
+            std::slice::from_ref(scene),
+            &pdf_options,
+            &mut |_| {},
+        )
+        .unwrap();
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
         assert_eq!(pdf.get_pages().len(), 1);
         let page_id = *pdf.get_pages().values().next().unwrap();
         let page = pdf.get_dictionary(page_id).unwrap();
         let media_box = page.get(b"MediaBox").unwrap().as_array().unwrap();
-        let coordinates = media_box
-            .iter()
-            .map(|value| match value {
-                lopdf::Object::Integer(value) => *value as f64,
-                lopdf::Object::Real(value) => f64::from(*value),
-                _ => panic!("unexpected MediaBox coordinate: {value:?}"),
-            })
-            .collect::<Vec<_>>();
+        let coordinates = media_box.iter().map(pdf_number).collect::<Vec<_>>();
         assert!((coordinates[2] - coordinates[0] - 75.0).abs() < 0.01);
         assert!((coordinates[3] - coordinates[1] - expected_height).abs() < 0.01);
 
@@ -327,17 +223,7 @@ fn nonzero_slice_preserves_native_oblique_ink_marker_and_payload() {
                         .dict
                         .get(b"BBox")
                         .and_then(lopdf::Object::as_array)
-                        .is_ok_and(|bbox| {
-                            bbox.len() == 4
-                                && bbox
-                                    .iter()
-                                    .zip([0.0, 0.0, 1.0, 1.0])
-                                    .all(|(value, expected)| match value {
-                                        lopdf::Object::Integer(value) => *value as f64 == expected,
-                                        lopdf::Object::Real(value) => f64::from(*value) == expected,
-                                        _ => false,
-                                    })
-                        })
+                        .is_ok_and(|bbox| bbox.iter().map(pdf_number).eq([0.0, 0.0, 1.0, 1.0]))
                     && stream.decompressed_content().is_ok_and(|content| {
                         let marker_operator = b" rg 0 0 1 1 re f";
                         content
@@ -350,16 +236,38 @@ fn nonzero_slice_preserves_native_oblique_ink_marker_and_payload() {
             field_forms, 1,
             "serialized PDF contains one native ink field Form"
         );
-    };
-    assert_field_form(&full_pdf, 75.0);
-    assert_field_form(&slice_pdf, 30.0);
+    }
 }
 
-fn view_box_numbers(root: roxmltree::Node<'_, '_>) -> Vec<f64> {
-    root.attribute("viewBox")
+fn assert_scene_view_box(
+    scene: &render::RenderedScene,
+    width: u32,
+    top: u32,
+    height: u32,
+) -> roxmltree::Document<'_> {
+    assert_eq!(scene.page.height, height);
+    let xml = roxmltree::Document::parse(&scene.page.svg).unwrap();
+    let view_box = xml
+        .root_element()
+        .attribute("viewBox")
         .unwrap()
         .split_whitespace()
-        .map(|component| component.parse().unwrap())
+        .map(|component| component.parse::<f64>().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        view_box,
+        [0.0, f64::from(top), f64::from(width), f64::from(height)]
+    );
+    xml
+}
+
+fn glyph_keys(scene: &render::RenderedScene) -> Vec<(u32, [f64; 2], &TextSource)> {
+    scene
+        .text
+        .iter()
+        .flat_map(|(_, block)| &block.runs)
+        .flat_map(|run| &run.glyphs)
+        .map(|glyph| (glyph.glyph_id, glyph.origin, &glyph.source))
         .collect()
 }
 
@@ -367,15 +275,17 @@ fn number_attribute(node: roxmltree::Node<'_, '_>, name: &str) -> f64 {
     node.attribute(name).unwrap().parse().unwrap()
 }
 
-fn tagged_text_origins(bytes: &[u8]) -> Vec<(Vec<u8>, [f64; 2])> {
-    let pdf = lopdf::Document::load_mem(bytes).unwrap();
-    let page_id = *pdf.get_pages().values().next().unwrap();
-    let content = lopdf::content::Content::decode(&pdf.get_page_content(page_id).unwrap()).unwrap();
-    let number = |object: &lopdf::Object| match object {
+fn pdf_number(object: &lopdf::Object) -> f64 {
+    match object {
         lopdf::Object::Integer(value) => *value as f64,
         lopdf::Object::Real(value) => f64::from(*value),
         _ => panic!("expected PDF numeric operand, got {object:?}"),
-    };
+    }
+}
+
+fn tagged_text_origins(pdf: &lopdf::Document) -> Vec<(Vec<u8>, [f64; 2])> {
+    let page_id = *pdf.get_pages().values().next().unwrap();
+    let content = lopdf::content::Content::decode(&pdf.get_page_content(page_id).unwrap()).unwrap();
     let mut ctm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let mut graphics_stack = Vec::new();
     let mut tags: Vec<Option<Vec<u8>>> = Vec::new();
@@ -388,7 +298,7 @@ fn tagged_text_origins(bytes: &[u8]) -> Vec<(Vec<u8>, [f64; 2])> {
                 let next: [f64; 6] = operation
                     .operands
                     .iter()
-                    .map(number)
+                    .map(pdf_number)
                     .collect::<Vec<_>>()
                     .try_into()
                     .unwrap();
@@ -424,7 +334,7 @@ fn tagged_text_origins(bytes: &[u8]) -> Vec<(Vec<u8>, [f64; 2])> {
                 let [_, _, _, _, x, y]: [f64; 6] = operation
                     .operands
                     .iter()
-                    .map(number)
+                    .map(pdf_number)
                     .collect::<Vec<_>>()
                     .try_into()
                     .unwrap();

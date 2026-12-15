@@ -1,28 +1,26 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+
+#[path = "support/render_page.rs"]
+mod render_page;
+
+use render_page::preview_and_replay;
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectDiagnostic, ObjectDiagnosticKind,
-    ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType, Page, PageElement,
-    RenderedPage, RichTextBox, RichTextCodeBlock, RichTextObjectContent, RichTextObjectSpan,
+    ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType, Page, PageElement, RichTextBox,
+    RichTextCodeBlock, RichTextObjectContent, RichTextObjectSpan,
 };
+use svg_geometry::svg_text;
 
 fn text(value: &str, object_spans: Vec<RichTextObjectSpan>) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: value.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
         object_spans,
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..text_fixture::plain_text(value, BoundingBox::default(), 15.0)
     }
 }
 
@@ -85,36 +83,20 @@ fn document(value: &str, object_spans: Vec<RichTextObjectSpan>) -> Document {
     }
 }
 
-fn modes(document: &Document) -> [RenderedPage; 2] {
-    let layout = sdocx::layout_document(document);
-    [
-        sdocx::render_layout_page_svg(document, &layout, 0, &Default::default()).unwrap(),
-        sdocx::render_layout_page_replay_svg(document, &layout, 0, &Default::default()).unwrap(),
-    ]
-}
-
-fn selectable_text(svg: &str) -> String {
-    let xml = roxmltree::Document::parse(svg).unwrap();
-    xml.descendants()
-        .filter(|node| node.has_tag_name("tspan"))
-        .filter_map(|node| node.text())
-        .collect()
-}
-
 fn assert_no_object_paint(svg: &str) {
     let xml = roxmltree::Document::parse(svg).unwrap();
     assert!(
         !xml.descendants()
             .any(|node| node.attribute("data-sdocx-object") == Some("code-block"))
     );
-    assert!(!selectable_text(svg).contains("OBJECT CONTENT"));
+    assert!(!svg_text(svg).contains("OBJECT CONTENT"));
 }
 
 #[test]
 fn valid_solitary_object_is_painted_and_neighboring_paragraph_text_survives() {
-    for page in modes(&document("\u{fffc}\nA😀e\u{301}", vec![code(0)])) {
+    for page in preview_and_replay(&document("\u{fffc}\nA😀e\u{301}", vec![code(0)])) {
         assert!(page.object_diagnostics.is_empty());
-        assert_eq!(selectable_text(&page.svg), "OBJECT CONTENTA😀e\u{301}");
+        assert_eq!(svg_text(&page.svg), "OBJECT CONTENTA😀e\u{301}");
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
         assert!(
             xml.descendants()
@@ -125,7 +107,7 @@ fn valid_solitary_object_is_painted_and_neighboring_paragraph_text_survives() {
 
 #[test]
 fn empty_flow_text_still_reports_invalid_object_anchors() {
-    for page in modes(&document("", vec![code(0)])) {
+    for page in preview_and_replay(&document("", vec![code(0)])) {
         assert_eq!(
             page.object_diagnostics,
             vec![ObjectDiagnostic {
@@ -133,7 +115,7 @@ fn empty_flow_text_still_reports_invalid_object_anchors() {
                 kind: ObjectDiagnosticKind::InvalidAnchor,
             }]
         );
-        assert_eq!(selectable_text(&page.svg), "");
+        assert_eq!(svg_text(&page.svg), "");
         assert_no_object_paint(&page.svg);
     }
 }
@@ -150,7 +132,7 @@ fn malformed_and_nonreplacement_anchors_preserve_adjacent_unicode() {
         (1, ObjectDiagnosticKind::NonReplacementAnchor),
         (4, ObjectDiagnosticKind::NonReplacementAnchor),
     ] {
-        for page in modes(&document(source, vec![code(anchor)])) {
+        for page in preview_and_replay(&document(source, vec![code(anchor)])) {
             assert_eq!(
                 page.object_diagnostics,
                 vec![ObjectDiagnostic {
@@ -158,7 +140,7 @@ fn malformed_and_nonreplacement_anchors_preserve_adjacent_unicode() {
                     kind
                 }]
             );
-            assert_eq!(selectable_text(&page.svg), source);
+            assert_eq!(svg_text(&page.svg), source);
             assert_no_object_paint(&page.svg);
         }
     }
@@ -171,7 +153,7 @@ fn unsupported_content_and_invalid_geometry_preserve_source() {
         (unsupported(3), ObjectDiagnosticKind::UnsupportedContent),
         (invalid_bounds(3), ObjectDiagnosticKind::InvalidBounds),
     ] {
-        for page in modes(&document(source, vec![span])) {
+        for page in preview_and_replay(&document(source, vec![span])) {
             assert_eq!(
                 page.object_diagnostics,
                 vec![ObjectDiagnostic {
@@ -179,7 +161,7 @@ fn unsupported_content_and_invalid_geometry_preserve_source() {
                     kind
                 }]
             );
-            assert_eq!(selectable_text(&page.svg), source);
+            assert_eq!(svg_text(&page.svg), source);
             assert_no_object_paint(&page.svg);
         }
     }
@@ -211,8 +193,8 @@ fn oversized_native_geometry_does_not_discard_following_text() {
                 span
             })
             .collect();
-        for page in modes(&document(source, spans)) {
-            assert_eq!(selectable_text(&page.svg), source);
+        for page in preview_and_replay(&document(source, spans)) {
+            assert_eq!(svg_text(&page.svg), source);
             assert_eq!(
                 page.object_diagnostics,
                 (0..count)
@@ -230,10 +212,10 @@ fn oversized_native_geometry_does_not_discard_following_text() {
 #[test]
 fn mixed_valid_objects_paint_without_discarding_neighbor_text() {
     let source = "A😀\u{fffc}e\u{301}\u{fffc}B";
-    for page in modes(&document(source, vec![code(6), code(3)])) {
+    for page in preview_and_replay(&document(source, vec![code(6), code(3)])) {
         assert!(page.object_diagnostics.is_empty());
         assert_eq!(
-            selectable_text(&page.svg),
+            svg_text(&page.svg),
             "A😀e\u{301}BOBJECT CONTENTOBJECT CONTENT"
         );
         assert_eq!(
@@ -250,7 +232,7 @@ fn last_invalid_duplicate_does_not_resurrect_an_earlier_valid_object() {
         (invalid_bounds(0), ObjectDiagnosticKind::InvalidBounds),
     ] {
         let doc = document("\u{fffc}\nA😀e\u{301}", vec![code(0), last]);
-        for page in modes(&doc) {
+        for page in preview_and_replay(&doc) {
             assert_eq!(
                 page.object_diagnostics,
                 vec![ObjectDiagnostic {
@@ -258,7 +240,7 @@ fn last_invalid_duplicate_does_not_resurrect_an_earlier_valid_object() {
                     kind
                 }]
             );
-            assert_eq!(selectable_text(&page.svg), "\u{fffc}A😀e\u{301}");
+            assert_eq!(svg_text(&page.svg), "\u{fffc}A😀e\u{301}");
             assert_no_object_paint(&page.svg);
         }
     }
@@ -267,10 +249,12 @@ fn last_invalid_duplicate_does_not_resurrect_an_earlier_valid_object() {
 #[cfg(feature = "serde")]
 #[test]
 fn rendered_page_serializes_typed_object_diagnostics_without_losing_source() {
-    let page = modes(&document("A😀\u{fffc}B", vec![unsupported(3)]))
-        .into_iter()
-        .next()
-        .unwrap();
+    let page = sdocx::render_page_svg(
+        &document("A😀\u{fffc}B", vec![unsupported(3)]),
+        0,
+        &Default::default(),
+    )
+    .unwrap();
     let json = serde_json::to_value(&page).unwrap();
     assert_eq!(
         json["object_diagnostics"],
@@ -278,7 +262,7 @@ fn rendered_page_serializes_typed_object_diagnostics_without_losing_source() {
             { "anchor_utf16": 3, "kind": "UnsupportedContent" }
         ])
     );
-    let decoded: RenderedPage = serde_json::from_value(json).unwrap();
+    let decoded: sdocx::RenderedPage = serde_json::from_value(json).unwrap();
     assert_eq!(decoded, page);
-    assert_eq!(selectable_text(&decoded.svg), "A😀\u{fffc}B");
+    assert_eq!(svg_text(&decoded.svg), "A😀\u{fffc}B");
 }

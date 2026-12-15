@@ -140,6 +140,17 @@ fn inkpen_v4_opt_in_matches_replay_and_preserves_fallback() {
     let normal = render_document_svg(&source, &options)[0].svg.clone();
     assert_ne!(normal, baseline);
     assert!(normal.contains(r##"fill="#336699""##));
+    let layout = layout_document(&source);
+    let replay = render::render_layout_page_replay_svg(&source, &layout, 0, &options)
+        .unwrap()
+        .svg;
+    let render_defaults = RenderOptions::default();
+    #[cfg(feature = "pdf")]
+    let pdf = |doc: &crate::Document, opts: &RenderOptions| {
+        crate::render_document_pdf(doc, opts, &Default::default()).unwrap()
+    };
+    #[cfg(feature = "pdf")]
+    let normal_pdf = pdf(&source, &options);
     for scale in [0, 1, 9, u32::MAX] {
         let scaled = RenderOptions {
             inkpen_v4_output_scale: Some(scale),
@@ -153,21 +164,12 @@ fn inkpen_v4_opt_in_matches_replay_and_preserves_fallback() {
             ..options.clone()
         };
         assert_ne!(render_document_svg(&source, &scaled)[0].svg, normal);
-        let scaled_replay =
-            render::render_layout_page_replay_svg(&source, &layout_document(&source), 0, &scaled)
-                .unwrap()
-                .svg;
-        assert_ne!(
-            scaled_replay,
-            render::render_layout_page_replay_svg(&source, &layout_document(&source), 0, &options,)
-                .unwrap()
-                .svg
-        );
+        let scaled_replay = render::render_layout_page_replay_svg(&source, &layout, 0, &scaled)
+            .unwrap()
+            .svg;
+        assert_ne!(scaled_replay, replay);
         #[cfg(feature = "pdf")]
-        assert_ne!(
-            crate::render_document_pdf(&source, &scaled, &crate::PdfOptions::default()).unwrap(),
-            crate::render_document_pdf(&source, &options, &crate::PdfOptions::default()).unwrap(),
-        );
+        assert_ne!(pdf(&source, &scaled), normal_pdf);
     }
     let no_profile = RenderOptions {
         inkpen_v4_output_scale: Some(4),
@@ -180,36 +182,22 @@ fn inkpen_v4_opt_in_matches_replay_and_preserves_fallback() {
     };
     assert_eq!(render_document_svg(&source, &no_profile_3)[0].svg, baseline);
     #[cfg(feature = "pdf")]
-    assert_eq!(
-        crate::render_document_pdf(&source, &no_profile_3, &crate::PdfOptions::default()).unwrap(),
-        crate::render_document_pdf(
-            &source,
-            &RenderOptions::default(),
-            &crate::PdfOptions::default()
-        )
-        .unwrap()
-    );
+    assert_eq!(pdf(&source, &no_profile_3), pdf(&source, &render_defaults));
     let mut v1_source = source.clone();
     let mut v1_stroke = stroke.clone();
     v1_stroke.rendering.as_mut().unwrap().advanced_settings = None;
     v1_source.pages[0].objects = vec![v1_stroke.into()];
-    assert_eq!(
-        render_document_svg(&v1_source, &options)[0].svg,
-        render_document_svg(&v1_source, &no_profile)[0].svg,
-    );
+    let v1_base = render_document_svg(&v1_source, &options)[0].svg.clone();
+    assert_eq!(render_document_svg(&v1_source, &no_profile)[0].svg, v1_base);
     let v4_scale_3 = RenderOptions {
         inkpen_v4_output_scale: Some(3),
         ..options.clone()
     };
-    assert_eq!(
-        render_document_svg(&v1_source, &v4_scale_3)[0].svg,
-        render_document_svg(&v1_source, &options)[0].svg
-    );
+    assert_eq!(render_document_svg(&v1_source, &v4_scale_3)[0].svg, v1_base);
     let v1_options = RenderOptions {
         inkpen_v1_output_scale: Some(3),
         ..options.clone()
     };
-    let v1_base = render_document_svg(&v1_source, &options)[0].svg.clone();
     for scale in [2, 3, 4, 5, 6, 7, 8] {
         let scaled = RenderOptions {
             inkpen_v1_output_scale: Some(scale),
@@ -217,7 +205,6 @@ fn inkpen_v4_opt_in_matches_replay_and_preserves_fallback() {
         };
         assert_ne!(render_document_svg(&v1_source, &scaled)[0].svg, v1_base);
     }
-    assert_ne!(render_document_svg(&v1_source, &v1_options)[0].svg, v1_base);
     assert_eq!(render_document_svg(&source, &v1_options)[0].svg, normal);
     for scale in [0, 1, 9, u32::MAX] {
         let invalid = RenderOptions {
@@ -226,33 +213,15 @@ fn inkpen_v4_opt_in_matches_replay_and_preserves_fallback() {
         };
         assert_eq!(render_document_svg(&v1_source, &invalid)[0].svg, v1_base);
     }
-    assert_ne!(
-        render::render_layout_page_replay_svg(
-            &v1_source,
-            &layout_document(&v1_source),
-            0,
-            &v1_options
-        )
-        .unwrap()
-        .svg,
-        render::render_layout_page_replay_svg(
-            &v1_source,
-            &layout_document(&v1_source),
-            0,
-            &options
-        )
-        .unwrap()
-        .svg,
-    );
-    #[cfg(feature = "pdf")]
-    assert_ne!(
-        crate::render_document_pdf(&v1_source, &v1_options, &crate::PdfOptions::default()).unwrap(),
-        crate::render_document_pdf(&v1_source, &options, &crate::PdfOptions::default()).unwrap(),
-    );
-    let replay =
-        render::render_layout_page_replay_svg(&source, &layout_document(&source), 0, &options)
+    let v1_layout = layout_document(&v1_source);
+    let v1_replay = |opts| {
+        render::render_layout_page_replay_svg(&v1_source, &v1_layout, 0, opts)
             .unwrap()
-            .svg;
+            .svg
+    };
+    assert_ne!(v1_replay(&v1_options), v1_replay(&options));
+    #[cfg(feature = "pdf")]
+    assert_ne!(pdf(&v1_source, &v1_options), pdf(&v1_source, &options));
     assert!(replay.contains("data-replay-lengths"));
     assert!(replay.contains(r##"fill="#336699""##));
     stroke.rendering.as_mut().unwrap().properties.fixed_width = true;
@@ -261,7 +230,7 @@ fn inkpen_v4_opt_in_matches_replay_and_preserves_fallback() {
     unsupported.pages[0].objects = vec![stroke.into()];
     assert_eq!(
         render_document_svg(&unsupported, &options)[0].svg,
-        render_document_svg(&unsupported, &RenderOptions::default())[0].svg
+        render_document_svg(&unsupported, &render_defaults)[0].svg
     );
     assert!(
         prepare_page_inkpen(
@@ -273,26 +242,6 @@ fn inkpen_v4_opt_in_matches_replay_and_preserves_fallback() {
         )
         .is_some()
     );
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn inkpen_profile_missing_from_legacy_options_defaults_to_none() {
-    let mut legacy = serde_json::to_value(RenderOptions::default()).unwrap();
-    legacy.as_object_mut().unwrap().remove("inkpen_profile");
-    let options: RenderOptions = serde_json::from_value(legacy).unwrap();
-    assert!(options.inkpen_profile.is_none());
-    let profiled = RenderOptions {
-        inkpen_profile: Some(render::InkPenRenderProfile {
-            screen_width: 1920,
-            screen_height: 1080,
-        }),
-        ..RenderOptions::default()
-    };
-    let roundtrip: RenderOptions =
-        serde_json::from_value(serde_json::to_value(profiled).unwrap()).unwrap();
-    assert_eq!(roundtrip.inkpen_profile.unwrap().screen_width, 1920);
-    assert_eq!(roundtrip.inkpen_profile.unwrap().screen_height, 1080);
 }
 
 #[test]

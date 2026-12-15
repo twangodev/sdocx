@@ -14,7 +14,7 @@ enum Context {
     Flow,
 }
 
-fn render(context: Context, source: &str, width: u32, replay: bool) -> RenderedPage {
+fn render_modes(context: Context, source: &str, width: u32) -> [RenderedPage; 2] {
     let mut text = RichTextBox {
         color: Some(Color { r: 0, g: 0, b: 0 }),
         spans: vec![RichTextSpan {
@@ -60,13 +60,14 @@ fn render(context: Context, source: &str, width: u32, replay: bool) -> RenderedP
         }],
     };
     let layout = sdocx::layout_document(&document);
-    if replay {
-        sdocx::render_layout_page_replay_svg(&document, &layout, 0, &Default::default())
-    } else {
-        sdocx::render_layout_page_svg(&document, &layout, 0, &Default::default())
-    }
-    .unwrap()
+    [
+        sdocx::render_layout_page_svg(&document, &layout, 0, &Default::default()).unwrap(),
+        sdocx::render_layout_page_replay_svg(&document, &layout, 0, &Default::default()).unwrap(),
+    ]
 }
+
+const CONTEXTS: [Context; 2] = [Context::Placed, Context::Flow];
+const EVEN_CONTROLS: [(char, char); 2] = [('\u{202d}', '\u{202c}'), ('\u{2066}', '\u{2069}')];
 
 fn diagnostic(page: &RenderedPage, kind: TextDiagnosticKind, scalar: char) -> bool {
     page.text_diagnostics
@@ -74,88 +75,85 @@ fn diagnostic(page: &RenderedPage, kind: TextDiagnosticKind, scalar: char) -> bo
         .any(|issue| issue.kind == kind && issue.codepoints.contains(&u32::from(scalar)))
 }
 
+fn spans<'a, 'input>(
+    xml: &'a roxmltree::Document<'input>,
+) -> impl Iterator<Item = roxmltree::Node<'a, 'input>> {
+    xml.descendants().filter(|node| node.has_tag_name("tspan"))
+}
+
+fn assert_source(xml: &roxmltree::Document<'_>, expected: &str) {
+    assert_eq!(
+        spans(xml)
+            .filter_map(|node| node.text())
+            .collect::<String>(),
+        expected
+    );
+}
+
+fn baseline(xml: &roxmltree::Document<'_>, scalar: char) -> f64 {
+    let span = span_containing(xml, scalar);
+    number(span, "y")
+}
+
+fn span_containing<'a, 'input>(
+    xml: &'a roxmltree::Document<'input>,
+    scalar: char,
+) -> roxmltree::Node<'a, 'input> {
+    spans(xml)
+        .find(|node| node.text().is_some_and(|text| text.contains(scalar)))
+        .unwrap()
+}
+
+fn number(node: roxmltree::Node<'_, '_>, attribute: &str) -> f64 {
+    node.attribute(attribute).unwrap().parse().unwrap()
+}
+
+fn backgrounds<'a, 'input>(
+    xml: &'a roxmltree::Document<'input>,
+) -> impl Iterator<Item = roxmltree::Node<'a, 'input>> {
+    xml.descendants()
+        .filter(|node| node.has_tag_name("rect") && node.attribute("fill") == Some("#00ff00"))
+}
+
+fn background_at<'a, 'input>(
+    xml: &'a roxmltree::Document<'input>,
+    baseline: f64,
+) -> Option<roxmltree::Node<'a, 'input>> {
+    backgrounds(xml).find(|&node| (number(node, "y") - (baseline - 20.0)).abs() < 0.0001)
+}
+
+fn close(actual: f64, expected: f64) {
+    assert!((actual - expected).abs() < 0.0001, "{actual} != {expected}");
+}
+
 #[test]
 fn wrapped_even_override_and_isolate_keep_proven_positions_and_backgrounds() {
-    for context in [Context::Placed, Context::Flow] {
-        for replay in [false, true] {
-            for (open, close) in [('\u{202d}', '\u{202c}'), ('\u{2066}', '\u{2069}')] {
-                let source = format!("A{open}BC{close}Z");
-                let page = render(context, &source, 14, replay);
+    for context in CONTEXTS {
+        for (open, close_control) in EVEN_CONTROLS {
+            let source = format!("A{open}BC{close_control}Z");
+            for page in render_modes(context, &source, 14) {
                 assert!(
                     page.text_diagnostics.is_empty(),
                     "{context:?} {source:?}: {:?}",
                     page.text_diagnostics
                 );
                 let xml = roxmltree::Document::parse(&page.svg).unwrap();
-                let spans: Vec<_> = xml
-                    .descendants()
-                    .filter(|node| node.has_tag_name("tspan"))
-                    .collect();
-                assert_eq!(
-                    spans
-                        .iter()
-                        .filter_map(|node| node.text())
-                        .collect::<String>(),
-                    source
-                );
-                let first = spans
-                    .iter()
-                    .find(|node| node.text().is_some_and(|text| text.contains('B')))
-                    .unwrap();
-                let continuation = spans
-                    .iter()
-                    .find(|node| node.text().is_some_and(|text| text.contains('C')))
-                    .unwrap();
-                let y = |node: &roxmltree::Node<'_, '_>| {
-                    node.attribute("y").unwrap().parse::<f64>().unwrap()
-                };
-                assert!(y(continuation) > y(first));
-                assert!((y(continuation) - y(first) - 27.0).abs() < 0.0001);
+                assert_source(&xml, &source);
+                let continuation = span_containing(&xml, 'C');
+                let continued_baseline = number(continuation, "y");
+                close(continued_baseline - baseline(&xml, 'B'), 27.0);
                 let left = match context {
                     Context::Placed => 10.0,
                     Context::Flow => 48.0,
                 };
-                assert!(
-                    (continuation
-                        .attribute("x")
-                        .unwrap()
-                        .split_whitespace()
-                        .next()
-                        .unwrap()
-                        .parse::<f64>()
-                        .unwrap()
-                        - left)
-                        .abs()
-                        < 0.0001
-                );
-                let background = xml
-                    .descendants()
-                    .find(|node| {
-                        node.has_tag_name("rect")
-                            && node.attribute("fill") == Some("#00ff00")
-                            && (y(node) - (y(continuation) - 20.0)).abs() < 0.0001
-                    })
+                let x = svgtypes::NumberListParser::from(continuation.attribute("x").unwrap())
+                    .next()
+                    .unwrap()
                     .unwrap();
-                assert!(
-                    (background
-                        .attribute("width")
-                        .unwrap()
-                        .parse::<f64>()
-                        .unwrap()
-                        - f64::from(1302.0_f32 / 100.0))
-                    .abs()
-                        < 0.0001
-                );
-                assert!(
-                    (background
-                        .attribute("height")
-                        .unwrap()
-                        .parse::<f64>()
-                        .unwrap()
-                        - 27.0)
-                        .abs()
-                        < 0.0001
-                );
+                close(x, left);
+                let background = background_at(&xml, continued_baseline).unwrap();
+                close(number(background, "width"), f64::from(1302.0_f32 / 100.0));
+                close(number(background, "height"), 27.0);
             }
         }
     }
@@ -163,40 +161,26 @@ fn wrapped_even_override_and_isolate_keep_proven_positions_and_backgrounds() {
 
 #[test]
 fn unclosed_override_stops_at_each_native_cr_and_lf_boundary() {
-    for context in [Context::Placed, Context::Flow] {
-        for replay in [false, true] {
-            let page = render(context, "\u{202d}B\rC\nD\r\nE", 100, replay);
+    for context in CONTEXTS {
+        for page in render_modes(context, "\u{202d}B\rC\nD\r\nE", 100) {
             assert!(
                 page.text_diagnostics.is_empty(),
                 "{context:?}: {:?}",
                 page.text_diagnostics
             );
             let xml = roxmltree::Document::parse(&page.svg).unwrap();
-            assert_eq!(
-                xml.descendants()
-                    .filter(|node| node.has_tag_name("tspan"))
-                    .filter_map(|node| node.text())
-                    .collect::<String>(),
-                "\u{202d}BCDE"
-            );
-            assert_eq!(
-                xml.descendants()
-                    .filter(|node| node.has_tag_name("rect")
-                        && node.attribute("fill") == Some("#00ff00"))
-                    .count(),
-                4
-            );
+            assert_source(&xml, "\u{202d}BCDE");
+            assert_eq!(backgrounds(&xml).count(), 4);
         }
     }
 }
 
 #[test]
 fn unproven_continuation_keeps_the_guard_from_an_earlier_line() {
-    for context in [Context::Placed, Context::Flow] {
-        for replay in [false, true] {
-            for (open, close) in [('\u{202d}', '\u{202c}'), ('\u{2066}', '\u{2069}')] {
-                let source = format!("A{open}BB C中{close}Z");
-                let page = render(context, &source, 30, replay);
+    for context in CONTEXTS {
+        for (open, close_control) in EVEN_CONTROLS {
+            let source = format!("A{open}BB C中{close_control}Z");
+            for page in render_modes(context, &source, 30) {
                 assert!(diagnostic(&page, TextDiagnosticKind::MissingGlyphs, '中'));
                 assert!(
                     diagnostic(&page, TextDiagnosticKind::UnsupportedGlyphPositioning, 'C'),
@@ -204,31 +188,11 @@ fn unproven_continuation_keeps_the_guard_from_an_earlier_line() {
                     page.text_diagnostics
                 );
                 let xml = roxmltree::Document::parse(&page.svg).unwrap();
-                let spans: Vec<_> = xml
-                    .descendants()
-                    .filter(|node| node.has_tag_name("tspan"))
-                    .collect();
-                assert_eq!(
-                    spans
-                        .iter()
-                        .filter_map(|node| node.text())
-                        .collect::<String>(),
-                    source
-                );
-                let containing = |scalar| {
-                    spans
-                        .iter()
-                        .find(|node| node.text().is_some_and(|text| text.contains(scalar)))
-                        .unwrap()
-                };
-                let y = |node: &roxmltree::Node<'_, '_>| {
-                    node.attribute("y").unwrap().parse::<f64>().unwrap()
-                };
-                assert_eq!(y(containing('C')), y(containing('中')));
-                assert!(y(containing('C')) > y(containing(open)));
-                assert!(!xml.descendants().any(|node| node.has_tag_name("rect")
-                    && node.attribute("fill") == Some("#00ff00")
-                    && (y(&node) - (y(containing('C')) - 20.0)).abs() < 0.0001));
+                assert_source(&xml, &source);
+                let continued_baseline = baseline(&xml, 'C');
+                assert_eq!(continued_baseline, baseline(&xml, '中'));
+                assert!(continued_baseline > baseline(&xml, open));
+                assert!(background_at(&xml, continued_baseline).is_none());
             }
         }
     }
@@ -236,10 +200,10 @@ fn unproven_continuation_keeps_the_guard_from_an_earlier_line() {
 
 #[test]
 fn fallback_after_cr_or_lf_does_not_inherit_the_previous_paragraph_override() {
-    for context in [Context::Placed, Context::Flow] {
-        for replay in [false, true] {
-            for separator in ["\r", "\n", "\r\n"] {
-                let page = render(context, &format!("\u{202d}B{separator}C中"), 100, replay);
+    for context in CONTEXTS {
+        for separator in ["\r", "\n", "\r\n"] {
+            let source = format!("\u{202d}B{separator}C中");
+            for page in render_modes(context, &source, 100) {
                 assert!(diagnostic(&page, TextDiagnosticKind::MissingGlyphs, '中'));
                 assert!(
                     !page.text_diagnostics.iter().any(|issue| matches!(
@@ -251,22 +215,7 @@ fn fallback_after_cr_or_lf_does_not_inherit_the_previous_paragraph_override() {
                     page.text_diagnostics
                 );
                 let xml = roxmltree::Document::parse(&page.svg).unwrap();
-                let continuation = xml
-                    .descendants()
-                    .find(|node| {
-                        node.has_tag_name("tspan")
-                            && node.text().is_some_and(|text| text.contains('C'))
-                    })
-                    .unwrap();
-                let baseline = continuation.attribute("y").unwrap().parse::<f64>().unwrap();
-                assert!(xml.descendants().any(|node| {
-                    node.has_tag_name("rect")
-                        && node.attribute("fill") == Some("#00ff00")
-                        && (node.attribute("y").unwrap().parse::<f64>().unwrap()
-                            - (baseline - 20.0))
-                            .abs()
-                            < 0.0001
-                }));
+                assert!(background_at(&xml, baseline(&xml, 'C')).is_some());
             }
         }
     }

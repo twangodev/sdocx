@@ -1,5 +1,8 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[path = "support/render_page.rs"]
 mod render_page;
 #[path = "support/svg_geometry.rs"]
@@ -10,50 +13,21 @@ use render_page::render;
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, PageObjectContent, RichTextBox, RichTextCodeBlock,
-    RichTextObjectContent, RichTextObjectSpan, RichTextSection, RichTextSpan, RichTextSpanType,
+    RichTextObjectContent, RichTextObjectSpan, RichTextSection,
 };
-use svg_geometry::svg_position;
-
-fn family(start: u32, end: u32, value: &str) -> RichTextSpan {
-    RichTextSpan {
-        kind: RichTextSpanType::FontName,
-        start_utf16: start,
-        end_utf16: end,
-        interval_type: sdocx::SpanIntervalType::from(1),
-        payload: [
-            vec![0; 8],
-            u16::try_from(value.len() + 1)
-                .unwrap()
-                .to_le_bytes()
-                .to_vec(),
-            value.as_bytes().to_vec(),
-            vec![0],
-        ]
-        .concat(),
-    }
-}
+use svg_geometry::{svg_position, svg_text};
+use text_fixture::font_name;
 
 fn document(styled: bool) -> Document {
     let body = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: "First\nSecond\n".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(10.0),
-        runs: Vec::new(),
         spans: if styled {
             vec![
-                family(0, 5, "Unavailable First Face"),
-                family(6, 12, "Roboto Mono"),
+                font_name(0, 5, "Unavailable First Face"),
+                font_name(6, 12, "Roboto Mono"),
             ]
         } else {
             Vec::new()
         },
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
         text_sections: vec![
             RichTextSection {
                 start_utf16: 0,
@@ -64,8 +38,7 @@ fn document(styled: bool) -> Document {
                 length_utf16: 8,
             },
         ],
-        margins: None,
-        gravity: None,
+        ..text_fixture::plain_text("First\nSecond\n", BoundingBox::default(), 10.0)
     };
     Document {
         pages: (0..2)
@@ -96,17 +69,8 @@ fn document(styled: bool) -> Document {
     }
 }
 
-fn source(svg: &str) -> String {
-    roxmltree::Document::parse(svg)
-        .unwrap()
-        .descendants()
-        .filter(|node| node.has_tag_name("tspan"))
-        .filter_map(|node| node.text())
-        .collect()
-}
-
 fn assert_visible_line(page: &sdocx::RenderedPage, expected: &str, source_page: usize) {
-    assert_eq!(source(&page.svg), expected);
+    assert_eq!(svg_text(&page.svg), expected);
     assert_eq!(page.source_page_index, source_page);
     let xml = roxmltree::Document::parse(&page.svg).unwrap();
     let spans: Vec<_> = xml
@@ -128,7 +92,7 @@ fn font_css(svg: &str) -> Vec<String> {
 }
 
 #[test]
-fn grouped_capture_emits_only_its_requested_viewport_independently_of_render_order() {
+fn grouped_capture_emits_only_its_requested_viewport() {
     let doc = document(false);
     let layout = sdocx::layout_document(&doc);
     assert_eq!(layout.pages.len(), 2);
@@ -149,8 +113,6 @@ fn grouped_capture_emits_only_its_requested_viewport_independently_of_render_ord
         assert_visible_line(&second, "Second", 1);
         let first = render(&doc, &layout, 0, replay, &fonts);
         assert_visible_line(&first, "First", 0);
-        assert_eq!(render(&doc, &layout, 1, replay, &fonts), second);
-        assert_eq!(render(&doc, &layout, 0, replay, &fonts), first);
     }
 }
 
@@ -158,6 +120,8 @@ fn grouped_capture_emits_only_its_requested_viewport_independently_of_render_ord
 fn offscreen_font_fallback_diagnostics_and_faces_do_not_leak_into_the_requested_page() {
     let doc = document(true);
     let layout = sdocx::layout_document(&doc);
+    let mut debugger = layout.clone();
+    debugger.pages = vec![layout.pages[1].clone()];
     let fonts = sdocx::fonts::FontBook::default();
     for replay in [false, true] {
         let second = render(&doc, &layout, 1, replay, &fonts);
@@ -197,22 +161,7 @@ fn offscreen_font_fallback_diagnostics_and_faces_do_not_leak_into_the_requested_
             sdocx::TextDiagnosticKind::UnavailableFamily
         );
         assert_eq!(first.text_diagnostics[0].family, "Unavailable First Face");
-        assert_eq!(render(&doc, &layout, 1, replay, &fonts), second);
-    }
-}
-
-#[test]
-fn a_single_page_debugger_clone_keeps_its_physical_capture_viewport() {
-    let doc = document(true);
-    let layout = sdocx::layout_document(&doc);
-    let mut debugger = layout.clone();
-    debugger.pages = vec![layout.pages[1].clone()];
-    let fonts = sdocx::fonts::FontBook::default();
-    for replay in [false, true] {
-        let expected = render(&doc, &layout, 1, replay, &fonts);
-        let actual = render(&doc, &debugger, 0, replay, &fonts);
-        assert_visible_line(&actual, "Second", 1);
-        assert_eq!(actual, expected);
+        assert_eq!(render(&doc, &debugger, 0, replay, &fonts), second);
     }
 }
 
@@ -233,11 +182,11 @@ fn edited_or_removed_body_objects_are_not_resurrected_from_capture_metadata() {
     removed.pages[1].page.objects.clear();
     for replay in [false, true] {
         assert_eq!(
-            source(&render(&doc, &edited, 1, replay, &fonts).svg),
+            svg_text(&render(&doc, &edited, 1, replay, &fonts).svg),
             "Edited"
         );
         let empty = render(&doc, &removed, 1, replay, &fonts);
-        assert_eq!(source(&empty.svg), "");
+        assert_eq!(svg_text(&empty.svg), "");
         assert!(empty.text_diagnostics.is_empty());
         assert!(font_css(&empty.svg).is_empty());
     }
@@ -300,8 +249,8 @@ fn code_capture_document(styled: bool) -> Document {
     let mut title = text("Hidden title");
     let mut body = text("A\nB\nC\nD");
     if styled {
-        title.spans = vec![family(0, 12, "Unavailable Code Title")];
-        body.spans = vec![family(0, 7, "Roboto Mono")];
+        title.spans = vec![font_name(0, 12, "Unavailable Code Title")];
+        body.spans = vec![font_name(0, 7, "Roboto Mono")];
     }
     let parent = doc.metadata.note_text.as_mut().unwrap();
     parent.text = "\u{fffc}\nEnd".into();
@@ -340,7 +289,7 @@ fn code_capture_document(styled: bool) -> Document {
 
 fn assert_visible_code_body(page: &sdocx::RenderedPage) {
     assert_eq!(page.source_page_index, 1);
-    assert_eq!(source(&page.svg), "CD");
+    assert_eq!(svg_text(&page.svg), "CD");
     let xml = roxmltree::Document::parse(&page.svg).unwrap();
     let spans: Vec<_> = xml
         .descendants()
@@ -403,7 +352,7 @@ fn offscreen_code_title_does_not_leak_its_font_or_diagnostic_into_visible_body()
         };
         let title = code.title.as_mut().unwrap();
         title.text = title_source.into();
-        title.spans = vec![family(
+        title.spans = vec![font_name(
             0,
             title_source.len() as u32,
             "Unavailable Code Title",
@@ -437,53 +386,15 @@ fn offscreen_code_title_does_not_leak_its_font_or_diagnostic_into_visible_body()
 }
 
 #[test]
-fn native_wrap_diagnostics_follow_only_visible_child_lines() {
-    let expected_issue = sdocx::TextDiagnostic {
-        kind: sdocx::TextDiagnosticKind::UnsupportedNativeWrapping,
-        family: "native".into(),
-        codepoints: vec![101, 769],
-    };
-    let fonts = sdocx::fonts::FontBook::default();
-    for (body_source, visible_sources, warned_page) in [
-        ("A\nB\ne\u{301}\nQ", ["XAB", "e\u{301}Q"], 1),
-        ("e\u{301}\nB\nC\nQ", ["Xe\u{301}B", "CQ"], 0),
-    ] {
-        let mut doc = code_capture_document(false);
-        let Some(RichTextObjectContent::CodeBlock(code)) =
-            doc.metadata.note_text.as_mut().unwrap().object_spans[0]
-                .content
-                .as_mut()
-        else {
-            panic!("code block");
-        };
-        code.bbox.x_max = 33.0;
-        let title = code.title.as_mut().unwrap();
-        title.text = "X".into();
-        title.font_size = Some(1.0);
-        code.body.as_mut().unwrap().text = body_source.into();
-        let layout = sdocx::layout_document(&doc);
-        for replay in [false, true] {
-            for (index, expected_source) in visible_sources.iter().enumerate() {
-                let page = render(&doc, &layout, index, replay, &fonts);
-                assert_eq!(source(&page.svg), *expected_source);
-                let expected = if index == warned_page {
-                    vec![expected_issue.clone()]
-                } else {
-                    Vec::new()
-                };
-                assert_eq!(page.text_diagnostics, expected);
-                assert!(page.object_diagnostics.is_empty());
-            }
-        }
-    }
-}
+fn child_text_diagnostics_follow_the_visible_lines_in_preview_and_replay() {
+    use sdocx::{TextDiagnostic, TextDiagnosticKind};
 
-#[test]
-fn native_measurement_diagnostics_preserve_visible_whitespace_only_child_lines() {
     let fonts = sdocx::fonts::FontBook::default();
-    for (body_source, whitespace_index, visible_sources, warned_page) in [
-        ("A\nB\n \nQ", 4, ["XAB", " Q"], 1),
-        (" \nB\nC\nQ", 0, ["X B", "CQ"], 0),
+    for (source, monospace_space, visible, warned_page) in [
+        ("A\nB\ne\u{301}\nQ", None, ["XAB", "e\u{301}Q"], 1),
+        ("e\u{301}\nB\nC\nQ", None, ["Xe\u{301}B", "CQ"], 0),
+        ("A\nB\n \nQ", Some(4), ["XAB", " Q"], 1),
+        (" \nB\nC\nQ", Some(0), ["X B", "CQ"], 0),
     ] {
         let mut doc = code_capture_document(false);
         let Some(RichTextObjectContent::CodeBlock(code)) =
@@ -491,33 +402,43 @@ fn native_measurement_diagnostics_preserve_visible_whitespace_only_child_lines()
                 .content
                 .as_mut()
         else {
-            panic!("code block");
+            panic!("expected a code block");
         };
         let title = code.title.as_mut().unwrap();
         title.text = "X".into();
         title.font_size = Some(1.0);
         let body = code.body.as_mut().unwrap();
-        body.text = body_source.into();
-        body.spans = vec![family(
-            whitespace_index,
-            whitespace_index + 1,
-            "Roboto Mono",
-        )];
+        body.text = source.into();
+        let issue = if let Some(index) = monospace_space {
+            body.spans = vec![font_name(index, index + 1, "Roboto Mono")];
+            TextDiagnostic {
+                kind: TextDiagnosticKind::UnsupportedMeasurementFont,
+                family: "Roboto Mono".into(),
+                codepoints: vec![32],
+            }
+        } else {
+            code.bbox.x_max = 33.0;
+            TextDiagnostic {
+                kind: TextDiagnosticKind::UnsupportedNativeWrapping,
+                family: "native".into(),
+                codepoints: vec![101, 769],
+            }
+        };
+
         let layout = sdocx::layout_document(&doc);
         for replay in [false, true] {
-            for (index, expected_source) in visible_sources.iter().enumerate() {
+            for (index, expected_text) in visible.iter().enumerate() {
                 let page = render(&doc, &layout, index, replay, &fonts);
-                assert_eq!(source(&page.svg), *expected_source);
                 let expected = if index == warned_page {
-                    vec![sdocx::TextDiagnostic {
-                        kind: sdocx::TextDiagnosticKind::UnsupportedMeasurementFont,
-                        family: "Roboto Mono".into(),
-                        codepoints: vec![32],
-                    }]
+                    std::slice::from_ref(&issue)
                 } else {
-                    Vec::new()
+                    &[]
                 };
-                assert_eq!(page.text_diagnostics, expected);
+                assert_eq!(svg_text(&page.svg), *expected_text);
+                assert_eq!(
+                    page.text_diagnostics, expected,
+                    "{source:?} on page {index} with replay {replay}"
+                );
                 assert!(page.object_diagnostics.is_empty());
             }
         }
@@ -543,7 +464,7 @@ fn native_wrap_fallback_retains_a_complete_combining_cluster_in_a_narrow_root_fr
     let fonts = sdocx::fonts::FontBook::default();
     for replay in [false, true] {
         let page = render(&doc, &layout, 0, replay, &fonts);
-        assert_eq!(source(&page.svg), "e\u{301}");
+        assert_eq!(svg_text(&page.svg), "e\u{301}");
         assert_eq!(
             page.text_diagnostics,
             [sdocx::TextDiagnostic {

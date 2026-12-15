@@ -30,9 +30,16 @@ describe('BrowserDocumentSession WASM compatibility', () => {
 			dispose: vi.fn(),
 			free: vi.fn()
 		});
+		const pageIndices = [0];
+		const readIndices = vi.fn(() => {
+			throw new Error('Page indices were read');
+		});
+		Object.defineProperty(pageIndices, Symbol.iterator, { value: readIndices });
+
 		expect(() => session.renderPage(0, 'auto')).toThrow(/enable SVG rendering reports/);
-		await expect(session.exportPdf([0], 'auto')).rejects.toThrow(/enable PDF rendering reports/);
-		session.dispose();
+		await expect(session.exportPdf(pageIndices, 'auto')).rejects.toThrow(/enable PDF rendering reports/);
+		await expect(session.exportPdf(pageIndices, 'auto', vi.fn())).rejects.toThrow(/enable live progress/);
+		expect(readIndices).not.toHaveBeenCalled();
 	});
 
 	it('requires the progress entry points when a listener is supplied', async () => {
@@ -51,24 +58,6 @@ describe('BrowserDocumentSession WASM compatibility', () => {
 		await expect(session.exportPdf([0], 'auto', onProgress)).rejects.toThrow(/enable live progress/);
 		expect(render).not.toHaveBeenCalled();
 		expect(onProgress).not.toHaveBeenCalled();
-	});
-
-	it('checks PDF export availability before reading page indices', async () => {
-		const session = sessionFrom({
-			page_count: 1,
-			inspection: () => ({}),
-			dispose: vi.fn(),
-			free: vi.fn()
-		});
-		const pageIndices = [0];
-		const readIndices = vi.fn(() => {
-			throw new Error('Page indices were read');
-		});
-		Object.defineProperty(pageIndices, Symbol.iterator, { value: readIndices });
-
-		await expect(session.exportPdf(pageIndices, 'auto')).rejects.toThrow(/enable PDF rendering reports/);
-		await expect(session.exportPdf(pageIndices, 'auto', vi.fn())).rejects.toThrow(/enable live progress/);
-		expect(readIndices).not.toHaveBeenCalled();
 	});
 
 	it('forwards progress with the WASM receiver and still validates the report', () => {

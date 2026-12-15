@@ -1,4 +1,4 @@
-use super::super::super::{TextContext, TextDiagnosticKind, TextSettings};
+use super::super::super::{SourceOwner, TextContext, TextDiagnosticKind, TextSettings};
 use super::super::tests::{image, text};
 use super::*;
 use crate::fonts::FontBook;
@@ -252,7 +252,7 @@ fn default_native_exact_fit_uses_f32_budget_boundaries() {
 }
 
 #[test]
-fn supplied_zero_surrogate_slots_preserve_source_and_diagnose_owner_cuts() {
+fn supplied_surrogate_slots_preserve_source_when_native_selection_fails() {
     let content = text("A😀B");
     let settings = TextSettings::resolved();
     let styled = StyledText::new(&content, TextContext::Flow, settings);
@@ -261,7 +261,7 @@ fn supplied_zero_surrogate_slots_preserve_source_and_diagnose_owner_cuts() {
     let mut wrapper = ParagraphWrapper::new(
         &styled,
         0..3,
-        10.0,
+        30.0,
         RenderTheme::for_canvas(false),
         None,
         &renderer,
@@ -290,58 +290,27 @@ fn supplied_zero_surrogate_slots_preserve_source_and_diagnose_owner_cuts() {
     let safe = wrapper.candidate(10.0, |_| {}).unwrap().unwrap();
     assert_eq!(safe.source, 0..1);
     assert!(safe.unsupported_native_wrapping());
-    assert!(
-        renderer
-            .diagnostics()
-            .iter()
-            .any(|issue| issue.kind == TextDiagnosticKind::UnsupportedNativeWrapping)
-    );
-}
+    let diagnosed = |source| {
+        let owner = Some(SourceOwner::Text(source));
+        renderer.scoped_diagnostics().iter().any(|issue| {
+            issue.owner == owner
+                && issue.diagnostic.kind == TextDiagnosticKind::UnsupportedNativeWrapping
+        })
+    };
+    assert!(diagnosed(0..3));
 
-#[test]
-fn narrowed_native_no_block_uses_diagnosed_policy_without_exhausting_source() {
-    let content = text("ABC");
-    let settings = TextSettings::resolved();
-    let styled = StyledText::new(&content, TextContext::Flow, settings);
-    let fonts = FontBook::default();
-    let renderer = TextRenderer::new(settings, &fonts);
-    let mut wrapper = ParagraphWrapper::new(
-        &styled,
-        0..3,
-        30.0,
-        RenderTheme::for_canvas(false),
-        None,
-        &renderer,
-        ObjectMeasurementContext::Frame,
-    )
-    .unwrap();
-    wrapper.native_slots = Some(NativeParagraphSlots {
-        entries: NativeWrapEntries::new(supplied_entries(&[(10.0, 3), (12.0, 3), (8.0, 3)]), None)
-            .unwrap(),
-        origin_utf16: 0,
-    });
-    assert_eq!(
-        wrapper
-            .native_slots
-            .as_ref()
-            .unwrap()
-            .select(&styled, 0..3, 5.0, 30.0)
-            .unwrap(),
-        None
-    );
-    let mut retained = Vec::new();
-    while let Some(line) = wrapper.candidate(5.0, |_| {}).unwrap() {
+    // Make the leading slot of each scalar too wide for the narrowed region.
+    let slots = wrapper.native_slots.as_mut().unwrap();
+    slots.entries.update_advance(1, 10.0).unwrap();
+    assert_eq!(slots.select(&styled, 0..3, 5.0, 30.0).unwrap(), None);
+    for source in [0..1, 1..2, 2..3] {
+        let line = wrapper.candidate(5.0, |_| {}).unwrap().unwrap();
         assert!(line.unsupported_native_wrapping());
-        retained.push(line.source.clone());
+        assert_eq!(line.source, source);
         wrapper.commit(line.source.end);
     }
-    assert_eq!(retained, [0..1, 1..2, 2..3]);
-    assert!(
-        renderer
-            .diagnostics()
-            .iter()
-            .any(|issue| issue.kind == TextDiagnosticKind::UnsupportedNativeWrapping)
-    );
+    assert!(wrapper.candidate(5.0, |_| {}).unwrap().is_none());
+    assert!(diagnosed(1..3));
 }
 
 #[test]

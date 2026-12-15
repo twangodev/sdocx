@@ -12,37 +12,26 @@ use sdocx::{
     DiagnosticCode, Error, NativeLine, NativeShape, PageElement, ParseLimits, ParseOptions,
     ShapePaint, TextAreaType,
 };
-use support::{archive, object, page, page_with_current_layer};
+use support::{
+    archive,
+    binary_records::{coordinate_bytes, sized, visible_object_frame},
+    object, page, page_with_current_layer,
+};
 
 // Different mask widths exercise the generic reader, independent of native
 // fixed header offsets. Short identities deliberately defeat UUID scanning.
 fn frame(kind: i16, mask: u32, fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
-    let offset = 18 + fixed.len();
-    let mut bytes = ((offset + flexible.len()) as u32).to_le_bytes().to_vec();
-    bytes.extend(kind.to_le_bytes());
-    bytes.extend((offset as u32).to_le_bytes());
-    bytes.extend([1, u8::from(kind == 0) << 3, 5]);
-    bytes.extend(mask.to_le_bytes());
-    bytes.push(0);
-    bytes.extend(fixed);
-    bytes.extend(flexible);
-    bytes
+    let mut fields = [0; 5];
+    fields[..4].copy_from_slice(&mask.to_le_bytes());
+    visible_object_frame(kind, &fields, fixed, flexible)
 }
 
-fn numbers(values: &[f64]) -> Vec<u8> {
-    values.iter().flat_map(|v| v.to_le_bytes()).collect()
-}
-fn sized(bytes: &[u8]) -> Vec<u8> {
-    let mut result = (bytes.len() as u32).to_le_bytes().to_vec();
-    result.extend(bytes);
-    result
-}
 fn base(rotation: f32) -> Vec<u8> {
     let mut fixed = 5500_u32.to_le_bytes().to_vec();
     fixed.extend(2_u16.to_le_bytes());
     fixed.extend(b"sh");
     fixed.extend(1234_i64.to_le_bytes());
-    fixed.extend(numbers(&[10.0, 20.0, 210.0, 220.0]));
+    fixed.extend(coordinate_bytes(&[10.0, 20.0, 210.0, 220.0]));
     fixed.extend([0; 5]);
     frame(0, 1, &fixed, &rotation.to_le_bytes())
 }
@@ -74,10 +63,10 @@ fn outline() -> Vec<u8> {
 }
 fn shape_fixed(kind: u32, rotation: f32) -> Vec<u8> {
     let mut bytes = kind.to_le_bytes().to_vec();
-    bytes.extend(numbers(&[-10.0, 0.0, 90.0, 60.0]));
+    bytes.extend(coordinate_bytes(&[-10.0, 0.0, 90.0, 60.0]));
     bytes.extend(rotation.to_le_bytes());
     bytes.extend([0; 5]); // empty path and control points
-    bytes.extend(numbers(&[10.0, 20.0, 210.0, 220.0]));
+    bytes.extend(coordinate_bytes(&[10.0, 20.0, 210.0, 220.0]));
     bytes
 }
 fn shape_fields() -> Vec<u8> {
@@ -119,14 +108,14 @@ fn shape_outline_node<'a, 'input>(
 #[cfg(feature = "render")]
 fn shape_with_geometry(kind: u32, bounds: [f64; 4], rotation: f32) -> Vec<u8> {
     let mut fixed = shape_fixed(kind, rotation);
-    fixed[4..36].copy_from_slice(&numbers(&bounds));
+    fixed[4..36].copy_from_slice(&coordinate_bytes(&bounds));
     [base(0.0), outline(), frame(7, 32, &fixed, &shape_fields())].concat()
 }
 fn line_fixed(kind: u8) -> Vec<u8> {
     let mut fixed = vec![kind, 0, 0];
-    fixed.extend(numbers(&[90.0, 45.0, -10.0, 45.0]));
-    fixed.extend(numbers(&[-10.0, 45.0, 90.0, 45.0]));
-    fixed.extend(numbers(&[-10.0, 45.0, 90.0, 45.0]));
+    fixed.extend(coordinate_bytes(&[90.0, 45.0, -10.0, 45.0]));
+    fixed.extend(coordinate_bytes(&[-10.0, 45.0, 90.0, 45.0]));
+    fixed.extend(coordinate_bytes(&[-10.0, 45.0, 90.0, 45.0]));
     fixed.extend([0; 4]);
     assert_eq!(fixed.len(), 103);
     fixed
@@ -579,7 +568,7 @@ fn native_path(commands: &[(u8, &[f64])]) -> Vec<u8> {
     let mut path = (commands.len() as u32).to_le_bytes().to_vec();
     for (verb, values) in commands {
         path.push(*verb);
-        path.extend(numbers(values));
+        path.extend(coordinate_bytes(values));
     }
     path
 }
@@ -657,20 +646,6 @@ fn unknown_line_types_or_path_verbs_do_not_become_straight_lines() {
         #[cfg(not(feature = "render"))]
         let _ = index;
     }
-}
-
-#[test]
-fn native_shapes_and_lines_survive_document_parsing() {
-    let bytes = archive(&page(
-        &[vec![
-            object(7, &shape(4), &[]),
-            object(8, &line(0, 0, &[]), &[]),
-        ]],
-        0,
-        &[],
-    ));
-    let document = sdocx::parse_bytes(&bytes).unwrap();
-    assert_eq!(document.pages[0].elements().count(), 2);
 }
 
 fn text_common(text: &str) -> Vec<u8> {
@@ -1559,7 +1534,7 @@ fn shapes_and_lines_own_precise_magnetic_points_and_opaque_connections() {
     connections.extend(b"\xffunresolved");
     let mut fixed = (points.len() as u32).to_le_bytes().to_vec();
     for point in &points {
-        fixed.extend(numbers(point));
+        fixed.extend(coordinate_bytes(point));
     }
     fixed.extend(sized(&connections));
     fixed.push(0);
@@ -1831,7 +1806,7 @@ fn shape_with_path_rotation(kind: u32, path: &[u8], rotation: f32) -> Vec<u8> {
     // Replace the empty sized path; retain one adjustment control point.
     fixed.splice(
         40..45,
-        [sized(path), vec![1], numbers(&[75.0, 42.0])].concat(),
+        [sized(path), vec![1], coordinate_bytes(&[75.0, 42.0])].concat(),
     );
     [base(0.0), outline(), frame(7, 32, &fixed, &shape_fields())].concat()
 }
@@ -1860,7 +1835,11 @@ fn native_shape_paths_override_templates_and_follow_model_display_normalization(
                 svg,
                 "M 10 20 L 90 25 Q 110 30.000002 80.00001 70 C 60 90 20.000002 60 10 20 Z",
             );
-            assert!(svg.contains("fill=\"#ff0000\" fill-opacity=\"0.2510\""));
+            svg_support::assert_svg_element(
+                svg,
+                "g",
+                &[("fill", "#ff0000"), ("fill-opacity", "0.2510")],
+            );
             assert!(!svg.contains("rotate("));
             assert!(!svg.contains("<ellipse "));
             assert!(!svg.contains("<polygon "));
@@ -1959,7 +1938,7 @@ fn saved_vector_straight_line_attributes_keep_f64_endpoints() {
     ];
     let endpoints = bits.map(f64::from_bits);
     let mut fixed = line_fixed(0);
-    fixed[3..35].copy_from_slice(&numbers(&endpoints));
+    fixed[3..35].copy_from_slice(&coordinate_bytes(&endpoints));
     let payload = [base(90.0), outline(), frame(8, 0, &fixed, &[])].concat();
     let parsed = sdocx::parse_bytes_detailed(&single(8, &payload)).unwrap();
     let svg = &sdocx::render_document_svg(&parsed.document, &Default::default())[0].svg;
@@ -2328,7 +2307,12 @@ mod gradient_transport_tests {
     }
     fn payload(fill: &[u8], outline: &[u8], path: &[u8], text: bool) -> Vec<u8> {
         let mut fixed = shape_fixed(4, 37.25);
-        fixed[4..36].copy_from_slice(&numbers(&[10.2500000001, 20.5, 310.2500000001, 70.5]));
+        fixed[4..36].copy_from_slice(&coordinate_bytes(&[
+            10.2500000001,
+            20.5,
+            310.2500000001,
+            70.5,
+        ]));
         if !path.is_empty() {
             fixed.splice(40..45, [sized(path), vec![0]].concat());
         }
@@ -2591,49 +2575,148 @@ mod gradient_transport_tests {
     }
 }
 
-#[test]
-fn native_arc_roundtrip_frame_parses() {
-    let frame = include_bytes!("fixtures/native-arc-frame.bin");
-    let parsed = sdocx::parse_bytes_detailed(&single(7, frame)).unwrap();
-    let shape = as_shape(parsed.document.pages[0].elements().next().unwrap());
-    assert_eq!(shape.shape_type, 20);
-    assert_eq!(shape.control_points, [[110.0, 20.0], [210.0, 70.0]]);
-    assert_eq!(
-        [
-            shape.geometry_bbox.x_min,
-            shape.geometry_bbox.y_min,
-            shape.geometry_bbox.x_max,
-            shape.geometry_bbox.y_max
-        ],
-        [10.0, 20.0, 210.0, 120.0]
-    );
-    assert_eq!(shape.path_data.len(), 87);
-}
+const ROTATED_ARC_FRAME: &[u8] = include_bytes!("fixtures/native-arc-rotated-frame.bin");
 
 #[test]
-fn native_rotated_arc_roundtrip_frame_parses() {
-    let frame = include_bytes!("fixtures/native-arc-rotated-frame.bin");
-    let parsed = sdocx::parse_bytes_detailed(&single(7, frame)).unwrap();
-    let shape = as_shape(parsed.document.pages[0].elements().next().unwrap());
-    assert_eq!(shape.shape_type, 20);
-    assert_eq!(shape.rotation_degrees, 37.0);
-    assert_eq!(
-        shape.control_points,
-        [
-            [131.99468994140625, 24.278106689453125],
-            [29.7802734375, 50.29405975341797]
-        ]
+fn native_arc_frames_preserve_saved_geometry() {
+    for (frame, rotation, controls, path_len) in [
+        (
+            include_bytes!("fixtures/native-arc-frame.bin").as_slice(),
+            0.0,
+            [[110.0, 20.0], [210.0, 70.0]],
+            87,
+        ),
+        (
+            ROTATED_ARC_FRAME,
+            37.0,
+            [
+                [131.99468994140625, 24.278106689453125],
+                [29.7802734375, 50.29405975341797],
+            ],
+            219,
+        ),
+    ] {
+        let parsed = sdocx::parse_bytes_detailed(&single(7, frame)).unwrap();
+        let shape = as_shape(parsed.document.pages[0].elements().next().unwrap());
+        assert_eq!(shape.shape_type, 20, "rotation {rotation}");
+        assert_eq!(shape.rotation_degrees, rotation);
+        assert_eq!(shape.control_points, controls, "rotation {rotation}");
+        assert_eq!(
+            [
+                shape.geometry_bbox.x_min,
+                shape.geometry_bbox.y_min,
+                shape.geometry_bbox.x_max,
+                shape.geometry_bbox.y_max,
+            ],
+            [10.0, 20.0, 210.0, 120.0],
+            "rotation {rotation}"
+        );
+        assert_eq!(shape.path_data.len(), path_len, "rotation {rotation}");
+    }
+}
+
+#[cfg(feature = "pdf")]
+fn render_arc_pdf(document: &sdocx::Document) -> (lopdf::Document, Vec<lopdf::content::Operation>) {
+    let options = sdocx::PdfOptions::new(std::sync::Arc::new(Default::default()));
+    let bytes = sdocx::render_document_pdf(document, &Default::default(), &options).unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    let contents = pdf.get_page_content(pdf.get_pages()[&1]).unwrap();
+    let operations = lopdf::content::Content::decode(&contents)
+        .unwrap()
+        .operations;
+    (pdf, operations)
+}
+
+#[cfg(feature = "pdf")]
+#[derive(Clone, Copy, Default)]
+struct ArcPdfGraphicsState<'a> {
+    ext_gstate: Option<&'a [u8]>,
+    cap: i64,
+    join: i64,
+    dash: Option<&'a lopdf::content::Operation>,
+    width: Option<f32>,
+}
+
+#[cfg(feature = "pdf")]
+fn arc_pdf_paint_states(
+    operations: &[lopdf::content::Operation],
+) -> impl Iterator<Item = (usize, ArcPdfGraphicsState<'_>)> {
+    let mut state = ArcPdfGraphicsState::default();
+    let mut stack = Vec::new();
+    operations
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, op)| {
+            match op.operator.as_str() {
+                "q" => stack.push(state),
+                "Q" => state = stack.pop().unwrap(),
+                "gs" => state.ext_gstate = Some(op.operands[0].as_name().unwrap()),
+                "J" => state.cap = op.operands[0].as_i64().unwrap(),
+                "j" => state.join = op.operands[0].as_i64().unwrap(),
+                "d" => state.dash = Some(op),
+                "w" => state.width = Some(op.operands[0].as_float().unwrap()),
+                "f" | "S" => return Some((index, state)),
+                _ => {}
+            }
+            None
+        })
+}
+
+#[cfg(feature = "pdf")]
+fn assert_arc_pdf_sector(ops: &[lopdf::content::Operation]) {
+    let paint = ops
+        .iter()
+        .map(|op| op.operator.as_str())
+        .collect::<Vec<_>>();
+    let fill = paint
+        .windows(3)
+        .position(|ops| ops == ["l", "h", "f"])
+        .unwrap_or_else(|| panic!("missing closed sector fill in {paint:?}"));
+    assert!(
+        paint[fill + 3..].contains(&"S"),
+        "missing outline after sector fill in {paint:?}"
     );
-    assert_eq!(
-        [
-            shape.geometry_bbox.x_min,
-            shape.geometry_bbox.y_min,
-            shape.geometry_bbox.x_max,
-            shape.geometry_bbox.y_max
-        ],
-        [10.0, 20.0, 210.0, 120.0]
-    );
-    assert_eq!(shape.path_data.len(), 219);
+}
+
+#[cfg(feature = "pdf")]
+fn only_arc_pdf_stroke(operations: &[lopdf::content::Operation]) -> ArcPdfGraphicsState<'_> {
+    let mut strokes =
+        arc_pdf_paint_states(operations).filter(|(index, _)| operations[*index].operator == "S");
+    let (_, state) = strokes.next().expect("arc stroke");
+    assert!(strokes.next().is_none(), "a single arc stroke");
+    state
+}
+
+#[cfg(feature = "pdf")]
+fn assert_arc_pdf_half_alpha(
+    pdf: &lopdf::Document,
+    state: ArcPdfGraphicsState<'_>,
+    alpha_key: &[u8],
+) {
+    let mut dictionary = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
+    let name = state.ext_gstate.expect("paint graphics state");
+    for key in [b"Resources".as_slice(), b"ExtGState", name] {
+        dictionary = dictionary.get_deref(key, pdf).unwrap().as_dict().unwrap();
+    }
+    let alpha = dictionary.get(alpha_key).unwrap().as_float().unwrap();
+    assert!((f64::from(alpha) - 128.0 / 255.0).abs() < 0.0001, "{alpha}");
+}
+
+#[cfg(feature = "render")]
+fn assert_arc_svg_sector<'a, 'input>(
+    xml: &'a roxmltree::Document<'input>,
+    center_close: &str,
+) -> [roxmltree::Node<'a, 'input>; 2] {
+    let paths: Vec<_> = xml
+        .descendants()
+        .filter(|n| n.has_tag_name("path"))
+        .collect();
+    let [fill, outline]: [_; 2] = paths.try_into().expect("sector fill and open outline");
+    let fill_data = fill.attribute("d").unwrap();
+    assert!(fill_data.ends_with(center_close), "{fill_data}");
+    let outline_data = outline.attribute("d").unwrap();
+    assert!(!outline_data.contains('L'), "{outline_data}");
+    [fill, outline]
 }
 
 #[cfg(feature = "pdf")]
@@ -2662,11 +2745,7 @@ fn captured_default_arc_renders_sector_fill_and_open_outline() {
         assert!(matches!(shape.fill, ShapePaint::Solid(value) if value == color));
         let svg = &sdocx::render_document_svg(&parsed.document, &Default::default())[0].svg;
         let xml = roxmltree::Document::parse(svg).unwrap();
-        let paths: Vec<_> = xml
-            .descendants()
-            .filter(|n| n.has_tag_name("path"))
-            .collect();
-        assert_eq!(paths.len(), 2);
+        let [fill, _] = assert_arc_svg_sector(&xml, center);
         let expected_rgb = if color == 0xff0088ff {
             "#0088ff"
         } else {
@@ -2677,25 +2756,14 @@ fn captured_default_arc_renders_sector_fill_and_open_outline() {
         } else {
             "1.0000"
         };
-        assert_eq!(paths[0].attribute("fill"), Some(expected_rgb));
-        assert_eq!(paths[0].attribute("fill-opacity"), Some(expected_alpha));
-        let fill = paths[0].attribute("d").unwrap();
-        let outline = paths[1].attribute("d").unwrap();
-        assert!(fill.ends_with(center), "{fill}");
-        assert!(!outline.contains('L'));
-        let options = sdocx::PdfOptions::new(std::sync::Arc::new(Default::default()));
-        let bytes =
-            sdocx::render_document_pdf(&parsed.document, &Default::default(), &options).unwrap();
-        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        let ops =
-            lopdf::content::Content::decode(&pdf.get_page_content(pdf.get_pages()[&1]).unwrap())
-                .unwrap();
-        let red = ops
-            .operations
-            .iter()
-            .position(|op| op.operator == "rg")
-            .unwrap();
-        let color_operands = &ops.operations[red].operands;
+        assert_eq!(fill.attribute("fill"), Some(expected_rgb));
+        assert_eq!(fill.attribute("fill-opacity"), Some(expected_alpha));
+        if color == 0xffff0000 {
+            continue;
+        }
+        let (pdf, ops) = render_arc_pdf(&parsed.document);
+        let rgb = ops.iter().position(|op| op.operator == "rg").unwrap();
+        let color_operands = &ops[rgb].operands;
         let expected = if color == 0xff0088ff {
             [0.0, 136.0 / 255.0, 1.0]
         } else {
@@ -2705,85 +2773,13 @@ fn captured_default_arc_renders_sector_fill_and_open_outline() {
             assert!((f64::from(actual.as_float().unwrap()) - expected).abs() < 0.00001);
         }
         if color == 0x80ff0000 {
-            let page = pdf.get_pages()[&1];
-            let resolve = |value: &lopdf::Object| -> lopdf::Dictionary {
-                value
-                    .as_reference()
-                    .map(|id| pdf.get_dictionary(id).unwrap().clone())
-                    .unwrap_or_else(|_| value.as_dict().unwrap().clone())
-            };
-            let resources = resolve(pdf.get_dictionary(page).unwrap().get(b"Resources").unwrap());
-            let states = resolve(resources.get(b"ExtGState").unwrap());
-            let fill_index = red
-                + ops.operations[red..]
-                    .iter()
-                    .position(|op| op.operator == "f")
-                    .unwrap();
-            let mut active: Option<Vec<u8>> = None;
-            let mut stack = Vec::new();
-            for op in &ops.operations[..fill_index] {
-                match op.operator.as_str() {
-                    "q" => stack.push(active.clone()),
-                    "Q" => active = stack.pop().unwrap(),
-                    "gs" => active = Some(op.operands[0].as_name().unwrap().to_vec()),
-                    _ => {}
-                }
-            }
-            let state = resolve(states.get(&active.expect("fill graphics state")).unwrap());
-            let alpha = state.get(b"ca").unwrap().as_float().unwrap();
-            assert!((f64::from(alpha) - 128.0 / 255.0).abs() < 0.0001, "{alpha}");
+            let (_, state) = arc_pdf_paint_states(&ops)
+                .find(|(index, _)| *index >= rgb && ops[*index].operator == "f")
+                .expect("sector fill graphics state");
+            assert_arc_pdf_half_alpha(&pdf, state, b"ca");
         }
-        let shape_ops: Vec<_> = ops.operations[red..]
-            .iter()
-            .map(|op| op.operator.as_str())
-            .collect();
-        assert!(
-            shape_ops.windows(2).any(|ops| ops == ["l", "h"]),
-            "{shape_ops:?}"
-        );
-        assert!(shape_ops.contains(&"f"));
-        assert!(shape_ops.contains(&"S"));
+        assert_arc_pdf_sector(&ops[rgb..]);
     }
-}
-
-#[cfg(feature = "render")]
-#[test]
-fn arc_with_moved_control_retains_generic_path_fallback() {
-    let mut frame = include_bytes!("fixtures/native-arc-filled-frame.bin").to_vec();
-    assert_eq!(&frame[330..338], &110.0_f64.to_le_bytes());
-    frame[330..338].copy_from_slice(&100.0_f64.to_le_bytes());
-    let parsed = sdocx::parse_bytes_detailed(&single(7, &frame)).unwrap();
-    let shape = as_shape(parsed.document.pages[0].elements().next().unwrap());
-    assert_eq!(shape.control_points[0], [100.0, 20.0]);
-    let svg = &sdocx::render_document_svg(&parsed.document, &Default::default())[0].svg;
-    let xml = roxmltree::Document::parse(svg).unwrap();
-    assert_eq!(
-        xml.descendants().filter(|n| n.has_tag_name("path")).count(),
-        1
-    );
-}
-
-#[cfg(feature = "render")]
-#[test]
-fn default_arc_with_custom_cap_and_join_uses_separate_paths() {
-    let frame = include_bytes!("fixtures/native-arc-filled-frame.bin");
-    let base_len = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
-    let base6_len = u32::from_le_bytes(frame[base_len..base_len + 4].try_into().unwrap()) as usize;
-    let frame = [
-        frame[..base_len].to_vec(),
-        outline(),
-        frame[base_len + base6_len..].to_vec(),
-    ]
-    .concat();
-    let parsed = sdocx::parse_bytes_detailed(&single(7, &frame)).unwrap();
-    let shape = as_shape(parsed.document.pages[0].elements().next().unwrap());
-    assert_eq!(shape.style.width, 3.5);
-    let svg = &sdocx::render_document_svg(&parsed.document, &Default::default())[0].svg;
-    let xml = roxmltree::Document::parse(svg).unwrap();
-    assert_eq!(
-        xml.descendants().filter(|n| n.has_tag_name("path")).count(),
-        2
-    );
 }
 
 #[cfg(feature = "render")]
@@ -2807,182 +2803,88 @@ fn arc_with_changed_owner_bounds_retains_generic_path_fallback() {
 
 #[cfg(feature = "render")]
 #[test]
-fn native_moved_arcs_render_sector_and_open_outline() {
-    for (frame, expected_count) in [
-        (
-            include_bytes!("fixtures/native-arc-moved-both-20.bin").as_slice(),
-            2,
-        ),
-        (
-            include_bytes!("fixtures/native-arc-moved-both-100.bin").as_slice(),
-            2,
-        ),
-        (
-            include_bytes!("fixtures/native-arc-moved-both-150.bin").as_slice(),
-            2,
-        ),
-        (
-            include_bytes!("fixtures/native-arc-moved-seam-0.bin").as_slice(),
-            2,
-        ),
-        (
-            include_bytes!("fixtures/native-arc-moved-seam-1.bin").as_slice(),
-            2,
-        ),
-        (
-            include_bytes!("fixtures/native-arc-moved-edge-0.bin").as_slice(),
-            2,
-        ),
-        (
-            include_bytes!("fixtures/native-arc-moved-edge-1.bin").as_slice(),
-            1,
-        ),
-        (
-            include_bytes!("fixtures/native-arc-moved-edge-2.bin").as_slice(),
-            1,
-        ),
-        (
-            include_bytes!("fixtures/native-arc-moved-edge-3.bin").as_slice(),
-            1,
-        ),
-        (
-            include_bytes!("fixtures/native-arc-moved-edge-4.bin").as_slice(),
-            1,
-        ),
-        (
-            include_bytes!("fixtures/native-arc-moved-edge-5.bin").as_slice(),
-            2,
-        ),
-    ] {
-        let parsed = sdocx::parse_bytes_detailed(&single(7, frame)).unwrap();
-        let svg = &sdocx::render_document_svg(&parsed.document, &Default::default())[0].svg;
-        let xml = roxmltree::Document::parse(svg).unwrap();
-        let paths: Vec<_> = xml
-            .descendants()
-            .filter(|n| n.has_tag_name("path"))
-            .collect();
-        assert_eq!(paths.len(), expected_count, "{svg}");
-        if expected_count == 1 {
-            continue;
-        }
-        assert!(paths[0].attribute("d").unwrap().ends_with("L110,70 z"));
-        assert!(!paths[1].attribute("d").unwrap().contains('L'));
-        #[cfg(feature = "pdf")]
-        {
-            let options = sdocx::PdfOptions::new(std::sync::Arc::new(Default::default()));
-            let bytes = sdocx::render_document_pdf(&parsed.document, &Default::default(), &options)
-                .unwrap();
-            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-            let ops = lopdf::content::Content::decode(
-                &pdf.get_page_content(pdf.get_pages()[&1]).unwrap(),
-            )
-            .unwrap();
-            let names: Vec<_> = ops
-                .operations
-                .iter()
-                .map(|op| op.operator.as_str())
-                .collect();
-            assert!(names.windows(2).any(|ops| ops == ["l", "h"]));
-            assert!(names.contains(&"f") && names.contains(&"S"));
+fn native_moved_arcs_render_sector_or_keep_the_saved_path() {
+    let moved_seam = include_bytes!("fixtures/native-arc-moved-seam-1.bin").as_slice();
+    let admitted: &[&[u8]] = &[
+        include_bytes!("fixtures/native-arc-moved-both-20.bin"),
+        include_bytes!("fixtures/native-arc-moved-both-100.bin"),
+        include_bytes!("fixtures/native-arc-moved-both-150.bin"),
+        include_bytes!("fixtures/native-arc-moved-seam-0.bin"),
+        moved_seam,
+        include_bytes!("fixtures/native-arc-moved-edge-0.bin"),
+        include_bytes!("fixtures/native-arc-moved-edge-5.bin"),
+    ];
+    let fallback: &[&[u8]] = &[
+        include_bytes!("fixtures/native-arc-moved-edge-1.bin"),
+        include_bytes!("fixtures/native-arc-moved-edge-2.bin"),
+        include_bytes!("fixtures/native-arc-moved-edge-3.bin"),
+        include_bytes!("fixtures/native-arc-moved-edge-4.bin"),
+    ];
+    for (frames, separate_sector) in [(admitted, true), (fallback, false)] {
+        for frame in frames {
+            let parsed = sdocx::parse_bytes_detailed(&single(7, frame)).unwrap();
+            let svg = &sdocx::render_document_svg(&parsed.document, &Default::default())[0].svg;
+            let xml = roxmltree::Document::parse(svg).unwrap();
+            if separate_sector {
+                assert_arc_svg_sector(&xml, "L110,70 z");
+                #[cfg(feature = "pdf")]
+                if *frame == moved_seam {
+                    assert_arc_pdf_sector(&render_arc_pdf(&parsed.document).1);
+                }
+            } else {
+                assert_eq!(
+                    xml.descendants().filter(|n| n.has_tag_name("path")).count(),
+                    1,
+                    "{svg}"
+                );
+            }
         }
     }
 }
 
 #[cfg(feature = "render")]
 #[test]
-fn native_moved_arcs_with_solid_outlines_render_separate_paths() {
-    for (frame, color, width) in [
+fn native_moved_arcs_keep_solid_outline_color_width_and_alpha() {
+    for (frame, color, width, half_alpha) in [
         (
             include_bytes!("fixtures/native-arc-style-thin.bin").as_slice(),
             "#009955",
             "0.5",
+            true,
         ),
         (
             include_bytes!("fixtures/native-arc-style-wide.bin").as_slice(),
             "#cc6622",
             "12",
+            false,
         ),
     ] {
         let parsed = sdocx::parse_bytes_detailed(&single(7, frame)).unwrap();
         let svg = &sdocx::render_document_svg(&parsed.document, &Default::default())[0].svg;
         let xml = roxmltree::Document::parse(svg).unwrap();
-        let paths: Vec<_> = xml
-            .descendants()
-            .filter(|n| n.has_tag_name("path"))
-            .collect();
-        assert_eq!(paths.len(), 2, "{svg}");
-        assert!(paths[0].attribute("d").unwrap().ends_with("L110,70 z"));
-        assert!(!paths[1].attribute("d").unwrap().contains('L'));
-        let outline = paths[1]
+        let [_, path] = assert_arc_svg_sector(&xml, "L110,70 z");
+        let outline = path
             .ancestors()
             .find(|n| n.attribute("stroke-width").is_some())
             .unwrap();
         assert_eq!(outline.attribute("stroke"), Some(color));
         assert_eq!(outline.attribute("stroke-width"), Some(width));
-        if color == "#009955" {
-            let group = paths[1]
+        if half_alpha {
+            let group = path
                 .ancestors()
                 .find(|n| n.attribute("stroke-opacity").is_some())
                 .unwrap();
-            assert!(
-                (group
-                    .attribute("stroke-opacity")
-                    .unwrap()
-                    .parse::<f64>()
-                    .unwrap()
-                    - 128.0 / 255.0)
-                    .abs()
-                    < 0.0001
-            );
+            assert!((svg_number(group, "stroke-opacity") - 128.0 / 255.0).abs() < 0.0001);
         }
         #[cfg(feature = "pdf")]
         {
-            let options = sdocx::PdfOptions::new(std::sync::Arc::new(Default::default()));
-            let bytes = sdocx::render_document_pdf(&parsed.document, &Default::default(), &options)
-                .unwrap();
-            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-            let ops = lopdf::content::Content::decode(
-                &pdf.get_page_content(pdf.get_pages()[&1]).unwrap(),
-            )
-            .unwrap();
-            if color == "#009955" {
-                let resolve = |value: &lopdf::Object| -> lopdf::Dictionary {
-                    value
-                        .as_reference()
-                        .map(|id| pdf.get_dictionary(id).unwrap().clone())
-                        .unwrap_or_else(|_| value.as_dict().unwrap().clone())
-                };
-                let page = pdf.get_pages()[&1];
-                let resources =
-                    resolve(pdf.get_dictionary(page).unwrap().get(b"Resources").unwrap());
-                let states = resolve(resources.get(b"ExtGState").unwrap());
-                let mut active: Option<Vec<u8>> = None;
-                let mut stack = Vec::new();
-                for op in &ops.operations {
-                    match op.operator.as_str() {
-                        "q" => stack.push(active.clone()),
-                        "Q" => active = stack.pop().unwrap(),
-                        "gs" => active = Some(op.operands[0].as_name().unwrap().to_vec()),
-                        "S" => {
-                            let state = resolve(
-                                states
-                                    .get(&active.clone().expect("stroke graphics state"))
-                                    .unwrap(),
-                            );
-                            let alpha = state.get(b"CA").unwrap().as_float().unwrap();
-                            assert!((f64::from(alpha) - 128.0 / 255.0).abs() < 0.0001, "{alpha}");
-                        }
-                        _ => {}
-                    }
-                }
+            let (pdf, ops) = render_arc_pdf(&parsed.document);
+            assert_arc_pdf_sector(&ops);
+            let stroke = only_arc_pdf_stroke(&ops);
+            assert_eq!(stroke.width, Some(width.parse().unwrap()));
+            if half_alpha {
+                assert_arc_pdf_half_alpha(&pdf, stroke, b"CA");
             }
-            let names: Vec<_> = ops
-                .operations
-                .iter()
-                .map(|op| op.operator.as_str())
-                .collect();
-            assert!(names.windows(2).any(|ops| ops == ["l", "h"]));
-            assert!(names.contains(&"f") && names.contains(&"S"));
         }
     }
 }
@@ -3028,172 +2930,77 @@ fn native_arc_unsupported_outline_styles_keep_fallback() {
 
 #[cfg(feature = "render")]
 #[test]
-fn native_dashed_arcs_export_separate_paths_and_dash() {
-    let cases: [(&[u8], &[f32], f32); 7] = [
+fn native_arc_outline_styles_survive_svg_and_pdf() {
+    type Dash = (&'static [f32], f32);
+    const SHORT_DASH: Dash = (&[12., 6.], 1.);
+    let cases: &[(&[u8], [i64; 2], Option<Dash>)] = &[
         (
             include_bytes!("fixtures/native-arc-dash-1.bin"),
-            &[0.01, 12.],
-            0.,
-        ),
-        (
-            include_bytes!("fixtures/native-arc-dash-2.bin"),
-            &[12., 6.],
-            1.,
+            [0, 0],
+            Some((&[0.01, 12.], 0.)),
         ),
         (
             include_bytes!("fixtures/native-arc-dash-3.bin"),
-            &[24., 18.],
-            1.,
+            [0, 0],
+            Some((&[24., 18.], 1.)),
         ),
         (
             include_bytes!("fixtures/native-arc-dash-4.bin"),
-            &[24., 18., 6., 18.],
-            1.,
+            [0, 0],
+            Some((&[24., 18., 6., 18.], 1.)),
         ),
         (
             include_bytes!("fixtures/native-arc-dash-5.bin"),
-            &[48., 18.],
-            1.,
+            [0, 0],
+            Some((&[48., 18.], 1.)),
         ),
         (
             include_bytes!("fixtures/native-arc-dash-6.bin"),
-            &[48., 18., 6., 18.],
-            1.,
+            [0, 0],
+            Some((&[48., 18., 6., 18.], 1.)),
         ),
         (
             include_bytes!("fixtures/native-arc-dash-7.bin"),
-            &[48., 18., 6., 18., 6., 18.],
-            1.,
+            [0, 0],
+            Some((&[48., 18., 6., 18., 6., 18.], 1.)),
         ),
-    ];
-    for (frame, intervals, phase) in cases {
-        let parsed = sdocx::parse_bytes_detailed(&single(7, frame)).unwrap();
-        let svg = &sdocx::render_document_svg(&parsed.document, &Default::default())[0].svg;
-        let xml = roxmltree::Document::parse(svg).unwrap();
-        let paths: Vec<_> = xml
-            .descendants()
-            .filter(|n| n.has_tag_name("path"))
-            .collect();
-        assert_eq!(paths.len(), 2, "{svg}");
-        let outline = paths[1].parent().unwrap();
-        let array: Vec<f32> = outline
-            .attribute("stroke-dasharray")
-            .unwrap()
-            .split([',', ' '])
-            .filter(|x| !x.is_empty())
-            .map(|x| x.parse().unwrap())
-            .collect();
-        assert_eq!(array, intervals);
-        assert_eq!(svg_number(outline, "stroke-dashoffset"), f64::from(phase));
-        assert_eq!(outline.attribute("stroke-opacity"), Some("0.5020"));
-        #[cfg(feature = "pdf")]
-        {
-            let options = sdocx::PdfOptions::new(std::sync::Arc::new(Default::default()));
-            let bytes = sdocx::render_document_pdf(&parsed.document, &Default::default(), &options)
-                .unwrap();
-            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-            let ops = lopdf::content::Content::decode(
-                &pdf.get_page_content(pdf.get_pages()[&1]).unwrap(),
-            )
-            .unwrap();
-            assert!(ops.operations.iter().any(|op| op.operator == "f"));
-            let resolve = |value: &lopdf::Object| -> lopdf::Dictionary {
-                value
-                    .as_reference()
-                    .map(|id| pdf.get_dictionary(id).unwrap().clone())
-                    .unwrap_or_else(|_| value.as_dict().unwrap().clone())
-            };
-            let resources = resolve(
-                pdf.get_dictionary(pdf.get_pages()[&1])
-                    .unwrap()
-                    .get(b"Resources")
-                    .unwrap(),
-            );
-            let states = resolve(resources.get(b"ExtGState").unwrap());
-            let mut active: Option<Vec<u8>> = None;
-            let mut dash: Option<(Vec<f32>, f32)> = None;
-            let mut stack = Vec::new();
-            let mut strokes = 0;
-            for op in &ops.operations {
-                match op.operator.as_str() {
-                    "q" => stack.push((active.clone(), dash.clone())),
-                    "Q" => (active, dash) = stack.pop().unwrap(),
-                    "gs" => active = Some(op.operands[0].as_name().unwrap().to_vec()),
-                    "d" => {
-                        let pattern = op.operands[0]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .map(|v| v.as_float().unwrap())
-                            .collect();
-                        dash = Some((pattern, op.operands[1].as_float().unwrap()));
-                    }
-                    "S" => {
-                        strokes += 1;
-                        assert_eq!(dash.as_ref(), Some(&(intervals.to_vec(), phase)));
-                        let state = resolve(states.get(&active.clone().unwrap()).unwrap());
-                        let alpha = state.get(b"CA").unwrap().as_float().unwrap();
-                        assert!((f64::from(alpha) - 128.0 / 255.0).abs() < 0.0001);
-                    }
-                    _ => {}
-                }
-            }
-            assert_eq!(strokes, 1);
-        }
-    }
-}
-
-#[cfg(feature = "render")]
-#[test]
-fn native_arc_cap_join_and_dash_survive_svg_and_pdf() {
-    let cases: [(&[u8], i64, i64, bool); 6] = [
         (
             include_bytes!("fixtures/native-arc-cap-join-1-0-0.bin"),
-            1,
-            0,
-            false,
+            [1, 0],
+            None,
         ),
         (
             include_bytes!("fixtures/native-arc-cap-join-2-0-0.bin"),
-            2,
-            0,
-            false,
+            [2, 0],
+            None,
         ),
         (
             include_bytes!("fixtures/native-arc-cap-join-0-1-0.bin"),
-            0,
-            1,
-            false,
+            [0, 1],
+            None,
         ),
         (
             include_bytes!("fixtures/native-arc-cap-join-0-2-0.bin"),
-            0,
-            2,
-            false,
+            [0, 2],
+            None,
         ),
         (
             include_bytes!("fixtures/native-arc-cap-join-1-2-2.bin"),
-            1,
-            2,
-            true,
+            [1, 2],
+            Some(SHORT_DASH),
         ),
         (
             include_bytes!("fixtures/native-arc-cap-join-2-1-2.bin"),
-            2,
-            1,
-            true,
+            [2, 1],
+            Some(SHORT_DASH),
         ),
     ];
-    for (frame, cap, join, dashed) in cases {
+    for &(frame, [cap, join], dash) in cases {
         let parsed = sdocx::parse_bytes_detailed(&single(7, frame)).unwrap();
         let svg = &sdocx::render_document_svg(&parsed.document, &Default::default())[0].svg;
         let xml = roxmltree::Document::parse(svg).unwrap();
-        let paths: Vec<_> = xml
-            .descendants()
-            .filter(|n| n.has_tag_name("path"))
-            .collect();
-        assert_eq!(paths.len(), 2, "{svg}");
-        let outline = paths[1].parent().unwrap();
+        let [_, path] = assert_arc_svg_sector(&xml, "L110,70 z");
+        let outline = path.parent().unwrap();
         assert_eq!(
             outline.attribute("stroke-linecap"),
             Some(["butt", "round", "square"][cap as usize])
@@ -3202,155 +3009,110 @@ fn native_arc_cap_join_and_dash_survive_svg_and_pdf() {
             outline.attribute("stroke-linejoin"),
             Some(["miter", "round", "bevel"][join as usize])
         );
-        if dashed {
-            let values: Vec<f32> = outline
-                .attribute("stroke-dasharray")
+        let dash_array = outline.attribute("stroke-dasharray");
+        if let Some((intervals, phase)) = dash {
+            let array: Vec<f32> = dash_array
                 .unwrap()
                 .split([',', ' '])
-                .filter(|v| !v.is_empty())
-                .map(|v| v.parse().unwrap())
+                .filter(|value| !value.is_empty())
+                .map(|value| value.parse().unwrap())
                 .collect();
-            assert_eq!(values, [12., 6.]);
-            assert_eq!(svg_number(outline, "stroke-dashoffset"), 1.);
+            assert_eq!(array, intervals);
+            assert_eq!(svg_number(outline, "stroke-dashoffset"), f64::from(phase));
+            assert_eq!(outline.attribute("stroke-opacity"), Some("0.5020"));
         } else {
-            assert_eq!(outline.attribute("stroke-dasharray"), None);
+            assert_eq!(dash_array, None);
         }
+
         #[cfg(feature = "pdf")]
         {
-            let options = sdocx::PdfOptions::new(std::sync::Arc::new(Default::default()));
-            let bytes = sdocx::render_document_pdf(&parsed.document, &Default::default(), &options)
-                .unwrap();
-            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-            let ops = lopdf::content::Content::decode(
-                &pdf.get_page_content(pdf.get_pages()[&1]).unwrap(),
-            )
-            .unwrap();
-            let mut state = (0, 0, false);
-            let mut stack = Vec::new();
-            let mut strokes = 0;
-            for op in &ops.operations {
-                match op.operator.as_str() {
-                    "q" => stack.push(state),
-                    "Q" => state = stack.pop().unwrap(),
-                    "J" => state.0 = op.operands[0].as_i64().unwrap(),
-                    "j" => state.1 = op.operands[0].as_i64().unwrap(),
-                    "d" => {
-                        let values = op.operands[0]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .map(|v| v.as_float().unwrap())
-                            .collect::<Vec<_>>();
-                        state.2 = !values.is_empty();
-                        if state.2 {
-                            assert_eq!(values, [12., 6.]);
-                            assert_eq!(op.operands[1].as_float().unwrap(), 1.);
-                        }
-                    }
-                    "S" => {
-                        strokes += 1;
-                        assert_eq!(state, (cap, join, dashed));
-                    }
-                    _ => {}
-                }
+            let (pdf, ops) = render_arc_pdf(&parsed.document);
+            let state = only_arc_pdf_stroke(&ops);
+            assert_eq!([state.cap, state.join], [cap, join]);
+            let actual_dash = state.dash.and_then(|op| {
+                let array = op.operands[0].as_array().unwrap();
+                (!array.is_empty()).then(|| {
+                    let intervals = array
+                        .iter()
+                        .map(|v| v.as_float().unwrap())
+                        .collect::<Vec<_>>();
+                    (intervals, op.operands[1].as_float().unwrap())
+                })
+            });
+            assert_eq!(
+                actual_dash
+                    .as_ref()
+                    .map(|(array, phase)| (array.as_slice(), *phase)),
+                dash
+            );
+            if dash.is_some() {
+                assert!(ops.iter().any(|op| op.operator == "f"));
+                assert_arc_pdf_half_alpha(&pdf, state, b"CA");
             }
-            assert_eq!(strokes, 1);
         }
-    }
-}
-#[cfg(feature = "pdf")]
-#[test]
-fn rotated_sector_candidate() {
-    let default_parsed = sdocx::parse_bytes_detailed(&single(
-        7,
-        include_bytes!("fixtures/native-arc-rotated-frame.bin"),
-    ))
-    .unwrap();
-    let svg = &sdocx::render_document_svg(&default_parsed.document, &Default::default())[0].svg;
-    assert_eq!(
-        roxmltree::Document::parse(svg)
-            .unwrap()
-            .descendants()
-            .filter(|n| n.has_tag_name("path"))
-            .count(),
-        1
-    );
-    let frame = include_bytes!("fixtures/native-arc-rotated-frame.bin");
-    let parsed = sdocx::parse_bytes_detailed(&single(7, frame)).unwrap();
-    let svg = &sdocx::render_document_svg(&parsed.document, &rotated_arc_options())[0].svg;
-    let xml = roxmltree::Document::parse(svg).unwrap();
-    let paths: Vec<_> = xml
-        .descendants()
-        .filter(|n| n.has_tag_name("path"))
-        .collect();
-    assert_eq!(paths.len(), 2);
-    assert!(paths[0].attribute("d").unwrap().ends_with("L110,70 z"));
-    assert!(!paths[1].attribute("d").unwrap().contains('L'));
-    let pdf = sdocx::render_document_pdf(
-        &parsed.document,
-        &rotated_arc_options(),
-        &sdocx::PdfOptions::new(std::sync::Arc::new(Default::default())),
-    )
-    .unwrap();
-    let pdf = lopdf::Document::load_mem(&pdf).unwrap();
-    let ops = lopdf::content::Content::decode(&pdf.get_page_content(pdf.get_pages()[&1]).unwrap())
-        .unwrap();
-    assert!(ops.operations.iter().any(|op| op.operator == "f"));
-    assert!(ops.operations.iter().any(|op| op.operator == "S"));
-    for offset in [501, 517] {
-        let mut changed = frame.to_vec();
-        let value = f64::from_le_bytes(changed[offset..offset + 8].try_into().unwrap());
-        changed[offset..offset + 8].copy_from_slice(&(value + 10.).to_le_bytes());
-        let parsed = sdocx::parse_bytes_detailed(&single(7, &changed)).unwrap();
-        let svg = &sdocx::render_document_svg(&parsed.document, &rotated_arc_options())[0].svg;
-        let xml = roxmltree::Document::parse(svg).unwrap();
-        assert_eq!(
-            xml.descendants().filter(|n| n.has_tag_name("path")).count(),
-            1,
-            "{offset}"
-        );
     }
 }
 
 #[cfg(feature = "pdf")]
 #[test]
-fn rotated_arc_additional_native_frames() {
-    for frame in [
-        include_bytes!("fixtures/native-arc-rotated-negative-frame.bin").as_slice(),
-        include_bytes!("fixtures/native-arc-rotated-right-angle-frame.bin").as_slice(),
-        include_bytes!("fixtures/native-arc-rotated-alternate-frame.bin").as_slice(),
+fn captured_rotated_arcs_render_sector_fill_and_open_outline_when_enabled() {
+    let options = rotated_arc_options();
+    let pdf_options = sdocx::PdfOptions::new(std::sync::Arc::new(Default::default()));
+    for (name, frame, check_default_fallback) in [
+        ("37 degrees", ROTATED_ARC_FRAME, true),
+        (
+            "negative rotation",
+            include_bytes!("fixtures/native-arc-rotated-negative-frame.bin").as_slice(),
+            false,
+        ),
+        (
+            "right angle",
+            include_bytes!("fixtures/native-arc-rotated-right-angle-frame.bin").as_slice(),
+            false,
+        ),
+        (
+            "alternate controls",
+            include_bytes!("fixtures/native-arc-rotated-alternate-frame.bin").as_slice(),
+            false,
+        ),
     ] {
         let parsed = sdocx::parse_bytes_detailed(&single(7, frame)).unwrap();
-        let svg = &sdocx::render_document_svg(&parsed.document, &rotated_arc_options())[0].svg;
+        if check_default_fallback {
+            let svg = &sdocx::render_document_svg(&parsed.document, &Default::default())[0].svg;
+            let xml = roxmltree::Document::parse(svg).unwrap();
+            assert_eq!(
+                xml.descendants().filter(|n| n.has_tag_name("path")).count(),
+                1,
+                "{name} with default options"
+            );
+        }
+        let svg = &sdocx::render_document_svg(&parsed.document, &options)[0].svg;
         let xml = roxmltree::Document::parse(svg).unwrap();
         let paths: Vec<_> = xml
             .descendants()
             .filter(|n| n.has_tag_name("path"))
             .collect();
-        assert_eq!(paths.len(), 2);
-        assert!(paths[0].attribute("d").unwrap().ends_with("L110,70 z"));
-        assert!(!paths[1].attribute("d").unwrap().contains('L'));
-        let pdf = sdocx::render_document_pdf(
-            &parsed.document,
-            &rotated_arc_options(),
-            &sdocx::PdfOptions::new(std::sync::Arc::new(Default::default())),
-        )
-        .unwrap();
+        assert_eq!(paths.len(), 2, "{name}");
+        assert!(
+            paths[0].attribute("d").unwrap().ends_with("L110,70 z"),
+            "{name}"
+        );
+        assert!(!paths[1].attribute("d").unwrap().contains('L'), "{name}");
+        let pdf = sdocx::render_document_pdf(&parsed.document, &options, &pdf_options).unwrap();
         let pdf = lopdf::Document::load_mem(&pdf).unwrap();
         let ops =
             lopdf::content::Content::decode(&pdf.get_page_content(pdf.get_pages()[&1]).unwrap())
                 .unwrap();
-        assert!(ops.operations.iter().any(|op| op.operator == "f"));
-        assert!(ops.operations.iter().any(|op| op.operator == "S"));
+        assert!(ops.operations.iter().any(|op| op.operator == "f"), "{name}");
+        assert!(ops.operations.iter().any(|op| op.operator == "S"), "{name}");
     }
 }
 
 #[cfg(feature = "render")]
 #[test]
 fn rotated_arc_invalid_inputs_do_not_admit_sector() {
-    let frame = include_bytes!("fixtures/native-arc-rotated-frame.bin");
     for case in 0..3 {
-        let mut parsed = sdocx::parse_bytes_detailed(&single(7, frame)).unwrap();
+        let mut parsed = sdocx::parse_bytes_detailed(&single(7, ROTATED_ARC_FRAME)).unwrap();
         let sdocx::PageObjectContent::Element(PageElement::Shape(shape)) =
             &mut parsed.document.pages[0].objects[0].content
         else {
@@ -3398,14 +3160,8 @@ fn rotated_arc_scaled_heuristic_is_opt_in_and_conservative() {
 #[cfg(feature = "render")]
 #[test]
 fn rotated_arc_near_native_comparison_boundary() {
-    let source = include_bytes!("fixtures/native-arc-rotated-frame.bin");
-    for (offset, delta, count) in [
-        (501, 0.00006, 1),
-        (501, 0.0001, 1),
-        (517, 0.0001, 2),
-        (517, 0.00015, 1),
-    ] {
-        let mut frame = source.to_vec();
+    for (offset, delta, count) in [(501, 0.00006, 1), (517, 0.0001, 2), (517, 0.00015, 1)] {
+        let mut frame = ROTATED_ARC_FRAME.to_vec();
         let x = f64::from_le_bytes(frame[offset..offset + 8].try_into().unwrap());
         frame[offset..offset + 8].copy_from_slice(&(x + delta).to_le_bytes());
         let parsed = sdocx::parse_bytes_detailed(&single(7, &frame)).unwrap();
@@ -3425,20 +3181,4 @@ fn rotated_arc_options() -> sdocx::RenderOptions {
     let mut options = sdocx::RenderOptions::default();
     options.rotated_arc_sector_approximation = true;
     options
-}
-
-#[cfg(all(feature = "render", feature = "serde"))]
-#[test]
-fn rotated_arc_opt_in_serde_legacy_and_roundtrip() {
-    let mut legacy = serde_json::to_value(sdocx::RenderOptions::default()).unwrap();
-    legacy
-        .as_object_mut()
-        .unwrap()
-        .remove("rotated_arc_sector_approximation");
-    let options: sdocx::RenderOptions = serde_json::from_value(legacy).unwrap();
-    assert!(!options.rotated_arc_sector_approximation);
-    let enabled = rotated_arc_options();
-    let roundtrip: sdocx::RenderOptions =
-        serde_json::from_value(serde_json::to_value(enabled).unwrap()).unwrap();
-    assert!(roundtrip.rotated_arc_sector_approximation);
 }

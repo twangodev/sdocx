@@ -195,6 +195,8 @@ jobs:
       - name: Set npm package name
         run: npm pkg set name="@twango/sdocx"
         working-directory: crates/sdocx-wasm/pkg
+      - name: Test the generated web package
+        run: node crates/sdocx-wasm/tests/web_package.mjs crates/sdocx-wasm/pkg/sdocx.js
       - name: Publish to npm
         run: npm publish --provenance --access public
         working-directory: crates/sdocx-wasm/pkg

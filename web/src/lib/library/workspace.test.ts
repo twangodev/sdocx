@@ -262,6 +262,11 @@ describe('library visible notes', () => {
 		workspace.search = '';
 		workspace.source = { collectionId: 'course' };
 		expect(ids()).toEqual(['b']);
+		workspace.search = 'LECTURE';
+		expect(ids()).toEqual([]);
+		workspace.search = 'ALGEBRA';
+		expect(ids()).toEqual(['b']);
+		workspace.search = '';
 		workspace.source = 'favorites';
 		expect(ids()).toEqual(['a']);
 		workspace.snapshot = {

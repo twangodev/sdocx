@@ -215,7 +215,8 @@ mod tests {
 
     #[test]
     fn two_point_redraw_matches_the_traced_chord() {
-        let ink = prepare(&stroke(&[(0., 0.), (4., 0.)], Some("2;"), 2)).unwrap();
+        let points = [(0., 0.), (4., 0.)];
+        let ink = prepare(&stroke(&points, Some("2;"), 2)).unwrap();
         assert_eq!(ink.sample_ends, vec![1, 3]);
         assert!(ink.points.iter().all(|p| p.y.abs() < 1e-6));
         let xs: Vec<f64> = ink.points.iter().map(|p| p.x).collect();
@@ -225,6 +226,14 @@ mod tests {
         assert!(xs.iter().all(|x| (*x - 4.).abs() > 0.1));
         assert!(ink.radii.iter().all(|r| (*r - 2.).abs() < 1e-9));
         assert!((ink.opacity - 128. / 255.).abs() < 1e-12);
+
+        let mut varied_pressure = stroke(&points, Some("2;"), 2);
+        varied_pressure.pressures = vec![0.05, 0.95];
+        for variant in [varied_pressure, stroke(&points, Some("18;"), 2)] {
+            let variant = prepare(&variant).unwrap();
+            assert_eq!(variant.points, ink.points);
+            assert_eq!(variant.radii, ink.radii);
+        }
     }
 
     #[test]
@@ -233,17 +242,6 @@ mod tests {
         assert_eq!(ink.sample_ends, vec![1, 1]);
         assert_eq!(ink.points.len(), 1);
         assert!(ink.points[0].x.abs() < 1e-6);
-    }
-
-    #[test]
-    fn pressure_and_v2_settings_do_not_change_the_stamps() {
-        let mut light = stroke(&[(0., 0.), (4., 0.)], Some("2;"), 2);
-        light.pressures = vec![0.05, 0.95];
-        let heavy = stroke(&[(0., 0.), (4., 0.)], Some("18;"), 2);
-        let light = prepare(&light).unwrap();
-        let heavy = prepare(&heavy).unwrap();
-        assert_eq!(light.points, heavy.points);
-        assert_eq!(light.radii, heavy.radii);
     }
 
     #[test]

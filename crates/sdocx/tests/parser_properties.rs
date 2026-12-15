@@ -1,12 +1,15 @@
 //! Decode modified archive entries and run accepted documents through layout and rendering.
 
 use proptest::prelude::*;
+use std::fmt;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 fn collect_documents(dir: &Path, paths: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
+    let entries = std::fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("cannot list {}: {error}", dir.display()));
+    for entry in entries {
         let entry = entry.unwrap();
         let kind = entry.file_type().unwrap();
         let path = entry.path();
@@ -18,32 +21,47 @@ fn collect_documents(dir: &Path, paths: &mut Vec<PathBuf>) {
     }
 }
 
-type Archive = Vec<(String, Vec<u8>)>;
+struct Fixture {
+    path: PathBuf,
+    bytes: Vec<u8>,
+    entries: Vec<(String, Vec<u8>)>,
+}
 
-static ARCHIVES: LazyLock<Vec<Archive>> = LazyLock::new(|| {
-    let mut documents = Vec::new();
-    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    collect_documents(&tests.join("fixtures"), &mut documents);
-    collect_documents(&tests.join("assets"), &mut documents);
-    assert!(!documents.is_empty());
-    documents.sort();
-    documents
+static FIXTURES: LazyLock<Vec<Fixture>> = LazyLock::new(|| {
+    let mut paths = Vec::new();
+    let package =
+        std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into());
+    let tests = Path::new(&package).join("tests");
+    collect_documents(&tests.join("fixtures"), &mut paths);
+    collect_documents(&tests.join("assets"), &mut paths);
+    assert!(!paths.is_empty(), "no checked-in .sdocx fixtures found");
+    paths.sort();
+    paths
         .into_iter()
         .map(|path| {
-            let bytes = std::fs::read(path).unwrap();
-            let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-            (0..zip.len())
+            let bytes = std::fs::read(&path)
+                .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
+            let mut archive =
+                zip::ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap_or_else(|error| {
+                    panic!("could not open {} as ZIP: {error}", path.display())
+                });
+            assert!(!archive.is_empty(), "{} is an empty ZIP", path.display());
+            let entries = (0..archive.len())
                 .map(|index| {
-                    let mut entry = zip.by_index(index).unwrap();
+                    let mut entry = archive.by_index(index).unwrap();
+                    let name = std::str::from_utf8(entry.name_raw())
+                        .expect("fixture names are UTF-8")
+                        .to_owned();
                     let mut data = Vec::new();
                     entry.read_to_end(&mut data).unwrap();
-                    (
-                        String::from_utf8(entry.name_raw().to_vec())
-                            .expect("fixture names are UTF-8"),
-                        data,
-                    )
+                    (name, data)
                 })
-                .collect()
+                .collect();
+            Fixture {
+                path,
+                bytes,
+                entries,
+            }
         })
         .collect()
 });
@@ -123,45 +141,81 @@ fn mutation() -> impl Strategy<Value = Mutation> {
     ]
 }
 
-/// A document with one entry corrupted by a few mutations.
-fn corrupted() -> impl Strategy<Value = (usize, usize, Vec<Mutation>)> {
+struct Corruption {
+    fixture: &'static Fixture,
+    entry: usize,
+    mutations: Vec<Mutation>,
+}
+
+impl fmt::Debug for Corruption {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Corruption")
+            .field("fixture", &self.fixture.path)
+            .field("entry", &self.fixture.entries[self.entry].0)
+            .field("mutations", &self.mutations)
+            .finish()
+    }
+}
+
+impl Corruption {
+    fn mutated_data(&self) -> Vec<u8> {
+        let mut data = self.fixture.entries[self.entry].1.clone();
+        for mutation in &self.mutations {
+            mutation.apply(&mut data);
+        }
+        data
+    }
+}
+
+type Decoder = fn(&[u8]) -> sdocx::Result<()>;
+
+fn decoder_for(name: &str) -> Option<Decoder> {
+    match name {
+        "note.note" => Some(|data| sdocx::parse_note_bytes(data).map(drop)),
+        "pageIdInfo.dat" => Some(|data| sdocx::parse_page_manifest_bytes(data).map(drop)),
+        "media/mediaInfo.dat" => Some(|data| sdocx::parse_media_manifest_bytes(data).map(drop)),
+        "end_tag.bin" => Some(|data| sdocx::parse_end_tag_bytes(data).map(drop)),
+        name if name.ends_with(".page") => {
+            Some(|data| sdocx::parse_stored_page_bytes(data).map(drop))
+        }
+        _ => None,
+    }
+}
+
+fn corruptions(include: impl Fn(&str) -> bool) -> impl Strategy<Value = Corruption> {
+    let mut entries = Vec::new();
+    for (document, fixture) in FIXTURES.iter().enumerate() {
+        for (entry, (name, _)) in fixture.entries.iter().enumerate() {
+            if include(name) {
+                entries.push((document, entry));
+            }
+        }
+    }
     (
-        any::<usize>(),
-        any::<usize>(),
+        proptest::sample::select(entries),
         proptest::collection::vec(mutation(), 1..4),
     )
+        .prop_map(|((document, entry), mutations)| Corruption {
+            fixture: &FIXTURES[document],
+            entry,
+            mutations,
+        })
 }
 
-fn corrupt(
-    (document, entry, mutations): &(usize, usize, Vec<Mutation>),
-) -> (Archive, String, Vec<u8>) {
-    let mut archive = ARCHIVES[document % ARCHIVES.len()].clone();
-    let entry = entry % archive.len();
-    for mutation in mutations {
-        mutation.apply(&mut archive[entry].1);
-    }
-    let (name, data) = archive[entry].clone();
-    (archive, name, data)
-}
-
-fn decode_entry(name: &str, data: &[u8]) {
-    let _ = match name {
-        "note.note" => sdocx::parse_note_bytes(data).map(drop),
-        "pageIdInfo.dat" => sdocx::parse_page_manifest_bytes(data).map(drop),
-        "media/mediaInfo.dat" => sdocx::parse_media_manifest_bytes(data).map(drop),
-        "end_tag.bin" => sdocx::parse_end_tag_bytes(data).map(drop),
-        name if name.ends_with(".page") => sdocx::parse_stored_page_bytes(data).map(drop),
-        _ => Ok(()),
-    };
-}
-
-fn zip(archive: &Archive) -> Vec<u8> {
+fn zip_with_mutation(case: &Corruption) -> Vec<u8> {
+    let mutated_data = case.mutated_data();
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, data) in archive {
+    for (index, (name, data)) in case.fixture.entries.iter().enumerate() {
+        let bytes = if index == case.entry {
+            mutated_data.as_slice()
+        } else {
+            data.as_slice()
+        };
         writer
             .start_file(name, zip::write::SimpleFileOptions::default())
             .unwrap();
-        writer.write_all(data).unwrap();
+        writer.write_all(bytes).unwrap();
     }
     writer.finish().unwrap().into_inner()
 }
@@ -170,9 +224,12 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(1024))]
 
     #[test]
-    fn corrupt_entries_never_panic_their_decoders(case in corrupted()) {
-        let (_, name, data) = corrupt(&case);
-        decode_entry(&name, &data);
+    fn corrupt_entries_never_panic_their_decoders(
+        case in corruptions(|name| decoder_for(name).is_some()),
+    ) {
+        let (name, _) = &case.fixture.entries[case.entry];
+        let decode = decoder_for(name).expect("selected an entry with a standalone decoder");
+        let _ = decode(&case.mutated_data());
     }
 }
 
@@ -180,15 +237,15 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
     #[test]
-    fn corrupt_documents_parse_lay_out_and_render_without_panicking(case in corrupted()) {
-        let (archive, _, _) = corrupt(&case);
-        if let Ok(document) = sdocx::parse_bytes(&zip(&archive)) {
+    fn corrupt_documents_parse_lay_out_and_render_without_panicking(case in corruptions(|_| true)) {
+        let archive = zip_with_mutation(&case);
+        if let Ok(document) = sdocx::parse_bytes(&archive) {
             let layout = sdocx::layout_document(&document);
             #[cfg(feature = "render")]
             for page in 0..layout.pages.len() {
                 let options = sdocx::RenderOptions::default();
                 let rendered = sdocx::render_layout_page_svg(&document, &layout, page, &options);
-                prop_assert!(rendered.is_some());
+                prop_assert!(rendered.is_some(), "could not render page {page} of {case:?}");
             }
             #[cfg(not(feature = "render"))]
             drop(layout);
@@ -198,10 +255,13 @@ proptest! {
 
 #[test]
 fn every_checked_in_document_still_parses() {
-    for archive in ARCHIVES.iter() {
-        for (name, data) in archive {
-            decode_entry(name, data);
+    for fixture in FIXTURES.iter() {
+        for (name, data) in &fixture.entries {
+            if let Some(decode) = decoder_for(name) {
+                let _ = decode(data);
+            }
         }
-        sdocx::parse_bytes(&zip(archive)).unwrap();
+        sdocx::parse_bytes(&fixture.bytes)
+            .unwrap_or_else(|error| panic!("could not parse {}: {error}", fixture.path.display()));
     }
 }

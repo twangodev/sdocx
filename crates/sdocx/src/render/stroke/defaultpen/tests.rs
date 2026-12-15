@@ -1,20 +1,62 @@
-#[cfg(feature = "pdf")]
-use crate::render::tests::marker;
 use crate::render::tests::{
     document, inkpen_v1_stroke, page_with_uncolored_stroke, render_objects,
 };
 #[cfg(feature = "pdf")]
 use crate::render::{self, render_layout_page_replay_svg};
 use crate::render::{RenderColorMode, RenderOptions, render_document_svg};
-use crate::{BoundingBox, Color, Point, Stroke, StrokeProperties, StrokeRendering, StrokeStyle};
+use crate::{Color, Point, Stroke};
 #[cfg(feature = "pdf")]
 use crate::{Document, layout_document};
+
+const DEFAULT_PEN: &str = "com.samsung.android.sdk.pen.pen.preload.DefaultPen";
+
+fn defaultpen_stroke(points: &[(f64, f64)], argb: u32) -> Stroke {
+    let mut stroke = inkpen_v1_stroke();
+    let rendering = stroke.rendering.as_mut().unwrap();
+    rendering.pen_name = Some(DEFAULT_PEN.into());
+    rendering.properties.binary_added = true;
+    rendering.style.color_argb = Some(argb);
+    stroke.points = points.iter().map(|&(x, y)| Point { x, y }).collect();
+    stroke.pressures = vec![1.; points.len()];
+    stroke.timestamps = (0..points.len() as i64).collect();
+    stroke.tilts = vec![0.; points.len()];
+    stroke.orientations = vec![0.; points.len()];
+    stroke.color = Some(Color {
+        r: (argb >> 16) as u8,
+        g: (argb >> 8) as u8,
+        b: argb as u8,
+    });
+    stroke
+}
+
+fn circle_attribute(circle: roxmltree::Node<'_, '_>, attribute: &str) -> f32 {
+    circle.attribute(attribute).unwrap().parse().unwrap()
+}
+
+fn assert_circle_geometry(circle: roxmltree::Node<'_, '_>, expected: [f32; 3], tolerance: f32) {
+    for (attribute, expected) in ["cx", "cy", "r"].into_iter().zip(expected) {
+        let actual = circle_attribute(circle, attribute);
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "public SVG {attribute}={actual} differs from native callback {expected}"
+        );
+    }
+}
+
+#[cfg(feature = "pdf")]
+fn pdf_page_content(source: &Document) -> Vec<u8> {
+    let bytes =
+        crate::render_document_pdf(source, &RenderOptions::default(), &Default::default()).unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    pdf.get_page_content(*pdf.get_pages().values().next().unwrap())
+        .unwrap()
+}
 
 #[test]
 fn defaultpen_tool_four_uses_the_captured_tool_three_paint() {
     let mut stroke = inkpen_v1_stroke();
     let rendering = stroke.rendering.as_mut().unwrap();
-    rendering.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.DefaultPen".into());
+    rendering.pen_name = Some(DEFAULT_PEN.into());
     rendering.tool_type_raw = 3;
     let mut page = page_with_uncolored_stroke();
     page.objects = vec![stroke.clone().into()];
@@ -28,15 +70,7 @@ fn defaultpen_tool_four_uses_the_captured_tool_three_paint() {
     assert_eq!(svg_three, svg_four);
     assert!(svg_four.contains("<circle"));
     #[cfg(feature = "pdf")]
-    {
-        let contents = |source: &Document| {
-            let bytes = crate::render_document_pdf(source, &options, &Default::default()).unwrap();
-            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-            pdf.get_page_content(*pdf.get_pages().values().next().unwrap())
-                .unwrap()
-        };
-        assert_eq!(contents(&tool_three), contents(&tool_four));
-    }
+    assert_eq!(pdf_page_content(&tool_three), pdf_page_content(&tool_four));
 }
 
 #[test]
@@ -54,50 +88,9 @@ fn defaultpen_public_replay_keeps_each_native_instance_in_source_order() {
         [24.60039, 7.39803, 5.5],
         [27.25127, 8.65009, 5.5],
     ];
-    let points = [(0., 0.), (10., 0.), (20., 0.), (30., 10.)];
-    let stroke = Stroke {
-        rendering: Some(StrokeRendering {
-            metadata: None,
-            pen_name: Some("com.samsung.android.sdk.pen.pen.preload.DefaultPen".into()),
-            advanced_settings: None,
-            tool_type_raw: 1,
-            properties: StrokeProperties {
-                compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
-                binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
-            },
-            style: StrokeStyle {
-                color_argb: Some(0x0033_6699),
-                pen_size: Some(10.),
-                stroke_type_raw: Some(0),
-                color_type_raw: Some(0),
-                ..StrokeStyle::default()
-            },
-        }),
-        bbox: BoundingBox::default(),
-        points: points.iter().map(|&(x, y)| Point { x, y }).collect(),
-        pressures: vec![0.25, 0.5, 0.75, 1.],
-        timestamps: vec![10, 20, 30, 40],
-        tilts: vec![0.; 4],
-        orientations: vec![0.; 4],
-        color: Some(Color {
-            r: 0x33,
-            g: 0x66,
-            b: 0x99,
-        }),
-        pen_width: 10.,
-    };
+    let mut stroke = defaultpen_stroke(&[(0., 0.), (10., 0.), (20., 0.), (30., 10.)], 0x0033_6699);
+    stroke.pressures = vec![0.25, 0.5, 0.75, 1.];
+    stroke.timestamps = vec![10, 20, 30, 40];
     let rendered = render_objects(vec![stroke.into()], true);
     let xml = roxmltree::Document::parse(&rendered).unwrap();
     let circles = xml
@@ -105,24 +98,10 @@ fn defaultpen_public_replay_keeps_each_native_instance_in_source_order() {
         .filter(|node| node.has_tag_name("circle"))
         .collect::<Vec<_>>();
     assert_eq!(circles.len(), expected.len());
-    assert!(
-        circles
-            .iter()
-            .all(|node| node.attribute("fill") == Some("#336699"))
-    );
-    assert!(
-        circles
-            .iter()
-            .all(|node| node.attribute("data-replay-part") == Some("4"))
-    );
-    for (node, expected) in circles.iter().zip(expected) {
-        for (attribute, value) in [("cx", expected[0]), ("cy", expected[1]), ("r", expected[2])] {
-            let actual = node.attribute(attribute).unwrap().parse::<f32>().unwrap();
-            assert!(
-                (actual - value).abs() <= 0.000_051,
-                "public SVG {attribute}={actual} differs from native callback {value}"
-            );
-        }
+    for (circle, expected) in circles.into_iter().zip(expected) {
+        assert_eq!(circle.attribute("fill"), Some("#336699"));
+        assert_eq!(circle.attribute("data-replay-part"), Some("4"));
+        assert_circle_geometry(circle, expected, 0.000_051);
     }
     assert!(xml.descendants().any(
             |node| node.has_tag_name("g") && node.attribute("data-replay-stroke") == Some("0")
@@ -133,30 +112,6 @@ fn defaultpen_public_replay_keeps_each_native_instance_in_source_order() {
 #[test]
 fn defaultpen_scale_profile_matches_native_controls_and_preserves_replay() {
     assert!(RenderOptions::default().defaultpen_output_scale.is_none());
-    #[cfg(feature = "serde")]
-    {
-        let mut old = serde_json::to_value(RenderOptions::default()).unwrap();
-        old.as_object_mut()
-            .unwrap()
-            .remove("defaultpen_output_scale");
-        let options: RenderOptions = serde_json::from_value(old).unwrap();
-        assert!(options.defaultpen_output_scale.is_none());
-        for profile in [
-            render::DefaultPenOutputScale::Half,
-            render::DefaultPenOutputScale::One,
-            render::DefaultPenOutputScale::Two,
-            render::DefaultPenOutputScale::Four,
-            render::DefaultPenOutputScale::Eight,
-        ] {
-            let value = RenderOptions {
-                defaultpen_output_scale: Some(profile),
-                ..RenderOptions::default()
-            };
-            let encoded = serde_json::to_string(&value).unwrap();
-            let decoded: RenderOptions = serde_json::from_str(&encoded).unwrap();
-            assert_eq!(decoded.defaultpen_output_scale, Some(profile));
-        }
-    }
     use render::DefaultPenOutputScale::{Four, Two};
     for (tool, width, argb, points, profile, scale, native_png) in [
         (
@@ -182,28 +137,14 @@ fn defaultpen_scale_profile_matches_native_controls_and_preserves_replay() {
             .as_slice(),
         ),
     ] {
-        let mut stroke = marker(false, 0.0);
-        stroke.points = points.map(|(x, y)| Point { x, y }).into();
+        let mut stroke = defaultpen_stroke(&points, argb);
         stroke.pressures = vec![0.25, 0.5, 0.75, 1.0];
-        stroke.tilts = vec![0.0; 4];
-        stroke.orientations = vec![0.0; 4];
         stroke.timestamps = vec![10, 20, 30, 40];
         stroke.pen_width = width;
         let rendering = stroke.rendering.as_mut().unwrap();
-        rendering.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.DefaultPen".into());
-        rendering.advanced_settings = None;
         rendering.tool_type_raw = tool;
-        rendering.properties.compressed = true;
         rendering.properties.binary_added = false;
         rendering.style.pen_size = Some(width);
-        rendering.style.stroke_type_raw = Some(0);
-        rendering.style.color_type_raw = Some(0);
-        rendering.style.color_argb = Some(argb);
-        stroke.color = Some(Color {
-            r: (argb >> 16) as u8,
-            g: (argb >> 8) as u8,
-            b: argb as u8,
-        });
         let mut page = page_with_uncolored_stroke();
         page.width = 64;
         page.height = 32;
@@ -270,6 +211,12 @@ fn defaultpen_scale_profile_matches_native_controls_and_preserves_replay() {
 
 #[test]
 fn defaultpen_gradual_motion_and_threshold_equality_match_native_exports() {
+    #[cfg(feature = "pdf")]
+    let blank_pdf = {
+        let mut blank = page_with_uncolored_stroke();
+        blank.objects.clear();
+        pdf_page_content(&document(blank))
+    };
     for (points, count, samples) in [
         (
             [(0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (3.0, 3.0), (4.0, 4.0)],
@@ -300,55 +247,14 @@ fn defaultpen_gradual_motion_and_threshold_equality_match_native_exports() {
             ][..],
         ),
     ] {
-        let stroke = Stroke {
-            rendering: Some(StrokeRendering {
-                metadata: None,
-                pen_name: Some("com.samsung.android.sdk.pen.pen.preload.DefaultPen".into()),
-                advanced_settings: None,
-                tool_type_raw: 1,
-                properties: StrokeProperties {
-                    compressed: true,
-                    replay_only: false,
-                    stylus_channels: false,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: false,
-                    top_layer_pen: false,
-                    alpha_lock: false,
-                    binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
-                },
-                style: StrokeStyle {
-                    color_argb: Some(0x0033_6699),
-                    pen_size: Some(10.),
-                    stroke_type_raw: Some(0),
-                    color_type_raw: Some(0),
-                    ..StrokeStyle::default()
-                },
-            }),
-            bbox: BoundingBox::default(),
-            points: points.iter().map(|&(x, y)| Point { x, y }).collect(),
-            pressures: vec![0.5; 5],
-            timestamps: vec![0, 1, 2, 3, 4],
-            tilts: vec![0.; 5],
-            orientations: vec![0.; 5],
-            color: Some(Color {
-                r: 0x33,
-                g: 0x66,
-                b: 0x99,
-            }),
-            pen_width: 10.,
-        };
+        let mut stroke = defaultpen_stroke(&points, 0x0033_6699);
+        stroke.pressures.fill(0.5);
         let mut page = page_with_uncolored_stroke();
         page.objects = vec![stroke.into()];
         let source = document(page);
-        let svg = render_document_svg(&source, &RenderOptions::default())[0]
-            .svg
-            .clone();
+        let svg = render_document_svg(&source, &RenderOptions::default())
+            .remove(0)
+            .svg;
         let xml = roxmltree::Document::parse(&svg).unwrap();
         let circles: Vec<_> = xml
             .descendants()
@@ -356,148 +262,42 @@ fn defaultpen_gradual_motion_and_threshold_equality_match_native_exports() {
             .collect();
         assert_eq!(circles.len(), count);
         for &(index, expected) in samples {
-            for (attribute, expected) in ["cx", "cy", "r"].into_iter().zip(expected) {
-                let actual: f32 = circles[index]
-                    .attribute(attribute)
-                    .unwrap()
-                    .parse()
-                    .unwrap();
-                assert!((actual - expected).abs() < 0.0001);
-            }
+            assert_circle_geometry(circles[index], expected, 0.0001);
         }
         #[cfg(feature = "pdf")]
-        {
-            let options = crate::PdfOptions::default();
-            let bytes =
-                crate::render_document_pdf(&source, &RenderOptions::default(), &options).unwrap();
-            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-            let page_id = *pdf.get_pages().values().next().unwrap();
-            let content = pdf.get_page_content(page_id).unwrap();
-            let mut blank = page_with_uncolored_stroke();
-            blank.objects.clear();
-            let bytes =
-                crate::render_document_pdf(&document(blank), &RenderOptions::default(), &options)
-                    .unwrap();
-            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-            let page_id = *pdf.get_pages().values().next().unwrap();
-            assert_ne!(content, pdf.get_page_content(page_id).unwrap());
-        }
+        assert_ne!(pdf_page_content(&source), blank_pdf);
     }
 }
 
 #[test]
 fn defaultpen_terminal_only_cases_replay_at_the_terminal_event() {
-    for (points, terminal_part) in [
-        (vec![(0., 0.), (10., 0.)], 2),
-        (vec![(0., 0.), (0., 0.), (0., 0.), (0., 0.)], 4),
-    ] {
-        let mut stroke = Stroke {
-            rendering: Some(StrokeRendering {
-                metadata: None,
-                pen_name: Some("com.samsung.android.sdk.pen.pen.preload.DefaultPen".into()),
-                advanced_settings: Some("anything".into()),
-                tool_type_raw: 2,
-                properties: StrokeProperties {
-                    compressed: true,
-                    replay_only: false,
-                    stylus_channels: false,
-                    eraser: false,
-                    fixed_width: false,
-                    millisecond_timestamps: false,
-                    top_layer_pen: false,
-                    alpha_lock: false,
-                    binary_added: true,
-                    generated: false,
-                    fixed_opacity: false,
-                    rainbow_effect: false,
-                    straighten: false,
-                    reveal_mode: false,
-                },
-                style: StrokeStyle {
-                    pen_size: Some(10.),
-                    color_argb: Some(0xff00_0000),
-                    color_type_raw: Some(0),
-                    stroke_type_raw: Some(0),
-                    ..StrokeStyle::default()
-                },
-            }),
-            bbox: BoundingBox::default(),
-            points: points.iter().map(|&(x, y)| Point { x, y }).collect(),
-            pressures: vec![1.; points.len()],
-            timestamps: (0..points.len() as i64).collect(),
-            tilts: vec![0.; points.len()],
-            orientations: vec![0.; points.len()],
-            color: Some(Color { r: 0, g: 0, b: 0 }),
-            pen_width: 10.,
-        };
-        // Keep the stored curve bit explicit even though these terminal-only
-        // captures produce one native EndPen stamp in either mode.
-        stroke.rendering.as_mut().unwrap().properties.compressed = true;
+    // Both stored curve modes produce a single EndPen stamp in these captures.
+    for (points, terminal_part) in [(&[(0., 0.), (10., 0.)][..], "2"), (&[(0., 0.); 4][..], "4")] {
+        let mut stroke = defaultpen_stroke(points, 0xff00_0000);
+        let rendering = stroke.rendering.as_mut().unwrap();
+        rendering.advanced_settings = Some("anything".into());
+        rendering.tool_type_raw = 2;
+
         let svg = render_objects(vec![stroke.into()], true);
         let xml = roxmltree::Document::parse(&svg).unwrap();
-        let circles = xml
-            .descendants()
-            .filter(|node| node.has_tag_name("circle"))
-            .collect::<Vec<_>>();
-        assert_eq!(circles.len(), 1);
-        let part = terminal_part.to_string();
+        let mut circles = xml.descendants().filter(|node| node.has_tag_name("circle"));
+        let circle = circles.next().expect("terminal event emits a native stamp");
+        assert!(circles.next().is_none());
+        assert_eq!(circle.attribute("data-replay-part"), Some(terminal_part));
         assert_eq!(
-            circles[0].attribute("data-replay-part"),
-            Some(part.as_str())
-        );
-        let expected = (0.0, 0.0);
-        assert_eq!(
-            circles[0].attribute("cx").unwrap().parse::<f32>().unwrap(),
-            expected.0
-        );
-        assert_eq!(
-            circles[0].attribute("cy").unwrap().parse::<f32>().unwrap(),
-            expected.1
+            (
+                circle_attribute(circle, "cx"),
+                circle_attribute(circle, "cy")
+            ),
+            (0.0, 0.0)
         );
     }
 }
 
 #[test]
 fn defaultpen_keeps_theme_foreground_adaptation() {
-    let mut stroke = Stroke {
-        rendering: Some(StrokeRendering {
-            metadata: None,
-            pen_name: Some("com.samsung.android.sdk.pen.pen.preload.DefaultPen".into()),
-            advanced_settings: None,
-            tool_type_raw: 1,
-            properties: StrokeProperties {
-                compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
-                binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
-            },
-            style: StrokeStyle {
-                color_argb: Some(0xff00_0000),
-                pen_size: Some(10.),
-                color_type_raw: Some(0),
-                stroke_type_raw: Some(0),
-                ..StrokeStyle::default()
-            },
-        }),
-        bbox: BoundingBox::default(),
-        points: vec![Point { x: 0., y: 0. }, Point { x: 10., y: 0. }],
-        pressures: vec![1.; 2],
-        timestamps: vec![0, 10],
-        tilts: vec![0.; 2],
-        orientations: vec![0.; 2],
-        color: Some(Color { r: 0, g: 0, b: 0 }),
-        pen_width: 10.,
-    };
+    let mut stroke = defaultpen_stroke(&[(0., 0.), (10., 0.)], 0xff00_0000);
+    stroke.timestamps = vec![0, 10];
     let mut page = page_with_uncolored_stroke();
     page.objects = vec![stroke.clone().into()];
     let svg = render_document_svg(

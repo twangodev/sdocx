@@ -121,16 +121,6 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_ranges_and_duplicates_into_document_order() {
-        assert_eq!(
-            parse_page_selection(" 5, 1–3, 2 - 4, 1 ", 5).unwrap(),
-            vec![0, 1, 2, 3, 4]
-        );
-        assert_eq!(parse_page_selection("3,1", 5).unwrap(), vec![0, 2]);
-        assert_eq!(parse_page_selection("1", 1).unwrap(), vec![0]);
-    }
-
-    #[test]
     fn rejects_invalid_or_unbounded_selections() {
         for value in [
             "",

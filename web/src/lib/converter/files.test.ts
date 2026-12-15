@@ -1,4 +1,3 @@
-import { strFromU8, unzipSync } from 'fflate';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createExportManifest, createZip, downloadBlob, pageFilename, sanitizeStem, textBytes } from './files';
 
@@ -25,18 +24,6 @@ describe('converter filenames', () => {
 			pngScale: 2,
 			createdAt: '2026-08-30T00:00:00.000Z'
 		});
-	});
-
-	it('streams entries into a valid archive', async () => {
-		async function* entries() {
-			yield { name: 'page-001.svg', bytes: textBytes('<svg/>') };
-			yield { name: 'manifest.json', bytes: textBytes('{"pages":1}') };
-		}
-
-		const archive = await createZip(entries());
-		const files = unzipSync(new Uint8Array(await archive.arrayBuffer()));
-		expect(strFromU8(files['page-001.svg'])).toBe('<svg/>');
-		expect(strFromU8(files['manifest.json'])).toBe('{"pages":1}');
 	});
 
 	it('rejects when producing an archive entry fails', async () => {

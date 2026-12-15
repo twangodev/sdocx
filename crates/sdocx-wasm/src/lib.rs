@@ -157,7 +157,8 @@ impl DocumentSession {
             .map(|output| output.bytes)
     }
 
-    /// Export explicit visible pages with diagnostics in the supplied order.
+    /// Export visible pages in order with one report per physical PDF page.
+    /// Retained paper reports include a zero-based `paper_page.index` and total `paper_page.count`.
     pub fn render_pdf_pages_detailed(
         &self,
         page_indices: &[u32],
@@ -176,7 +177,7 @@ impl DocumentSession {
         self.render_svg_details(page_index, color_mode, Some(callback))
     }
 
-    /// Export vector PDF with live scene and page-writing counters.
+    /// Export the same detailed PDF reports with live scene and page-writing counters.
     pub fn render_pdf_pages_detailed_with_progress(
         &self,
         page_indices: &[u32],

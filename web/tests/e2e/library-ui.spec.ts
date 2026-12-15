@@ -12,20 +12,13 @@ test.beforeEach(async ({ page }) => {
 	await expect(page.getByRole('button', { name: 'Import notes', exact: true })).toBeEnabled();
 });
 
-test('empty library offers one primary action without inactive browsing controls', async ({
-	page
-}) => {
-	await expect(page.getByRole('button', { name: 'Import notes', exact: true })).toHaveCount(1);
-	await expect(page.getByRole('searchbox')).toHaveCount(0);
-	await expect(page.getByRole('checkbox')).toHaveCount(0);
-	await expect(page.getByRole('button', { name: 'Sort notes' })).toHaveCount(0);
-});
-
 test('selection stays compact, has an indeterminate state, and restores browsing controls', async ({
 	page
-}) => {
+}, testInfo) => {
 	await page.locator('input[type=file]').setInputFiles(notes);
 	await expect(page.locator('article.note')).toHaveCount(2);
+	await expect(page.getByRole('button', { name: 'Cancel import' })).toHaveCount(0);
+	await page.getByRole('button', { name: 'Dismiss import results' }).click();
 	const first = page.locator('article.note').first().getByRole('checkbox');
 	await first.focus();
 	await page.keyboard.press('Space');
@@ -45,6 +38,14 @@ test('selection stays compact, has an indeterminate state, and restores browsing
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 	await page.getByRole('button', { name: 'Clear selection' }).click();
 	await expect(page.getByRole('searchbox', { name: 'Search notes' })).toBeVisible();
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.screenshot({ path: testInfo.outputPath('library-dark.png') });
+	await page.getByRole('button', { name: 'Use light theme' }).click();
+	await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+	await page.screenshot({ path: testInfo.outputPath('library-light.png') });
+	await page.setViewportSize({ width: 390, height: 844 });
+	await page.screenshot({ path: testInfo.outputPath('library-mobile.png') });
+	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 test('note menus act on their own note without changing an existing selection', async ({
@@ -83,6 +84,19 @@ test('mobile drawer traps focus, closes with Escape, and returns focus to its tr
 	await page.keyboard.press('Escape');
 	await expect(drawer).toHaveCount(0);
 	await expect(trigger).toBeFocused();
+	await trigger.click();
+	await drawer
+		.getByRole('navigation', { name: 'Library', exact: true })
+		.getByRole('button', { name: /Favorites/ })
+		.click();
+	await expect(page.getByRole('heading', { name: 'Favorites', exact: true })).toBeVisible();
+	await expect(drawer).toHaveCount(0);
+	await expect(page.getByRole('complementary', { name: 'Library sidebar' })).toBeHidden();
+	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+	await page.getByRole('button', { name: 'Use light theme' }).click();
+	await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+	await page.getByRole('button', { name: 'Use dark theme' }).click();
+	await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 	await trigger.click();
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await expect(drawer).toHaveCount(0);
@@ -210,6 +224,9 @@ test('logo returns from a document to all notes without reloading', async ({ pag
 test('home clears filters and empty searches have a recovery action', async ({ page }) => {
 	await page.locator('input[type=file]').setInputFiles(notes);
 	const search = page.getByRole('searchbox', { name: 'Search notes' });
+	await search.fill('Biology');
+	await expect(page.getByRole('article')).toHaveCount(1);
+	await expect(page.getByRole('article', { name: 'Biology.sdocx' })).toBeVisible();
 	await search.fill('missing');
 	await expect(page.getByRole('heading', { name: 'No matching notes' })).toBeVisible();
 	await page.getByRole('button', { name: 'Clear search', exact: true }).first().click();

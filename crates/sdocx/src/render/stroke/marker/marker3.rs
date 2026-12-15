@@ -335,32 +335,6 @@ mod tests {
                 .marker3_output_scale
                 .is_none()
         );
-        #[cfg(feature = "serde")]
-        {
-            let mut old = serde_json::to_value(crate::RenderOptions::default()).unwrap();
-            old.as_object_mut().unwrap().remove("marker3_output_scale");
-            assert!(
-                serde_json::from_value::<crate::RenderOptions>(old)
-                    .unwrap()
-                    .marker3_output_scale
-                    .is_none()
-            );
-            for scale in [
-                crate::Marker3OutputScale::Half,
-                crate::Marker3OutputScale::One,
-                crate::Marker3OutputScale::Two,
-                crate::Marker3OutputScale::Four,
-                crate::Marker3OutputScale::Eight,
-            ] {
-                let opts = crate::RenderOptions {
-                    marker3_output_scale: Some(scale),
-                    ..Default::default()
-                };
-                let roundtrip: crate::RenderOptions =
-                    serde_json::from_value(serde_json::to_value(opts).unwrap()).unwrap();
-                assert_eq!(roundtrip.marker3_output_scale, Some(scale));
-            }
-        }
         let transparent = Input {
             samples: vec![[24.0, 16.0], [34.0, 16.0], [44.0, 26.0]],
             width: 8.0,

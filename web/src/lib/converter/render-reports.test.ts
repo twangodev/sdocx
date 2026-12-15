@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { renderNoticeCount, resultTransfers, validatePdfResult, validateSvgResult } from './render-reports';
+import { renderNoticeCount, reportPageLabel, resultTransfers, validatePdfResult, validateSvgResult } from './render-reports';
 
 function page(page_index: number) {
 	return {
@@ -22,6 +22,7 @@ describe('render report boundary', () => {
 		expect(validateSvgResult(result, 2).geometry_diagnostics[0].source).toEqual({ retained: true });
 		expect(validateSvgResult(result, 2).paint_diagnostics[0].source).toEqual({ saved: true });
 		expect(renderNoticeCount([result])).toBe(5);
+		expect(reportPageLabel(result)).toBe('Page 3');
 		expect(() => validateSvgResult(result, 1)).toThrow(/invalid SVG/);
 		expect(() => validateSvgResult({ ...result, text_diagnostics: [{ kind: 'FutureNotice', family: '', codepoints: ['65'] }] }, 2)).toThrow(/invalid SVG/);
 		expect(() => validateSvgResult({ ...result, object_diagnostics: [{ kind: 'FutureNotice', anchor_utf16: 0.5 }] }, 2)).toThrow(/invalid SVG/);
@@ -56,6 +57,28 @@ describe('render report boundary', () => {
 		expect(() => validateSvgResult({ ...result, paint_diagnostics: undefined }, 0)).toThrow(/invalid SVG/);
 		expect(() => validateSvgResult({ ...result, paint_diagnostics: [{ kind: 'FuturePaintNotice', role: 'Fill', object_uuid: 42 }] }, 0)).toThrow(/invalid SVG/);
 		expect(() => validateSvgResult({ ...result, paint_diagnostics: [{ kind: null, role: 'Fill', object_uuid: 'shape' }] }, 0)).toThrow(/invalid SVG/);
+	});
+
+	it('requires every physical page of a retained canvas in plan order', () => {
+		const bytes = new Uint8Array([37, 80, 68, 70]);
+		const paper = (index: number) => ({ ...page(0), paper_page: { index, count: 2 } });
+		const result = { bytes, pages: [paper(0), paper(1)] };
+		expect(validatePdfResult(result, [0]).pages.map(reportPageLabel)).toEqual(['PDF page 1', 'PDF page 2']);
+		expect(() => validateSvgResult({ ...paper(0), svg: '<svg/>' }, 0)).toThrow(/invalid SVG/);
+		expect(() => validatePdfResult(result, [1])).toThrow(/invalid PDF/);
+		expect(() => validatePdfResult(result, [0, 0])).toThrow(/invalid PDF/);
+
+		for (const pages of [
+			[paper(0)],
+			[paper(0), paper(0)],
+			[paper(1), paper(0)],
+			[paper(0), { ...paper(1), page_index: 1 }],
+			[paper(0), { ...paper(1), source_page_index: 1 }],
+			[paper(0), page(0)],
+			[page(0), page(0)]
+		]) {
+			expect(() => validatePdfResult({ bytes, pages }, [0])).toThrow(/invalid PDF/);
+		}
 	});
 
 	it('keeps PDF report order and repeats and transfers the nested owned bytes', () => {

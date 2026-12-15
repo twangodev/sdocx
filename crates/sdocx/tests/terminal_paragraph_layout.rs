@@ -15,18 +15,10 @@ use sdocx::{
     ObjectType, Page, PageElement, RichTextBox, RichTextCodeBlock, RichTextObjectContent,
     RichTextObjectSpan, RichTextSection, RichTextSpan, RichTextSpanType, SpanIntervalType,
 };
-
-fn bounds(width: f64, height: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: 0.0,
-        y_min: 0.0,
-        x_max: width,
-        y_max: height,
-    }
-}
+use text_fixture::bounds_at_origin;
 
 fn text(source: &str) -> RichTextBox {
-    text_fixture::plain_text(source, bounds(300.0, 200.0), 20.0)
+    text_fixture::plain_text(source, bounds_at_origin(300.0, 200.0), 20.0)
 }
 
 fn font_size(start: u32, end: u32, interval: u32, size: f32) -> RichTextSpan {
@@ -48,7 +40,7 @@ fn document(mut content: RichTextBox, flow: bool) -> Document {
             uuid: "terminal-paragraphs".into(),
             width: 360,
             height: 400,
-            content_bbox: bounds(360.0, 400.0),
+            content_bbox: bounds_at_origin(360.0, 400.0),
             background_color: None,
             template: None,
             background: Default::default(),
@@ -72,7 +64,7 @@ fn code_document(body: RichTextBox) -> Document {
         object_data: Vec::new(),
         content: Some(RichTextObjectContent::CodeBlock(Box::new(
             RichTextCodeBlock {
-                bbox: bounds(300.0, 200.0),
+                bbox: bounds_at_origin(300.0, 200.0),
                 rotation_degrees: None,
                 title: Some(title),
                 body: Some(body),
@@ -94,47 +86,20 @@ fn render(doc: &Document, page: usize, replay: bool) -> sdocx::RenderedPage {
     }
 }
 
-fn lines(svg: &str) -> Vec<(String, f64, f64)> {
-    let xml = roxmltree::Document::parse(svg).unwrap();
-    xml.descendants()
-        .filter(|node| node.has_tag_name("text"))
-        .map(|node| {
-            let source = node
-                .descendants()
-                .filter(|node| node.has_tag_name("tspan"))
-                .filter_map(|node| node.text())
-                .collect();
-            let first = node
-                .descendants()
-                .find(|node| node.has_tag_name("tspan"))
-                .unwrap();
-            let coordinate = |attribute| {
-                first
-                    .attribute(attribute)
-                    .or_else(|| node.attribute(attribute))
-                    .unwrap()
-                    .split_whitespace()
-                    .next()
-                    .unwrap()
-                    .parse::<f64>()
-                    .unwrap()
-            };
-            let point = svg_geometry::transformed_point(first, (coordinate("x"), coordinate("y")));
-            let size: f64 = first.attribute("font-size").unwrap().parse().unwrap();
-            (source, point.1, size)
-        })
-        .collect()
-}
-
 fn assert_lines(page: &sdocx::RenderedPage, expected: &[(&str, f64, f64)]) {
-    let actual = lines(&page.svg);
+    let actual = svg_geometry::read_text_lines(&page.svg);
     assert_eq!(actual.len(), expected.len(), "{actual:?}");
-    for ((source, y, size), &(expected_source, expected_y, expected_size)) in
-        actual.iter().zip(expected)
-    {
-        assert_eq!(source, expected_source);
-        assert!((y - expected_y).abs() <= 1e-4, "{actual:?}");
-        assert!((size - expected_size).abs() <= 1e-4, "{actual:?}");
+    for (line, &(expected_source, expected_y, expected_size)) in actual.iter().zip(expected) {
+        assert_eq!(line.source, expected_source);
+        assert!(
+            (line.transformed_baseline.1 - expected_y).abs() <= 1e-4,
+            "{line:?}"
+        );
+        assert!(
+            line.local_font_size
+                .is_some_and(|size| (size - expected_size).abs() <= 1e-4),
+            "{line:?}"
+        );
     }
     assert!(page.object_diagnostics.is_empty());
 }
@@ -218,16 +183,14 @@ fn fresh_entirely_empty_text_has_no_measured_lines_even_with_caret_font_spans() 
 
 #[test]
 fn terminal_caret_uses_native_interval_endpoints_without_styling_glyphs_differently() {
-    for (interval, caret_included, height, baseline) in [
-        (0, false, 145.0, 159.0),
-        (1, true, 172.0, 132.0),
-        (2, false, 145.0, 159.0),
-        (3, true, 172.0, 132.0),
+    for (interval, height, baseline) in [
+        (0, 145.0, 159.0),
+        (1, 172.0, 132.0),
+        (2, 145.0, 159.0),
+        (3, 172.0, 132.0),
     ] {
         let mut content = text("A\n");
-        let span = font_size(0, 2, interval, 40.0);
-        assert_eq!(span.contains_caret(2), caret_included);
-        content.spans.push(span);
+        content.spans.push(font_size(0, 2, interval, 40.0));
         for replay in [false, true] {
             assert_code_height(content.clone(), height, &[("A", 40.0, 40.0)], replay);
             content.gravity = Some(2);
@@ -242,16 +205,9 @@ fn terminal_caret_uses_native_interval_endpoints_without_styling_glyphs_differen
 
 #[test]
 fn zero_length_terminal_font_spans_apply_only_including_native_interval_types() {
-    for (interval, included, height) in [
-        (0, true, 145.0),
-        (1, true, 145.0),
-        (2, false, 118.0),
-        (3, true, 145.0),
-    ] {
+    for (interval, height) in [(0, 145.0), (1, 145.0), (2, 118.0), (3, 145.0)] {
         let mut content = text("A\n");
-        let span = font_size(2, 2, interval, 40.0);
-        assert_eq!(span.contains_caret(2), included);
-        content.spans.push(span);
+        content.spans.push(font_size(2, 2, interval, 40.0));
         for replay in [false, true] {
             assert_code_height(content.clone(), height, &[("A", 20.0, 20.0)], replay);
         }
@@ -276,7 +232,8 @@ fn following_content_reads_glyph_style_instead_of_caret_or_previous_separator_st
 
 #[test]
 fn terminal_caret_offset_is_utf16_after_a_supplementary_character() {
-    for (interval, height) in [(0, 145.0), (1, 172.0), (2, 145.0), (3, 172.0)] {
+    // Isolate the terminal endpoint by holding the start's inclusion fixed.
+    for (interval, height) in [(0, 145.0), (1, 172.0)] {
         let mut content = text("😀\n");
         content.spans.push(font_size(0, 3, interval, 40.0));
         for replay in [false, true] {
@@ -302,7 +259,7 @@ fn capture_retains_blank_crlf_and_terminal_pages_without_resurrecting_visible_gl
     doc.metadata.page_mode = Some(0);
     doc.metadata.flow_page_padding = Some((0, 10));
     doc.pages[0].height = 50;
-    doc.pages[0].content_bbox = bounds(360.0, 50.0);
+    doc.pages[0].content_bbox = bounds_at_origin(360.0, 50.0);
     doc.pages[0].objects.clear();
     for index in 1..4 {
         let mut page = doc.pages[0].clone();

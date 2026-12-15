@@ -286,21 +286,9 @@ mod tests {
     #[test]
     fn ordinary_text_keeps_its_original_f64_frame_and_pivot() {
         let text = RichTextBox {
-            text_area_type: None,
             bbox: bounds(1.00000001, 2.25, 201.000001, 102.25),
             rotation_degrees: Some(30.0),
-            text: "A".into(),
-            color: None,
-            highlight_color: None,
-            underline: false,
-            font_size: None,
-            runs: Vec::new(),
-            spans: Vec::new(),
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..crate::render::tests::plain_text("A")
         };
         let frame = PlacedTextFrame::from_text_box(&text);
         assert_eq!(frame.bounds, text.bbox);

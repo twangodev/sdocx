@@ -1,37 +1,29 @@
 #![cfg(feature = "render")]
 
+#[path = "support/render_page.rs"]
+mod render_page;
+
 #[allow(dead_code)]
 mod support;
 
-use sdocx::{Document, RenderOptions};
-use support::{archive, object, page};
-
-fn frame(kind: i16, properties: u16, fields: u32, fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
-    let offset = 18 + fixed.len();
-    [
-        ((offset + flexible.len()) as u32).to_le_bytes().to_vec(),
-        kind.to_le_bytes().to_vec(),
-        (offset as u32).to_le_bytes().to_vec(),
-        vec![2],
-        properties.to_le_bytes().to_vec(),
-        vec![4],
-        fields.to_le_bytes().to_vec(),
-        fixed.to_vec(),
-        flexible.to_vec(),
-    ]
-    .concat()
-}
+use render_page::preview_and_replay;
+use sdocx::Document;
+use support::{
+    archive,
+    binary_records::{frame_with_numeric_masks as frame, sized},
+    object, page,
+};
 
 fn base(visible: bool, replay_timestamp: i32) -> Vec<u8> {
+    base_with_bounds(visible, replay_timestamp, [10.0, 20.0, 210.0, 100.0])
+}
+
+fn base_with_bounds(visible: bool, replay_timestamp: i32, bounds: [f64; 4]) -> Vec<u8> {
     let mut fixed = 5500_u32.to_le_bytes().to_vec();
     fixed.extend(2_u16.to_le_bytes());
     fixed.extend(b"co");
     fixed.extend(1234_i64.to_le_bytes());
-    fixed.extend(
-        [10.0_f64, 20.0, 210.0, 100.0]
-            .into_iter()
-            .flat_map(f64::to_le_bytes),
-    );
+    fixed.extend(bounds.into_iter().flat_map(f64::to_le_bytes));
     fixed.extend(replay_timestamp.to_le_bytes());
     fixed.push(0);
     frame(0, u16::from(visible) << 3, 0, &fixed, &[])
@@ -63,6 +55,10 @@ fn stroke(color: u32, top_layer: bool, visible: bool, timestamp: i32) -> Vec<u8>
 }
 
 fn text(label: &str, visible: bool, timestamp: i32) -> Vec<u8> {
+    text_with_base(label, base(visible, timestamp))
+}
+
+fn text_with_base(label: &str, base: Vec<u8>) -> Vec<u8> {
     let mut content = (label.encode_utf16().count() as u32).to_le_bytes().to_vec();
     content.extend(label.encode_utf16().flat_map(u16::to_le_bytes));
     content.extend([0_u32; 2].into_iter().flat_map(u32::to_le_bytes));
@@ -74,11 +70,10 @@ fn text(label: &str, visible: bool, timestamp: i32) -> Vec<u8> {
     content.push(0);
     content.extend(0_u16.to_le_bytes());
     content.extend([0; 8]);
-    let fields = [(content.len() as u32).to_le_bytes().to_vec(), content].concat();
     let payload = [
-        base(visible, timestamp),
+        base,
         frame(6, 0, 0, &[], &[]),
-        frame(7, 0, 1, &[], &fields),
+        frame(7, 0, 1, &[], &sized(&content)),
         frame(2, 0, 0, &[], &[]),
     ]
     .concat();
@@ -104,16 +99,7 @@ fn document(objects: Vec<Vec<u8>>) -> Document {
 }
 
 fn rendered_modes(document: &Document) -> [String; 2] {
-    let layout = sdocx::layout_document(document);
-    let options = RenderOptions::default();
-    [
-        sdocx::render_layout_page_svg(document, &layout, 0, &options)
-            .unwrap()
-            .svg,
-        sdocx::render_layout_page_replay_svg(document, &layout, 0, &options)
-            .unwrap()
-            .svg,
-    ]
+    preview_and_replay(document).map(|page| page.svg)
 }
 
 fn draw_order(svg: &str) -> Vec<String> {
@@ -148,15 +134,35 @@ fn draw_order(svg: &str) -> Vec<String> {
 
 #[test]
 fn draw_order_keeps_wrapped_text_objects_distinct() {
-    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><g>
-        <g><text><tspan>first </tspan></text><text><tspan>object</tspan></text></g>
-        <g><text><tspan>second </tspan></text><text><tspan>object</tspan></text></g>
-        <path stroke="#ff0000"/>
-    </g></svg>"##;
-    assert_eq!(
-        draw_order(svg),
-        ["first object", "second object", "#ff0000"]
-    );
+    let first = "first wrapped text box";
+    let second = "second wrapped text box";
+    let bounds = [10.0, 20.0, 150.0, 620.0];
+    let document = document(vec![
+        text_with_base(first, base_with_bounds(true, 3000, bounds)),
+        text_with_base(second, base_with_bounds(true, 2000, bounds)),
+        stroke(0xffff0000, false, true, 1000),
+    ]);
+    for svg in rendered_modes(&document) {
+        assert_eq!(draw_order(&svg), [first, second, "#ff0000"]);
+
+        let xml = roxmltree::Document::parse(&svg).unwrap();
+        let line_counts = xml
+            .descendants()
+            .filter(|node| node.has_tag_name("g"))
+            .map(|group| {
+                group
+                    .children()
+                    .filter(|node| node.has_tag_name("text"))
+                    .count()
+            })
+            .filter(|&count| count > 0)
+            .collect::<Vec<_>>();
+        assert_eq!(line_counts.len(), 2);
+        assert!(
+            line_counts.iter().all(|&count| count > 1),
+            "{line_counts:?}"
+        );
+    }
 }
 
 #[test]

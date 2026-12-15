@@ -1,5 +1,11 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
+#[path = "support/render_page.rs"]
+mod render_page;
+
 #[cfg(feature = "pdf")]
 #[path = "support/pdf_objects.rs"]
 mod pdf_objects;
@@ -8,6 +14,7 @@ mod pdf_objects;
 mod support;
 
 use base64::Engine;
+use render_page::preview_and_replay;
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, MediaAsset, ObjectRenderLayer, Page,
     PageElement, PageObject, PageObjectContent, Point, RenderOptions, ShapePaint, Stroke,
@@ -63,15 +70,6 @@ fn document(objects: Vec<PageObject>) -> Document {
         }],
         metadata: DocumentMetadata::default(),
     }
-}
-
-fn render_modes(document: &Document) -> [sdocx::RenderedPage; 2] {
-    let layout = sdocx::layout_document(document);
-    [
-        sdocx::render_layout_page_svg(document, &layout, 0, &RenderOptions::default()).unwrap(),
-        sdocx::render_layout_page_replay_svg(document, &layout, 0, &RenderOptions::default())
-            .unwrap(),
-    ]
 }
 
 fn pixels(svg: &str) -> resvg::tiny_skia::Pixmap {
@@ -150,16 +148,7 @@ fn frame(kind: i16, fixed: &[u8]) -> Vec<u8> {
 }
 
 fn frame_fields(kind: i16, fixed: &[u8], fields: u8, flexible: &[u8]) -> Vec<u8> {
-    let offset = 14 + fixed.len();
-    [
-        ((offset + flexible.len()) as u32).to_le_bytes().to_vec(),
-        kind.to_le_bytes().to_vec(),
-        (offset as u32).to_le_bytes().to_vec(),
-        vec![1, u8::from(kind == 0) << 3, 1, fields],
-        fixed.to_vec(),
-        flexible.to_vec(),
-    ]
-    .concat()
+    support::binary_records::visible_object_frame(kind, &[fields], fixed, flexible)
 }
 
 fn shape(bbox: BoundingBox, rotation: f32) -> PageObject {
@@ -218,7 +207,7 @@ fn stroke_image_stroke_exports_keep_interleaving_and_independent_overlap_pixels(
         image(0.0),
         stroke(Color { r: 0, g: 255, b: 0 }, [[60.0, 10.0], [60.0, 90.0]]),
     ]));
-    let [normal, replay] = render_modes(&document);
+    let [normal, replay] = preview_and_replay(&document);
     for page in [&normal, &replay] {
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
         let order = xml
@@ -243,7 +232,7 @@ fn stroke_image_stroke_exports_keep_interleaving_and_independent_overlap_pixels(
 
 #[test]
 fn vector_shape_stroke_overlap_matches_literal_colors_in_normal_and_replay_svg() {
-    let [normal, replay] = render_modes(&overlap_document());
+    let [normal, replay] = preview_and_replay(&overlap_document());
     for page in [&normal, &replay] {
         let image = pixels(&page.svg);
         for (x, y, color) in [
@@ -272,7 +261,7 @@ fn nested_containers_keep_leaf_rotation_and_placement_in_page_coordinates() {
         shape,
         placed_image,
     ])])]));
-    for page in render_modes(&document) {
+    for page in preview_and_replay(&document) {
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
         let transforms = xml
             .descendants()
@@ -304,21 +293,8 @@ fn nested_containers_keep_leaf_rotation_and_placement_in_page_coordinates() {
 #[cfg(feature = "pdf")]
 fn text(label: &str) -> PageObject {
     PageElement::TextBox(sdocx::RichTextBox {
-        text_area_type: None,
-        bbox: bounds(5.0, 75.0, 115.0, 100.0),
-        rotation_degrees: None,
-        text: label.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
-        font_size: Some(4.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..text_fixture::plain_text(label, bounds(5.0, 75.0, 115.0, 100.0), 4.0)
     })
     .into()
 }
@@ -538,7 +514,7 @@ fn malformed_pencil2_keeps_mixed_nested_scene_order_in_svg_and_direct_pdf() {
         stroke(RED, [[10.0, 50.0], [110.0, 50.0]]),
         container(vec![shape(bounds(40.0, 30.0, 80.0, 70.0), 0.0), pencil]),
     ]);
-    let page = &render_modes(&document)[0];
+    let page = sdocx::render_page_svg(&document, 0, &Default::default()).unwrap();
     let image = pixels(&page.svg);
     assert_pixel(&image, 20, 50, [255, 0, 0, 255]);
     assert_pixel(&image, 45, 50, [0, 255, 0, 255]);

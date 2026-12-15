@@ -1,11 +1,19 @@
 #![cfg(feature = "pdf")]
 
+#[allow(dead_code)]
+#[path = "support/pdf_glyphs.rs"]
+mod pdf_glyphs;
+
+#[path = "support/pdf_operators.rs"]
+mod pdf_operators;
+
 #[path = "support/text_fixture.rs"]
 mod text_fixture;
 
 use std::ops::Range;
 
-use rustybuzz::ttf_parser::{Face, GlyphId, OutlineBuilder};
+use pdf_glyphs::{glyphs, outline};
+use rustybuzz::ttf_parser::Face;
 use sdocx::fonts::{FontBook, svg_font_resolver};
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, Page, PageElement, PdfOptions, RichTextBox,
@@ -69,10 +77,10 @@ fn document() -> Document {
     }
 }
 
-fn glyph_fonts(group: &usvg::Group, result: &mut Vec<usvg::fontdb::ID>) {
+fn collect_glyph_fonts(group: &usvg::Group, result: &mut Vec<usvg::fontdb::ID>) {
     for node in group.children() {
         match node {
-            usvg::Node::Group(group) => glyph_fonts(group, result),
+            usvg::Node::Group(group) => collect_glyph_fonts(group, result),
             usvg::Node::Text(text) => {
                 for span in text.layouted() {
                     result.extend(span.positioned_glyphs.iter().map(|glyph| glyph.font));
@@ -83,35 +91,11 @@ fn glyph_fonts(group: &usvg::Group, result: &mut Vec<usvg::fontdb::ID>) {
     }
 }
 
-#[derive(Default, Debug, PartialEq)]
-struct Outline(Vec<(u8, Vec<u32>)>);
-impl Outline {
-    fn push(&mut self, kind: u8, values: &[f32]) {
-        self.0
-            .push((kind, values.iter().map(|value| value.to_bits()).collect()));
-    }
-}
-impl OutlineBuilder for Outline {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.push(0, &[x, y]);
-    }
-    fn line_to(&mut self, x: f32, y: f32) {
-        self.push(1, &[x, y]);
-    }
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        self.push(2, &[x1, y1, x, y]);
-    }
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        self.push(3, &[x1, y1, x2, y2, x, y]);
-    }
-    fn close(&mut self) {
-        self.push(4, &[]);
-    }
-}
-fn outline(face: &Face<'_>, id: GlyphId) -> Option<Outline> {
-    let mut output = Outline::default();
-    face.outline_glyph(id, &mut output)?;
-    Some(output)
+fn glyph_fonts(svg: &str, options: &usvg::Options<'_>) -> Vec<usvg::fontdb::ID> {
+    let tree = usvg::Tree::from_str(svg, options).unwrap();
+    let mut result = Vec::new();
+    collect_glyph_fonts(tree.root(), &mut result);
+    result
 }
 
 #[test]
@@ -137,11 +121,9 @@ fn mixed_physical_faces_keep_selected_outlines_under_synthetic_bold() {
         );
         assert_eq!(span.attribute("font-weight"), Some("bold"));
     }
-    assert_eq!(
-        xml.descendants()
-            .filter(|node| node.has_tag_name("image") || node.has_tag_name("foreignObject"))
-            .count(),
-        0
+    assert!(
+        !xml.descendants()
+            .any(|node| node.has_tag_name("image") || node.has_tag_name("foreignObject"))
     );
     let database = fonts.database();
     let options = usvg::Options {
@@ -149,59 +131,34 @@ fn mixed_physical_faces_keep_selected_outlines_under_synthetic_bold() {
         fontdb: database,
         ..Default::default()
     };
-    let tree = usvg::Tree::from_str(&page.svg, &options).unwrap();
-    let mut actual = Vec::new();
-    glyph_fonts(tree.root(), &mut actual);
-    assert_eq!(actual, [regular.id, bold.id]);
-    let unbridged = usvg::Tree::from_str(
-        &page.svg,
-        &usvg::Options {
-            fontdb: fonts.database(),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let mut incorrect = Vec::new();
-    glyph_fonts(unbridged.root(), &mut incorrect);
-    assert_eq!(incorrect, [bold.id, bold.id]);
+    assert_eq!(glyph_fonts(&page.svg, &options), [regular.id, bold.id]);
+    let unbridged = usvg::Options {
+        fontdb: fonts.database(),
+        ..Default::default()
+    };
+    assert_eq!(glyph_fonts(&page.svg, &unbridged), [bold.id, bold.id]);
 
     let options = PdfOptions::from_font_book(&fonts);
     let exports = [
-        sdocx::render_document_pdf(&document, &Default::default(), &options).unwrap(),
-        sdocx::render_svg_pages_pdf(&[page], &options).unwrap(),
+        (
+            "document PDF",
+            sdocx::render_document_pdf(&document, &Default::default(), &options).unwrap(),
+        ),
+        (
+            "SVG PDF",
+            sdocx::render_svg_pages_pdf(&[page], &options).unwrap(),
+        ),
     ];
-    let expected: Vec<_> = [&regular, &bold]
-        .into_iter()
-        .map(|face| {
-            let parsed = Face::parse(face.bytes(), face.index).unwrap();
-            outline(&parsed, parsed.glyph_index('W').unwrap()).unwrap()
-        })
-        .collect();
+    let expected = [&regular, &bold].map(|face| {
+        let parsed = Face::parse(face.bytes(), face.index).unwrap();
+        outline(&parsed, parsed.glyph_index('W').unwrap().0)
+    });
     assert_ne!(expected[0], expected[1]);
-    for bytes in exports {
-        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        let mut embedded = Vec::new();
-        for object in pdf.objects.values() {
-            let Ok(dictionary) = object.as_dict() else {
-                continue;
-            };
-            let Ok(font) = dictionary.get(b"FontFile2") else {
-                continue;
-            };
-            let stream = pdf.dereference(font).unwrap().1.as_stream().unwrap();
-            let data = stream
-                .decompressed_content()
-                .unwrap_or_else(|_| stream.content.clone());
-            let face = Face::parse(&data, 0).unwrap();
-            embedded.push(
-                (0..face.number_of_glyphs())
-                    .filter_map(|id| outline(&face, GlyphId(id)))
-                    .collect::<Vec<_>>(),
-            );
-        }
-        assert_eq!(embedded.len(), 2);
-        for expected in &expected {
-            assert!(embedded.iter().any(|font| font.contains(expected)));
-        }
+    for (route, bytes) in exports {
+        let actual: Vec<_> = glyphs(&bytes)
+            .into_iter()
+            .map(|glyph| glyph.outline)
+            .collect();
+        assert_eq!(actual, expected, "{route}");
     }
 }

@@ -18,24 +18,6 @@ const snapshot: LibrarySnapshot = {
 	collections: [{ id: 'course', name: 'Course' }],
 	memberships: [{ collectionId: 'course', documentId: 'b' }]
 };
-it('combines source membership with case-insensitive title and filename search', () => {
-	expect(visibleDocuments(snapshot, 'all', 'LECTURE', 'title', now).map((note) => note.id)).toEqual(
-		['a']
-	);
-	expect(
-		visibleDocuments(snapshot, { collectionId: 'course' }, '', 'newest', now).map((note) => note.id)
-	).toEqual(['b']);
-	expect(visibleDocuments(snapshot, 'favorites', '', 'newest', now).map((note) => note.id)).toEqual(
-		['a']
-	);
-	expect(visibleDocuments(snapshot, 'recent', '', 'newest', now).map((note) => note.id)).toEqual([
-		'a'
-	]);
-	expect(visibleDocuments(snapshot, 'all', '', 'title', now).map((note) => note.id)).toEqual([
-		'b',
-		'a'
-	]);
-});
 
 it('counts source documents with the same inclusive Recent boundary and invalid timestamp behavior', () => {
 	const cutoff = now - 30 * 86400000;
@@ -57,6 +39,8 @@ it('counts source documents with the same inclusive Recent boundary and invalid 
 	for (const source of ['all', 'recent', 'favorites'] as const) {
 		expect(counts[source]).toBe(visibleDocuments(notes, source, '', 'newest', now).length);
 	}
+	const recentIds = visibleDocuments(notes, 'recent', '', 'newest', now).map((note) => note.id);
+	expect(recentIds.sort()).toEqual(['1', '2', '3', '4']);
 	expect(libraryCounts(notes, NaN).recent).toBe(5);
 	expect(visibleDocuments(notes, 'recent', '', 'newest', NaN)).toHaveLength(5);
 });

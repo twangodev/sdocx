@@ -155,6 +155,7 @@ fn public_svg_render_uses_chained_calligraphy_sessions_and_root_boundaries() {
         expected_calligraphy_paths(&strokes, false)
     );
     assert!(chained.contains("#112233"));
+    assert!(!chained.contains("#80112233"));
 
     let mut promoted_calligraphy = strokes[0].clone();
     for point in &mut promoted_calligraphy.points {
@@ -273,12 +274,9 @@ fn unknown_calligraphy_input_poisons_until_a_root_boundary_resets_the_session() 
         ],
         false,
     );
-    let mut expected_fresh_paths = path_data(&render_objects(vec![first.clone().into()], false));
+    let mut expected_fresh_paths = path_data(&first_only);
     expected_fresh_paths.extend(path_data(&render_objects(vec![unsupported.into()], false)));
-    expected_fresh_paths.extend(path_data(&render_objects(
-        vec![second.clone().into()],
-        false,
-    )));
+    expected_fresh_paths.extend(path_data(&render_objects(vec![second.into()], false)));
     assert_eq!(
         path_data(&reset),
         expected_fresh_paths,

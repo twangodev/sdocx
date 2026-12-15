@@ -32,10 +32,12 @@ fn options() -> RenderOptions {
         ..Default::default()
     }
 }
-fn error(svg: &str, native: &[u8]) -> u64 {
-    scaled_error(svg, native, 1.)
+fn native_errors<const N: usize>(svgs: [&str; N], native_png: &[u8], scale: f32) -> [u64; N] {
+    let native = native_rgba(native_png, 1920, 1080);
+    svgs.map(|svg| frame_error(svg, &native, scale))
 }
-fn scaled_error(svg: &str, native: &[u8], scale: f32) -> u64 {
+
+fn frame_error(svg: &str, native: &[u8], scale: f32) -> u64 {
     let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
     let mut pix = resvg::tiny_skia::Pixmap::new(1920, 1080).unwrap();
     resvg::render(
@@ -45,13 +47,12 @@ fn scaled_error(svg: &str, native: &[u8], scale: f32) -> u64 {
     );
     let data = pix.data();
     let bg = [data[0], data[1], data[2]];
-    let expected = native_rgba(native, 1920, 1080);
     let mut err = 0u64;
     for (actual, native) in data
         .as_chunks::<4>()
         .0
         .iter()
-        .zip(expected.as_chunks::<4>().0.iter())
+        .zip(native.as_chunks::<4>().0)
     {
         for c in 0..3 {
             let wanted = (f64::from(native[c])
@@ -63,6 +64,25 @@ fn scaled_error(svg: &str, native: &[u8], scale: f32) -> u64 {
     }
     err
 }
+fn marker_form_contents(pdf: &lopdf::Document) -> impl Iterator<Item = Vec<u8>> {
+    let start_cap = b"/M1 gs /C1 Do";
+    pdf.objects
+        .values()
+        .filter_map(|object| object.as_stream().ok())
+        .filter(|stream| {
+            stream
+                .dict
+                .get(b"Subtype")
+                .and_then(lopdf::Object::as_name)
+                .is_ok_and(|name| name == b"Form")
+        })
+        .filter_map(|stream| stream.decompressed_content().ok())
+        .filter(move |data| {
+            data.windows(start_cap.len())
+                .any(|window| window == start_cap)
+        })
+}
+
 #[test]
 fn bounded_saved_host_controls_export_svg_and_pdf() {
     for (points, native) in [
@@ -72,11 +92,10 @@ fn bounded_saved_host_controls_export_svg_and_pdf() {
         let doc = document(points, 2, 1);
         let svg = crate::render_document_svg(&doc, &options()).remove(0).svg;
         assert!(svg.contains("linearGradient"));
-        let l1 = error(&svg, native);
         let fallback = crate::render_document_svg(&doc, &RenderOptions::default())
             .remove(0)
             .svg;
-        let fallback_l1 = error(&fallback, native);
+        let [l1, fallback_l1] = native_errors([&svg, &fallback], native, 1.);
         assert!(
             l1 < 5_000 && l1 < fallback_l1,
             "{points:?}: vector {l1}, fallback {fallback_l1}"
@@ -84,19 +103,10 @@ fn bounded_saved_host_controls_export_svg_and_pdf() {
         let pdf =
             crate::render_document_pdf(&doc, &options(), &crate::PdfOptions::default()).unwrap();
         let parsed = lopdf::Document::load_mem(&pdf).unwrap();
-        let forms = parsed
-            .objects
-            .values()
-            .filter_map(|o| o.as_stream().ok())
-            .filter(|o| o.dict.get(b"Subtype").ok().and_then(|v| v.as_name().ok()) == Some(b"Form"))
-            .filter_map(|o| o.decompressed_content().ok())
-            .filter(|data| {
-                data.windows(b"/M1 gs /C1 Do".len())
-                    .any(|w| w == b"/M1 gs /C1 Do")
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(forms.len(), 1, "one retained Marker form is expected");
-        let content = std::str::from_utf8(&forms[0]).unwrap();
+        let mut forms = marker_form_contents(&parsed);
+        let form = forms.next().expect("retained Marker form");
+        assert!(forms.next().is_none());
+        let content = std::str::from_utf8(&form).unwrap();
         let body = content.find("/A0 gs").unwrap();
         let start = content.find("/M1 gs /C1 Do").unwrap();
         let last = content.rfind(" gs ").unwrap();
@@ -220,15 +230,7 @@ fn top_layer_marker_keeps_order_after_base_stroke() {
     }));
     let pdf = crate::render_document_pdf(&doc, &options(), &crate::PdfOptions::default()).unwrap();
     let pdf = lopdf::Document::load_mem(&pdf).unwrap();
-    assert!(
-        pdf.objects
-            .values()
-            .filter_map(|o| o.as_stream().ok())
-            .filter_map(|s| s.decompressed_content().ok())
-            .any(|s| s
-                .windows(b"/M1 gs /C1 Do".len())
-                .any(|w| w == b"/M1 gs /C1 Do"))
-    );
+    assert!(marker_form_contents(&pdf).next().is_some());
 }
 
 #[test]
@@ -264,23 +266,14 @@ fn finer_grid_admits_varied_blue_native_control() {
         .svg;
     let native = native_frame_png!("varied-screen");
     assert!(svg.contains("linearGradient"));
-    let actual = error(&svg, native);
-    let generic = error(&fallback, native);
+    let [actual, generic] = native_errors([&svg, &fallback], native, 1.);
     assert!(
         actual < 10_000 && actual < generic,
         "vector {actual}, fallback {generic}"
     );
     let pdf = crate::render_document_pdf(&doc, &opts, &crate::PdfOptions::default()).unwrap();
     let pdf = lopdf::Document::load_mem(&pdf).unwrap();
-    assert!(
-        pdf.objects
-            .values()
-            .filter_map(|o| o.as_stream().ok())
-            .filter_map(|s| s.decompressed_content().ok())
-            .any(|s| s
-                .windows(b"/M1 gs /C1 Do".len())
-                .any(|w| w == b"/M1 gs /C1 Do"))
-    );
+    assert!(marker_form_contents(&pdf).next().is_some());
 }
 
 #[test]
@@ -306,23 +299,14 @@ fn self_overlap_native_control_uses_bounded_vector_paint() {
         .remove(0)
         .svg;
     assert!(svg.contains("linearGradient"));
-    let actual = error(&svg, native);
-    let generic = error(&fallback, native);
+    let [actual, generic] = native_errors([&svg, &fallback], native, 1.);
     assert!(
         actual < 8_000 && actual < generic,
         "vector {actual}, fallback {generic}"
     );
     let pdf = crate::render_document_pdf(&doc, &options(), &crate::PdfOptions::default()).unwrap();
     let pdf = lopdf::Document::load_mem(&pdf).unwrap();
-    assert!(
-        pdf.objects
-            .values()
-            .filter_map(|o| o.as_stream().ok())
-            .filter_map(|s| s.decompressed_content().ok())
-            .any(|s| s
-                .windows(b"/M1 gs /C1 Do".len())
-                .any(|w| w == b"/M1 gs /C1 Do"))
-    );
+    assert!(marker_form_contents(&pdf).next().is_some());
 }
 
 #[test]
@@ -398,7 +382,8 @@ fn width_six_svg_improves_on_native_host_control() {
         .remove(0)
         .svg;
     let native = native_frame_png!("size6");
-    assert!(error(&candidate, native) < error(&fallback, native));
+    let [actual, generic] = native_errors([&candidate, &fallback], native, 1.);
+    assert!(actual < generic);
 }
 
 #[test]
@@ -409,26 +394,14 @@ fn identical_top_layer_strokes_improve_against_native_two_draws() {
         .remove(0)
         .svg;
     let native = native_frame_png!("two-drawing");
-    let actual = error(&candidate, native);
-    let generic = error(&fallback, native);
+    let [actual, generic] = native_errors([&candidate, &fallback], native, 1.);
     assert!(
         actual < 4_000 && actual < generic,
         "vector {actual}, fallback {generic}"
     );
     let pdf = crate::render_document_pdf(&doc, &options(), &crate::PdfOptions::default()).unwrap();
     let pdf = lopdf::Document::load_mem(&pdf).unwrap();
-    let retained = pdf
-        .objects
-        .values()
-        .filter_map(|o| o.as_stream().ok())
-        .filter(|s| s.dict.get(b"Subtype").ok().and_then(|v| v.as_name().ok()) == Some(b"Form"))
-        .filter_map(|s| s.decompressed_content().ok())
-        .filter(|data| {
-            data.windows(b"/M1 gs /C1 Do".len())
-                .any(|w| w == b"/M1 gs /C1 Do")
-        })
-        .count();
-    assert_eq!(retained, 2);
+    assert_eq!(marker_form_contents(&pdf).count(), 2);
     let wrapper = pdf
         .objects
         .values()
@@ -463,11 +436,10 @@ fn distinct_top_layer_strokes_match_native_order() {
     let fallback = crate::render_document_svg(&doc, &RenderOptions::default())
         .remove(0)
         .svg;
-    let actual = error(&candidate, native);
-    let generic = error(&fallback, native);
     doc.pages[0].objects.swap(0, 1);
     let reversed = crate::render_document_svg(&doc, &options()).remove(0).svg;
-    let reversed_error = error(&reversed, native);
+    let [actual, generic, reversed_error] =
+        native_errors([&candidate, &fallback, &reversed], native, 1.);
     assert!(
         actual < 6_000 && actual < generic && actual < reversed_error,
         "vector {actual}, fallback {generic}, reversed {reversed_error}"
@@ -494,8 +466,7 @@ fn low_alpha_second_stroke_improves_against_native() {
     let fallback = crate::render_document_svg(&doc, &RenderOptions::default())
         .remove(0)
         .svg;
-    let actual = error(&candidate, native);
-    let generic = error(&fallback, native);
+    let [actual, generic] = native_errors([&candidate, &fallback], native, 1.);
     assert!(
         actual < 4_000 && actual < generic,
         "vector {actual}, fallback {generic}"
@@ -514,8 +485,7 @@ fn zero_alpha_retains_native_caps_in_svg_and_pdf() {
         .remove(0)
         .svg;
     let native = native_frame_png!("alpha00");
-    let actual = error(&candidate, native);
-    let generic = error(&fallback, native);
+    let [actual, generic] = native_errors([&candidate, &fallback], native, 1.);
     assert!(
         actual < 500 && actual < generic,
         "vector {actual}, fallback {generic}"
@@ -523,15 +493,7 @@ fn zero_alpha_retains_native_caps_in_svg_and_pdf() {
     assert_eq!(candidate.matches("<linearGradient").count(), 2);
     let pdf = crate::render_document_pdf(&doc, &options(), &crate::PdfOptions::default()).unwrap();
     let pdf = lopdf::Document::load_mem(&pdf).unwrap();
-    assert!(
-        pdf.objects
-            .values()
-            .filter_map(|o| o.as_stream().ok())
-            .filter_map(|s| s.decompressed_content().ok())
-            .any(|data| data
-                .windows(b"/M1 gs /C1 Do".len())
-                .any(|w| w == b"/M1 gs /C1 Do"))
-    );
+    assert!(marker_form_contents(&pdf).next().is_some());
 }
 
 #[test]
@@ -552,8 +514,7 @@ fn size_three_crisp_edges_improve_curved_native_host_frames() {
         (1., native_frame_png!("size3-curve-phase-v2")),
         (2., native_frame_png!("size3-curve-scale2-v2")),
     ] {
-        let crisp = scaled_error(&svg, native, scale);
-        let regular = scaled_error(&plain, native, scale);
+        let [crisp, regular] = native_errors([&svg, &plain], native, scale);
         assert!(
             crisp < regular,
             "scale {scale}: crisp {crisp}, regular {regular}"
@@ -576,5 +537,6 @@ fn size_three_crisp_edges_improve_half_pixel_native_host_frame() {
     let svg = crate::render_document_svg(&doc, &options()).remove(0).svg;
     let plain = svg.replace(" shape-rendering=\"crispEdges\"", "");
     let native = native_frame_png!("size3-half-phase");
-    assert!(error(&svg, native) < error(&plain, native));
+    let [crisp, regular] = native_errors([&svg, &plain], native, 1.);
+    assert!(crisp < regular);
 }

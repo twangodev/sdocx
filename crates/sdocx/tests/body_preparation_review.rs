@@ -1,6 +1,10 @@
 #![cfg(feature = "render")]
 
-use std::sync::Arc;
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
 
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, LayoutDocument, Page, PageElement,
@@ -8,6 +12,8 @@ use sdocx::{
     RichTextParagraph, RichTextParagraphType, RichTextSection, RichTextSpan, RichTextSpanType,
     SpanIntervalType,
 };
+use std::sync::Arc;
+use svg_geometry::svg_text;
 
 fn document(source: &str, width: u32, height: u32, count: usize) -> Document {
     Document {
@@ -42,21 +48,8 @@ fn document(source: &str, width: u32, height: u32, count: usize) -> Document {
             .collect(),
         metadata: DocumentMetadata {
             note_text: Some(RichTextBox {
-                text_area_type: None,
-                bbox: BoundingBox::default(),
-                rotation_degrees: None,
-                text: source.into(),
                 color: Some(Color { r: 0, g: 0, b: 0 }),
-                highlight_color: None,
-                underline: false,
-                font_size: Some(10.0),
-                runs: Vec::new(),
-                spans: Vec::new(),
-                paragraphs: Vec::new(),
-                object_spans: Vec::new(),
-                text_sections: Vec::new(),
-                margins: None,
-                gravity: None,
+                ..text_fixture::plain_text(source, BoundingBox::default(), 10.0)
             }),
             default_page_dimensions: Some((360, height)),
             orientation: Some(0),
@@ -65,15 +58,6 @@ fn document(source: &str, width: u32, height: u32, count: usize) -> Document {
             ..Default::default()
         },
     }
-}
-
-fn source(svg: &str) -> String {
-    roxmltree::Document::parse(svg)
-        .unwrap()
-        .descendants()
-        .filter(|node| node.has_tag_name("tspan"))
-        .filter_map(|node| node.text())
-        .collect()
 }
 
 fn custom_fonts(bundled: &sdocx::fonts::FontBook) -> sdocx::fonts::FontBook {
@@ -117,26 +101,35 @@ fn with_inspection_change(
     changed
 }
 
-fn individual_pages(
+fn assert_warm_svg_matches_cold(
+    cache: &mut sdocx::DocumentTextCache,
     document: &Document,
     layout: &LayoutDocument,
     options: &RenderOptions,
     fonts: &sdocx::fonts::FontBook,
 ) -> Vec<RenderedPage> {
-    (0..layout.pages.len())
+    let individual: Vec<_> = (0..layout.pages.len())
         .map(|index| {
             sdocx::render_layout_page_svg_with_fonts(document, layout, index, options, fonts)
                 .unwrap()
         })
-        .collect()
+        .collect();
+    for index in (0..individual.len()).rev().chain(0..individual.len()) {
+        let cached = cache
+            .render_layout_page_svg(document, layout, index, options, fonts)
+            .unwrap();
+        assert_eq!(
+            cached, individual[index],
+            "cached {:?} page {index}",
+            options.color_mode
+        );
+    }
+    individual
 }
 
-fn assert_cache_matches_individual(
-    cache: &mut sdocx::DocumentTextCache,
-    document: &Document,
-    fonts: &sdocx::fonts::FontBook,
-) {
+fn assert_batch_and_replay_match_individual(document: &Document, fonts: &sdocx::fonts::FontBook) {
     let layout = sdocx::layout_document(document);
+    let mut cache = sdocx::DocumentTextCache::default();
     for color_mode in [
         RenderColorMode::Auto,
         RenderColorMode::Light,
@@ -144,20 +137,14 @@ fn assert_cache_matches_individual(
     ] {
         let mut options = RenderOptions::default();
         options.color_mode = color_mode;
-        let individual = individual_pages(document, &layout, &options, fonts);
+        let individual =
+            assert_warm_svg_matches_cold(&mut cache, document, &layout, &options, fonts);
         assert_eq!(
             sdocx::render_document_svg_with_fonts(document, &options, fonts),
             individual,
             "{color_mode:?}"
         );
         for index in (0..individual.len()).rev().chain(0..individual.len()) {
-            let cached = cache
-                .render_layout_page_svg(document, &layout, index, &options, fonts)
-                .unwrap();
-            assert_eq!(
-                cached, individual[index],
-                "cached {color_mode:?} page {index}"
-            );
             let cached_replay = cache
                 .render_layout_page_replay_svg(document, &layout, index, &options, fonts)
                 .unwrap();
@@ -165,28 +152,26 @@ fn assert_cache_matches_individual(
                 cached_replay, individual[index],
                 "cached replay {color_mode:?} page {index}"
             );
+        }
+        for (index, expected) in individual.iter().enumerate() {
             let replay = sdocx::render_layout_page_replay_svg_with_fonts(
                 document, &layout, index, &options, fonts,
             )
             .unwrap();
-            assert_eq!(replay, individual[index], "{color_mode:?} page {index}");
+            assert_eq!(&replay, expected, "replay {color_mode:?} page {index}");
         }
     }
-}
-
-fn assert_batch_matches_individual(document: &Document, fonts: &sdocx::fonts::FontBook) {
-    assert_cache_matches_individual(&mut sdocx::DocumentTextCache::default(), document, fonts);
 }
 
 #[test]
 fn full_body_batch_preserves_per_page_themes_and_padding() {
     let document = document("AAAABBBBCCCCDDDD", 30, 40, 4);
-    assert_batch_matches_individual(&document, &sdocx::fonts::FontBook::default());
+    assert_batch_and_replay_match_individual(&document, &sdocx::fonts::FontBook::default());
     let pages = sdocx::render_document_svg(&document, &Default::default());
     assert_eq!(
         pages
             .iter()
-            .map(|page| source(&page.svg))
+            .map(|page| svg_text(&page.svg))
             .collect::<Vec<_>>(),
         ["AAAA", "BBBB", "CCCC", "DDDD"]
     );
@@ -206,10 +191,10 @@ fn overlapping_saved_capture_windows_match_individual_page_plans() {
             length_utf16: 8,
         },
     ];
-    assert_batch_matches_individual(&document, &sdocx::fonts::FontBook::default());
+    assert_batch_and_replay_match_individual(&document, &sdocx::fonts::FontBook::default());
     let pages = sdocx::render_document_svg(&document, &Default::default());
-    assert_eq!(source(&pages[0].svg), "First");
-    assert_eq!(source(&pages[1].svg), "Second");
+    assert_eq!(svg_text(&pages[0].svg), "First");
+    assert_eq!(svg_text(&pages[1].svg), "Second");
 }
 
 #[test]
@@ -226,7 +211,7 @@ fn prepared_numbered_markers_follow_each_page_theme() {
                 .collect(),
         })
         .collect();
-    assert_batch_matches_individual(&document, &sdocx::fonts::FontBook::default());
+    assert_batch_and_replay_match_individual(&document, &sdocx::fonts::FontBook::default());
     let pages = sdocx::render_document_svg(&document, &Default::default());
     for (index, page) in pages.iter().enumerate() {
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
@@ -250,23 +235,23 @@ fn preparation_does_not_reuse_different_font_books() {
     use_custom_family(&mut document);
     let bundled = sdocx::fonts::FontBook::default();
     let custom = custom_fonts(&bundled);
+    let layout = sdocx::layout_document(&document);
+    let options = RenderOptions::default();
     let mut cache = sdocx::DocumentTextCache::default();
-    assert_cache_matches_individual(&mut cache, &document, &bundled);
-    assert_cache_matches_individual(&mut cache, &document, &custom);
-    assert_cache_matches_individual(&mut cache, &document, &bundled);
-    let fallback = sdocx::render_document_svg_with_fonts(&document, &Default::default(), &bundled);
-    let resolved = sdocx::render_document_svg_with_fonts(&document, &Default::default(), &custom);
+    let fallback = assert_warm_svg_matches_cold(&mut cache, &document, &layout, &options, &bundled);
+    let resolved = assert_warm_svg_matches_cold(&mut cache, &document, &layout, &options, &custom);
+    assert_warm_svg_matches_cold(&mut cache, &document, &layout, &options, &bundled);
     assert_ne!(fallback[0].svg, resolved[0].svg);
     assert!(!fallback[0].text_diagnostics.is_empty());
     assert_eq!(
         resolved
             .iter()
-            .map(|page| source(&page.svg))
+            .map(|page| svg_text(&page.svg))
             .collect::<String>(),
         "iiiiMMMMWWWWmmmm"
     );
     for page in &resolved {
-        let visible = source(&page.svg);
+        let visible = svg_text(&page.svg);
         let expected = if visible.is_empty() {
             Vec::new()
         } else {
@@ -289,21 +274,45 @@ fn preparation_does_not_reuse_different_font_books() {
 }
 
 #[test]
-fn preparation_does_not_reuse_a_different_source_or_page_geometry() {
-    let first = document("AAAABBBBCCCCDDDD", 30, 40, 4);
-    let mut second = first.clone();
-    second.metadata.note_text.as_mut().unwrap().text = "DDDDCCCCBBBBAAAA".into();
-    second.pages[1].height = 55;
-    second.pages[1].content_bbox.y_max = 55.0;
+fn preparation_invalidates_changed_body_text() {
+    let original = document("AAAABBBBCCCCDDDD", 30, 40, 4);
+    let mut changed = original.clone();
+    changed.metadata.note_text.as_mut().unwrap().text = "DDDDCCCCBBBBAAAA".into();
     let fonts = sdocx::fonts::FontBook::default();
+    let options = RenderOptions::default();
     let mut cache = sdocx::DocumentTextCache::default();
-    assert_cache_matches_individual(&mut cache, &first, &fonts);
-    assert_cache_matches_individual(&mut cache, &second, &fonts);
-    assert_cache_matches_individual(&mut cache, &first, &fonts);
-    assert_eq!(
-        source(&sdocx::render_document_svg_with_fonts(&second, &Default::default(), &fonts)[0].svg),
-        "DDDD"
+    let original_layout = sdocx::layout_document(&original);
+    let changed_layout = sdocx::layout_document(&changed);
+
+    // Equal-length text keeps the plan's source range the same.
+    assert_warm_svg_matches_cold(&mut cache, &original, &original_layout, &options, &fonts);
+    let changed_pages =
+        assert_warm_svg_matches_cold(&mut cache, &changed, &changed_layout, &options, &fonts);
+    assert_eq!(svg_text(&changed_pages[0].svg), "DDDD");
+    assert_warm_svg_matches_cold(&mut cache, &original, &original_layout, &options, &fonts);
+}
+
+#[test]
+fn preparation_invalidates_changed_page_geometry() {
+    let original = document("AAAABBBBCCCCDDDD", 30, 40, 4);
+    let mut widened = original.clone();
+    widened.pages[0].width = 360;
+    widened.pages[0].content_bbox.x_max = 360.0;
+    let fonts = sdocx::fonts::FontBook::default();
+    let options = RenderOptions::default();
+    let mut cache = sdocx::DocumentTextCache::default();
+    let original_layout = sdocx::layout_document(&original);
+    let widened_layout = sdocx::layout_document(&widened);
+
+    let original_pages =
+        assert_warm_svg_matches_cold(&mut cache, &original, &original_layout, &options, &fonts);
+    let widened_pages =
+        assert_warm_svg_matches_cold(&mut cache, &widened, &widened_layout, &options, &fonts);
+    assert_ne!(
+        svg_text(&original_pages[0].svg),
+        svg_text(&widened_pages[0].svg)
     );
+    assert_warm_svg_matches_cold(&mut cache, &original, &original_layout, &options, &fonts);
 }
 
 #[test]
@@ -316,20 +325,17 @@ fn preparation_invalidates_changed_density_font_delta_and_flow_padding() {
     let mut padding = original.clone();
     padding.metadata.flow_page_padding = Some((10, 0));
     let fonts = sdocx::fonts::FontBook::default();
-    let original_svg =
-        sdocx::render_document_svg_with_fonts(&original, &Default::default(), &fonts)[0]
-            .svg
-            .clone();
+    let options = RenderOptions::default();
     let mut cache = sdocx::DocumentTextCache::default();
-    assert_cache_matches_individual(&mut cache, &original, &fonts);
-    for document in [&density, &font_delta, &padding, &original] {
-        assert_cache_matches_individual(&mut cache, document, &fonts);
-        if !std::ptr::eq(document, &original) {
-            assert_ne!(
-                sdocx::render_document_svg_with_fonts(document, &Default::default(), &fonts)[0].svg,
-                original_svg
-            );
-        }
+    let original_layout = sdocx::layout_document(&original);
+    let original_pages =
+        assert_warm_svg_matches_cold(&mut cache, &original, &original_layout, &options, &fonts);
+    for changed in [&density, &font_delta, &padding] {
+        let changed_layout = sdocx::layout_document(changed);
+        let changed_pages =
+            assert_warm_svg_matches_cold(&mut cache, changed, &changed_layout, &options, &fonts);
+        assert_ne!(changed_pages[0].svg, original_pages[0].svg);
+        assert_warm_svg_matches_cold(&mut cache, &original, &original_layout, &options, &fonts);
     }
 }
 
@@ -338,12 +344,12 @@ fn warm_preparation_retains_recovered_nan_source_and_its_diagnostics() {
     let mut document = document("AAAABBBBCCCCDDDD", 30, 40, 4);
     document.metadata.note_text.as_mut().unwrap().margins = Some([f32::NAN, 0.0, 0.0, 0.0]);
     let fonts = sdocx::fonts::FontBook::default();
-    assert_cache_matches_individual(&mut sdocx::DocumentTextCache::default(), &document, &fonts);
+    assert_batch_and_replay_match_individual(&document, &fonts);
     let pages = sdocx::render_document_svg_with_fonts(&document, &Default::default(), &fonts);
     assert_eq!(
         pages
             .iter()
-            .map(|page| source(&page.svg))
+            .map(|page| svg_text(&page.svg))
             .collect::<String>(),
         "AAAABBBBCCCCDDDD"
     );
@@ -357,7 +363,7 @@ fn warm_cache_never_restores_removed_or_edited_inspection_objects() {
     let fonts = sdocx::fonts::FontBook::default();
     let options = RenderOptions::default();
     let mut cache = sdocx::DocumentTextCache::default();
-    assert_cache_matches_individual(&mut cache, &document, &fonts);
+    assert_warm_svg_matches_cold(&mut cache, &document, &layout, &options, &fonts);
     for replacement in [Some("Z"), None] {
         let changed = with_inspection_change(&layout, 1, replacement);
         for index in [1, 0, 1] {
@@ -365,7 +371,7 @@ fn warm_cache_never_restores_removed_or_edited_inspection_objects() {
                 .render_layout_page_svg(&document, &changed, index, &options, &fonts)
                 .unwrap();
             assert_eq!(
-                source(&page.svg),
+                svg_text(&page.svg),
                 if index == 1 {
                     replacement.unwrap_or("")
                 } else {
@@ -377,7 +383,7 @@ fn warm_cache_never_restores_removed_or_edited_inspection_objects() {
     let restored = cache
         .render_layout_page_svg(&document, &layout, 1, &options, &fonts)
         .unwrap();
-    assert_eq!(source(&restored.svg), "BBBB");
+    assert_eq!(svg_text(&restored.svg), "BBBB");
 }
 
 #[test]
@@ -387,19 +393,19 @@ fn changed_authoritative_body_does_not_reuse_an_old_layouts_cached_full_source()
     let fonts = sdocx::fonts::FontBook::default();
     let options = RenderOptions::default();
     let mut cache = sdocx::DocumentTextCache::default();
-    let initial = cache
-        .render_layout_page_svg(&original, &layout, 1, &options, &fonts)
-        .unwrap();
-    assert_eq!(source(&initial.svg), "BBBB");
     let mut changed_text = original.clone();
     changed_text.metadata.note_text.as_mut().unwrap().text = "DDDDCCCCBBBBAAAA".into();
     let mut changed_style = original.clone();
     changed_style.metadata.note_text.as_mut().unwrap().font_size = Some(20.0);
     for document in [&changed_text, &changed_style] {
+        let initial = cache
+            .render_layout_page_svg(&original, &layout, 1, &options, &fonts)
+            .unwrap();
+        assert_eq!(svg_text(&initial.svg), "BBBB");
         let page = cache
             .render_layout_page_svg(document, &layout, 1, &options, &fonts)
             .unwrap();
-        assert_eq!(source(&page.svg), "");
+        assert_eq!(svg_text(&page.svg), "");
     }
 }
 
@@ -471,7 +477,9 @@ fn pdf_reuses_preview_preparation_without_stale_fonts_or_theme() {
     let mut cache = sdocx::DocumentTextCache::default();
     for (fonts, color_mode) in [
         (&bundled, RenderColorMode::Auto),
-        (&custom, RenderColorMode::Dark),
+        (&custom, RenderColorMode::Auto),
+        (&bundled, RenderColorMode::Auto),
+        (&bundled, RenderColorMode::Dark),
         (&bundled, RenderColorMode::Light),
     ] {
         let mut options = RenderOptions::default();

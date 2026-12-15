@@ -2,74 +2,58 @@ use super::*;
 use crate::render::fonts::{FontBook, PaintMetricError, PaintMetricMode};
 
 #[test]
-fn high_scale_kerning_matches_native_positions() {
+fn high_scale_layout_matches_captured_glyph_positions_in_both_directions() {
     let face = FontBook::default().resolve("Roboto", false, false).unwrap();
-    let mut shaper = face
-        .paint_shaper(PaintMetricInput {
-            size: 2300.0,
-            ..paint()
-        })
-        .unwrap();
-    let itemization = PaintItemization::new("AV", 0..2).unwrap();
-    let piece = shaper
-        .shape_text(PaintTextRequest::new(
-            &itemization,
+    for (source, range, direction, size, letter_spacing, glyph_positions, advance) in [
+        (
+            "AV",
+            0..2,
             PaintShapeDirection::LeftToRight,
-        ))
-        .unwrap();
-    let layout = piece.layout();
-    assert_eq!(
-        layout
-            .glyphs()
-            .iter()
-            .map(|g| (g.id, g.owner_utf16))
-            .collect::<Vec<_>>(),
-        [(38, 0), (59, 1)]
-    );
-    assert_eq!(
-        layout
-            .glyphs()
-            .iter()
-            .map(|g| g.full_position[0].to_bits())
-            .collect::<Vec<_>>(),
-        [0x0, 0x44af55e0]
-    );
-    assert_eq!(layout.total_advance().to_bits(), 0x45332030);
-}
-
-#[test]
-fn rtl_runs_preserve_native_chunk_order_and_negative_spacing() {
-    let face = FontBook::default().resolve("Roboto", false, false).unwrap();
-    let mut shaper = face
-        .paint_shaper(PaintMetricInput {
-            size: 1712.5,
-            ..paint()
-        })
-        .unwrap();
-    let itemization = PaintItemization::new("😀AVΑΒАВ🙂", 2..8).unwrap();
-    let mut request = PaintTextRequest::new(&itemization, PaintShapeDirection::RightToLeft);
-    request.letter_spacing = -0.04;
-    let piece = shaper.shape_text(request).unwrap();
-    let layout = piece.layout();
-    assert_eq!(
-        layout
-            .glyphs()
-            .iter()
-            .map(|g| (g.id, g.owner_utf16))
-            .collect::<Vec<_>>(),
-        [(59, 1), (38, 0), (2554, 3), (2553, 2), (2594, 5), (2593, 4)]
-    );
-    assert_eq!(
-        layout
-            .glyphs()
-            .iter()
-            .map(|g| g.full_position[0].to_bits())
-            .collect::<Vec<_>>(),
-        [
-            0xc2090000, 0x44672240, 0x44f6a120, 0x4539a890, 0x457b3090, 0x459cc448
-        ]
-    );
-    assert_eq!(layout.total_advance().to_bits(), 0x45be9a48);
+            2300.0,
+            0.0,
+            &[(38, 0, 0x0), (59, 1, 0x44af55e0)][..],
+            0x45332030,
+        ),
+        (
+            "😀AVΑΒАВ🙂",
+            2..8,
+            PaintShapeDirection::RightToLeft,
+            1712.5,
+            -0.04,
+            &[
+                (59, 1, 0xc2090000),
+                (38, 0, 0x44672240),
+                (2554, 3, 0x44f6a120),
+                (2553, 2, 0x4539a890),
+                (2594, 5, 0x457b3090),
+                (2593, 4, 0x459cc448),
+            ],
+            0x45be9a48,
+        ),
+    ] {
+        let mut shaper = face
+            .paint_shaper(PaintMetricInput { size, ..paint() })
+            .unwrap();
+        let itemization = PaintItemization::new(source, range).unwrap();
+        let mut request = PaintTextRequest::new(&itemization, direction);
+        request.letter_spacing = letter_spacing;
+        let piece = shaper.shape_text(request).unwrap();
+        let layout = piece.layout();
+        assert_eq!(
+            layout
+                .glyphs()
+                .iter()
+                .map(|glyph| (
+                    glyph.id,
+                    glyph.owner_utf16,
+                    glyph.full_position[0].to_bits()
+                ))
+                .collect::<Vec<_>>(),
+            glyph_positions,
+            "{source:?}",
+        );
+        assert_eq!(layout.total_advance().to_bits(), advance, "{source:?}");
+    }
 }
 
 #[test]

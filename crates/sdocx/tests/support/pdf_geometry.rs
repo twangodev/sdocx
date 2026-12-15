@@ -1,3 +1,7 @@
+#[path = "pdf_operators.rs"]
+pub(super) mod pdf_operators;
+
+use pdf_operators::{compose, dictionary, matrix, number, text_operands};
 use std::collections::HashMap;
 
 use lopdf::{Object, ObjectId, content::Content};
@@ -13,32 +17,6 @@ pub struct PdfGeometry {
     pub image_resources: usize,
 }
 
-fn number(value: &Object) -> f64 {
-    f64::from(value.as_float().unwrap())
-}
-
-fn matrix(values: &[Object]) -> Transform {
-    Transform::new(
-        number(&values[0]),
-        number(&values[1]),
-        number(&values[2]),
-        number(&values[3]),
-        number(&values[4]),
-        number(&values[5]),
-    )
-}
-
-fn compose(left: Transform, right: Transform) -> Transform {
-    Transform::new(
-        left.a * right.a + left.c * right.b,
-        left.b * right.a + left.d * right.b,
-        left.a * right.c + left.c * right.d,
-        left.b * right.c + left.d * right.d,
-        left.a * right.e + left.c * right.f + left.e,
-        left.b * right.e + left.d * right.f + left.f,
-    )
-}
-
 fn actual_text(value: &Object) -> String {
     lopdf::decode_text_string(value).unwrap()
 }
@@ -51,16 +29,11 @@ pub fn read(bytes: &[u8], dpi: f64) -> PdfGeometry {
     let height = number(&page.get(b"MediaBox").unwrap().as_array().unwrap()[3]);
     let scale = dpi / 72.0;
     let fonts = pdf.get_page_fonts(page_id).unwrap();
-    let resources = pdf
-        .dereference(page.get(b"Resources").unwrap())
-        .unwrap()
-        .1
-        .as_dict()
-        .unwrap();
+    let resources = dictionary(&pdf, page.get(b"Resources").unwrap());
     let xobjects = resources
         .get(b"XObject")
         .ok()
-        .map(|value| pdf.dereference(value).unwrap().1.as_dict().unwrap());
+        .map(|value| dictionary(&pdf, value));
     let mut result = PdfGeometry {
         extracted_text: pdf.extract_text(&[1]).unwrap(),
         image_resources: pdf
@@ -108,12 +81,7 @@ pub fn read(bytes: &[u8], dpi: f64) -> PdfGeometry {
             }
             "Tj" | "TJ" => {
                 let encoding = fonts[&font].get_font_encoding(&pdf).unwrap();
-                let values = if let Ok(values) = operation.operands[0].as_array() {
-                    values.as_slice()
-                } else {
-                    operation.operands.as_slice()
-                };
-                for value in values {
+                for value in text_operands(&operation.operands) {
                     if let Object::String(bytes, _) = value {
                         let decoded = lopdf::Document::decode_text(&encoding, bytes).unwrap();
                         if let Some((Some(replacement), emitted)) = marked_text

@@ -40,17 +40,32 @@ function isPageReport(value: unknown): value is PageRenderReport {
 }
 
 export function validateSvgResult(value: unknown, pageIndex: number): SvgRenderResult {
-	if (!isPageReport(value) || typeof value.svg !== 'string' || value.page_index !== pageIndex) {
+	if (!isPageReport(value) || value.paper_page !== undefined || typeof value.svg !== 'string' || value.page_index !== pageIndex) {
 		throw new Error('The renderer returned an invalid SVG page report.');
 	}
 	return value as SvgRenderResult;
 }
 
+function matchesPdfSelection(reports: unknown[], selected: readonly number[]): boolean {
+	if (reports.length === 0) return false;
+	const singleCanvas = selected.length === 1 && selected[0] === 0;
+	for (const [index, report] of reports.entries()) {
+		if (!isPageReport(report)) return false;
+		const paper = report.paper_page;
+		if (paper === undefined) {
+			if (reports.length !== selected.length || report.page_index !== selected[index]) return false;
+		} else if (!singleCanvas || report.page_index !== 0 || report.source_page_index !== 0
+			|| !isRecord(paper) || paper.index !== index || paper.count !== reports.length) {
+			return false;
+		}
+	}
+	return true;
+}
+
 export function validatePdfResult(value: unknown, pageIndices: readonly number[]): PdfRenderResult {
 	if (!isRecord(value) || !(value.bytes instanceof Uint8Array)
 		|| !(value.bytes.buffer instanceof ArrayBuffer) || !Array.isArray(value.pages)
-		|| value.pages.length !== pageIndices.length
-		|| !value.pages.every((page, index) => isPageReport(page) && page.page_index === pageIndices[index])) {
+		|| !matchesPdfSelection(value.pages, pageIndices)) {
 		throw new Error('The renderer returned an invalid PDF page report.');
 	}
 	return value as PdfRenderResult;
@@ -58,6 +73,10 @@ export function validatePdfResult(value: unknown, pageIndices: readonly number[]
 
 export function pageReport({ svg: _svg, ...report }: SvgRenderResult): PageRenderReport {
 	return report;
+}
+
+export function reportPageLabel(report: PageRenderReport): string {
+	return report.paper_page ? `PDF page ${report.paper_page.index + 1}` : `Page ${report.page_index + 1}`;
 }
 
 export function renderNoticeCount(reports: readonly PageRenderReport[]): number {

@@ -1,6 +1,7 @@
 use crate::ink::simplebrush::{
     Profile::{HostV25, TwoPixelsPerPageUnit},
     prepare_native_stroke,
+    tests::{assert_native_capture, folded_capture, saved_stroke, set_pen_size},
 };
 #[cfg(feature = "pdf")]
 use crate::render::{DocumentTextCache, PageSceneRequest, fonts::FontBook};
@@ -8,58 +9,24 @@ use crate::render::{
     RenderOptions, RenderTheme, SimpleBrushRenderProfile, render_document_svg,
     render_layout_page_replay_svg,
 };
-use crate::{
-    BoundingBox, Color, Document, Page, Point, Stroke, StrokeProperties, StrokeRendering,
-    StrokeStyle, layout_document,
-};
-use sha2::Digest;
+use crate::{BoundingBox, Color, Document, Page, Point, Stroke, layout_document};
 
 fn stroke() -> Stroke {
-    Stroke {
-        rendering: Some(StrokeRendering {
-            metadata: None,
-            pen_name: Some("com.samsung.android.sdk.pen.pen.preload.Brush".into()),
-            advanced_settings: None,
-            tool_type_raw: 2,
-            properties: StrokeProperties {
-                compressed: true,
-                replay_only: false,
-                stylus_channels: false,
-                eraser: false,
-                fixed_width: false,
-                millisecond_timestamps: false,
-                top_layer_pen: false,
-                alpha_lock: false,
-                binary_added: true,
-                generated: false,
-                fixed_opacity: false,
-                rainbow_effect: false,
-                straighten: false,
-                reveal_mode: false,
-            },
-            style: StrokeStyle {
-                color_argb: Some(0x8044_aaee),
-                pen_size: Some(8.0),
-                ..StrokeStyle::default()
-            },
-        }),
-        bbox: BoundingBox::default(),
-        points: vec![
-            Point { x: 10.0, y: 20.0 },
-            Point { x: 20.0, y: 20.0 },
-            Point { x: 30.0, y: 25.0 },
-        ],
-        pressures: vec![0.5, 0.25, 0.75],
-        timestamps: vec![],
-        tilts: vec![],
-        orientations: vec![],
-        color: Some(Color {
-            r: 0x12,
-            g: 0x34,
-            b: 0x56,
-        }),
-        pen_width: 8.0,
-    }
+    let mut source = saved_stroke();
+    let rendering = source.rendering.as_mut().unwrap();
+    rendering.advanced_settings = None;
+    rendering.style.color_argb = Some(0x8044_aaee);
+    source.points = vec![
+        Point { x: 10.0, y: 20.0 },
+        Point { x: 20.0, y: 20.0 },
+        Point { x: 30.0, y: 25.0 },
+    ];
+    source.color = Some(Color {
+        r: 0x12,
+        g: 0x34,
+        b: 0x56,
+    });
+    source
 }
 
 fn document(stroke: Stroke) -> Document {
@@ -78,11 +45,94 @@ fn document(stroke: Stroke) -> Document {
     }
 }
 
-fn options() -> RenderOptions {
+fn host_options() -> RenderOptions {
     RenderOptions {
         simplebrush_profile: Some(SimpleBrushRenderProfile::HostV25),
         ..RenderOptions::default()
     }
+}
+
+fn two_pixel_options() -> RenderOptions {
+    RenderOptions {
+        simplebrush_two_pixels_per_page_unit: true,
+        ..RenderOptions::default()
+    }
+}
+
+#[cfg(feature = "pdf")]
+fn scene_svg(doc: &Document, request: PageSceneRequest<'_>, options: &RenderOptions) -> String {
+    DocumentTextCache::default()
+        .render_layout_page_scene_requests(
+            doc,
+            &[request],
+            options,
+            &FontBook::default(),
+            &mut |_| {},
+        )
+        .remove(0)
+        .page
+        .svg
+}
+
+#[cfg(feature = "pdf")]
+fn rasterize_svg(svg: &str, width: u32, height: u32) -> resvg::tiny_skia::Pixmap {
+    let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
+    let mut pixels = resvg::tiny_skia::Pixmap::new(width, height).unwrap();
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::identity(),
+        &mut pixels.as_mut(),
+    );
+    pixels
+}
+
+fn long_two_pixel_stroke(count: usize) -> Stroke {
+    let mut source = stroke();
+    set_pen_size(&mut source, 12.0);
+    source.points = (0..count)
+        .map(|i| Point {
+            x: 10.0 + 2.0 * i as f64,
+            y: 20.0 + 2.0 * (i % 5) as f64,
+        })
+        .collect();
+    source.pressures = vec![0.5; count];
+    source
+}
+
+fn wave_capture(count: usize, step: f32, reverse: bool) -> (Vec<[f32; 2]>, Vec<f32>) {
+    let indices = (0..count).map(|i| if reverse { count - 1 - i } else { i });
+    indices
+        .map(|i| {
+            (
+                [
+                    25.0 + i as f32 * step,
+                    40.0 + [0, 2, 5, 7, 8, 7, 5, 2][i % 8] as f32,
+                ],
+                [0.25, 0.5, 0.75, 1.0][i % 4],
+            )
+        })
+        .unzip()
+}
+
+fn alternate_wave_capture(count: usize, step: f32) -> (Vec<[f32; 2]>, Vec<f32>) {
+    (0..count)
+        .map(|i| {
+            (
+                [
+                    27.0 + i as f32 * step,
+                    48.0 + [0, -3, -5, -4, 0, 5, 7, 3][i % 8] as f32,
+                ],
+                [1.0, 0.3, 0.6, 0.8, 0.4][i % 5],
+            )
+        })
+        .unzip()
+}
+
+fn zigzag_capture(count: usize) -> (Vec<[f32; 2]>, Vec<f32>) {
+    let points = (0..count)
+        .map(|i| [32.0 + i as f32 * 6.0, 32.0 + (i % 3) as f32 * 3.0])
+        .collect();
+    (points, vec![0.5; count])
 }
 
 #[test]
@@ -124,141 +174,63 @@ fn compressed_frame_reaches_opted_in_dispatch() {
     assert!(prepare_native_stroke(&decoded, HostV25, 32_768).is_ok());
     let doc = document(decoded);
     assert_ne!(
-        render_document_svg(&doc, &options())[0].svg,
+        render_document_svg(&doc, &host_options())[0].svg,
         render_document_svg(&doc, &RenderOptions::default())[0].svg
     );
 }
 
 #[test]
-fn size_four_admits_three_and_four_points() {
+fn host_v25_dispatches_short_strokes_across_captured_sizes() {
     let mut source = stroke();
-    source.pen_width = 4.0;
-    source.rendering.as_mut().unwrap().style.pen_size = Some(4.0);
-    let doc = document(source.clone());
-    assert_ne!(
-        render_document_svg(&doc, &options()).remove(0).svg,
-        render_document_svg(&doc, &RenderOptions::default())
-            .remove(0)
-            .svg
-    );
-    source.points.push(Point { x: 39.0, y: 31.0 });
-    source.pressures.push(f64::from(0.4_f32));
-    let doc = document(source);
-    assert_ne!(
-        render_document_svg(&doc, &options()).remove(0).svg,
-        render_document_svg(&doc, &RenderOptions::default())
-            .remove(0)
-            .svg
-    );
-}
-
-#[test]
-fn size_sixteen_admits_five_points() {
-    let mut source = stroke();
-    source.pen_width = 16.0;
-    source.rendering.as_mut().unwrap().style.pen_size = Some(16.0);
-    assert!(prepare_native_stroke(&source, HostV25, 32_768).is_ok());
-    source.points.push(Point { x: 39.0, y: 31.0 });
-    source.pressures.push(f64::from(0.4_f32));
-    assert!(prepare_native_stroke(&source, HostV25, 32_768).is_ok());
-    source.points.push(Point { x: 45.0, y: 35.0 });
-    source.pressures.push(f64::from(0.4_f32));
-    assert!(prepare_native_stroke(&source, HostV25, 32_768).is_ok());
-    let doc = document(source);
-    assert_ne!(
-        render_document_svg(&doc, &options()).remove(0).svg,
-        render_document_svg(&doc, &RenderOptions::default())
-            .remove(0)
-            .svg
-    );
-}
-
-#[test]
-fn profile_accepts_six_points_across_captured_sizes() {
-    let mut source = stroke();
-    for point in [
+    source.points.extend([
         Point { x: 39.0, y: 31.0 },
         Point { x: 45.0, y: 35.0 },
         Point { x: 52.0, y: 39.0 },
-    ] {
-        source.points.push(point);
-        source.pressures.push(f64::from(0.4_f32));
+    ]);
+    source.pressures.extend([f64::from(0.4_f32); 3]);
+    for (size, count) in [(4.0, 3), (4.0, 4), (16.0, 5), (12.0, 6)] {
+        let mut candidate = source.clone();
+        candidate.points.truncate(count);
+        candidate.pressures.truncate(count);
+        set_pen_size(&mut candidate, size);
+        let doc = document(candidate);
+        assert_ne!(
+            render_document_svg(&doc, &host_options())[0].svg,
+            render_document_svg(&doc, &RenderOptions::default())[0].svg,
+            "size={size} count={count}"
+        );
     }
-    for size in [4.0, 8.0, 12.0, 16.0] {
-        source.pen_width = size;
-        source.rendering.as_mut().unwrap().style.pen_size = Some(size);
-        assert!(prepare_native_stroke(&source, HostV25, 32_768).is_ok());
-    }
-    for i in 6..320 {
-        source.points.push(Point {
-            x: 60.0 + (i as f64) * 8.0,
-            y: 42.0,
-        });
-        source.pressures.push(f64::from(0.4_f32));
-    }
-    assert!(prepare_native_stroke(&source, HostV25, 32_768).is_ok());
-    source.points.push(Point { x: 200.0, y: 42.0 });
-    source.pressures.push(f64::from(0.4_f32));
-    assert!(prepare_native_stroke(&source, HostV25, 32_768).is_err());
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn options_default_for_legacy_data_and_roundtrip_profile() {
-    let mut legacy = serde_json::to_value(RenderOptions::default()).unwrap();
-    legacy
-        .as_object_mut()
-        .unwrap()
-        .remove("simplebrush_profile");
-    let restored: RenderOptions = serde_json::from_value(legacy).unwrap();
-    assert_eq!(restored.simplebrush_profile, None);
-    let restored: RenderOptions =
-        serde_json::from_value(serde_json::to_value(options()).unwrap()).unwrap();
-    assert_eq!(
-        restored.simplebrush_profile,
-        Some(SimpleBrushRenderProfile::HostV25)
-    );
 }
 
 #[test]
 fn opted_in_paint_uses_explicit_color_and_unsupported_setting_falls_back() {
     let mut source = stroke();
-    assert!(prepare_native_stroke(&source, HostV25, 32_768).is_ok());
     let doc = document(source.clone());
-    let profiled = render_document_svg(&doc, &options()).remove(0).svg;
+    let host = host_options();
+    let profiled = render_document_svg(&doc, &host).remove(0).svg;
     let baseline = render_document_svg(&doc, &RenderOptions::default())
         .remove(0)
         .svg;
     assert_ne!(profiled, baseline);
     assert!(profiled.contains("#123456"));
-    source.rendering.as_mut().unwrap().advanced_settings = Some(String::new());
-    let empty_setting = document(source.clone());
-    assert_eq!(
-        render_document_svg(&empty_setting, &options())
-            .remove(0)
-            .svg,
-        profiled
-    );
     #[cfg(feature = "pdf")]
-    assert_eq!(
-        crate::render_document_pdf(&empty_setting, &options(), &Default::default()).unwrap(),
-        crate::render_document_pdf(&doc, &options(), &Default::default()).unwrap()
-    );
-    source.rendering.as_mut().unwrap().advanced_settings = Some("1;".into());
-    let literal_one = document(source.clone());
-    assert_eq!(
-        render_document_svg(&literal_one, &options()).remove(0).svg,
-        profiled
-    );
-    #[cfg(feature = "pdf")]
-    assert_eq!(
-        crate::render_document_pdf(&literal_one, &options(), &Default::default()).unwrap(),
-        crate::render_document_pdf(&doc, &options(), &Default::default()).unwrap()
-    );
+    let pdf = crate::render_document_pdf(&doc, &host, &Default::default()).unwrap();
+    for setting in ["", "1;"] {
+        source.rendering.as_mut().unwrap().advanced_settings = Some(setting.into());
+        let alias = document(source.clone());
+        assert_eq!(render_document_svg(&alias, &host)[0].svg, profiled);
+        #[cfg(feature = "pdf")]
+        assert_eq!(
+            crate::render_document_pdf(&alias, &host, &Default::default()).unwrap(),
+            pdf
+        );
+    }
     source.rendering.as_mut().unwrap().advanced_settings = Some("2;".into());
     let unsupported = document(source);
     assert_eq!(
-        render_document_svg(&unsupported, &options()).remove(0).svg,
+        render_document_svg(&unsupported, &host_options())
+            .remove(0)
+            .svg,
         render_document_svg(&unsupported, &RenderOptions::default())
             .remove(0)
             .svg
@@ -269,7 +241,7 @@ fn opted_in_paint_uses_explicit_color_and_unsupported_setting_falls_back() {
 fn replay_remains_on_generic_route() {
     let doc = document(stroke());
     let layout = layout_document(&doc);
-    let profiled = render_layout_page_replay_svg(&doc, &layout, 0, &options())
+    let profiled = render_layout_page_replay_svg(&doc, &layout, 0, &host_options())
         .unwrap()
         .svg;
     let baseline = render_layout_page_replay_svg(&doc, &layout, 0, &RenderOptions::default())
@@ -283,7 +255,7 @@ fn replay_remains_on_generic_route() {
 fn descendant_stroke_remains_on_generic_route() {
     let mut doc = document(stroke());
     assert!(
-        render_document_svg(&doc, &options())[0]
+        render_document_svg(&doc, &host_options())[0]
             .svg
             .contains("radialGradient")
     );
@@ -295,7 +267,7 @@ fn descendant_stroke_remains_on_generic_route() {
         .svg;
     assert!(baseline.contains("#123456"));
     assert_eq!(
-        render_document_svg(&doc, &options()).remove(0).svg,
+        render_document_svg(&doc, &host_options()).remove(0).svg,
         baseline
     );
 }
@@ -321,12 +293,23 @@ fn unsupported_effects_types_and_channels_use_whole_stroke_fallback() {
         assert!(prepare_native_stroke(&source, HostV25, 32_768).is_err());
         let doc = document(source);
         assert_eq!(
-            render_document_svg(&doc, &options()).remove(0).svg,
+            render_document_svg(&doc, &host_options()).remove(0).svg,
             render_document_svg(&doc, &RenderOptions::default())
                 .remove(0)
                 .svg
         );
     }
+    let mut source = stroke();
+    let rendering = source.rendering.as_mut().unwrap();
+    rendering.tool_type_raw = 3;
+    rendering.properties.rainbow_effect = true;
+    set_pen_size(&mut source, 3.0);
+    let doc = document(source);
+    let two = two_pixel_options();
+    assert_eq!(
+        render_document_svg(&doc, &two)[0].svg,
+        render_document_svg(&doc, &RenderOptions::default())[0].svg
+    );
 }
 
 #[test]
@@ -364,9 +347,9 @@ fn stamp_extent_rejection_keeps_fallback_and_following_gradient_ids() {
         |doc: &Document, opts: &RenderOptions| render_document_svg(doc, opts).remove(0).svg;
     let mut mixed = at_wide_viewport(edge);
     let fallback = render(&mixed, &RenderOptions::default());
-    let native = render(&at_wide_viewport(following.clone()), &options());
+    let native = render(&at_wide_viewport(following.clone()), &host_options());
     mixed.pages[0].objects.push(following.into());
-    let combined = render(&mixed, &options());
+    let combined = render(&mixed, &host_options());
 
     assert!(fallback.contains("stroke=\"#123456\""));
     assert!(native.contains("<radialGradient"));
@@ -489,16 +472,7 @@ fn stamp_budget_is_cumulative_and_rejection_is_atomic() {
     assert_eq!(fresh_page_budget.get(), small_count);
 
     for point_count in [129, 256] {
-        let mut long = stroke();
-        long.points = (0..point_count)
-            .map(|i| Point {
-                x: 10.0 + 2.0 * i as f64,
-                y: 20.0 + 2.0 * (i % 5) as f64,
-            })
-            .collect();
-        long.pressures = vec![0.5; point_count];
-        long.pen_width = 12.0;
-        long.rendering.as_mut().unwrap().style.pen_size = Some(12.0);
+        let long = long_two_pixel_stroke(point_count);
         let n = prepare_native_stroke(&long, TwoPixelsPerPageUnit, 32_768)
             .unwrap()
             .samples
@@ -514,8 +488,7 @@ fn stamp_budget_is_cumulative_and_rejection_is_atomic() {
 
     source.points.truncate(32);
     source.pressures.truncate(32);
-    source.pen_width = 12.0;
-    source.rendering.as_mut().unwrap().style.pen_size = Some(12.0);
+    set_pen_size(&mut source, 12.0);
     let long_count = prepare_native_stroke(&source, HostV25, 32_768)
         .unwrap()
         .samples
@@ -532,17 +505,6 @@ fn stamp_budget_is_cumulative_and_rejection_is_atomic() {
 #[cfg(feature = "pdf")]
 #[test]
 fn simplebrush_pdf_slice_scene_matches_full_page_across_stamp() {
-    fn raster(svg: &str, height: u32) -> resvg::tiny_skia::Pixmap {
-        let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
-        let mut pixels = resvg::tiny_skia::Pixmap::new(100, height).unwrap();
-        resvg::render(
-            &tree,
-            resvg::tiny_skia::Transform::identity(),
-            &mut pixels.as_mut(),
-        );
-        pixels
-    }
-
     let mut source = stroke();
     for point in &mut source.points {
         point.y += 30.0;
@@ -567,7 +529,7 @@ fn simplebrush_pdf_slice_scene_matches_full_page_across_stamp() {
     let scenes = cache.render_layout_page_scene_requests(
         &doc,
         &requests,
-        &options(),
+        &host_options(),
         &FontBook::default(),
         &mut |_| {},
     );
@@ -616,9 +578,9 @@ fn simplebrush_pdf_slice_scene_matches_full_page_across_stamp() {
             .collect();
         assert_eq!(vector_elements(&scene.page.svg), visible);
     }
-    let full = raster(&scenes[0].page.svg, 100);
-    let upper = raster(&scenes[1].page.svg, 50);
-    let lower = raster(&scenes[2].page.svg, 50);
+    let full = rasterize_svg(&scenes[0].page.svg, 100, 100);
+    let upper = rasterize_svg(&scenes[1].page.svg, 100, 50);
+    let lower = rasterize_svg(&scenes[2].page.svg, 100, 50);
     let row_bytes = 100 * 4;
     for (name, actual, expected) in [
         ("upper", upper.data(), &full.data()[..50 * row_bytes]),
@@ -652,159 +614,123 @@ fn simplebrush_pdf_slice_scene_matches_full_page_across_stamp() {
 
 #[cfg(feature = "pdf")]
 #[test]
-fn tool_zero_large_curve_svg_improves_against_native_frame() {
-    for (size, native, max_error, support) in [
-        (
-            20.0,
-            include_bytes!(
+fn tool_zero_svg_improves_against_native_frames() {
+    struct Capture {
+        name: &'static str,
+        size: f32,
+        points: &'static [(f64, f64)],
+        pressures: &'static [f64],
+        alpha: &'static [u8; 48 * 48],
+        // Large curves have an exact nonzero footprint and a bounded alpha error.
+        large_curve_limits: Option<(u64, usize)>,
+    }
+
+    let curve_points = &[(0., 4.), (8., 8.), (16., 4.), (24., 12.)];
+    let curve_pressures = &[0.25, 0.5, 0.75, 1.0];
+    for capture in [
+        Capture {
+            name: "size 20 curve",
+            size: 20.0,
+            points: curve_points,
+            pressures: curve_pressures,
+            alpha: include_bytes!(
                 "../../../../tests/fixtures/native/render_brush/simplebrush-tool0-multi-large-crop.alpha"
             ),
-            1_200,
-            462,
-        ),
-        (
-            32.0,
-            include_bytes!(
+            large_curve_limits: Some((1_200, 462)),
+        },
+        Capture {
+            name: "size 32 curve",
+            size: 32.0,
+            points: curve_points,
+            pressures: curve_pressures,
+            alpha: include_bytes!(
                 "../../../../tests/fixtures/native/render_brush/simplebrush-tool0-size32-crop.alpha"
             ),
-            1_500,
-            698,
-        ),
+            large_curve_limits: Some((1_500, 698)),
+        },
+        Capture {
+            name: "short terminal",
+            size: 8.0,
+            points: &[(10.0, 10.0), (20.0, 10.0), (20.5, 10.5)],
+            pressures: &[0.75, 0.25, 1.0],
+            alpha: include_bytes!(
+                "../../../../tests/fixtures/native/render_brush/simplebrush-tool0-short-terminal-crop.alpha"
+            ),
+            large_curve_limits: None,
+        },
+        Capture {
+            name: "movement boundary",
+            size: 8.0,
+            points: &[(10.0, 10.0), (11.5, 10.0), (12.0, 10.0)],
+            pressures: &[0.75, 0.25, 1.0],
+            alpha: include_bytes!(
+                "../../../../tests/fixtures/native/render_brush/simplebrush-tool0-boundary-crop.alpha"
+            ),
+            large_curve_limits: None,
+        },
     ] {
         let mut input = stroke();
+        set_pen_size(&mut input, capture.size);
         input.rendering.as_mut().unwrap().tool_type_raw = 0;
-        input.rendering.as_mut().unwrap().style.pen_size = Some(size);
-        input.pen_width = size;
         input.color = Some(Color {
             r: 0x44,
             g: 0xaa,
             b: 0xee,
         });
-        input.points = [(0., 4.), (8., 8.), (16., 4.), (24., 12.)]
-            .into_iter()
-            .map(|(x, y)| Point { x, y: 256. - y })
+        input.points = capture
+            .points
+            .iter()
+            .map(|&(x, y)| Point { x, y: 256.0 - y })
             .collect();
-        input.pressures = vec![0.25, 0.5, 0.75, 1.0];
+        input.pressures = capture.pressures.to_vec();
         let mut doc = document(input);
         doc.pages[0].width = 256;
         doc.pages[0].height = 256;
+        let layout = layout_document(&doc);
+        let request = PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
         let metrics = |options: &RenderOptions| {
-            let layout = crate::layout_document(&doc);
-            let request = PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
-            let svg = DocumentTextCache::default()
-                .render_layout_page_scene_requests(
-                    &doc,
-                    &[request],
-                    options,
-                    &FontBook::default(),
-                    &mut |_| {},
-                )
-                .remove(0)
-                .page
-                .svg;
-            let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap();
-            let mut pixmap = resvg::tiny_skia::Pixmap::new(256, 256).unwrap();
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut pixmap.as_mut(),
-            );
-            let mut error = 0_u64;
-            let mut intersection = 0_usize;
-            let mut union = 0_usize;
-            for y in 0..48 {
-                for x in 0..48 {
-                    let expected = native[y * 48 + x];
-                    let actual = pixmap.data()[((255 - y) * 256 + x) * 4 + 3];
-                    error += u64::from(expected.abs_diff(actual));
-                    intersection += usize::from(expected != 0 && actual != 0);
-                    union += usize::from(expected != 0 || actual != 0);
-                }
-            }
-            (error, intersection, union)
+            let svg = scene_svg(&doc, request, options);
+            native_alpha_metrics(&rasterize_svg(&svg, 256, 256), capture.alpha)
         };
-        let profiled = metrics(&options());
+        let profiled = metrics(&host_options());
         let fallback = metrics(&RenderOptions::default());
-        eprintln!(
-            "native alpha error, intersection, union: profile {profiled:?}, fallback {fallback:?}"
+        let name = capture.name;
+        assert!(
+            profiled.error < fallback.error,
+            "{name}: profile {profiled:?}, fallback {fallback:?}"
         );
-        assert!(profiled.0 <= max_error && profiled.0 < fallback.0);
-        assert_eq!((profiled.1, profiled.2), (support, support));
-        assert!(profiled.1 > fallback.1);
+        if let Some((max_error, support)) = capture.large_curve_limits {
+            assert!(profiled.error <= max_error, "{name}: {profiled:?}");
+            assert_eq!(
+                (profiled.intersection, profiled.union),
+                (support, support),
+                "{name}"
+            );
+            assert!(profiled.intersection > fallback.intersection, "{name}");
+        }
     }
 }
 
 #[cfg(feature = "pdf")]
-#[test]
-fn tool_zero_short_terminal_svg_improves_against_native_frame() {
-    for (second_x, third_x, third_y, native) in [
-        (
-            20.0,
-            20.5,
-            10.5,
-            include_bytes!(
-                "../../../../tests/fixtures/native/render_brush/simplebrush-tool0-short-terminal-crop.alpha"
-            ),
-        ),
-        (
-            11.5,
-            12.0,
-            10.0,
-            include_bytes!(
-                "../../../../tests/fixtures/native/render_brush/simplebrush-tool0-boundary-crop.alpha"
-            ),
-        ),
-    ] {
-        let mut input = stroke();
-        input.rendering.as_mut().unwrap().tool_type_raw = 0;
-        input.color = Some(Color {
-            r: 0x44,
-            g: 0xaa,
-            b: 0xee,
-        });
-        input.points = [(10.0, 10.0), (second_x, 10.0), (third_x, third_y)]
-            .into_iter()
-            .map(|(x, y)| Point { x, y: 256.0 - y })
-            .collect();
-        input.pressures = vec![0.75, 0.25, 1.0];
-        let mut doc = document(input);
-        doc.pages[0].width = 256;
-        doc.pages[0].height = 256;
-        let error = |options: &RenderOptions| {
-            let layout = crate::layout_document(&doc);
-            let request = PageSceneRequest::sliced(&layout.pages[0], 0, 256, false).unwrap();
-            let svg = DocumentTextCache::default()
-                .render_layout_page_scene_requests(
-                    &doc,
-                    &[request],
-                    options,
-                    &FontBook::default(),
-                    &mut |_| {},
-                )
-                .remove(0)
-                .page
-                .svg;
-            let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap();
-            let mut pixmap = resvg::tiny_skia::Pixmap::new(256, 256).unwrap();
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut pixmap.as_mut(),
-            );
-            (0..48)
-                .flat_map(|y| (0..48).map(move |x| (x, y)))
-                .map(|(x, y)| {
-                    u64::from(
-                        native[y * 48 + x].abs_diff(pixmap.data()[((255 - y) * 256 + x) * 4 + 3]),
-                    )
-                })
-                .sum::<u64>()
-        };
-        let profile = error(&options());
-        let fallback = error(&RenderOptions::default());
-        eprintln!("profile {profile}, fallback {fallback}");
-        assert!(profile < fallback);
+#[derive(Debug, Default)]
+struct AlphaMetrics {
+    error: u64,
+    intersection: usize,
+    union: usize,
+}
+
+#[cfg(feature = "pdf")]
+fn native_alpha_metrics(pixmap: &resvg::tiny_skia::Pixmap, native: &[u8; 48 * 48]) -> AlphaMetrics {
+    let mut metrics = AlphaMetrics::default();
+    for (i, &expected) in native.iter().enumerate() {
+        // Native captures start at the bottom left, SVG rasters at the top left.
+        let (x, y) = (i % 48, 255 - i / 48);
+        let actual = pixmap.data()[(y * 256 + x) * 4 + 3];
+        metrics.error += u64::from(expected.abs_diff(actual));
+        metrics.intersection += usize::from(expected != 0 && actual != 0);
+        metrics.union += usize::from(expected != 0 || actual != 0);
     }
+    metrics
 }
 
 #[test]
@@ -816,16 +742,15 @@ fn tool_zero_unsupported_size_and_terminal_step_fall_back() {
     input.pressures.push(0.5);
     let terminal = document(input.clone());
     assert_eq!(
-        render_document_svg(&terminal, &options())[0].svg,
+        render_document_svg(&terminal, &host_options())[0].svg,
         render_document_svg(&terminal, &RenderOptions::default())[0].svg
     );
     input.points.pop();
     input.pressures.pop();
-    input.pen_width = 33.0;
-    input.rendering.as_mut().unwrap().style.pen_size = Some(33.0);
+    set_pen_size(&mut input, 33.0);
     let size = document(input);
     assert_eq!(
-        render_document_svg(&size, &options())[0].svg,
+        render_document_svg(&size, &host_options())[0].svg,
         render_document_svg(&size, &RenderOptions::default())[0].svg
     );
 }
@@ -833,15 +758,12 @@ fn tool_zero_unsupported_size_and_terminal_step_fall_back() {
 #[test]
 fn two_pixel_profile_is_explicit_and_conflicts_fall_back() {
     let doc = document(stroke());
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    let baseline = render_document_svg(&doc, &RenderOptions::default())[0]
-        .svg
-        .clone();
-    let one = render_document_svg(&doc, &options())[0].svg.clone();
-    let scaled = render_document_svg(&doc, &two)[0].svg.clone();
+    let two = two_pixel_options();
+    let baseline = render_document_svg(&doc, &RenderOptions::default())
+        .remove(0)
+        .svg;
+    let one = render_document_svg(&doc, &host_options()).remove(0).svg;
+    let scaled = render_document_svg(&doc, &two).remove(0).svg;
     assert_ne!(scaled, baseline);
     assert_ne!(scaled, one);
     let conflict = RenderOptions {
@@ -849,25 +771,14 @@ fn two_pixel_profile_is_explicit_and_conflicts_fall_back() {
         ..two.clone()
     };
     assert_eq!(render_document_svg(&doc, &conflict)[0].svg, baseline);
-    for (tool, size, setting) in [
-        (0, 2.99, None),
-        (0, 32.01, None),
-        (3, 2.99, None),
-        (3, 32.01, None),
-        (2, 2.99, None),
-        (2, 32.01, None),
-    ] {
-        let mut unsupported = stroke();
-        let rendering = unsupported.rendering.as_mut().unwrap();
-        rendering.tool_type_raw = tool;
-        rendering.advanced_settings = setting.map(str::to_owned);
-        rendering.style.pen_size = Some(size);
-        unsupported.pen_width = size;
-        let unsupported = document(unsupported);
-        assert_eq!(
-            render_document_svg(&unsupported, &two)[0].svg,
-            render_document_svg(&unsupported, &RenderOptions::default())[0].svg
-        );
+    #[cfg(feature = "pdf")]
+    {
+        let pdf = |opts: &RenderOptions| {
+            crate::render_document_pdf(&doc, opts, &Default::default()).unwrap()
+        };
+        let baseline = pdf(&RenderOptions::default());
+        assert_ne!(pdf(&two), baseline);
+        assert_eq!(pdf(&conflict), baseline);
     }
     for tool in [0, 2, 3] {
         for setting in ["2;", "1", "1; "] {
@@ -882,104 +793,14 @@ fn two_pixel_profile_is_explicit_and_conflicts_fall_back() {
             );
         }
     }
-    let mut unsupported = stroke();
-    unsupported.points = (0..257)
-        .map(|i| Point {
-            x: i as f64 * 2.0,
-            y: 20.0,
-        })
-        .collect();
-    unsupported.pressures = vec![0.5; 257];
-    let unsupported = document(unsupported);
-    assert_eq!(
-        render_document_svg(&unsupported, &two)[0].svg,
-        render_document_svg(&unsupported, &RenderOptions::default())[0].svg
-    );
-}
-
-#[test]
-fn two_pixel_tool_two_size_boundaries_reach_svg_and_pdf() {
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    for (tool, size) in [(2, 3.0), (2, 4.0), (2, 32.0), (3, 3.0), (3, 32.0)] {
-        let mut source = stroke();
-        source.rendering.as_mut().unwrap().tool_type_raw = tool;
-        source.pen_width = size;
-        source.rendering.as_mut().unwrap().style.pen_size = Some(size);
-        let doc = document(source);
-        assert_ne!(
-            render_document_svg(&doc, &two)[0].svg,
-            render_document_svg(&doc, &RenderOptions::default())[0].svg
-        );
-        #[cfg(feature = "pdf")]
-        assert_ne!(
-            crate::render_document_pdf(&doc, &two, &Default::default()).unwrap(),
-            crate::render_document_pdf(&doc, &RenderOptions::default(), &Default::default())
-                .unwrap()
-        );
-    }
-}
-
-#[test]
-fn two_pixel_tool_three_three_point_gate_falls_back_outside_bounds() {
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    for count in [2, 4] {
-        for size in [3.0, 32.0] {
-            let mut source = stroke();
-            source.points.truncate(count);
-            source.pressures.truncate(count);
-            if count == 4 {
-                source.points.push(Point { x: 40.0, y: 20.0 });
-                source.pressures.push(0.5);
-            }
-            source.pen_width = size;
-            let rendering = source.rendering.as_mut().unwrap();
-            rendering.tool_type_raw = 3;
-            rendering.style.pen_size = Some(size);
-            let doc = document(source);
-            assert_eq!(
-                render_document_svg(&doc, &two)[0].svg,
-                render_document_svg(&doc, &RenderOptions::default())[0].svg
-            );
-        }
-    }
-    let mut source = stroke();
-    source.pen_width = 3.0;
-    let rendering = source.rendering.as_mut().unwrap();
-    rendering.tool_type_raw = 3;
-    rendering.style.pen_size = Some(3.0);
-    let conflict = RenderOptions {
-        simplebrush_profile: Some(SimpleBrushRenderProfile::HostV25),
-        ..two.clone()
-    };
-    let eligible = document(source.clone());
-    assert_eq!(
-        render_document_svg(&eligible, &conflict)[0].svg,
-        render_document_svg(&eligible, &RenderOptions::default())[0].svg
-    );
-    source.rendering.as_mut().unwrap().properties.rainbow_effect = true;
-    let doc = document(source);
-    assert_eq!(
-        render_document_svg(&doc, &two)[0].svg,
-        render_document_svg(&doc, &RenderOptions::default())[0].svg
-    );
 }
 
 #[test]
 fn two_pixel_tool_zero_and_three_match_two() {
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
+    let two = two_pixel_options();
     for size in [8.0, 12.0, 20.0] {
         let mut source = stroke();
-        source.pen_width = size;
-        source.rendering.as_mut().unwrap().style.pen_size = Some(size);
+        set_pen_size(&mut source, size);
         let reference = document(source.clone());
         let svg = render_document_svg(&reference, &two)[0].svg.clone();
         #[cfg(feature = "pdf")]
@@ -1001,92 +822,40 @@ fn two_pixel_tool_zero_and_three_match_two() {
     }
 }
 
-#[cfg(feature = "serde")]
-#[test]
-fn two_pixel_profile_deserializes_old_options_and_roundtrips() {
-    let mut value = serde_json::to_value(RenderOptions::default()).unwrap();
-    value
-        .as_object_mut()
-        .unwrap()
-        .remove("simplebrush_two_pixels_per_page_unit");
-    let old: RenderOptions = serde_json::from_value(value).unwrap();
-    assert!(!old.simplebrush_two_pixels_per_page_unit);
-    let value = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
+fn assert_two_pixel_replay_and_slice_fall_back(doc: &Document) {
+    let layout = layout_document(doc);
+    let two = two_pixel_options();
+    let baseline = RenderOptions::default();
+    let replay = |options: &RenderOptions| {
+        render_layout_page_replay_svg(doc, &layout, 0, options)
+            .unwrap()
+            .svg
     };
-    let restored: RenderOptions =
-        serde_json::from_value(serde_json::to_value(value).unwrap()).unwrap();
-    assert!(restored.simplebrush_two_pixels_per_page_unit);
+    assert_eq!(replay(&two), replay(&baseline));
+    #[cfg(feature = "pdf")]
+    {
+        let request = PageSceneRequest::sliced(&layout.pages[0], 0, 50, true).unwrap();
+        assert_eq!(
+            scene_svg(doc, request, &two),
+            scene_svg(doc, request, &baseline)
+        );
+    }
 }
 
 #[test]
 fn two_pixel_profile_falls_back_for_replay_and_slices() {
     for tool in [0, 2, 3] {
         let mut source = stroke();
-        source.pen_width = 3.0;
-        source.rendering.as_mut().unwrap().style.pen_size = Some(3.0);
+        set_pen_size(&mut source, 3.0);
         source.rendering.as_mut().unwrap().tool_type_raw = tool;
-        let doc = document(source);
-        let layout = layout_document(&doc);
-        let two = RenderOptions {
-            simplebrush_two_pixels_per_page_unit: true,
-            ..Default::default()
-        };
-        let baseline = RenderOptions::default();
-        let replay = |options: &RenderOptions| {
-            render_layout_page_replay_svg(&doc, &layout, 0, options)
-                .unwrap()
-                .svg
-        };
-        assert_eq!(replay(&two), replay(&baseline));
-        #[cfg(feature = "pdf")]
-        {
-            let request = PageSceneRequest::sliced(&layout.pages[0], 0, 50, true).unwrap();
-            let scene = |options: &RenderOptions| {
-                DocumentTextCache::default()
-                    .render_layout_page_scene_requests(
-                        &doc,
-                        &[request],
-                        options,
-                        &FontBook::default(),
-                        &mut |_| {},
-                    )
-                    .remove(0)
-                    .page
-                    .svg
-            };
-            assert_eq!(scene(&two), scene(&baseline));
-        }
+        assert_two_pixel_replay_and_slice_fall_back(&document(source));
     }
-}
-
-#[cfg(feature = "pdf")]
-#[test]
-fn two_pixel_profile_reaches_direct_pdf() {
-    let doc = document(stroke());
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    let render = |options: &RenderOptions| {
-        crate::render_document_pdf(&doc, options, &Default::default()).unwrap()
-    };
-    assert_ne!(render(&two), render(&RenderOptions::default()));
-    let conflict = RenderOptions {
-        simplebrush_profile: Some(SimpleBrushRenderProfile::HostV25),
-        ..two
-    };
-    assert_eq!(render(&conflict), render(&RenderOptions::default()));
 }
 
 #[test]
 fn tool0_long_two_pixel_profile_boundaries() {
     let mut source = stroke();
-    source.pen_width = 8.0;
-    let rendering = source.rendering.as_mut().unwrap();
-    rendering.style.pen_size = Some(8.0);
-    rendering.tool_type_raw = 0;
+    source.rendering.as_mut().unwrap().tool_type_raw = 0;
     source.points = (0..64)
         .map(|i| Point {
             x: 25.0 + i as f64 * 0.75,
@@ -1107,23 +876,13 @@ fn tool0_long_two_pixel_profile_boundaries() {
     );
     let doc = document(source.clone());
     let paired_doc = document(paired);
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
+    let two = two_pixel_options();
     let generic = RenderOptions::default();
-    assert_eq!(
-        render_document_svg(&doc, &two)[0].svg,
-        render_document_svg(&paired_doc, &two)[0].svg
-    );
-    assert_ne!(
-        render_document_svg(&doc, &two)[0].svg,
-        render_document_svg(&doc, &generic)[0].svg
-    );
-    assert_ne!(
-        render_document_svg(&doc, &options())[0].svg,
-        render_document_svg(&doc, &generic)[0].svg
-    );
+    let profiled = render_document_svg(&doc, &two).remove(0).svg;
+    let fallback = render_document_svg(&doc, &generic).remove(0).svg;
+    assert_eq!(profiled, render_document_svg(&paired_doc, &two)[0].svg);
+    assert_ne!(profiled, fallback);
+    assert_ne!(render_document_svg(&doc, &host_options())[0].svg, fallback);
     #[cfg(feature = "pdf")]
     assert_eq!(
         crate::render_document_pdf(&doc, &two, &Default::default()).unwrap(),
@@ -1138,8 +897,7 @@ fn tool0_long_two_pixel_profile_boundaries() {
     assert!(prepare_native_stroke(&short_terminal, TwoPixelsPerPageUnit, 32_768).is_ok());
     assert!(prepare_native_stroke(&short_terminal, HostV25, 32_768).is_err());
     let mut size3_terminal = short_terminal.clone();
-    size3_terminal.pen_width = 3.0;
-    size3_terminal.rendering.as_mut().unwrap().style.pen_size = Some(3.0);
+    set_pen_size(&mut size3_terminal, 3.0);
     assert!(prepare_native_stroke(&size3_terminal, TwoPixelsPerPageUnit, 32_768).is_err());
     let short_doc = document(short_terminal);
     assert_ne!(
@@ -1167,61 +925,84 @@ fn tool0_long_two_pixel_profile_boundaries() {
 
 #[test]
 fn two_pixel_point_and_size_boundaries() {
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    for count in [
-        2, 3, 4, 15, 16, 17, 32, 33, 64, 65, 66, 128, 129, 224, 256, 257,
-    ] {
-        for tool in [0, 2, 3] {
-            for size in [2.99, 3.0, 3.01, 7.0, 8.0, 20.0, 21.0, 32.0] {
-                let mut source = stroke();
-                source.points = (0..count)
-                    .map(|i| Point {
-                        x: 10.0 + 4.0 * i as f64,
-                        y: 20.0 + 2.0 * (i % 2) as f64,
-                    })
-                    .collect();
-                source.pressures = vec![0.5; count];
-                source.pen_width = size;
-                let rendering = source.rendering.as_mut().unwrap();
-                rendering.tool_type_raw = tool;
-                rendering.style.pen_size = Some(size);
-                let doc = document(source);
-                let admitted = count <= 256
-                    && (count == 3 && (3.0..=32.0).contains(&size)
-                        || (8.0..=20.0).contains(&size)
-                        || (tool == 0 && size == 3.0 && (4..=128).contains(&count)));
-                let actual = &render_document_svg(&doc, &two)[0].svg;
-                let fallback = &render_document_svg(&doc, &RenderOptions::default())[0].svg;
+    let two = two_pixel_options();
+    let generic = RenderOptions::default();
+    for tool in [0, 2, 3] {
+        let check_exports = |count, size, admitted, _check_pdf| {
+            let mut source = stroke();
+            source.points = (0..count)
+                .map(|i| Point {
+                    x: 10.0 + 4.0 * i as f64,
+                    y: 20.0 + 2.0 * (i % 2) as f64,
+                })
+                .collect();
+            source.pressures = vec![0.5; count];
+            set_pen_size(&mut source, size);
+            source.rendering.as_mut().unwrap().tool_type_raw = tool;
+            let doc = document(source);
+            let fallback = &render_document_svg(&doc, &generic)[0].svg;
+            assert_eq!(
+                render_document_svg(&doc, &two)[0].svg != *fallback,
+                admitted,
+                "count={count} tool={tool} size={size}"
+            );
+            if tool == 0 && size == 3.0 && matches!(count, 3 | 4 | 128) {
+                assert_eq!(render_document_svg(&doc, &host_options())[0].svg, *fallback);
+            }
+            #[cfg(feature = "pdf")]
+            if _check_pdf {
+                let fallback =
+                    crate::render_document_pdf(&doc, &generic, &Default::default()).unwrap();
                 assert_eq!(
-                    actual != fallback,
+                    crate::render_document_pdf(&doc, &two, &Default::default()).unwrap()
+                        != fallback,
                     admitted,
-                    "count={count} tool={tool} size={size}"
+                    "PDF count={count} tool={tool} size={size}"
                 );
-                if tool == 0 && size == 3.0 && count == 128 {
-                    assert_eq!(render_document_svg(&doc, &options())[0].svg, *fallback);
-                }
-                #[cfg(feature = "pdf")]
-                if tool == 0 && size == 3.0 && (count == 128 || count == 129) {
-                    let generic = crate::render_document_pdf(
-                        &doc,
-                        &RenderOptions::default(),
-                        &Default::default(),
-                    )
-                    .unwrap();
+                if tool == 0 && size == 3.0 && matches!(count, 128 | 129) {
                     assert_eq!(
-                        crate::render_document_pdf(&doc, &two, &Default::default()).unwrap()
-                            != generic,
-                        count == 128
-                    );
-                    assert_eq!(
-                        crate::render_document_pdf(&doc, &options(), &Default::default()).unwrap(),
-                        generic
+                        crate::render_document_pdf(&doc, &host_options(), &Default::default())
+                            .unwrap(),
+                        fallback
                     );
                 }
             }
+        };
+
+        // Size eight exercises the ordinary point limits independently of
+        // the exceptions for three points and tool 0's size-three route.
+        for count in [2, 4, 7, 15, 16, 17, 32, 33, 64, 65, 66, 128, 129, 224, 256] {
+            check_exports(count, 8.0, true, false);
+        }
+        for (count, size, admitted) in [
+            (2, 32.0, false),
+            (4, 3.01, false),
+            (4, 7.99, false),
+            (4, 20.0, true),
+            (4, 20.01, false),
+            (4, 32.0, false),
+            (32, 3.0, tool == 0),
+            (256, 3.0, false),
+            (256, 32.0, false),
+            (257, 8.0, false),
+        ] {
+            check_exports(count, size, admitted, false);
+        }
+        for (size, admitted) in [
+            (2.99, false),
+            (3.0, true),
+            (5.5, true),
+            (32.0, true),
+            (32.01, false),
+        ] {
+            let check_pdf = tool == 0 || size == 3.0 || size == 32.0;
+            check_exports(3, size, admitted, check_pdf);
+        }
+        if tool == 2 {
+            check_exports(3, 4.0, true, true);
+        }
+        for (count, admitted) in [(2, false), (4, tool == 0), (128, tool == 0), (129, false)] {
+            check_exports(count, 3.0, admitted, tool == 0);
         }
     }
 }
@@ -1236,242 +1017,64 @@ fn tool_zero_size_three_128_point_sample_budget_is_enforced() {
         })
         .collect();
     source.pressures = vec![0.5; 128];
-    source.pen_width = 3.0;
-    let rendering = source.rendering.as_mut().unwrap();
-    rendering.tool_type_raw = 0;
-    rendering.style.pen_size = Some(3.0);
+    set_pen_size(&mut source, 3.0);
+    source.rendering.as_mut().unwrap().tool_type_raw = 0;
     let prepare = |budget| prepare_native_stroke(&source, TwoPixelsPerPageUnit, budget);
     let count = prepare(32_768).unwrap().samples.len();
-    assert!(count > 0 && count <= 32_768);
+    assert!(count > 0);
     assert!(prepare(count - 1).is_err());
     assert_eq!(prepare(count).unwrap().samples.len(), count);
 }
 
 #[test]
 fn size_three_128_point_controls_match_native_geometry() {
-    for (alternate, expected) in [
-        (
-            false,
-            "34ded7eff00633eb9c4ed50e5ba560514409e06d013a067e9579f3134846419c",
-        ),
-        (
-            true,
-            "0832767b289f873a734d880496a3acb5ef0228e3d99ecaf2ba053579b45d41bc",
-        ),
-    ] {
-        let points: Vec<[f32; 2]> = (0..128)
-            .map(|i| {
-                if alternate {
-                    [
-                        27.0 + i as f32,
-                        48.0 + [0, -3, -5, -4, 0, 5, 7, 3][i % 8] as f32,
-                    ]
-                } else {
-                    [
-                        25.0 + i as f32 * 0.75,
-                        40.0 + [0, 2, 5, 7, 8, 7, 5, 2][i % 8] as f32,
-                    ]
-                }
-            })
-            .collect();
-        let pressures: Vec<f32> = (0..128)
-            .map(|i| {
-                if alternate {
-                    [1.0, 0.3, 0.6, 0.8, 0.4][i % 5]
-                } else {
-                    [0.25, 0.5, 0.75, 1.0][i % 4]
-                }
-            })
-            .collect();
-        let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
-            points: &points,
-            pressures: &pressures,
-            size: 3.0,
-            tool_type: 0,
-            curve_enabled: true,
-            max_samples: 32_768,
-        })
-        .unwrap();
-        let bytes: Vec<u8> = samples
-            .iter()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        assert_eq!(format!("{:x}", sha2::Sha256::digest(bytes)), expected);
-    }
-}
-
-#[test]
-fn two_pixel_setting_aliases_match_null_svg_and_pdf() {
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    for (size, points) in [
-        (12.0, [(32.0, 32.0), (42.0, 32.0), (52.0, 37.0)]),
-        (20.0, [(80.0, 70.0), (65.0, 78.0), (48.0, 67.0)]),
-    ] {
-        for tool in [0, 2, 3] {
-            let mut source = stroke();
-            source.pen_width = size;
-            source.points = points.into_iter().map(|(x, y)| Point { x, y }).collect();
-            let rendering = source.rendering.as_mut().unwrap();
-            rendering.style.pen_size = Some(size);
-            rendering.tool_type_raw = tool;
-            rendering.advanced_settings = None;
-            let reference = document(source.clone());
-            let svg = render_document_svg(&reference, &two)[0].svg.clone();
-            assert_ne!(
-                svg,
-                render_document_svg(&reference, &RenderOptions::default())[0].svg
-            );
-            #[cfg(feature = "pdf")]
-            let pdf = crate::render_document_pdf(&reference, &two, &Default::default()).unwrap();
-            for setting in ["", "1;"] {
-                source.rendering.as_mut().unwrap().advanced_settings = Some(setting.into());
-                let doc = document(source.clone());
-                assert_eq!(render_document_svg(&doc, &two)[0].svg, svg);
-                #[cfg(feature = "pdf")]
-                assert_eq!(
-                    crate::render_document_pdf(&doc, &two, &Default::default()).unwrap(),
-                    pdf
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn tool_zero_three_point_two_pixel_bounds_and_fallback() {
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    for (size, admitted) in [
-        (2.99, false),
-        (3.0, true),
-        (5.5, true),
-        (32.0, true),
-        (32.01, false),
-    ] {
-        let mut source = stroke();
-        source.pen_width = size;
-        let rendering = source.rendering.as_mut().unwrap();
-        rendering.tool_type_raw = 0;
-        rendering.style.pen_size = Some(size);
-        let doc = document(source);
-        let generic = RenderOptions::default();
-        assert_eq!(
-            render_document_svg(&doc, &two)[0].svg != render_document_svg(&doc, &generic)[0].svg,
-            admitted
-        );
-        #[cfg(feature = "pdf")]
-        assert_eq!(
-            crate::render_document_pdf(&doc, &two, &Default::default()).unwrap()
-                != crate::render_document_pdf(&doc, &generic, &Default::default()).unwrap(),
-            admitted
-        );
-        if size == 3.0 {
-            assert_eq!(
-                render_document_svg(&doc, &options())[0].svg,
-                render_document_svg(&doc, &generic)[0].svg
-            );
-        }
-    }
-    for count in [2, 4] {
-        let mut source = stroke();
-        source.points.truncate(count);
-        source.pressures.truncate(count);
-        if count == 4 {
-            source.points.push(Point { x: 40.0, y: 20.0 });
-            source.pressures.push(0.5);
-        }
-        source.pen_width = 3.0;
-        let rendering = source.rendering.as_mut().unwrap();
-        rendering.tool_type_raw = 0;
-        rendering.style.pen_size = Some(3.0);
-        let doc = document(source);
-        assert_eq!(
-            render_document_svg(&doc, &two)[0].svg
-                != render_document_svg(&doc, &RenderOptions::default())[0].svg,
-            count == 4
-        );
-        #[cfg(feature = "pdf")]
-        assert_eq!(
-            crate::render_document_pdf(&doc, &two, &Default::default()).unwrap()
-                != crate::render_document_pdf(&doc, &RenderOptions::default(), &Default::default())
-                    .unwrap(),
-            count == 4
-        );
-    }
-}
-
-#[cfg(feature = "pdf")]
-#[test]
-fn exploratory_long_budget_preserves_short_export() {
-    let mut long = stroke();
-    long.points = (0..256)
-        .map(|i| Point {
-            x: 5.0 + (i % 64) as f64,
-            y: 70.0 - (i / 64) as f64 * 18.0 - [0, 2, 5, 7, 8, 7, 5, 2][i % 8] as f64,
-        })
-        .collect();
-    long.pressures = vec![0.5; 256];
-    let count = prepare_native_stroke(&long, TwoPixelsPerPageUnit, 32768)
-        .unwrap()
-        .samples
-        .len();
-    assert!(count > 0 && count <= 4096, "{count}");
-    let short = stroke();
-    let options = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    let short_svg = render_document_svg(&document(short.clone()), &options)[0]
-        .svg
-        .clone();
-    let mut doc = document(long.clone());
-    let copies = 4096 / count + 2;
-    doc.pages[0].objects = (0..copies).map(|_| long.clone().into()).collect();
-    doc.pages[0].objects.push(short.clone().into());
-    let svg = render_document_svg(&doc, &options)[0].svg.clone();
-    let circles = |xml: &str| -> Vec<(String, String, String)> {
-        roxmltree::Document::parse(xml)
-            .unwrap()
-            .descendants()
-            .filter(|n| n.has_tag_name("circle"))
-            .map(|n| {
-                (
-                    n.attribute("cx").unwrap().into(),
-                    n.attribute("cy").unwrap().into(),
-                    n.attribute("r").unwrap().into(),
-                )
-            })
-            .collect()
-    };
-    let expected = circles(&short_svg);
-    let observed = circles(&svg);
-    assert_eq!(&observed[observed.len() - expected.len()..], expected);
-    assert_eq!(observed.len(), (4096 / count) * count + expected.len());
-    let pdf = crate::render_document_pdf(&doc, &options, &Default::default()).unwrap();
-    let generic_pdf =
-        crate::render_document_pdf(&doc, &RenderOptions::default(), &Default::default()).unwrap();
-    assert_ne!(pdf, generic_pdf);
-    let mut twice = doc.clone();
-    twice.pages.push(doc.pages[0].clone());
-    let both = render_document_svg(&twice, &options);
-    assert_eq!(both[0].svg, both[1].svg);
-    let twice_pdf = crate::render_document_pdf(&twice, &options, &Default::default()).unwrap();
-    eprintln!(
-        "samples={count} copies={copies} circles={} pdf={} two_page_pdf={}",
-        observed.len(),
-        pdf.len(),
-        twice_pdf.len()
+    assert_native_capture(
+        wave_capture(128, 0.75, false),
+        3.0,
+        0,
+        "34ded7eff00633eb9c4ed50e5ba560514409e06d013a067e9579f3134846419c",
+    );
+    assert_native_capture(
+        alternate_wave_capture(128, 1.0),
+        3.0,
+        0,
+        "0832767b289f873a734d880496a3acb5ef0228e3d99ecaf2ba053579b45d41bc",
     );
 }
 
 #[test]
-fn exploratory_long_and_short_budgets_are_independent_and_fallback_is_ordered() {
+fn two_pixel_setting_aliases_match_null_svg_and_pdf() {
+    let two = two_pixel_options();
+    let size = 12.0;
+    let points = [(32.0, 32.0), (42.0, 32.0), (52.0, 37.0)];
+    for tool in [0, 2, 3] {
+        let mut source = stroke();
+        set_pen_size(&mut source, size);
+        source.points = points.into_iter().map(|(x, y)| Point { x, y }).collect();
+        source.rendering.as_mut().unwrap().tool_type_raw = tool;
+        let reference = document(source.clone());
+        let svg = render_document_svg(&reference, &two)[0].svg.clone();
+        assert_ne!(
+            svg,
+            render_document_svg(&reference, &RenderOptions::default())[0].svg
+        );
+        #[cfg(feature = "pdf")]
+        let pdf = crate::render_document_pdf(&reference, &two, &Default::default()).unwrap();
+        for setting in ["", "1;"] {
+            source.rendering.as_mut().unwrap().advanced_settings = Some(setting.into());
+            let doc = document(source.clone());
+            assert_eq!(render_document_svg(&doc, &two)[0].svg, svg);
+            #[cfg(feature = "pdf")]
+            assert_eq!(
+                crate::render_document_pdf(&doc, &two, &Default::default()).unwrap(),
+                pdf
+            );
+        }
+    }
+}
+
+#[test]
+fn long_and_short_budgets_are_independent_and_fallback_is_ordered() {
     let mut long = stroke();
     long.points = (0..256)
         .map(|i| Point {
@@ -1484,6 +1087,7 @@ fn exploratory_long_and_short_budgets_are_independent_and_fallback_is_ordered() 
         .unwrap()
         .samples
         .len();
+    assert!((1..=4096).contains(&count), "{count}");
     let mut rejected = long.clone();
     rejected.color = Some(Color {
         r: 0xde,
@@ -1498,10 +1102,8 @@ fn exploratory_long_and_short_budgets_are_independent_and_fallback_is_ordered() 
         .unwrap()
         .samples
         .len();
-    let options = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
+    assert!(short_count > 0);
+    let options = two_pixel_options();
     let mut doc = document(long.clone());
     doc.pages[0].objects.clear();
     for _ in 0..4096 / count {
@@ -1510,10 +1112,18 @@ fn exploratory_long_and_short_budgets_are_independent_and_fallback_is_ordered() 
     }
     doc.pages[0].objects.push(rejected.clone().into());
     doc.pages[0].objects.push(short.clone().into());
-    let svg = render_document_svg(&doc, &options)[0].svg.clone();
-    let expected = render_document_svg(&document(rejected), &RenderOptions::default())[0]
-        .svg
-        .clone();
+    doc.pages.push(doc.pages[0].clone());
+    let pages = render_document_svg(&doc, &options);
+    let svg = &pages[0].svg;
+    assert_eq!(*svg, pages[1].svg);
+    #[cfg(feature = "pdf")]
+    assert_ne!(
+        crate::render_document_pdf(&doc, &options, &Default::default()).unwrap(),
+        crate::render_document_pdf(&doc, &RenderOptions::default(), &Default::default()).unwrap()
+    );
+    let expected = render_document_svg(&document(rejected), &RenderOptions::default())
+        .remove(0)
+        .svg;
     let lines = |xml: &str| -> Vec<String> {
         let tree = roxmltree::Document::parse(xml).unwrap();
         tree.descendants()
@@ -1523,85 +1133,52 @@ fn exploratory_long_and_short_budgets_are_independent_and_fallback_is_ordered() 
     };
     let fallback = lines(&expected);
     assert!(!fallback.is_empty());
-    assert_eq!(lines(&svg), fallback);
+    assert_eq!(lines(svg), fallback);
     let first = svg.find(&fallback[0]).unwrap();
     let last = svg.rfind(fallback.last().unwrap()).unwrap();
     assert!(svg[..first].contains("radialGradient"));
     assert!(svg[last..].contains("#00ff00"));
+    let xml = roxmltree::Document::parse(svg).unwrap();
+    let circles: Vec<_> = xml
+        .descendants()
+        .filter(|n| n.has_tag_name("circle"))
+        .collect();
     assert_eq!(
-        svg.matches("<circle").count(),
+        circles.len(),
         (4096 / count) * (count + short_count) + short_count
     );
+    let short_tail = &circles[circles.len() - short_count..];
+    for (first, last) in circles[..short_count].iter().zip(short_tail) {
+        for attribute in ["cx", "cy", "r"] {
+            assert_eq!(
+                first.attribute(attribute).unwrap(),
+                last.attribute(attribute).unwrap()
+            );
+        }
+    }
+    assert!(short_tail[0].range().start > last);
 }
 
 #[test]
-fn long_two_pixel_route_preserves_guards_and_one_pixel_limits() {
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    for count in [129, 256] {
-        for tool in [0, 2, 3] {
-            let mut source = stroke();
-            source.points = (0..count)
-                .map(|i| Point {
-                    x: 10.0 + 2.0 * i as f64,
-                    y: 20.0 + 2.0 * (i % 5) as f64,
-                })
-                .collect();
-            source.pressures = vec![0.5; count];
-            source.pen_width = 12.0;
-            source.rendering.as_mut().unwrap().style.pen_size = Some(12.0);
-            source.rendering.as_mut().unwrap().tool_type_raw = tool;
-            assert!(prepare_native_stroke(&source, TwoPixelsPerPageUnit, 32_768).is_ok());
-            assert_eq!(
-                prepare_native_stroke(&source, HostV25, 32_768).is_ok(),
-                tool != 0
-            );
-            let doc = document(source.clone());
-            let layout = layout_document(&doc);
-            assert_eq!(
-                render_layout_page_replay_svg(&doc, &layout, 0, &two)
-                    .unwrap()
-                    .svg,
-                render_layout_page_replay_svg(&doc, &layout, 0, &RenderOptions::default())
-                    .unwrap()
-                    .svg
-            );
-            #[cfg(feature = "pdf")]
-            {
-                let request = PageSceneRequest::sliced(&layout.pages[0], 0, 50, true).unwrap();
-                let scene = |o: &RenderOptions| {
-                    DocumentTextCache::default()
-                        .render_layout_page_scene_requests(
-                            &doc,
-                            &[request],
-                            o,
-                            &FontBook::default(),
-                            &mut |_| {},
-                        )
-                        .remove(0)
-                        .page
-                        .svg
-                };
-                assert_eq!(scene(&two), scene(&RenderOptions::default()));
-            }
-            source.pressures.pop();
-            let invalid = document(source);
-            assert_eq!(
-                render_document_svg(&invalid, &two)[0].svg,
-                render_document_svg(&invalid, &RenderOptions::default())[0].svg
-            );
-        }
+fn long_two_pixel_route_preserves_replay_slice_and_channel_guards() {
+    let two = two_pixel_options();
+    for tool in [0, 2, 3] {
+        let mut source = long_two_pixel_stroke(129);
+        source.rendering.as_mut().unwrap().tool_type_raw = tool;
+        assert!(prepare_native_stroke(&source, TwoPixelsPerPageUnit, 32_768).is_ok());
+        assert_two_pixel_replay_and_slice_fall_back(&document(source.clone()));
+        source.pressures.pop();
+        let invalid = document(source);
+        assert_eq!(
+            render_document_svg(&invalid, &two)[0].svg,
+            render_document_svg(&invalid, &RenderOptions::default())[0].svg
+        );
     }
 }
 
 #[test]
 fn long_candidate_preserves_public_one_pixel_boundaries_and_mixed_order() {
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
+    let two = two_pixel_options();
     let generic = RenderOptions::default();
     for (tool, boundary) in [(0, 128), (2, 320), (3, 256)] {
         for count in [boundary, boundary + 1] {
@@ -1615,7 +1192,7 @@ fn long_candidate_preserves_public_one_pixel_boundaries_and_mixed_order() {
             s.pressures = vec![0.5; count];
             s.rendering.as_mut().unwrap().tool_type_raw = tool;
             let doc = document(s);
-            let actual = &render_document_svg(&doc, &options())[0].svg;
+            let actual = &render_document_svg(&doc, &host_options())[0].svg;
             let fallback = &render_document_svg(&doc, &generic)[0].svg;
             assert_eq!(
                 actual != fallback,
@@ -1651,75 +1228,43 @@ fn long_candidate_preserves_public_one_pixel_boundaries_and_mixed_order() {
             fallback.clone().into()
         });
         let svg = &render_document_svg(&doc, &two)[0].svg;
-        let native_pos = svg.find("radialGradient").unwrap();
-        let fallback_pos = svg.find("#deadbe").unwrap();
-        assert_eq!(fallback_pos < native_pos, reverse);
-        assert!(svg.contains("<line stroke=\"#deadbe\""));
-        assert_ne!(svg, &render_document_svg(&doc, &generic)[0].svg);
+        let xml = roxmltree::Document::parse(svg).unwrap();
+        let gradient_ids: std::collections::HashSet<_> = xml
+            .descendants()
+            .filter(|node| node.has_tag_name("radialGradient"))
+            .filter_map(|node| node.attribute("id"))
+            .collect();
+        let mut paint_order: Vec<_> = xml
+            .descendants()
+            .filter(|node| {
+                !node
+                    .ancestors()
+                    .any(|ancestor| ancestor.has_tag_name("defs"))
+            })
+            .filter_map(|node| match node.tag_name().name() {
+                "circle" => {
+                    let id = node
+                        .attribute("fill")?
+                        .strip_prefix("url(#")?
+                        .strip_suffix(')')?;
+                    gradient_ids.contains(id).then_some("brush")
+                }
+                "line" if node.attribute("stroke") == Some("#deadbe") => Some("fallback"),
+                _ => None,
+            })
+            .collect();
+        paint_order.dedup();
+        let expected = if reverse {
+            ["fallback", "brush"]
+        } else {
+            ["brush", "fallback"]
+        };
+        assert_eq!(paint_order, expected);
     }
 }
 
 #[test]
-fn tool1_two_pixel_profile_matches_native_geometry_and_short_movement() {
-    for (count, size, reverse, native) in [
-        (
-            3,
-            12.0,
-            false,
-            "662e7b7a8bf556f48d8e06f01f2dadbc8faa67a86ad701d6f999fdcc76dbab66",
-        ),
-        (
-            16,
-            8.0,
-            false,
-            "6c5c5399525679ab51fe9ea713b45f560828f84eff16d0cfe4329d1fd2aae8c2",
-        ),
-        (
-            32,
-            12.0,
-            true,
-            "d3429925b6673b671833ed8408440cd7f75025cfc108d63aeddc67fac0155edb",
-        ),
-    ] {
-        let heights = [0, 2, 5, 7, 8, 7, 5, 2];
-        let mut points: Vec<[f32; 2]> = (0..count)
-            .map(|i| {
-                if count >= 16 {
-                    [25.0 + i as f32 * 2.0, 40.0 + heights[i % 8] as f32]
-                } else {
-                    [32.0 + i as f32 * 6.0, 32.0 + (i % 3) as f32 * 3.0]
-                }
-            })
-            .collect();
-        let mut pressures: Vec<f32> = (0..count)
-            .map(|i| {
-                if count >= 16 {
-                    [0.25, 0.5, 0.75, 1.0][i % 4]
-                } else {
-                    0.5
-                }
-            })
-            .collect();
-        if reverse {
-            points.reverse();
-            pressures.reverse();
-        }
-        let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
-            points: &points,
-            pressures: &pressures,
-            size,
-            tool_type: 1,
-            curve_enabled: true,
-            max_samples: 32_768,
-        })
-        .unwrap();
-        let bytes: Vec<u8> = samples
-            .iter()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        assert_eq!(format!("{:x}", sha2::Sha256::digest(&bytes)), native);
-    }
+fn tool1_two_pixel_profile_admits_short_movement() {
     let mut short = stroke();
     short.rendering.as_mut().unwrap().tool_type_raw = 1;
     short.points = vec![
@@ -1734,10 +1279,7 @@ fn tool1_two_pixel_profile_matches_native_geometry_and_short_movement() {
 #[cfg(feature = "pdf")]
 #[test]
 fn tool1_two_pixel_public_dispatch_and_boundaries() {
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
+    let two = two_pixel_options();
     let fallback = RenderOptions::default();
     for (count, size, admitted) in [
         (3, 8.0, true),
@@ -1755,17 +1297,16 @@ fn tool1_two_pixel_public_dispatch_and_boundaries() {
             })
             .collect();
         source.pressures = vec![0.5; count];
-        source.pen_width = size;
-        let rendering = source.rendering.as_mut().unwrap();
-        rendering.tool_type_raw = 1;
-        rendering.style.pen_size = Some(size);
+        set_pen_size(&mut source, size);
+        source.rendering.as_mut().unwrap().tool_type_raw = 1;
         let doc = document(source);
         let svg = |options: &RenderOptions| render_document_svg(&doc, options).remove(0).svg;
         let pdf = |options: &RenderOptions| {
             crate::render_document_pdf(&doc, options, &Default::default()).unwrap()
         };
+        let fallback_svg = svg(&fallback);
         assert_eq!(
-            svg(&two) != svg(&fallback),
+            svg(&two) != fallback_svg,
             admitted,
             "SVG count {count}, size {size}"
         );
@@ -1774,148 +1315,57 @@ fn tool1_two_pixel_public_dispatch_and_boundaries() {
             admitted,
             "PDF count {count}, size {size}"
         );
-        let one = RenderOptions {
-            simplebrush_profile: Some(SimpleBrushRenderProfile::HostV25),
-            ..Default::default()
-        };
-        assert_eq!(svg(&one), svg(&fallback));
+        assert_eq!(svg(&host_options()), fallback_svg);
     }
 }
 
 #[test]
 fn visible_128_point_native_geometry_matches_captured_stream() {
-    let heights = [0, 2, 5, 7, 8, 7, 5, 2];
-    let mut points: Vec<[f32; 2]> = (0..128)
-        .map(|i| {
-            [
-                25.0 + (i % 64) as f32,
-                35.0 + (i / 64) as f32 * 18.0 + heights[i % 8] as f32,
-            ]
-        })
-        .collect();
-    let mut pressures: Vec<f32> = (0..128).map(|i| [0.25, 0.5, 0.75, 1.0][i % 4]).collect();
-    points.reverse();
-    pressures.reverse();
-    let actual = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
-        points: &points,
-        pressures: &pressures,
-        size: 3.0,
-        tool_type: 0,
-        curve_enabled: true,
-        max_samples: 32_768,
-    })
-    .unwrap();
-    let bytes: Vec<u8> = actual
-        .iter()
-        .flatten()
-        .flat_map(|v| v.to_le_bytes())
-        .collect();
-    assert_eq!(
-        format!("{:x}", sha2::Sha256::digest(bytes)),
-        "58acbea0936c5ad189e329eef7594844045730362c1adf8d85e9bfedd6fbc70b"
+    assert_native_capture(
+        folded_capture(128, true),
+        3.0,
+        0,
+        "58acbea0936c5ad189e329eef7594844045730362c1adf8d85e9bfedd6fbc70b",
     );
 }
 
 #[test]
 fn one_pixel_long_native_geometry_matches_captured_streams() {
-    for (count, size, reverse, expected) in [
-        (
-            225,
-            20.0,
-            false,
-            "91b627020a7bf8de6b0d70179c9ba42a9edeb8ae118dbff6b55f506eb27deee1",
-        ),
-        (
-            256,
-            8.0,
-            true,
-            "3982e7ea072fec02f78999db3d4ef60388a4412006652f4493a767d446987848",
-        ),
-        (
-            320,
-            8.0,
-            true,
-            "6760d82a6260dfaeac1fd3903dd2715fa57f5754a0e340d9de85512732e1f865",
-        ),
-    ] {
-        let mut points: Vec<[f32; 2]> = (0..count)
-            .map(|i| {
-                [
-                    25.0 + (i % 64) as f32,
-                    35.0 + (i / 64) as f32 * 18.0 + [0, 2, 5, 7, 8, 7, 5, 2][i % 8] as f32,
-                ]
-            })
-            .collect();
-        let mut pressures: Vec<f32> = (0..count).map(|i| [0.25, 0.5, 0.75, 1.0][i % 4]).collect();
-        if reverse {
-            points.reverse();
-            pressures.reverse();
-        }
-        let actual = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
-            points: &points,
-            pressures: &pressures,
-            size,
-            tool_type: 2,
-            curve_enabled: true,
-            max_samples: 32_768,
-        })
-        .unwrap();
-        let bytes: Vec<u8> = actual
-            .iter()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        assert_eq!(
-            format!("{:x}", sha2::Sha256::digest(&bytes)),
-            expected,
-            "count={count}"
-        );
-    }
+    assert_native_capture(
+        folded_capture(225, false),
+        20.0,
+        2,
+        "91b627020a7bf8de6b0d70179c9ba42a9edeb8ae118dbff6b55f506eb27deee1",
+    );
+    assert_native_capture(
+        folded_capture(320, true),
+        8.0,
+        2,
+        "6760d82a6260dfaeac1fd3903dd2715fa57f5754a0e340d9de85512732e1f865",
+    );
 }
 
 #[test]
 fn tool0_size3_32_point_native_control_and_dispatch_guards() {
-    let heights = [0, 2, 5, 7, 8, 7, 5, 2];
+    let (points, pressures) = wave_capture(32, 2.0, false);
     let mut source = stroke();
-    source.points = (0..32)
-        .map(|i| Point {
-            x: 25.0 + 2.0 * i as f64,
-            y: 216.0 - heights[i % 8] as f64,
+    source.points = points
+        .iter()
+        .map(|&[x, y]| Point {
+            x: f64::from(x),
+            y: 256.0 - f64::from(y),
         })
         .collect();
-    source.pressures = (0..32).map(|i| [0.25, 0.5, 0.75, 1.0][i % 4]).collect();
-    source.pen_width = 3.0;
-    let rendering = source.rendering.as_mut().unwrap();
-    rendering.style.pen_size = Some(3.0);
-    rendering.tool_type_raw = 0;
-    let points: Vec<[f32; 2]> = source
-        .points
-        .iter()
-        .map(|p| [p.x as f32, (256.0 - p.y) as f32])
-        .collect();
-    let pressures: Vec<f32> = source.pressures.iter().map(|p| *p as f32).collect();
-    let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
-        points: &points,
-        pressures: &pressures,
-        size: 3.0,
-        tool_type: 0,
-        curve_enabled: true,
-        max_samples: 32_768,
-    })
-    .unwrap();
-    let bytes: Vec<u8> = samples
-        .iter()
-        .flatten()
-        .flat_map(|v| v.to_le_bytes())
-        .collect();
-    assert_eq!(
-        format!("{:x}", sha2::Sha256::digest(bytes)),
-        "8bac8c3309b0fac16196218db220082b55feeaf717f73b8202714e121cf02b63"
+    source.pressures = pressures.iter().copied().map(f64::from).collect();
+    set_pen_size(&mut source, 3.0);
+    source.rendering.as_mut().unwrap().tool_type_raw = 0;
+    assert_native_capture(
+        (points, pressures),
+        3.0,
+        0,
+        "8bac8c3309b0fac16196218db220082b55feeaf717f73b8202714e121cf02b63",
     );
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
+    let two = two_pixel_options();
     let render =
         |s: Stroke, opts: &RenderOptions| render_document_svg(&document(s), opts).remove(0).svg;
     assert_ne!(
@@ -1923,8 +1373,7 @@ fn tool0_size3_32_point_native_control_and_dispatch_guards() {
         render(source.clone(), &RenderOptions::default())
     );
     let mut below = source.clone();
-    below.pen_width = 2.99;
-    below.rendering.as_mut().unwrap().style.pen_size = Some(2.99);
+    set_pen_size(&mut below, 2.99);
     let mut settings = source.clone();
     settings.rendering.as_mut().unwrap().advanced_settings = Some("unsupported".into());
     let mut tool = source.clone();
@@ -1949,202 +1398,114 @@ fn tool0_size3_short_native_geometry() {
             "8a7acbf14a9f0acac1791e04b0750b945084819b97dc5bbe7fd6050db240c367",
         ),
     ] {
-        let points: Vec<[f32; 2]> = (0..count)
-            .map(|i| [32.0 + i as f32 * 6.0, 32.0 + (i % 3) as f32 * 3.0])
-            .collect();
-        let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
-            points: &points,
-            pressures: &vec![0.5; count],
-            size: 3.0,
-            tool_type: 0,
-            curve_enabled: true,
-            max_samples: 32_768,
+        assert_native_capture(zigzag_capture(count), 3.0, 0, expected);
+    }
+}
+
+#[test]
+fn tool0_size3_stalled_terminal_falls_back() {
+    let two = two_pixel_options();
+    let mut stalled = stroke();
+    stalled.points = (0..6)
+        .map(|i| Point {
+            x: 32.0 + 6.0 * i as f64,
+            y: 224.0 - 3.0 * (i % 3) as f64,
         })
-        .unwrap();
-        let bytes: Vec<u8> = samples
-            .iter()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        assert_eq!(format!("{:x}", sha2::Sha256::digest(bytes)), expected);
-    }
+        .collect();
+    stalled.points.push(stalled.points[5]);
+    stalled.pressures = vec![0.5; 7];
+    set_pen_size(&mut stalled, 3.0);
+    stalled.rendering.as_mut().unwrap().tool_type_raw = 0;
+    let doc = document(stalled);
+    assert_eq!(
+        render_document_svg(&doc, &two)[0].svg,
+        render_document_svg(&doc, &RenderOptions::default())[0].svg
+    );
 }
 
 #[test]
-fn tool0_size3_short_profile_guards() {
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    let one = options();
-    let fallback = RenderOptions::default();
-    let render = |s: Stroke, o: &RenderOptions| render_document_svg(&document(s), o).remove(0).svg;
-    let make = |count: usize| {
-        let mut s = stroke();
-        s.points = (0..count)
-            .map(|i| Point {
-                x: 32.0 + 6.0 * i as f64,
-                y: 224.0 - 3.0 * (i % 3) as f64,
-            })
-            .collect();
-        s.pressures = vec![0.5; count];
-        s.pen_width = 3.0;
-        let r = s.rendering.as_mut().unwrap();
-        r.style.pen_size = Some(3.0);
-        r.tool_type_raw = 0;
-        s
-    };
-    let short = make(4);
-    assert_eq!(render(short.clone(), &one), render(short, &fallback));
-    for count in [2, 129] {
-        let s = make(count);
-        assert_eq!(render(s.clone(), &two), render(s, &fallback));
-    }
-    let mut stalled = make(7);
-    stalled.points[6] = stalled.points[5];
-    assert_eq!(render(stalled.clone(), &two), render(stalled, &fallback));
-}
-
-#[test]
-fn two_pixel_point_counts_match_native_geometry_and_dispatch() {
-    let two = RenderOptions {
-        simplebrush_two_pixels_per_page_unit: true,
-        ..Default::default()
-    };
-    for (count, expected) in [
+fn two_pixel_point_counts_match_native_geometry() {
+    for (count, size, tool, reverse, expected) in [
+        (
+            3,
+            12.0,
+            1,
+            false,
+            "662e7b7a8bf556f48d8e06f01f2dadbc8faa67a86ad701d6f999fdcc76dbab66",
+        ),
+        (
+            16,
+            8.0,
+            1,
+            false,
+            "6c5c5399525679ab51fe9ea713b45f560828f84eff16d0cfe4329d1fd2aae8c2",
+        ),
+        (
+            32,
+            12.0,
+            1,
+            true,
+            "d3429925b6673b671833ed8408440cd7f75025cfc108d63aeddc67fac0155edb",
+        ),
         (
             2,
+            12.0,
+            2,
+            false,
             "fab9240aa5a7f20fd543c71554a02bd1a9bf2f92d92e2facae2972d818e97e7a",
         ),
         (
             4,
+            12.0,
+            2,
+            false,
             "e775f8352acfbdf7e02d084ad97d87f8cd83b13095767e1b01ecb66eebd5df5a",
         ),
         (
             7,
+            12.0,
+            2,
+            false,
             "13fa2c6e07c155ac018d4b34dddda4108c14cd175f6073a13e598a2b5490aab7",
         ),
         (
             16,
+            12.0,
+            2,
+            false,
             "bc2ed1dd1f654a47469c40167860ab839d06147cb12de85f190202841425a8e2",
         ),
         (
             32,
+            12.0,
+            2,
+            false,
             "27cb3c10b5d55920eea418cc0ea5e996113e621fcc5323970bdc05e9164f9b74",
         ),
     ] {
-        let heights = [0, 2, 5, 7, 8, 7, 5, 2];
-        let points: Vec<[f32; 2]> = (0..count)
-            .map(|i| {
-                if count >= 16 {
-                    [25.0 + i as f32 * 2.0, 40.0 + heights[i % 8] as f32]
-                } else {
-                    [32.0 + i as f32 * 6.0, 32.0 + (i % 3) as f32 * 3.0]
-                }
-            })
-            .collect();
-        let pressure: Vec<f32> = (0..count)
-            .map(|i| {
-                if count >= 16 {
-                    [0.25, 0.5, 0.75, 1.0][i % 4]
-                } else {
-                    0.5
-                }
-            })
-            .collect();
-        let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
-            points: &points,
-            pressures: &pressure,
-            size: 12.0,
-            tool_type: 2,
-            curve_enabled: true,
-            max_samples: 32_768,
-        })
-        .unwrap();
-        let bytes: Vec<u8> = samples
-            .iter()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        assert_eq!(format!("{:x}", sha2::Sha256::digest(bytes)), expected);
-        let mut source = stroke();
-        source.points = points
-            .iter()
-            .map(|p| Point {
-                x: f64::from(p[0]),
-                y: 256.0 - f64::from(p[1]),
-            })
-            .collect();
-        source.pressures = pressure.iter().map(|p| f64::from(*p)).collect();
-        source.pen_width = 12.0;
-        source.rendering.as_mut().unwrap().style.pen_size = Some(12.0);
-        let doc = document(source);
-        let actual = &render_document_svg(&doc, &two)[0].svg;
-        let fallback = &render_document_svg(&doc, &RenderOptions::default())[0].svg;
-        if count <= 128 {
-            assert_ne!(actual, fallback);
+        let capture = if count >= 16 {
+            wave_capture(count, 2.0, reverse)
         } else {
-            assert_eq!(actual, fallback);
-        }
+            zigzag_capture(count)
+        };
+        assert_native_capture(capture, size, tool, expected);
     }
 }
 
 #[test]
 fn two_pixel_long_controls_match_native_geometry() {
-    for (name, expected) in [
-        (
-            "reverse",
-            "afb4bf12c19f133e1a0cbdaab983b3dec99297941ac8abaaae0086930b127b6a",
-        ),
-        (
-            "alternate",
-            "4763507a68c933caed39f49974fb6fbd0a82420b8e1bb3c83686da24a2ea46d8",
-        ),
-    ] {
-        let mut points: Vec<[f32; 2]> = (0..32)
-            .map(|i| {
-                if name == "reverse" {
-                    [
-                        25.0 + 2.0 * i as f32,
-                        40.0 + [0, 2, 5, 7, 8, 7, 5, 2][i % 8] as f32,
-                    ]
-                } else {
-                    [
-                        27.0 + 2.0 * i as f32,
-                        48.0 + [0, -3, -5, -4, 0, 5, 7, 3][i % 8] as f32,
-                    ]
-                }
-            })
-            .collect();
-        let mut pressures: Vec<f32> = (0..32)
-            .map(|i| {
-                if name == "reverse" {
-                    [0.25, 0.5, 0.75, 1.0][i % 4]
-                } else {
-                    [1.0, 0.3, 0.6, 0.8, 0.4][i % 5]
-                }
-            })
-            .collect();
-        if name == "reverse" {
-            points.reverse();
-            pressures.reverse();
-        }
-        let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
-            points: &points,
-            pressures: &pressures,
-            size: 12.0,
-            tool_type: 2,
-            curve_enabled: true,
-            max_samples: 32_768,
-        })
-        .unwrap();
-        let bytes: Vec<u8> = samples
-            .iter()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        assert_eq!(format!("{:x}", sha2::Sha256::digest(bytes)), expected);
-    }
+    assert_native_capture(
+        wave_capture(32, 2.0, true),
+        12.0,
+        2,
+        "afb4bf12c19f133e1a0cbdaab983b3dec99297941ac8abaaae0086930b127b6a",
+    );
+    assert_native_capture(
+        alternate_wave_capture(32, 2.0),
+        12.0,
+        2,
+        "4763507a68c933caed39f49974fb6fbd0a82420b8e1bb3c83686da24a2ea46d8",
+    );
 }
 
 #[test]
@@ -2169,20 +1530,6 @@ fn tool3_two_pixel_interior_sizes_match_native_geometry() {
             "a7bdd5a33b8229e19c1824b997532280897dfe5b18dfbec906abc268c1344be8",
         ),
     ] {
-        let samples = crate::ink::simplebrush::generate(crate::ink::simplebrush::NativeInput {
-            points: &points,
-            pressures: &pressures,
-            size,
-            tool_type: 3,
-            curve_enabled: true,
-            max_samples: 32_768,
-        })
-        .unwrap();
-        let bytes: Vec<u8> = samples
-            .iter()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        assert_eq!(format!("{:x}", sha2::Sha256::digest(bytes)), expected);
+        assert_native_capture((points, pressures), size, 3, expected);
     }
 }

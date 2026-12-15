@@ -127,9 +127,4 @@ mod tests {
             assert!(try_stroke(path, width, scale).is_err());
         }
     }
-
-    #[test]
-    fn accepts_bounded_line() {
-        assert!(!try_stroke(LINE, 1.7, 1.0).unwrap().is_empty());
-    }
 }

@@ -11,6 +11,7 @@ use super::source_pdf::{
     page_geometry,
 };
 use super::{GeneratedPdf, PdfError, PdfOptions, PdfOutput, PdfPageDiagnostics};
+use crate::pdf::PdfPaperPage;
 
 struct PaperRunOwner {
     page_index: usize,
@@ -177,7 +178,15 @@ pub(super) fn render_singlex_pdf_paper_plan(
     let overlay = GeneratedPdf::from_scenes(&scenes, pdf_options, observer)?;
     let pages = scenes
         .into_iter()
-        .map(|scene| PdfPageDiagnostics::from_rendered_page(0, scene.page))
+        .enumerate()
+        .map(|(index, scene)| {
+            let mut report = PdfPageDiagnostics::from_rendered_page(0, scene.page);
+            report.paper_page = Some(PdfPaperPage {
+                index,
+                count: plan.output_pages.len(),
+            });
+            report
+        })
         .collect();
     let overlay_units = 72.0 / f64::from(pdf_options.dpi);
     let inputs = plan.validate_overlay(overlay, overlay_units)?;

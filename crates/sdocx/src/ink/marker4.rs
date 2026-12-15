@@ -365,7 +365,8 @@ mod tests {
     #[test]
     fn v7_finger_budget_is_atomic_and_bounded() {
         let stroke = turning_stroke(0, 4.01);
-        let count = prepare_v7_finger(&stroke).unwrap().points.len();
+        let original_ink = prepare_v7_finger(&stroke).unwrap();
+        let count = original_ink.points.len();
         assert!(count > 0);
         let remaining = std::cell::Cell::new(count - 1);
         assert!(prepare_v7_finger_bounded(&stroke, &remaining).is_none());
@@ -378,7 +379,6 @@ mod tests {
             Some("com.samsung.android.sdk.pen.pen.preload.StraightHighlighter".into());
         remaining.set(count);
         let alias_ink = prepare_v7_finger_bounded(&alias, &remaining).unwrap();
-        let original_ink = prepare_v7_finger(&stroke).unwrap();
         assert_eq!(alias_ink.points, original_ink.points);
         assert_eq!(alias_ink.sample_ends, original_ink.sample_ends);
         assert_eq!(remaining.get(), 0);

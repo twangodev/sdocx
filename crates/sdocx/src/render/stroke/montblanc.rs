@@ -359,6 +359,7 @@ fn shared_fill_preserves_individual_patch_opacity() {
 fn repeated_prefix_matches_unshared_transformed_svg_and_native_pdf() {
     use crate::render::vector::{FinishedRetainedScene, Svg};
     use crate::render::{RenderedPage, RenderedScene};
+    use lopdf::content::{Content, Operation};
     let triangle = vec![
         [1., -1., 0.3, 0.3, 0.8],
         [9., -1., 0.7, 0.3, 0.8],
@@ -416,24 +417,59 @@ fn repeated_prefix_matches_unshared_transformed_svg_and_native_pdf() {
     let grouped = retained(grouped);
     let separate = retained(separate);
     let pdf = |scene: &RenderedScene| {
-        crate::pdf::render_native_scene_pdf_for_test(scene, &crate::PdfOptions::default()).unwrap()
+        let bytes =
+            crate::pdf::render_native_scene_pdf_for_test(scene, &crate::PdfOptions::default())
+                .unwrap();
+        lopdf::Document::load_mem(&bytes).unwrap()
     };
-    let form_count = |bytes: &[u8]| {
-        let document = lopdf::Document::load_mem(bytes).unwrap();
-        document
-            .objects
-            .values()
-            .filter_map(|object| object.as_stream().ok())
-            .filter(|stream| {
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .and_then(|object| object.as_name())
-                    .is_ok_and(|name| name == b"Form")
-            })
-            .count()
+    let is_fill = |op: &Operation| matches!(op.operator.as_str(), "f" | "f*");
+    let page_paints = |pdf: &lopdf::Document| {
+        pdf.get_and_decode_page_content(pdf.get_pages()[&1])
+            .unwrap()
+            .operations
+            .into_iter()
+            .filter(|op| op.operator == "Do" || is_fill(op))
+            .collect::<Vec<_>>()
     };
-    assert!(form_count(&pdf(&grouped)) > form_count(&pdf(&separate)));
+    let grouped_pdf = pdf(&grouped);
+    let paints = page_paints(&grouped_pdf);
+    let [first, shifted @ .., second] = paints.as_slice() else {
+        panic!("expected two Form calls around the shifted triangle's fills");
+    };
+    assert_eq!(
+        (first.operator.as_str(), second.operator.as_str()),
+        ("Do", "Do")
+    );
+    assert!(!shifted.is_empty() && shifted.iter().all(is_fill));
+    let name = first.operands[0].as_name().unwrap();
+    assert_eq!(second.operands[0].as_name().unwrap(), name);
+
+    let form = grouped_pdf
+        .get_dictionary(grouped_pdf.get_pages()[&1])
+        .unwrap()
+        .get_deref(b"Resources", &grouped_pdf)
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get_deref(b"XObject", &grouped_pdf)
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get_deref(name, &grouped_pdf)
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    assert_eq!(
+        form.dict.get(b"Subtype").unwrap().as_name().unwrap(),
+        b"Form"
+    );
+    let form_ops = Content::decode(&form.decompressed_content().unwrap()).unwrap();
+    let shared_fills = form_ops.operations.iter().filter(|op| is_fill(op)).count();
+    assert!(shared_fills >= 32);
+    let separate_paints = page_paints(&pdf(&separate));
+    assert!(separate_paints.iter().all(is_fill));
+    assert_eq!(shifted.len() + 2 * shared_fills, separate_paints.len());
+
     let raster = |svg: String| {
         let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap();
         let mut pixels = resvg::tiny_skia::Pixmap::new(32, 32).unwrap();

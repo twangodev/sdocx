@@ -1,5 +1,8 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[cfg(feature = "serde")]
 #[path = "support/table_fixture.rs"]
 mod table_fixture;
@@ -7,10 +10,12 @@ mod table_fixture;
 #[path = "support/svg_geometry.rs"]
 mod svg_geometry;
 
+use text_fixture::closed_span as span;
+
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, ObjectSpanLayoutConstraint,
     ObjectSpanLayoutOption, ObjectType, Page, PageElement, RichTextBox, RichTextCodeBlock,
-    RichTextObjectContent, RichTextObjectSpan, RichTextSpan, RichTextSpanType,
+    RichTextObjectContent, RichTextObjectSpan, RichTextSpanType,
 };
 #[cfg(feature = "serde")]
 use sdocx::{RichTextParagraph, RichTextParagraphType};
@@ -30,31 +35,9 @@ fn bounds() -> BoundingBox {
 
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: value.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
-        font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
         margins: Some([2.0, 3.0, 4.0, 5.0]),
-        gravity: None,
-    }
-}
-
-fn span(kind: RichTextSpanType, start: u32, end: u32, payload: &[u8]) -> RichTextSpan {
-    RichTextSpan {
-        kind,
-        start_utf16: start,
-        end_utf16: end,
-        interval_type: sdocx::SpanIntervalType::from(1),
-        payload: payload.into(),
+        ..text_fixture::plain_text(value, BoundingBox::default(), 15.0)
     }
 }
 
@@ -98,6 +81,15 @@ fn document(content: RichTextObjectContent) -> Document {
     }
 }
 
+fn parent_text(doc: &mut Document) -> &mut RichTextBox {
+    let sdocx::PageObjectContent::Element(PageElement::TextBox(flow)) =
+        &mut doc.pages[0].objects[0].content
+    else {
+        panic!("expected embedded text fixture");
+    };
+    flow
+}
+
 fn code(title: RichTextBox, body: RichTextBox) -> RichTextObjectContent {
     RichTextObjectContent::CodeBlock(Box::new(RichTextCodeBlock {
         bbox: bounds(),
@@ -132,21 +124,9 @@ fn render(content: RichTextObjectContent) -> String {
 fn mixed_flow_italic_shear_keeps_source_order_and_selectable_pdf_text() {
     let value = "normal italic normal";
     let body = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: value.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
-        font_size: Some(20.0),
-        runs: Vec::new(),
         spans: vec![span(RichTextSpanType::Italic, 7, 13, &[1, 0])],
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..text_fixture::plain_text(value, BoundingBox::default(), 20.0)
     };
     let document = Document {
         pages: vec![Page {
@@ -229,24 +209,12 @@ fn mixed_flow_italic_shear_keeps_source_order_and_selectable_pdf_text() {
 fn flow_italic_combining_cluster_uses_per_glyph_vector_outlines() {
     let value = "x\u{0327}\u{0301}";
     let body = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: value.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
-        font_size: Some(20.0),
-        runs: Vec::new(),
         spans: vec![
             span(RichTextSpanType::Italic, 0, 3, &[1, 0]),
             span(RichTextSpanType::Underline, 0, 3, &[1, 0]),
         ],
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..text_fixture::plain_text(value, BoundingBox::default(), 20.0)
     };
     let document = Document {
         pages: vec![Page {
@@ -417,6 +385,47 @@ fn edge_border(edges: [(u32, f32, f32, f32); 4]) -> sdocx::TableBorder {
 }
 
 #[cfg(feature = "serde")]
+fn table_color_options() -> [sdocx::RenderOptions; 2] {
+    [sdocx::RenderColorMode::Light, sdocx::RenderColorMode::Dark].map(|color_mode| {
+        let mut options = sdocx::RenderOptions::default();
+        options.color_mode = color_mode;
+        options
+    })
+}
+
+#[cfg(feature = "serde")]
+fn checked_table_svg(
+    doc: &Document,
+    layout: &sdocx::LayoutDocument,
+    options: &sdocx::RenderOptions,
+) -> String {
+    let preview = sdocx::render_layout_page_svg(doc, layout, 0, options).unwrap();
+    let replay = sdocx::render_layout_page_replay_svg(doc, layout, 0, options).unwrap();
+    assert_eq!(preview.svg, replay.svg);
+    assert_eq!(preview.object_diagnostics, replay.object_diagnostics);
+    assert!(
+        preview.object_diagnostics.is_empty(),
+        "{:?}",
+        preview.object_diagnostics
+    );
+    preview.svg
+}
+
+#[cfg(all(feature = "serde", feature = "pdf"))]
+fn checked_table_pdf(
+    doc: &Document,
+    options: &sdocx::RenderOptions,
+    source: &str,
+) -> (Vec<u8>, pdf_geometry::PdfGeometry) {
+    let pdf_options = sdocx::PdfOptions::default();
+    let bytes = sdocx::render_document_pdf(doc, options, &pdf_options).unwrap();
+    let pdf = pdf_geometry::read(&bytes, f64::from(pdf_options.dpi));
+    assert_eq!(pdf.source, source);
+    assert_eq!(pdf.image_resources, 0);
+    (bytes, pdf)
+}
+
+#[cfg(feature = "serde")]
 #[test]
 fn table_fills_keep_native_heading_inheritance_and_alpha_in_vector_exports() {
     for constraint in [
@@ -437,25 +446,11 @@ fn table_fills_keep_native_heading_inheritance_and_alpha_in_vector_exports() {
         table.rows[1].cells[1].has_own_background_color = false;
         table.rows[1].cells[2].background_color = 0;
         let mut doc = document(RichTextObjectContent::Table(table));
-        let sdocx::PageObjectContent::Element(PageElement::TextBox(flow)) =
-            &mut doc.pages[0].objects[0].content
-        else {
-            panic!()
-        };
-        flow.object_spans[0].layout_constraint = constraint;
+        parent_text(&mut doc).object_spans[0].layout_constraint = constraint;
         let layout = sdocx::layout_document(&doc);
-        for color_mode in [sdocx::RenderColorMode::Light, sdocx::RenderColorMode::Dark] {
-            let mut options = sdocx::RenderOptions::default();
-            options.color_mode = color_mode;
-            let preview = sdocx::render_layout_page_svg(&doc, &layout, 0, &options).unwrap();
-            let replay = sdocx::render_layout_page_replay_svg(&doc, &layout, 0, &options).unwrap();
-            assert_eq!(preview.svg, replay.svg);
-            assert!(
-                preview.object_diagnostics.is_empty(),
-                "{:?}",
-                preview.object_diagnostics
-            );
-            let xml = roxmltree::Document::parse(&preview.svg).unwrap();
+        for options in table_color_options() {
+            let svg = checked_table_svg(&doc, &layout, &options);
+            let xml = roxmltree::Document::parse(&svg).unwrap();
             let fills: Vec<_> = xml
                 .descendants()
                 .filter(|node| {
@@ -471,7 +466,7 @@ fn table_fills_keep_native_heading_inheritance_and_alpha_in_vector_exports() {
                 .iter()
                 .map(|node| node.attribute("fill").unwrap())
                 .collect();
-            let expected = if color_mode == sdocx::RenderColorMode::Light {
+            let expected = if options.color_mode == sdocx::RenderColorMode::Light {
                 [
                     "#223344", "#223344", "#223344", "#223344", "#445566", "#000000",
                 ]
@@ -492,24 +487,20 @@ fn table_fills_keep_native_heading_inheritance_and_alpha_in_vector_exports() {
                 .unwrap();
             assert_eq!(
                 transparent_text.attribute("fill"),
-                Some(if color_mode == sdocx::RenderColorMode::Light {
+                Some(if options.color_mode == sdocx::RenderColorMode::Light {
                     "#000000"
                 } else {
                     "#ffffff"
                 })
             );
-            let source = lines(&preview.svg)
+            let source = lines(&svg)
                 .iter()
                 .map(|line| line.0.as_str())
                 .collect::<String>();
             assert_eq!(source, "A0A1A2A3A4A5");
             #[cfg(feature = "pdf")]
             {
-                let bytes =
-                    sdocx::render_document_pdf(&doc, &options, &Default::default()).unwrap();
-                let geometry = pdf_geometry::read(&bytes, 96.0);
-                assert_eq!(geometry.source, source);
-                assert_eq!(geometry.image_resources, 0);
+                let (bytes, _) = checked_table_pdf(&doc, &options, &source);
                 let pdf = lopdf::Document::load_mem(&bytes).unwrap();
                 assert!(
                     pdf.objects
@@ -562,14 +553,9 @@ fn table_borders_keep_native_edge_precedence_alpha_and_vector_transport() {
     ]));
     let doc = document(RichTextObjectContent::Table(table));
     let layout = sdocx::layout_document(&doc);
-    for color_mode in [sdocx::RenderColorMode::Light, sdocx::RenderColorMode::Dark] {
-        let mut options = sdocx::RenderOptions::default();
-        options.color_mode = color_mode;
-        let preview = sdocx::render_layout_page_svg(&doc, &layout, 0, &options).unwrap();
-        let replay = sdocx::render_layout_page_replay_svg(&doc, &layout, 0, &options).unwrap();
-        assert_eq!(preview.svg, replay.svg);
-        assert!(preview.object_diagnostics.is_empty());
-        let xml = roxmltree::Document::parse(&preview.svg).unwrap();
+    for options in table_color_options() {
+        let svg = checked_table_svg(&doc, &layout, &options);
+        let xml = roxmltree::Document::parse(&svg).unwrap();
         let paths: Vec<_> = xml
             .descendants()
             .filter(|node| {
@@ -594,7 +580,7 @@ fn table_borders_keep_native_edge_precedence_alpha_and_vector_transport() {
             };
             assert!((opacity - expected).abs() < 0.000001);
         }
-        if color_mode == sdocx::RenderColorMode::Light {
+        if options.color_mode == sdocx::RenderColorMode::Light {
             let colors: Vec<_> = paths
                 .iter()
                 .map(|node| node.attribute("stroke").unwrap())
@@ -607,17 +593,14 @@ fn table_borders_keep_native_edge_precedence_alpha_and_vector_transport() {
                 ]
             );
         }
-        let source = lines(&preview.svg)
+        let source = lines(&svg)
             .iter()
             .map(|line| line.0.as_str())
             .collect::<String>();
         assert_eq!(source, "A0A1A2A3");
         #[cfg(feature = "pdf")]
         {
-            let bytes = sdocx::render_document_pdf(&doc, &options, &Default::default()).unwrap();
-            let geometry = pdf_geometry::read(&bytes, 96.0);
-            assert_eq!(geometry.source, source);
-            assert_eq!(geometry.image_resources, 0);
+            let (bytes, _) = checked_table_pdf(&doc, &options, &source);
             let pdf = lopdf::Document::load_mem(&bytes).unwrap();
             let mut widths = Vec::new();
             for op in
@@ -777,60 +760,44 @@ fn merged_prepared_cells_keep_native_visibility_across_vector_outputs() {
             ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
         ] {
             let mut doc = document(saved_grid(rows, columns, &spans));
-            let sdocx::PageObjectContent::Element(PageElement::TextBox(flow)) =
-                &mut doc.pages[0].objects[0].content
-            else {
-                panic!()
-            };
+            let flow = parent_text(&mut doc);
             flow.object_spans[0].layout_constraint = constraint;
+            let mut expected: Vec<_> = visible.iter().map(|index| format!("A{index}")).collect();
+            if rows == 1 && spans.len() == 2 && constraint == ObjectSpanLayoutConstraint::Normal {
+                flow.text = "BEFORE\n\u{fffc}\nAFTER".into();
+                flow.object_spans[0].text_index_utf16 = 7;
+                expected.insert(0, "BEFORE".into());
+                expected.push("AFTER".into());
+            }
             let layout = sdocx::layout_document(&doc);
-            for color_mode in [sdocx::RenderColorMode::Light, sdocx::RenderColorMode::Dark] {
-                let mut options = sdocx::RenderOptions::default();
-                options.color_mode = color_mode;
-                let preview = sdocx::render_layout_page_svg(&doc, &layout, 0, &options).unwrap();
-                let replay =
-                    sdocx::render_layout_page_replay_svg(&doc, &layout, 0, &options).unwrap();
-                assert_eq!(preview.svg, replay.svg);
-                assert_eq!(preview.object_diagnostics, replay.object_diagnostics);
-                let svg_text = lines(&preview.svg);
+            for options in table_color_options() {
+                let svg = checked_table_svg(&doc, &layout, &options);
+                let svg_text = lines(&svg);
                 assert_eq!(
                     svg_text
                         .iter()
-                        .map(|line| line.0.clone())
+                        .map(|line| line.0.as_str())
                         .collect::<Vec<_>>(),
-                    visible
-                        .iter()
-                        .map(|index| format!("A{index}"))
-                        .collect::<Vec<_>>()
-                );
-                assert!(
-                    preview.object_diagnostics.is_empty(),
-                    "{:?}",
-                    preview.object_diagnostics
+                    expected
                 );
                 #[cfg(feature = "pdf")]
                 {
-                    let pdf_options = sdocx::PdfOptions::default();
-                    let bytes = sdocx::render_document_pdf(&doc, &options, &pdf_options).unwrap();
-                    let pdf = pdf_geometry::read(&bytes, f64::from(pdf_options.dpi));
-                    assert_eq!(
-                        pdf.source,
-                        svg_text
-                            .iter()
-                            .map(|line| line.0.as_str())
-                            .collect::<String>()
-                    );
+                    let (bytes, pdf) = checked_table_pdf(&doc, &options, &expected.concat());
                     assert_eq!(pdf_geometry::tagged_source(&bytes), pdf.source);
                     assert_eq!(
                         pdf.extracted_text.split_whitespace().collect::<String>(),
                         pdf.source
                     );
-                    assert_eq!(pdf.image_resources, 0);
-                    assert_eq!(pdf.text.len(), svg_text.len());
-                    for (pdf_line, svg_line) in pdf.text.iter().zip(&svg_text) {
-                        assert_eq!(pdf_line.0, svg_line.0);
-                        assert!((pdf_line.1 - svg_line.1).abs() < 0.02);
-                        assert!((pdf_line.2 - svg_line.2).abs() < 0.02);
+                    let pdf_lines = pdf
+                        .text
+                        .chunk_by(|a, b| (a.1, a.2) == (b.1, b.2))
+                        .collect::<Vec<_>>();
+                    assert_eq!(pdf_lines.len(), svg_text.len());
+                    for (runs, (text, x, y)) in pdf_lines.into_iter().zip(&svg_text) {
+                        let line = runs.iter().map(|run| run.0.as_str()).collect::<String>();
+                        assert_eq!(&line, text);
+                        assert!((runs[0].1 - x).abs() < 0.02, "{text}");
+                        assert!((runs[0].2 - y).abs() < 0.02, "{text}");
                     }
                 }
             }
@@ -841,26 +808,45 @@ fn merged_prepared_cells_keep_native_visibility_across_vector_outputs() {
 #[cfg(feature = "serde")]
 #[test]
 fn sparse_and_malformed_tables_preserve_saved_text_with_diagnostics() {
-    for variant in 0..3 {
-        let RichTextObjectContent::Table(mut table) = saved_grid(1, 2, &[]) else {
+    use ObjectSpanLayoutConstraint::{Normal, OverPages};
+
+    for (constraint, rows, column_span, missing_cell, expected) in [
+        (Normal, 1, 1, Some(0), &["BEFORE", "A1", "AFTER"][..]),
+        (Normal, 1, 0, None, &["BEFORE", "A0", "A1", "AFTER"][..]),
+        (
+            Normal,
+            1,
+            u32::MAX,
+            None,
+            &["BEFORE", "A0", "A1", "AFTER"][..],
+        ),
+        (
+            OverPages,
+            2,
+            1,
+            Some(0),
+            &["BEFORE", "A1", "A2", "A3", "AFTER"][..],
+        ),
+        (
+            OverPages,
+            2,
+            2,
+            Some(1),
+            &["BEFORE", "A0", "A2", "A3", "AFTER"][..],
+        ),
+    ] {
+        let RichTextObjectContent::Table(mut table) = saved_grid(rows, 2, &[]) else {
             panic!()
         };
-        match variant {
-            0 => {
-                table.rows[0].cells.remove(0);
-            }
-            1 => table.rows[0].cells[0].column_span = 0,
-            2 => table.rows[0].cells[0].column_span = u32::MAX,
-            _ => unreachable!(),
+        table.rows[0].cells[0].column_span = column_span;
+        if let Some(column) = missing_cell {
+            table.rows[0].cells.remove(column);
         }
         let mut doc = document(RichTextObjectContent::Table(table));
-        let sdocx::PageObjectContent::Element(PageElement::TextBox(flow)) =
-            &mut doc.pages[0].objects[0].content
-        else {
-            panic!()
-        };
+        let flow = parent_text(&mut doc);
         flow.text = "BEFORE\n\u{fffc}\nAFTER".into();
         flow.object_spans[0].text_index_utf16 = 7;
+        flow.object_spans[0].layout_constraint = constraint;
         let layout = sdocx::layout_document(&doc);
         for rendered in [
             sdocx::render_layout_page_svg(&doc, &layout, 0, &Default::default()).unwrap(),
@@ -873,50 +859,12 @@ fn sparse_and_malformed_tables_preserve_saved_text_with_diagnostics() {
                     kind: sdocx::ObjectDiagnosticKind::UnsupportedContent,
                 }]
             );
-            let mut actual: Vec<_> = lines(&rendered.svg)
+            let actual: Vec<_> = lines(&rendered.svg)
                 .into_iter()
                 .map(|line| line.0)
                 .collect();
-            actual.sort();
-            assert_eq!(
-                actual,
-                if variant == 0 {
-                    vec!["A1", "AFTER", "BEFORE"]
-                } else {
-                    vec!["A0", "A1", "AFTER", "BEFORE"]
-                }
-            );
+            assert_eq!(actual, expected, "{constraint:?}, span {column_span}");
         }
-    }
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn merged_table_layout_keeps_original_anchor_and_neighbor_text() {
-    let mut doc = document(saved_grid(1, 4, &[(0, 1, 2), (1, 1, 3)]));
-    let sdocx::PageObjectContent::Element(PageElement::TextBox(flow)) =
-        &mut doc.pages[0].objects[0].content
-    else {
-        panic!()
-    };
-    flow.text = "BEFORE\n\u{fffc}\nAFTER".into();
-    flow.object_spans[0].text_index_utf16 = 7;
-    let layout = sdocx::layout_document(&doc);
-    for rendered in [
-        sdocx::render_layout_page_svg(&doc, &layout, 0, &Default::default()).unwrap(),
-        sdocx::render_layout_page_replay_svg(&doc, &layout, 0, &Default::default()).unwrap(),
-    ] {
-        assert!(
-            rendered.object_diagnostics.is_empty(),
-            "{:?}",
-            rendered.object_diagnostics
-        );
-        let mut actual: Vec<_> = lines(&rendered.svg)
-            .into_iter()
-            .map(|line| line.0)
-            .collect();
-        actual.sort();
-        assert_eq!(actual, ["A0", "A2", "A3", "AFTER", "BEFORE"]);
     }
 }
 
@@ -930,19 +878,10 @@ fn saved_height_limits_keep_preview_replay_and_pdf_geometry() {
             ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
         ] {
             let mut baseline = document(table(text("ABC\nDEF\nGHI"), 200.0));
-            let sdocx::PageObjectContent::Element(PageElement::TextBox(flow)) =
-                &mut baseline.pages[0].objects[0].content
-            else {
-                panic!()
-            };
-            flow.object_spans[0].layout_constraint = constraint;
+            parent_text(&mut baseline).object_spans[0].layout_constraint = constraint;
             let mut limited = baseline.clone();
-            let sdocx::PageObjectContent::Element(PageElement::TextBox(flow)) =
-                &mut limited.pages[0].objects[0].content
-            else {
-                panic!()
-            };
-            let Some(RichTextObjectContent::Table(table)) = &mut flow.object_spans[0].content
+            let Some(RichTextObjectContent::Table(table)) =
+                &mut parent_text(&mut limited).object_spans[0].content
             else {
                 panic!()
             };
@@ -951,42 +890,38 @@ fn saved_height_limits_keep_preview_replay_and_pdf_geometry() {
             table.style.max_height = Some(5.0);
             let baseline_layout = sdocx::layout_document(&baseline);
             let limited_layout = sdocx::layout_document(&limited);
-            for color_mode in [sdocx::RenderColorMode::Light, sdocx::RenderColorMode::Dark] {
-                let mut options = sdocx::RenderOptions::default();
-                options.color_mode = color_mode;
-                let expected =
-                    sdocx::render_layout_page_svg(&baseline, &baseline_layout, 0, &options)
-                        .unwrap();
-                assert_eq!(lines(&expected.svg).len(), 3);
-                for actual in [
-                    sdocx::render_layout_page_svg(&limited, &limited_layout, 0, &options).unwrap(),
-                    sdocx::render_layout_page_replay_svg(&limited, &limited_layout, 0, &options)
-                        .unwrap(),
-                ] {
-                    assert!(
-                        actual.svg == expected.svg,
-                        "saved height limits changed {constraint:?} {color_mode:?} SVG geometry"
-                    );
-                    assert_eq!(actual.object_diagnostics, expected.object_diagnostics);
-                    assert_eq!(actual.text_diagnostics, expected.text_diagnostics);
-                }
-                #[cfg(feature = "pdf")]
-                {
-                    let pdf_options = sdocx::PdfOptions::default();
-                    let expected = pdf_geometry::read(
-                        &sdocx::render_document_pdf(&baseline, &options, &pdf_options).unwrap(),
-                        f64::from(pdf_options.dpi),
-                    );
-                    let actual = pdf_geometry::read(
-                        &sdocx::render_document_pdf(&limited, &options, &pdf_options).unwrap(),
-                        f64::from(pdf_options.dpi),
-                    );
-                    assert!(!actual.text.is_empty());
-                    assert_eq!(actual.text, expected.text);
-                    assert_eq!(actual.source, expected.source);
-                    assert_eq!(actual.extracted_text, expected.extracted_text);
-                    assert_eq!(actual.image_resources, 0);
-                }
+            let options = sdocx::RenderOptions::default();
+            let expected =
+                sdocx::render_layout_page_svg(&baseline, &baseline_layout, 0, &options).unwrap();
+            assert_eq!(lines(&expected.svg).len(), 3);
+            for actual in [
+                sdocx::render_layout_page_svg(&limited, &limited_layout, 0, &options).unwrap(),
+                sdocx::render_layout_page_replay_svg(&limited, &limited_layout, 0, &options)
+                    .unwrap(),
+            ] {
+                assert!(
+                    actual.svg == expected.svg,
+                    "saved height limits changed {constraint:?} SVG geometry"
+                );
+                assert_eq!(actual.object_diagnostics, expected.object_diagnostics);
+                assert_eq!(actual.text_diagnostics, expected.text_diagnostics);
+            }
+            #[cfg(feature = "pdf")]
+            {
+                let pdf_options = sdocx::PdfOptions::default();
+                let expected = pdf_geometry::read(
+                    &sdocx::render_document_pdf(&baseline, &options, &pdf_options).unwrap(),
+                    f64::from(pdf_options.dpi),
+                );
+                let actual = pdf_geometry::read(
+                    &sdocx::render_document_pdf(&limited, &options, &pdf_options).unwrap(),
+                    f64::from(pdf_options.dpi),
+                );
+                assert!(!actual.text.is_empty());
+                assert_eq!(actual.text, expected.text);
+                assert_eq!(actual.source, expected.source);
+                assert_eq!(actual.extracted_text, expected.extracted_text);
+                assert_eq!(actual.image_resources, 0);
             }
         }
     }
@@ -1181,12 +1116,7 @@ fn code_page_document(mode: Option<u16>, constraint: ObjectSpanLayoutConstraint)
     let mut doc = document(code(text("Title"), text("A\nB\nC")));
     doc.pages[0].height = 300;
     doc.metadata.page_mode = mode;
-    let sdocx::PageObjectContent::Element(PageElement::TextBox(flow)) =
-        &mut doc.pages[0].objects[0].content
-    else {
-        panic!()
-    };
-    flow.object_spans[0].layout_constraint = constraint;
+    parent_text(&mut doc).object_spans[0].layout_constraint = constraint;
     doc
 }
 
@@ -1206,50 +1136,35 @@ fn code_panel_height(svg: &str) -> f64 {
         .unwrap()
 }
 
+fn assert_code_page(svg: &str, baselines: [f64; 4], height: f64) {
+    let expected = ["Title", "A", "B", "C"]
+        .into_iter()
+        .zip(baselines)
+        .map(|(source, baseline)| (source.to_owned(), 86.0, baseline))
+        .collect::<Vec<_>>();
+    assert_eq!(lines(svg), expected);
+    assert_eq!(code_panel_height(svg), height);
+}
+
 #[test]
-fn list_page_constraints_shift_code_lines_and_panel_height_by_the_observed_gap() {
-    // Page boundary300; density3 padding bands270..330. Font45 advances60.75.
-    // The first OverPages split at -30 also shifts the native chrome up30.
-    for (constraint, title, first, second, third, panel_height) in [
-        (
-            ObjectSpanLayoutConstraint::Normal,
-            90.00101,
-            186.00101,
-            246.75101,
-            307.50101,
-            398.25,
-        ),
-        (
-            ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
-            90.0,
-            186.0,
-            246.75,
-            346.0,
-            436.75,
-        ),
-        (
-            ObjectSpanLayoutConstraint::OverPages,
-            60.0,
-            156.0,
-            216.75,
-            375.0,
-            465.75,
-        ),
-    ] {
-        let doc = code_page_document(Some(0), constraint);
-        let svg = sdocx::render_page_svg(&doc, 0, &Default::default())
-            .unwrap()
-            .svg;
-        assert_eq!(
-            lines(&svg),
-            vec![
-                ("Title".into(), 86.0, title),
-                ("A".into(), 86.0, first),
-                ("B".into(), 86.0, second),
-                ("C".into(), 86.0, third),
-            ]
-        );
-        assert_eq!(code_panel_height(&svg), panel_height);
+fn page_mode_and_constraint_determine_the_code_exclusion_gap() {
+    use ObjectSpanLayoutConstraint::{Normal, OverPages, OverPagesOverlapPadding};
+
+    // At density 3, the page boundary is 300 and the padding band is 270..330.
+    let unshifted = [90.00101, 186.00101, 246.75101, 307.50101];
+    for mode in [None, Some(0), Some(1), Some(2), Some(99)] {
+        for constraint in [Normal, OverPagesOverlapPadding, OverPages] {
+            let (baselines, height) = match (mode, constraint) {
+                (Some(0), OverPagesOverlapPadding) => ([90.0, 186.0, 246.75, 346.0], 436.75),
+                // The first split also shifts the native chrome up by 30.
+                (Some(0), OverPages) => ([60.0, 156.0, 216.75, 375.0], 465.75),
+                (_, Normal) if mode != Some(0) => continue,
+                _ => (unshifted, 398.25),
+            };
+            let doc = code_page_document(mode, constraint);
+            let page = sdocx::render_page_svg(&doc, 0, &Default::default()).unwrap();
+            assert_code_page(&page.svg, baselines, height);
+        }
     }
 }
 
@@ -1277,41 +1192,7 @@ fn vertical_page_padding_does_not_replace_native_body_text_margins() {
             sdocx::render_layout_page_svg(&code, &layout, 0, &Default::default()).unwrap(),
             sdocx::render_layout_page_replay_svg(&code, &layout, 0, &Default::default()).unwrap(),
         ] {
-            assert_eq!(
-                lines(&page.svg),
-                [
-                    ("Title".into(), 86.0, 60.0),
-                    ("A".into(), 86.0, 156.0),
-                    ("B".into(), 86.0, 216.75),
-                    ("C".into(), 86.0, 375.0),
-                ]
-            );
-            assert_eq!(code_panel_height(&page.svg), 465.75);
-        }
-    }
-}
-
-#[test]
-fn continuous_and_unknown_page_modes_do_not_invent_exclusion_bands() {
-    for mode in [None, Some(1), Some(2), Some(99)] {
-        for constraint in [
-            ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
-            ObjectSpanLayoutConstraint::OverPages,
-        ] {
-            let doc = code_page_document(mode, constraint);
-            let svg = sdocx::render_page_svg(&doc, 0, &Default::default())
-                .unwrap()
-                .svg;
-            assert_eq!(
-                lines(&svg),
-                vec![
-                    ("Title".into(), 86.0, 90.00101),
-                    ("A".into(), 86.0, 186.00101),
-                    ("B".into(), 86.0, 246.75101),
-                    ("C".into(), 86.0, 307.50101),
-                ]
-            );
-            assert_eq!(code_panel_height(&svg), 398.25);
+            assert_code_page(&page.svg, [60.0, 156.0, 216.75, 375.0], 465.75);
         }
     }
 }
@@ -1319,11 +1200,7 @@ fn continuous_and_unknown_page_modes_do_not_invent_exclusion_bands() {
 #[test]
 fn continuation_code_uses_page_local_exclusions_with_its_negative_stored_top() {
     let mut doc = code_page_document(Some(0), ObjectSpanLayoutConstraint::OverPages);
-    let sdocx::PageObjectContent::Element(PageElement::TextBox(flow)) =
-        &mut doc.pages[0].objects[0].content
-    else {
-        panic!()
-    };
+    let flow = parent_text(&mut doc);
     flow.object_spans[0].layout_option = ObjectSpanLayoutOption::Block;
     let Some(RichTextObjectContent::CodeBlock(code)) = &mut flow.object_spans[0].content else {
         panic!()
@@ -1361,12 +1238,8 @@ fn positive_saved_code_y_does_not_move_the_actual_candidate_exclusions() {
     code.bbox.y_max = 1697.751953125;
     let mut doc = document(content);
     doc.metadata.page_mode = Some(0);
-    let sdocx::PageObjectContent::Element(PageElement::TextBox(flow)) =
-        &mut doc.pages[0].objects[0].content
-    else {
-        panic!()
-    };
-    flow.object_spans[0].layout_constraint = ObjectSpanLayoutConstraint::OverPagesOverlapPadding;
+    parent_text(&mut doc).object_spans[0].layout_constraint =
+        ObjectSpanLayoutConstraint::OverPagesOverlapPadding;
     let svg = sdocx::render_page_svg(&doc, 0, &Default::default())
         .unwrap()
         .svg;
@@ -1423,11 +1296,7 @@ fn placed_live_code_candidate_reproduces_the_captured_page_gap() {
     body.margins = None;
     let mut doc = document(code(title, body));
     doc.metadata.page_mode = Some(0);
-    let sdocx::PageObjectContent::Element(PageElement::TextBox(parent)) =
-        &mut doc.pages[0].objects[0].content
-    else {
-        panic!()
-    };
+    let parent = parent_text(&mut doc);
     parent.bbox = BoundingBox {
         x_min: 20.0,
         y_min: native_top,

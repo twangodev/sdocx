@@ -41,6 +41,7 @@ export interface BackgroundRenderDiagnostic {
 }
 
 export interface PageRenderReport {
+	paper_page?: { index: number; count: number };
 	page_index: number;
 	source_page_index: number;
 	text_diagnostics: TextRenderDiagnostic[];

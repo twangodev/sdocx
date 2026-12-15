@@ -1,10 +1,6 @@
-#![cfg(feature = "render")]
+use super::list_marker;
 
-#[path = "support/list_marker.rs"]
-mod list_marker;
-
-#[path = "support/svg_geometry.rs"]
-mod svg_geometry;
+use super::svg_geometry;
 use svg_geometry::{inherited_number, inherited_position, transformed_point};
 
 use sdocx::{

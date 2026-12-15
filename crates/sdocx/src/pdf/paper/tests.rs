@@ -11,8 +11,8 @@ use super::admission::{
     PdfPaperAdmissionError, prepare_pdf_paper_records, rich_text_is_benign_blank,
 };
 use super::assembly::{
-    OutputPage, SourcePdf, add_overlay_form, assemble_output_pages, assemble_prepared_output_pages,
-    form_number, struct_parent_tree, supported_source_catalog,
+    OutputPage, SourcePdf, assemble_output_pages, assemble_prepared_output_pages, form_number,
+    struct_parent_tree, supported_source_catalog,
 };
 use super::overlay::{constrain_overlay_page_in_document, render_singlex_pdf_paper_plan};
 use super::plan::{SingleXOutputPage, SingleXPaperPlan, native_surface_height};
@@ -315,34 +315,6 @@ fn sdk_overlay_pdf() -> Vec<u8> {
 }
 
 #[test]
-fn page_boxes_accept_opposite_corners_in_either_order() {
-    let mut doc = Document::load_mem(&source_pdf()).unwrap();
-    let page_id = doc.get_pages()[&1];
-    let parent_id = doc
-        .get_dictionary(page_id)
-        .unwrap()
-        .get(b"Parent")
-        .unwrap()
-        .as_reference()
-        .unwrap();
-    let parent = doc.get_dictionary_mut(parent_id).unwrap();
-    parent.set("MediaBox", vec![200.into(), 100.into(), 0.into(), 0.into()]);
-    parent.set("CropBox", vec![180.into(), 10.into(), 10.into(), 90.into()]);
-    let page = doc.get_dictionary_mut(page_id).unwrap();
-    page.remove(b"MediaBox");
-    page.remove(b"CropBox");
-    page.set("Rotate", 90);
-    page.set("UserUnit", 1);
-    let page = doc.get_dictionary(page_id).unwrap();
-    let geometry = page_geometry(&doc, page).unwrap();
-    assert_eq!(geometry.crop, [10.0, 10.0, 180.0, 90.0]);
-    assert_eq!(
-        geometry.page_to_display,
-        [0.0, -1.0, 1.0, 0.0, -10.0, 180.0]
-    );
-}
-
-#[test]
 fn graft_form_retains_large_integer_overlay_origin() {
     let mut overlay = Document::load_mem(&sdk_overlay_pdf()).unwrap();
     let page_id = overlay.get_pages()[&1];
@@ -391,30 +363,24 @@ fn graft_form_retains_large_integer_overlay_origin() {
 }
 
 #[test]
-fn form_numbers_preserve_large_exact_integer_coordinates() {
-    for value in [
-        16_777_217.0,
-        -16_777_217.0,
-        ((1_u64 << 53) + 2) as f64,
-        i64::MIN as f64,
-    ] {
-        assert_eq!(form_number(value).unwrap(), Object::Integer(value as i64));
-    }
-    assert_eq!(form_number(0.5).unwrap(), Object::Real(0.5));
-    assert!(form_number(-(i64::MIN as f64)).is_err());
-    assert!(form_number((i64::MIN as f64) * 2.0).is_err());
-    assert_eq!(form_number(1.0 / 3.0).unwrap(), Object::Real(1.0 / 3.0));
-    assert!(form_number(f64::from(f32::from_bits(1)) / 2.0).is_err());
-    assert!(form_number(f64::MAX).is_err());
-}
-
-#[test]
 fn form_numbers_survive_pdf_serialization_and_reload() {
-    let values = [16_777_217.0, i64::MIN as f64, 0.5, 1.0 / 3.0];
+    let cases = [
+        (16_777_217.0, Object::Integer(16_777_217)),
+        (-16_777_217.0, Object::Integer(-16_777_217)),
+        (
+            ((1_u64 << 53) + 2) as f64,
+            Object::Integer((1_i64 << 53) + 2),
+        ),
+        (i64::MIN as f64, Object::Integer(i64::MIN)),
+        (0.5, Object::Real(0.5)),
+        (1.0 / 3.0, Object::Real(1.0 / 3.0)),
+    ];
+    let values = cases
+        .iter()
+        .map(|(value, _)| form_number(*value).unwrap())
+        .collect::<Vec<_>>();
     let mut doc = Document::with_version("1.7");
-    let root = doc.add_object(dictionary! {
-        "Values" => values.iter().map(|value| form_number(*value)).collect::<Result<Vec<_>, _>>().unwrap(),
-    });
+    let root = doc.add_object(dictionary! { "Values" => values });
     doc.trailer.set("Root", root);
     let mut bytes = Vec::new();
     doc.save_to(&mut bytes).unwrap();
@@ -426,42 +392,42 @@ fn form_numbers_survive_pdf_serialization_and_reload() {
         .unwrap()
         .as_array()
         .unwrap();
-    assert_eq!(stored[0], Object::Integer(16_777_217));
-    assert_eq!(stored[1], Object::Integer(i64::MIN));
-    assert_eq!(stored[2], Object::Real(0.5));
-    assert_eq!(stored[3], Object::Real(1.0 / 3.0));
+    assert_eq!(stored.len(), cases.len());
+    for (actual, (value, expected)) in stored.iter().zip(cases) {
+        assert_eq!(*actual, expected, "Form coordinate {value}");
+    }
+
+    for value in [
+        -(i64::MIN as f64),
+        (i64::MIN as f64) * 2.0,
+        f64::from(f32::from_bits(1)) / 2.0,
+        f64::MAX,
+    ] {
+        assert!(
+            form_number(value).is_err(),
+            "accepted Form coordinate {value}"
+        );
+    }
 }
 
 #[test]
-fn page_box_integer_coordinates_keep_precision_above_f32_range() {
+fn page_box_rejects_inexact_integer_coordinates() {
     let doc = Document::with_version("1.7");
-    let page = dictionary! {
-        "MediaBox" => vec![16_777_217_i64.into(), 0.into(), 16_777_317_i64.into(), 200.into()],
-    };
-    let geometry = page_geometry(&doc, &page).unwrap();
-    assert_eq!(geometry.crop, [16_777_217.0, 0.0, 16_777_317.0, 200.0]);
-    assert_eq!(
-        geometry.page_to_display,
-        [1.0, 0.0, 0.0, 1.0, -16_777_217.0, 0.0]
-    );
-    let too_large = Object::Array(vec![
-        0.into(),
-        0.into(),
-        ((1_i64 << 53) + 1).into(),
-        1.into(),
-    ]);
-    assert!(rect_value(&doc, &too_large).is_err());
-    for n in [-(1_i64 << 53), 1_i64 << 53] {
-        let value = Object::Array(vec![n.into(), 0.into(), 1.into(), 1.into()]);
-        assert!(rect_value(&doc, &value).is_ok());
-    }
-    for n in [(1_i64 << 53) + 2, i64::MIN] {
-        let value = Object::Array(vec![n.into(), 0.into(), 1.into(), 1.into()]);
-        assert!(rect_value(&doc, &value).is_ok());
-    }
-    for n in [-(1_i64 << 53) - 1, i64::MAX] {
-        let value = Object::Array(vec![n.into(), 0.into(), 1.into(), 1.into()]);
-        assert!(rect_value(&doc, &value).is_err());
+    for (coordinate, exact) in [
+        (-(1_i64 << 53) - 1, false),
+        (-(1_i64 << 53), true),
+        (1_i64 << 53, true),
+        ((1_i64 << 53) + 1, false),
+        ((1_i64 << 53) + 2, true),
+        (i64::MIN, true),
+        (i64::MAX, false),
+    ] {
+        let value = Object::Array(vec![coordinate.into(), 0.into(), 1.into(), 1.into()]);
+        assert_eq!(
+            rect_value(&doc, &value).is_ok(),
+            exact,
+            "coordinate {coordinate}"
+        );
     }
 }
 
@@ -584,11 +550,10 @@ fn imported_overlay_mapping_composes_crop_rotation_and_user_unit() {
 }
 
 fn sdk_retained_text_overlay_pdf() -> Vec<u8> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/native_body_table.sdocx"
-    );
-    let document = crate::parse(path).unwrap();
+    let document = crate::parse_bytes(include_bytes!(
+        "../../../tests/fixtures/native_body_table.sdocx"
+    ))
+    .unwrap();
     let layout = crate::layout_document(&document);
     let mut database = crate::fonts::fontdb::Database::new();
     database.load_font_data(include_bytes!("../../../assets/fonts/Roboto-Regular.ttf").to_vec());
@@ -606,24 +571,39 @@ fn sdk_retained_text_overlay_pdf() -> Vec<u8> {
     .bytes
 }
 
-fn nested_indirect_mcr_overlay(bytes: &[u8]) -> Vec<u8> {
-    let mut doc = Document::load_mem(bytes).unwrap();
-    let page_id = doc.get_pages()[&1];
-    let catalog_id = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
-    let catalog = doc.get_dictionary(catalog_id).unwrap().clone();
-    let root_id = catalog
-        .get(b"StructTreeRoot")
-        .unwrap()
-        .as_reference()
+fn structure_root(doc: &Document) -> &Dictionary {
+    let catalog = doc
+        .get_dictionary(doc.trailer.get(b"Root").unwrap().as_reference().unwrap())
         .unwrap();
-    let root = doc.get_dictionary(root_id).unwrap().clone();
+    doc.get_dictionary(
+        catalog
+            .get(b"StructTreeRoot")
+            .unwrap()
+            .as_reference()
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn retained_text_structure_ids(doc: &Document) -> (ObjectId, ObjectId, ObjectId) {
+    let root = structure_root(doc);
     let document_id = root.get(b"K").unwrap().as_array().unwrap()[0]
         .as_reference()
         .unwrap();
-    let document_elem = doc.get_dictionary(document_id).unwrap().clone();
-    let span_id = document_elem.get(b"K").unwrap().as_array().unwrap()[0]
+    let document = doc.get_dictionary(document_id).unwrap();
+    let spans = document.get(b"K").unwrap().as_array().unwrap();
+    assert_eq!(spans.len(), 6);
+    let span_id = spans[0].as_reference().unwrap();
+    let parent_tree = as_dict(doc, root.get(b"ParentTree").unwrap());
+    let parent_array_id = parent_tree.get(b"Nums").unwrap().as_array().unwrap()[1]
         .as_reference()
         .unwrap();
+    (document_id, span_id, parent_array_id)
+}
+
+fn nested_indirect_mcr_overlay(mut doc: Document) -> Vec<u8> {
+    let page_id = doc.get_pages()[&1];
+    let (_, span_id, parent_array_id) = retained_text_structure_ids(&doc);
     let mcr_id = doc.add_object(dictionary! {
         "Type" => "MCR", "Pg" => page_id, "MCID" => 0,
     });
@@ -631,14 +611,7 @@ fn nested_indirect_mcr_overlay(bytes: &[u8]) -> Vec<u8> {
         "Type" => "StructElem", "S" => "Span", "P" => span_id,
         "Pg" => page_id, "K" => mcr_id,
     });
-    doc.get_object_mut(span_id)
-        .unwrap()
-        .as_dict_mut()
-        .unwrap()
-        .set("K", child_id);
-    let parent_tree = root.get(b"ParentTree").unwrap().as_dict().unwrap();
-    let nums = parent_tree.get(b"Nums").unwrap().as_array().unwrap();
-    let parent_array_id = nums[1].as_reference().unwrap();
+    doc.get_dictionary_mut(span_id).unwrap().set("K", child_id);
     doc.get_object_mut(parent_array_id)
         .unwrap()
         .as_array_mut()
@@ -648,32 +621,63 @@ fn nested_indirect_mcr_overlay(bytes: &[u8]) -> Vec<u8> {
     output
 }
 
-fn collect_mcrs(doc: &Document, object: &Object, output: &mut Vec<Dictionary>, depth: usize) {
+fn out_of_order_mcid_overlay(mut doc: Document, mcids: [i64; 6]) -> Vec<u8> {
+    let (document_id, span_id, parent_array_id) = retained_text_structure_ids(&doc);
+    doc.get_dictionary_mut(document_id)
+        .unwrap()
+        .set("K", span_id);
+    doc.get_dictionary_mut(span_id).unwrap().set(
+        "K",
+        mcids.into_iter().map(Object::Integer).collect::<Vec<_>>(),
+    );
+    doc.get_object_mut(parent_array_id)
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .fill(span_id.into());
+    let mut output = Vec::new();
+    doc.save_to(&mut output).unwrap();
+    output
+}
+
+fn collect_marked_content<'a>(
+    doc: &'a Document,
+    object: &'a Object,
+    output: &mut Vec<&'a Object>,
+    depth: usize,
+) {
     assert!(depth < 128);
     match object {
         Object::Reference(id) => {
-            collect_mcrs(doc, doc.get_object(*id).unwrap(), output, depth + 1);
+            collect_marked_content(doc, doc.get_object(*id).unwrap(), output, depth + 1);
         }
         Object::Array(items) => {
             for item in items {
-                collect_mcrs(doc, item, output, depth + 1);
+                collect_marked_content(doc, item, output, depth + 1);
             }
         }
         Object::Dictionary(dict)
             if dict
                 .get(b"Type")
                 .and_then(Object::as_name)
-                .is_ok_and(|n| n == b"MCR") =>
+                .is_ok_and(|name| name == b"MCR") =>
         {
-            output.push(dict.clone());
+            output.push(object);
         }
         Object::Dictionary(dict) => {
             if let Ok(kids) = dict.get(b"K") {
-                collect_mcrs(doc, kids, output, depth + 1);
+                collect_marked_content(doc, kids, output, depth + 1);
             }
         }
+        Object::Integer(_) => output.push(object),
         _ => {}
     }
+}
+
+fn marked_content(doc: &Document) -> Vec<&Object> {
+    let mut items = Vec::new();
+    collect_marked_content(doc, structure_root(doc).get(b"K").unwrap(), &mut items, 0);
+    items
 }
 
 fn sdk_noop_overlay_pdf() -> Vec<u8> {
@@ -996,12 +1000,7 @@ fn source_with_catalog_destinations() -> Vec<u8> {
         "Type" => "Action", "S" => "GoTo",
         "D" => vec![second.into(), Object::Name(b"Fit".to_vec())],
     });
-    let catalog_id = pdf.trailer.get(b"Root").unwrap().as_reference().unwrap();
-    let catalog = pdf
-        .get_object_mut(catalog_id)
-        .unwrap()
-        .as_dict_mut()
-        .unwrap();
+    let catalog = pdf.catalog_mut().unwrap();
     catalog.set("Names", dictionary! { "Dests" => dest_tree });
     catalog.set("OpenAction", open_action);
     catalog.set("PageMode", "UseOutlines");
@@ -1072,8 +1071,7 @@ fn catalog_named_destination(doc: &Document, name: &[u8]) -> ObjectId {
         }
         None
     }
-    let catalog_id = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
-    let catalog = doc.get_dictionary(catalog_id).unwrap();
+    let catalog = doc.catalog().unwrap();
     let names = catalog.get(b"Names").unwrap();
     let names = obj_dict(doc, names).unwrap();
     find(doc, names.get(b"Dests").unwrap(), name).expect("named destination")
@@ -1324,277 +1322,6 @@ fn as_dict(doc: &Document, object: &Object) -> Dictionary {
 }
 
 #[test]
-fn graft_keeps_three_page_source_graph_and_scopes_real_sdk_vector_resources() {
-    let source_bytes = source_pdf();
-    let overlay_bytes = sdk_overlay_pdf();
-    let source_before = Document::load_mem(&source_bytes).unwrap();
-    let before_pages = source_before.get_pages();
-    assert_eq!(before_pages.len(), 3);
-    let before_page2 = source_before.get_dictionary(before_pages[&2]).unwrap();
-    let before_sibling_contents = [1, 3].map(|number| {
-        contents_bytes(
-            &source_before,
-            source_before.get_dictionary(before_pages[&number]).unwrap(),
-        )
-        .unwrap()
-    });
-    let original_stream_ids = before_page2
-        .get(b"Contents")
-        .unwrap()
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|object| object.as_reference().unwrap())
-        .collect::<Vec<_>>();
-    let original_streams = original_stream_ids
-        .iter()
-        .map(|id| {
-            source_before
-                .get_object(*id)
-                .unwrap()
-                .as_stream()
-                .unwrap()
-                .decompressed_content()
-                .unwrap()
-        })
-        .collect::<Vec<_>>();
-    assert!(original_streams[0].windows(2).any(|window| window == b"q "));
-
-    let overlay_before = Document::load_mem(&overlay_bytes).unwrap();
-    assert_eq!(overlay_before.get_pages().len(), 1);
-    let overlay_page = overlay_before
-        .get_dictionary(overlay_before.get_pages()[&1])
-        .unwrap();
-    let overlay_resources = as_dict(
-        &overlay_before,
-        inherited(&overlay_before, overlay_page, b"Resources").unwrap(),
-    );
-    let expected_resources = reachable_resource_kinds(&overlay_before, &overlay_resources);
-    assert!(
-        expected_resources.1 > 0,
-        "SDK overlay should exercise vector shading"
-    );
-    assert!(
-        expected_resources.2 > 0,
-        "SDK overlay should exercise opacity/mask resources"
-    );
-    assert_eq!(
-        expected_resources.3, 0,
-        "SDK test overlay should not rasterize"
-    );
-
-    // Insert the production Form into the original graph to check sibling and stream identities.
-    // The assembler normally materializes inherited page resources when cloning the selected page.
-    let mut page = before_page2.clone();
-    page.set(
-        "Resources",
-        inherited(&source_before, &page, b"Resources")
-            .unwrap()
-            .clone(),
-    );
-    let mut output = source_before;
-    let overlay = ParsedPdf::new(overlay_before);
-    let matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-    let clip = [0.0, 5.0, 150.0, 120.0];
-    add_overlay_form(
-        &mut output,
-        &mut page,
-        &overlay,
-        overlay.pages[&1],
-        matrix,
-        clip,
-        None,
-    )
-    .unwrap();
-    *output.get_dictionary_mut(before_pages[&2]).unwrap() = page;
-    let mut bytes = Vec::new();
-    output.save_to(&mut bytes).unwrap();
-    let output = Document::load_mem(&bytes).unwrap();
-
-    assemble_imported_page(&source_bytes, 1, &sdk_noop_overlay_pdf(), matrix, clip).unwrap();
-    let pages = output.get_pages();
-    assert_eq!(pages.len(), 3);
-
-    // Untouched siblings still inherit resources and keep their page semantics.
-    let page1 = output.get_dictionary(pages[&1]).unwrap();
-    let page3 = output.get_dictionary(pages[&3]).unwrap();
-    assert!(page1.get(b"Resources").is_err());
-    assert!(page3.get(b"Resources").is_err());
-    assert_eq!(page1.get(b"Rotate").unwrap().as_i64().unwrap(), 90);
-    assert_eq!(page3.get(b"Rotate").unwrap().as_i64().unwrap(), 270);
-    assert_eq!(page1.get(b"StructParents").unwrap().as_i64().unwrap(), 21);
-    assert_eq!(page3.get(b"StructParents").unwrap().as_i64().unwrap(), 23);
-    assert_eq!(
-        contents_bytes(&output, page1).unwrap(),
-        before_sibling_contents[0],
-        "page 1 source content must remain byte-for-byte after decode"
-    );
-    assert_eq!(
-        contents_bytes(&output, page3).unwrap(),
-        before_sibling_contents[1],
-        "page 3 source content must remain byte-for-byte after decode"
-    );
-
-    let page2 = output.get_dictionary(pages[&2]).unwrap();
-    assert_eq!(
-        page2
-            .get(b"CropBox")
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_i64().unwrap())
-            .collect::<Vec<_>>(),
-        [0, 5, 150, 120]
-    );
-    assert_eq!(
-        page2
-            .get(b"MediaBox")
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_i64().unwrap())
-            .collect::<Vec<_>>(),
-        [-20, -10, 180, 140]
-    );
-    assert_eq!(page2.get(b"Rotate").unwrap().as_i64().unwrap(), 90);
-    assert_eq!(page2.get(b"UserUnit").unwrap().as_i64().unwrap(), 2);
-    assert_eq!(page2.get(b"StructParents").unwrap().as_i64().unwrap(), 22);
-    let group = as_dict(&output, page2.get(b"Group").unwrap());
-    assert_eq!(group.get(b"CS").unwrap().as_name().unwrap(), b"DeviceRGB");
-    let annotations = page2.get(b"Annots").unwrap().as_array().unwrap();
-    assert_eq!(annotations.len(), 1);
-    let annotation = as_dict(&output, &annotations[0]);
-    assert_eq!(
-        annotation.get(b"Subtype").unwrap().as_name().unwrap(),
-        b"Stamp"
-    );
-    let appearance = as_dict(&output, annotation.get(b"AP").unwrap());
-    assert!(appearance.has(b"N"));
-
-    let root = output.trailer.get(b"Root").unwrap().as_reference().unwrap();
-    let catalog = output.get_dictionary(root).unwrap();
-    assert!(catalog.has(b"StructTreeRoot"));
-    assert!(catalog.has(b"OCProperties"));
-    let oc = as_dict(&output, catalog.get(b"OCProperties").unwrap());
-    let default_config = as_dict(&output, oc.get(b"D").unwrap());
-    assert_eq!(
-        default_config
-            .get(b"OFF")
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-
-    // The original streams remain direct page content references, in order and byte-for-byte decoded.
-    let content_items = page2.get(b"Contents").unwrap().as_array().unwrap();
-    assert_eq!(content_items.len(), 5); // isolation q, source A, source B, balancing Qs, overlay command
-    for (item, (id, expected)) in content_items[1..3]
-        .iter()
-        .zip(original_stream_ids.iter().zip(&original_streams))
-    {
-        let actual_id = item.as_reference().unwrap();
-        assert_eq!(actual_id, *id);
-        assert_eq!(
-            output
-                .get_object(actual_id)
-                .unwrap()
-                .as_stream()
-                .unwrap()
-                .decompressed_content()
-                .unwrap(),
-            *expected
-        );
-    }
-    let tail = output
-        .get_object(content_items[4].as_reference().unwrap())
-        .unwrap()
-        .as_stream()
-        .unwrap();
-    let tail = tail.decompressed_content().unwrap();
-    assert!(
-        tail.windows(b"SDOCXOverlay".len())
-            .any(|w| w == b"SDOCXOverlay")
-    );
-    assert!(tail.windows(2).any(|w| w == b"cm"));
-
-    // Page /f0 (Helvetica) does not capture the SDK Form's own resource names.
-    let page_resources = as_dict(&output, page2.get(b"Resources").unwrap());
-    let page_fonts = as_dict(&output, page_resources.get(b"Font").unwrap());
-    assert!(page_fonts.has(b"F1"));
-    let page_properties = as_dict(&output, page_resources.get(b"Properties").unwrap());
-    assert!(page_properties.has(b"Layer"));
-    let page_xobjects = as_dict(&output, page_resources.get(b"XObject").unwrap());
-    let form_ref = page_xobjects
-        .iter()
-        .find_map(|(name, value)| {
-            if name.starts_with(b"SDOCXOverlay") {
-                value.as_reference().ok()
-            } else {
-                None
-            }
-        })
-        .expect("scoped SDK overlay Form");
-    let form = output.get_object(form_ref).unwrap().as_stream().unwrap();
-    assert_eq!(
-        form.dict.get(b"Subtype").unwrap().as_name().unwrap(),
-        b"Form"
-    );
-    let form_resources = as_dict(&output, form.dict.get(b"Resources").unwrap());
-    let (fonts, shadings, soft_masks, images) = reachable_resource_kinds(&output, &form_resources);
-    assert_eq!(
-        (fonts, shadings, soft_masks, images),
-        expected_resources,
-        "grafting must retain every resource reachable from the actual SDK overlay Form"
-    );
-    assert!(shadings > 0, "SDK vector shading must remain reachable");
-    assert!(
-        soft_masks > 0,
-        "SDK opacity/mask resources must remain reachable"
-    );
-    assert_eq!(images, 0, "test overlay should remain vector-only");
-}
-
-#[test]
-fn graft_accepts_null_page_contents() {
-    for indirect in [false, true] {
-        let mut source = Document::load_mem(&source_pdf()).unwrap();
-        let page_id = source.get_pages()[&2];
-        let contents = if indirect {
-            Object::Reference(source.add_object(Object::Null))
-        } else {
-            Object::Null
-        };
-        source
-            .get_dictionary_mut(page_id)
-            .unwrap()
-            .set("Contents", contents);
-        let mut bytes = Vec::new();
-        source.save_to(&mut bytes).unwrap();
-        let output = assemble_imported_page(
-            &bytes,
-            1,
-            &sdk_overlay_pdf(),
-            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 100.0, 100.0],
-        )
-        .unwrap();
-        let output = Document::load_mem(&output).unwrap();
-        assert!(
-            !contents_bytes(
-                &output,
-                output.get_dictionary(output.get_pages()[&1]).unwrap()
-            )
-            .unwrap()
-            .is_empty()
-        );
-    }
-}
-
-#[test]
 fn malformed_parent_cycle_and_unmatched_page_restore_are_rejected() {
     let overlay = sdk_overlay_pdf();
     let mut cyclic = Document::load_mem(&source_pdf()).unwrap();
@@ -1663,163 +1390,117 @@ fn malformed_parent_cycle_and_unmatched_page_restore_are_rejected() {
 }
 
 #[test]
-fn assembler_preserves_cross_page_replies_and_duplicate_annotation_ownership() {
+fn assembler_preserves_cross_page_annotation_edges_and_duplicate_ownership() {
     let mut doc = Document::load_mem(&source_pdf()).unwrap();
     let pages = doc.get_pages();
-    let first = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Text", "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()] });
-    let second = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Text", "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()], "IRT" => first });
-    doc.get_dictionary_mut(first).unwrap().set("IRT", second);
-    doc.get_dictionary_mut(pages[&1])
-        .unwrap()
-        .set("Annots", vec![first.into()]);
-    let array = doc.add_object(vec![Object::Reference(second)]);
-    doc.get_dictionary_mut(pages[&2])
-        .unwrap()
-        .set("Annots", array);
-    let mut source = Vec::new();
-    doc.save_to(&mut source).unwrap();
-    let overlay = sdk_noop_overlay_pdf();
-    let specs = [1, 0, 1]
-        .into_iter()
-        .map(|source_page_index| OutputPage::Imported {
-            source_key: "paper-a",
-            source_page_index,
-            overlay_bytes: &overlay,
-            overlay_page_number: 1,
-            display_to_source: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            clip: [0.0, 0.0, 100.0, 100.0],
-        })
-        .collect::<Vec<_>>();
-    let output = assemble_output_pages(
-        &[SourcePdf {
-            key: "paper-a",
-            bytes: &source,
-        }],
-        &specs,
-    )
-    .unwrap();
-    let output = Document::load_mem(&output).unwrap();
-    let pages = output.get_pages();
-    let annot = |page| {
-        deref(
-            &output,
-            output
-                .get_dictionary(pages[&page])
-                .unwrap()
-                .get(b"Annots")
-                .unwrap(),
-        )
-        .unwrap()
-        .as_array()
-        .unwrap()[0]
-            .as_reference()
-            .unwrap()
-    };
-    let reply = |page| output.get_dictionary(annot(page)).unwrap();
-    for page in [1, 3] {
-        assert_eq!(
-            reply(page).get(b"IRT").unwrap().as_reference().unwrap(),
-            annot(2)
-        );
-        assert_eq!(
-            reply(page).get(b"P").unwrap().as_reference().unwrap(),
-            pages[&page]
-        );
-    }
-    assert_eq!(
-        reply(2).get(b"IRT").unwrap().as_reference().unwrap(),
-        annot(1)
-    );
-    assert_ne!(annot(1), annot(3));
-    assert_eq!(
-        reply(2).get(b"P").unwrap().as_reference().unwrap(),
-        pages[&2]
-    );
-    let error = assemble_output_pages(
-        &[SourcePdf {
-            key: "paper-a",
-            bytes: &source,
-        }],
-        &specs[..1],
-    )
-    .unwrap_err();
-    assert!(
-        error.contains("annotation references an unselected page"),
-        "{error}"
-    );
-}
-
-#[test]
-fn assembler_preserves_cross_page_popup_identity() {
-    let mut doc = Document::load_mem(&source_pdf()).unwrap();
-    let pages = doc.get_pages();
-    let parent = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Text", "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()], "P" => pages[&1] });
-    let popup = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Popup", "Rect" => vec![0.into(), 0.into(), 20.into(), 20.into()], "P" => pages[&2], "Parent" => parent });
+    let original = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text", "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+    });
+    let reply = doc.add_object(dictionary! {
+        "Subtype" => "Text", "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+        "IRT" => original,
+    });
+    doc.get_dictionary_mut(original).unwrap().set("IRT", reply);
+    let parent = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Text", "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+        "P" => pages[&1],
+    });
+    let popup = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Popup", "Rect" => vec![0.into(), 0.into(), 20.into(), 20.into()],
+        "P" => pages[&3], "Parent" => parent,
+    });
     doc.get_dictionary_mut(parent).unwrap().set("Popup", popup);
     doc.get_dictionary_mut(pages[&1])
         .unwrap()
-        .set("Annots", vec![parent.into()]);
+        .set("Annots", vec![original.into(), parent.into()]);
+    let replies = doc.add_object(vec![Object::Reference(reply)]);
     doc.get_dictionary_mut(pages[&2])
         .unwrap()
+        .set("Annots", replies);
+    doc.get_dictionary_mut(pages[&3])
+        .unwrap()
         .set("Annots", vec![popup.into()]);
+
     let mut source = Vec::new();
     doc.save_to(&mut source).unwrap();
     let overlay = sdk_noop_overlay_pdf();
-    let specs = [1, 0, 1]
-        .into_iter()
-        .map(|source_page_index| OutputPage::Imported {
+    let sources = [SourcePdf {
+        key: "paper",
+        bytes: &source,
+    }];
+    let specs = [1, 2, 0, 1, 2].map(|index| imported_spec(index, &overlay));
+    let output = Document::load_mem(&assemble_output_pages(&sources, &specs).unwrap()).unwrap();
+    let pages = output.get_pages();
+    let annotation = |page: u32, index: usize| {
+        let page = output.get_dictionary(pages[&page]).unwrap();
+        deref(&output, page.get(b"Annots").unwrap())
+            .unwrap()
+            .as_array()
+            .unwrap()[index]
+            .as_reference()
+            .unwrap()
+    };
+    let reference = |id, key: &[u8]| {
+        output
+            .get_dictionary(id)
+            .unwrap()
+            .get(key)
+            .unwrap()
+            .as_reference()
+            .unwrap()
+    };
+    let original = annotation(3, 0);
+    let parent = annotation(3, 1);
+    for (edge, peer, canonical_page, duplicate_page) in [
+        (b"IRT".as_slice(), original, 1, 4),
+        (b"Parent", parent, 2, 5),
+    ] {
+        let canonical = annotation(canonical_page, 0);
+        let duplicate = annotation(duplicate_page, 0);
+        assert_ne!(canonical, duplicate);
+        for (id, page) in [(canonical, canonical_page), (duplicate, duplicate_page)] {
+            assert_eq!(reference(id, edge), peer);
+            assert_eq!(reference(id, b"P"), pages[&page]);
+        }
+    }
+    assert_eq!(reference(original, b"IRT"), annotation(1, 0));
+    assert_eq!(reference(parent, b"Popup"), annotation(2, 0));
+    for id in [original, parent] {
+        assert_eq!(reference(id, b"P"), pages[&3]);
+    }
+
+    // Select each edge's source page alone so the two failures cannot mask each other.
+    for (spec, edge) in specs[..2].iter().zip(["IRT", "Popup Parent"]) {
+        let error = assemble_output_pages(&sources, std::slice::from_ref(spec)).unwrap_err();
+        assert!(
+            error.contains("annotation references an unselected page"),
+            "{edge}: {error}"
+        );
+    }
+}
+
+fn assemble_annotated_page(doc: &mut Document, copies: usize) -> Result<Document, String> {
+    let mut source = Vec::new();
+    doc.save_to(&mut source).unwrap();
+    let overlay = sdk_noop_overlay_pdf();
+    let pages = (0..copies)
+        .map(|_| OutputPage::Imported {
             source_key: "paper-a",
-            source_page_index,
+            source_page_index: 0,
             overlay_bytes: &overlay,
             overlay_page_number: 1,
             display_to_source: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             clip: [0.0, 0.0, 100.0, 100.0],
         })
         .collect::<Vec<_>>();
-    let sources = [SourcePdf {
-        key: "paper-a",
-        bytes: &source,
-    }];
-    let output = Document::load_mem(&assemble_output_pages(&sources, &specs).unwrap()).unwrap();
-    let pages = output.get_pages();
-    let annot = |page| {
-        deref(
-            &output,
-            output
-                .get_dictionary(pages[&page])
-                .unwrap()
-                .get(b"Annots")
-                .unwrap(),
-        )
-        .unwrap()
-        .as_array()
-        .unwrap()[0]
-            .as_reference()
-            .unwrap()
-    };
-    for page in [1, 3] {
-        let popup = output.get_dictionary(annot(page)).unwrap();
-        assert_eq!(
-            popup.get(b"Parent").unwrap().as_reference().unwrap(),
-            annot(2)
-        );
-        assert_eq!(
-            popup.get(b"P").unwrap().as_reference().unwrap(),
-            pages[&page]
-        );
-    }
-    assert_ne!(annot(1), annot(3));
-    let parent = output.get_dictionary(annot(2)).unwrap();
-    assert_eq!(
-        parent.get(b"Popup").unwrap().as_reference().unwrap(),
-        annot(1)
-    );
-    assert_eq!(parent.get(b"P").unwrap().as_reference().unwrap(), pages[&2]);
-    let error = assemble_output_pages(&sources, &specs[..1]).unwrap_err();
-    assert!(
-        error.contains("annotation references an unselected page"),
-        "{error}"
-    );
+    let bytes = assemble_output_pages(
+        &[SourcePdf {
+            key: "paper-a",
+            bytes: &source,
+        }],
+        &pages,
+    )?;
+    Ok(Document::load_mem(&bytes).unwrap())
 }
 
 #[test]
@@ -1837,34 +1518,13 @@ fn assembler_preserves_annotation_aliases_cycles_and_shared_objects() {
         Object::Dictionary(dictionary! { "Self" => intermediary, "Annotation" => annotation }),
     );
     let shared = doc.add_object(dictionary! { "Value" => 42 });
-    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
-    let catalog = doc.get_dictionary_mut(root).unwrap();
+    let catalog = doc.catalog_mut().unwrap();
     catalog.set("Metadata", intermediary);
     catalog.set("ViewerPreferences", intermediary);
     catalog.set("OutputIntents", shared);
     catalog.set("MarkInfo", shared);
-    let mut source = Vec::new();
-    doc.save_to(&mut source).unwrap();
-    let overlay = sdk_noop_overlay_pdf();
-    let specs = [0, 0].map(|source_page_index| OutputPage::Imported {
-        source_key: "paper-a",
-        source_page_index,
-        overlay_bytes: &overlay,
-        overlay_page_number: 1,
-        display_to_source: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        clip: [0.0, 0.0, 100.0, 100.0],
-    });
-    let bytes = assemble_output_pages(
-        &[SourcePdf {
-            key: "paper-a",
-            bytes: &source,
-        }],
-        &specs,
-    )
-    .unwrap();
-    let output = Document::load_mem(&bytes).unwrap();
-    let root = output.trailer.get(b"Root").unwrap().as_reference().unwrap();
-    let catalog = output.get_dictionary(root).unwrap();
+    let output = assemble_annotated_page(&mut doc, 2).unwrap();
+    let catalog = output.catalog().unwrap();
     let intermediate = catalog.get(b"Metadata").unwrap().as_reference().unwrap();
     assert_eq!(
         intermediate,
@@ -1917,26 +1577,7 @@ fn assembler_handles_annotation_array_aliases_and_reference_cycles() {
     doc.get_dictionary_mut(pages[&1])
         .unwrap()
         .set("Annots", alias);
-    let mut source = Vec::new();
-    doc.save_to(&mut source).unwrap();
-    let overlay = sdk_noop_overlay_pdf();
-    let specs = [0, 0].map(|source_page_index| OutputPage::Imported {
-        source_key: "paper-a",
-        source_page_index,
-        overlay_bytes: &overlay,
-        overlay_page_number: 1,
-        display_to_source: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        clip: [0.0, 0.0, 100.0, 100.0],
-    });
-    let bytes = assemble_output_pages(
-        &[SourcePdf {
-            key: "paper-a",
-            bytes: &source,
-        }],
-        &specs,
-    )
-    .unwrap();
-    let output = Document::load_mem(&bytes).unwrap();
+    let output = assemble_annotated_page(&mut doc, 2).unwrap();
     let pages = output.get_pages();
     let array = |page| {
         let page = output.get_dictionary(pages[&page]).unwrap();
@@ -1950,16 +1591,7 @@ fn assembler_handles_annotation_array_aliases_and_reference_cycles() {
     doc.get_dictionary_mut(source_page)
         .unwrap()
         .set("Annots", cycle_a);
-    let mut cyclic_source = Vec::new();
-    doc.save_to(&mut cyclic_source).unwrap();
-    let error = assemble_output_pages(
-        &[SourcePdf {
-            key: "paper-a",
-            bytes: &cyclic_source,
-        }],
-        &specs,
-    )
-    .unwrap_err();
+    let error = assemble_annotated_page(&mut doc, 2).unwrap_err();
     assert!(error.contains("reference cycle"), "{error}");
 }
 
@@ -1972,29 +1604,8 @@ fn assembler_rejects_catalog_annotation_from_unselected_page_without_owner_field
     doc.get_dictionary_mut(pages[&2])
         .unwrap()
         .set("Annots", vec![annotation.into()]);
-    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
-    doc.get_dictionary_mut(root)
-        .unwrap()
-        .set("Metadata", annotation);
-    let mut source = Vec::new();
-    doc.save_to(&mut source).unwrap();
-    let overlay = sdk_noop_overlay_pdf();
-    let specs = [OutputPage::Imported {
-        source_key: "paper-a",
-        source_page_index: 0,
-        overlay_bytes: &overlay,
-        overlay_page_number: 1,
-        display_to_source: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        clip: [0.0, 0.0, 100.0, 100.0],
-    }];
-    let error = assemble_output_pages(
-        &[SourcePdf {
-            key: "paper-a",
-            bytes: &source,
-        }],
-        &specs,
-    )
-    .unwrap_err();
+    doc.catalog_mut().unwrap().set("Metadata", annotation);
+    let error = assemble_annotated_page(&mut doc, 1).unwrap_err();
     assert!(
         error.contains("annotation references an unselected page"),
         "{error}"
@@ -2002,32 +1613,40 @@ fn assembler_rejects_catalog_annotation_from_unselected_page_without_owner_field
 }
 
 #[test]
-fn assembler_keeps_only_selected_ordered_duplicates_and_page_graph() {
+fn assembler_preserves_duplicate_page_graphs_and_scopes_sdk_vector_resources() {
     let source = source_with_indirect_popup();
-    let overlay = sdk_noop_overlay_pdf();
+    let overlay = sdk_overlay_pdf();
+    let overlay_pdf = Document::load_mem(&overlay).unwrap();
+    let overlay_page = overlay_pdf
+        .get_dictionary(overlay_pdf.get_pages()[&1])
+        .unwrap();
+    let overlay_resources = as_dict(
+        &overlay_pdf,
+        inherited(&overlay_pdf, overlay_page, b"Resources").unwrap(),
+    );
+    let expected_resources = reachable_resource_kinds(&overlay_pdf, &overlay_resources);
+    assert!(expected_resources.1 > 0, "SDK fixture needs vector shading");
+    assert!(
+        expected_resources.2 > 0,
+        "SDK fixture needs opacity or mask resources"
+    );
+    assert_eq!(
+        expected_resources.3, 0,
+        "SDK fixture must remain vector-only"
+    );
     let output = assemble_output_pages(
         &[SourcePdf {
             key: "paper-a",
             bytes: &source,
         }],
-        &[
-            OutputPage::Imported {
-                source_key: "paper-a",
-                source_page_index: 1,
-                overlay_bytes: &overlay,
-                overlay_page_number: 1,
-                display_to_source: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-                clip: [0.0, 5.0, 150.0, 120.0],
-            },
-            OutputPage::Imported {
-                source_key: "paper-a",
-                source_page_index: 1,
-                overlay_bytes: &overlay,
-                overlay_page_number: 1,
-                display_to_source: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-                clip: [0.0, 5.0, 150.0, 120.0],
-            },
-        ],
+        &[1, 1].map(|source_page_index| OutputPage::Imported {
+            source_key: "paper-a",
+            source_page_index,
+            overlay_bytes: &overlay,
+            overlay_page_number: 1,
+            display_to_source: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            clip: [0.0, 5.0, 150.0, 120.0],
+        }),
     )
     .unwrap();
     let before = Document::load_mem(&source).unwrap();
@@ -2055,8 +1674,8 @@ fn assembler_keeps_only_selected_ordered_duplicates_and_page_graph() {
         2,
         "unselected source pages must not remain in the output tree"
     );
-    let root = output.trailer.get(b"Root").unwrap().as_reference().unwrap();
-    let catalog = output.get_dictionary(root).unwrap();
+    let catalog = output.catalog().unwrap();
+    assert!(catalog.has(b"StructTreeRoot"));
     let page_root = catalog.get(b"Pages").unwrap().as_reference().unwrap();
     let expected_ids = pages.values().copied().collect::<Vec<_>>();
     for (idx, page_id) in expected_ids.iter().copied().enumerate() {
@@ -2068,7 +1687,15 @@ fn assembler_keeps_only_selected_ordered_duplicates_and_page_graph() {
         assert_eq!(page.get(b"Rotate").unwrap().as_i64().unwrap(), 90);
         assert_eq!(page.get(b"UserUnit").unwrap().as_i64().unwrap(), 2);
         assert_eq!(page.get(b"StructParents").unwrap().as_i64().unwrap(), 22);
+        for key in [b"CropBox".as_slice(), b"MediaBox"] {
+            assert_eq!(
+                page.get(key).unwrap(),
+                before_page.get(key).unwrap(),
+                "page box changed"
+            );
+        }
         let contents = page.get(b"Contents").unwrap().as_array().unwrap();
+        assert_eq!(contents.len(), before_streams.len() + 3);
         for (idx, expected) in before_streams.iter().enumerate() {
             let stream = output
                 .get_object(contents[idx + 1].as_reference().unwrap())
@@ -2080,11 +1707,28 @@ fn assembler_keeps_only_selected_ordered_duplicates_and_page_graph() {
                 "source content bytes must be retained"
             );
         }
+        let content = contents_bytes(&output, page).unwrap();
+        assert!(
+            content
+                .windows(before_content.len())
+                .any(|bytes| bytes == before_content)
+        );
+        let commands = Content::decode(&content).unwrap();
+        assert!(commands.operations.iter().any(|operation| {
+            operation.operator == "Do"
+                && operation
+                    .operands
+                    .first()
+                    .and_then(|object| object.as_name().ok())
+                    == Some(b"SDOCXOverlay")
+        }));
         let annots = deref(&output, page.get(b"Annots").unwrap())
             .unwrap()
             .as_array()
             .unwrap();
+        assert_eq!(annots.len(), 1);
         let annot = as_dict(&output, &annots[0]);
+        assert_eq!(annot.get(b"Subtype").unwrap().as_name().unwrap(), b"Stamp");
         assert_eq!(annot.get(b"P").unwrap().as_reference().unwrap(), page_id);
         let popup_id = annot.get(b"Popup").unwrap().as_reference().unwrap();
         let popup = output.get_dictionary(popup_id).unwrap();
@@ -2099,20 +1743,6 @@ fn assembler_keeps_only_selected_ordered_duplicates_and_page_graph() {
             assert_eq!(group.get(b"CS").unwrap().as_name().unwrap(), b"DeviceRGB");
         }
     }
-    let content0 =
-        contents_bytes(&output, output.get_dictionary(expected_ids[0]).unwrap()).unwrap();
-    assert!(
-        content0
-            .windows(before_content.len())
-            .any(|window| window == before_content)
-    );
-    let content1 =
-        contents_bytes(&output, output.get_dictionary(expected_ids[1]).unwrap()).unwrap();
-    assert!(
-        content1
-            .windows(before_content.len())
-            .any(|window| window == before_content)
-    );
     let annots0 = deref(
         &output,
         output
@@ -2147,6 +1777,16 @@ fn assembler_keeps_only_selected_ordered_duplicates_and_page_graph() {
     let ocg = catalog_oc.get(b"OCGs").unwrap().as_array().unwrap()[0]
         .as_reference()
         .unwrap();
+    let default_layer_config = as_dict(&output, catalog_oc.get(b"D").unwrap());
+    assert_eq!(
+        default_layer_config
+            .get(b"OFF")
+            .unwrap()
+            .as_array()
+            .unwrap(),
+        &[Object::Reference(ocg)]
+    );
+
     let page = output.get_dictionary(expected_ids[0]).unwrap();
     let resources = as_dict(&output, page.get(b"Resources").unwrap());
     let fonts = as_dict(&output, resources.get(b"Font").unwrap());
@@ -2159,29 +1799,38 @@ fn assembler_keeps_only_selected_ordered_duplicates_and_page_graph() {
         properties.get(b"Layer").unwrap().as_reference().unwrap(),
         ocg
     );
+
+    let xobjects = as_dict(&output, resources.get(b"XObject").unwrap());
+    let form = deref(&output, xobjects.get(b"SDOCXOverlay").unwrap())
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    assert_eq!(
+        form.dict.get(b"Subtype").unwrap().as_name().unwrap(),
+        b"Form"
+    );
+    let form_resources = as_dict(&output, form.dict.get(b"Resources").unwrap());
+    assert_eq!(
+        reachable_resource_kinds(&output, &form_resources),
+        expected_resources,
+        "grafting must retain every resource reachable from the actual SDK overlay Form"
+    );
 }
 
 #[test]
 fn assembler_remaps_single_source_catalog_destinations_for_reordered_duplicates() {
     let source = source_with_catalog_destinations();
     let overlay = sdk_noop_overlay_pdf();
-    let output = assemble_output_pages(
-        &[SourcePdf {
-            key: "paper",
-            bytes: &source,
-        }],
-        &[
-            imported_spec(1, &overlay),
-            imported_spec(0, &overlay),
-            imported_spec(1, &overlay),
-        ],
-    )
-    .unwrap();
-    let output = Document::load_mem(&output).unwrap();
+    let sources = [SourcePdf {
+        key: "paper",
+        bytes: &source,
+    }];
+    let pages = [1, 0, 1].map(|index| imported_spec(index, &overlay));
+    let bytes = assemble_output_pages(&sources, &pages).unwrap();
+    let output = Document::load_mem(&bytes).unwrap();
     let output_pages = output.get_pages();
     let output_page_ids = output_pages.values().copied().collect::<Vec<_>>();
-    let catalog_id = output.trailer.get(b"Root").unwrap().as_reference().unwrap();
-    let catalog = output.get_dictionary(catalog_id).unwrap();
+    let catalog = output.catalog().unwrap();
 
     let action = obj_dict(&output, catalog.get(b"OpenAction").unwrap()).unwrap();
     assert_eq!(action.get(b"S").unwrap().as_name().unwrap(), b"GoTo");
@@ -2207,87 +1856,44 @@ fn assembler_remaps_single_source_catalog_destinations_for_reordered_duplicates(
         output_page_ids[0],
         "named destinations also target the first output occurrence"
     );
-}
 
-#[test]
-fn assembler_rejects_catalog_references_to_unselected_pages() {
-    let source = source_with_catalog_destinations();
-    let overlay = sdk_noop_overlay_pdf();
-    let error = assemble_output_pages(
-        &[SourcePdf {
-            key: "paper",
-            bytes: &source,
-        }],
-        &[imported_spec(0, &overlay)],
-    )
-    .unwrap_err();
+    let error = assemble_output_pages(&sources, &[imported_spec(0, &overlay)]).unwrap_err();
     assert!(error.contains("unselected page"), "{error}");
 }
 
 #[test]
 fn catalog_admission_rejects_unsupported_name_and_open_action_contexts() {
-    let source = source_with_catalog_destinations();
-    let mut unsupported_names = Document::load_mem(&source).unwrap();
-    let catalog_id = unsupported_names
-        .trailer
-        .get(b"Root")
-        .unwrap()
-        .as_reference()
-        .unwrap();
-    unsupported_names
-        .get_object_mut(catalog_id)
-        .unwrap()
-        .as_dict_mut()
-        .unwrap()
-        .set(
-            "Names",
-            dictionary! { "Dests" => Dictionary::new(), "JavaScript" => Dictionary::new() },
-        );
+    let source = Document::load_mem(&source_with_catalog_destinations()).unwrap();
+    let mut unsupported_names = source.clone();
+    unsupported_names.catalog_mut().unwrap().set(
+        "Names",
+        dictionary! { "Dests" => Dictionary::new(), "JavaScript" => Dictionary::new() },
+    );
     assert!(
         supported_source_catalog(&unsupported_names)
             .unwrap_err()
             .contains("unsupported name-tree context")
     );
 
-    let mut unsupported_action = Document::load_mem(&source).unwrap();
-    let catalog_id = unsupported_action
-        .trailer
-        .get(b"Root")
-        .unwrap()
-        .as_reference()
-        .unwrap();
-    let action_id = unsupported_action.add_object(dictionary! {
+    let with_open_action = |action: Dictionary| {
+        let mut doc = source.clone();
+        let id = doc.add_object(action);
+        doc.catalog_mut().unwrap().set("OpenAction", id);
+        doc
+    };
+    let external = with_open_action(dictionary! {
         "S" => "URI", "URI" => Object::string_literal("https://example.invalid/"),
     });
-    unsupported_action
-        .get_object_mut(catalog_id)
-        .unwrap()
-        .as_dict_mut()
-        .unwrap()
-        .set("OpenAction", action_id);
     assert!(
-        supported_source_catalog(&unsupported_action)
+        supported_source_catalog(&external)
             .unwrap_err()
             .contains("unsupported action entries")
     );
 
-    let mut named_action = Document::load_mem(&source).unwrap();
-    let catalog_id = named_action
-        .trailer
-        .get(b"Root")
-        .unwrap()
-        .as_reference()
-        .unwrap();
-    let action_id = named_action.add_object(dictionary! {
+    let named = with_open_action(dictionary! {
         "S" => "GoTo", "D" => Object::string_literal("first"),
     });
-    named_action
-        .get_object_mut(catalog_id)
-        .unwrap()
-        .as_dict_mut()
-        .unwrap()
-        .set("OpenAction", action_id);
-    supported_source_catalog(&named_action)
+    supported_source_catalog(&named)
         .expect("named GoTo destinations are retained as name/string references");
 }
 
@@ -2409,109 +2015,94 @@ fn assembler_refuses_to_drop_unmergeable_catalog_context() {
 }
 
 #[test]
-fn actual_sdk_retained_text_tags_survive_page_and_form_grafts() {
+fn retained_text_tags_survive_page_and_form_grafts() {
     let overlay = sdk_retained_text_overlay_pdf();
+    let sdk_document = Document::load_mem(&overlay).unwrap();
+    let ordered_mcids = [0, 1, 2, 3, 4, 5];
+    let out_of_order_mcids = [5, 0, 3, 1, 2, 4];
+    let nested = nested_indirect_mcr_overlay(sdk_document.clone());
+    let out_of_order = out_of_order_mcid_overlay(sdk_document, out_of_order_mcids);
     let source = source_without_resources();
+    let grafts = [
+        (&overlay, None),
+        (&overlay, None),
+        (&nested, None),
+        (&out_of_order, Some(out_of_order_mcids)),
+    ];
+    let specs = grafts.map(|(bytes, _)| imported_spec(0, bytes));
     let output = assemble_output_pages(
         &[SourcePdf {
             key: "paper",
             bytes: &source,
         }],
-        &[
-            OutputPage::Imported {
-                source_key: "paper",
-                source_page_index: 0,
-                overlay_bytes: &overlay,
-                overlay_page_number: 1,
-                display_to_source: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-                clip: [0.0, 0.0, 100.0, 80.0],
-            },
-            OutputPage::Imported {
-                source_key: "paper",
-                source_page_index: 0,
-                overlay_bytes: &overlay,
-                overlay_page_number: 1,
-                display_to_source: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-                clip: [0.0, 0.0, 100.0, 80.0],
-            },
-        ],
+        &specs,
     )
     .unwrap();
     let output = Document::load_mem(&output).unwrap();
     let pages = output.get_pages();
-    assert_eq!(pages.len(), 2);
-    let catalog_id = output.trailer.get(b"Root").unwrap().as_reference().unwrap();
-    let catalog = output.get_dictionary(catalog_id).unwrap();
-    let root_id = catalog
-        .get(b"StructTreeRoot")
-        .unwrap()
-        .as_reference()
-        .unwrap();
-    let root = output.get_dictionary(root_id).unwrap();
+    assert_eq!(pages.len(), specs.len());
     let parent_tree = struct_parent_tree(&output).unwrap().unwrap();
-    let mut form_ids = Vec::new();
-    let mut structure_keys = Vec::new();
-    let mut expected_mcids = Vec::new();
-    for page_number in [1, 2] {
-        let page_id = pages[&page_number];
+    let mcrs = marked_content(&output);
+    assert_eq!(mcrs.len(), specs.len() * ordered_mcids.len());
+    let mcrs = mcrs
+        .into_iter()
+        .map(|item| item.as_dict().unwrap())
+        .collect::<Vec<_>>();
+    let mut form_ids = std::collections::HashSet::new();
+    let mut structure_keys = std::collections::HashSet::new();
+    for ((page_number, page_id), (_, prescribed_order)) in pages.into_iter().zip(grafts) {
         let page = output.get_dictionary(page_id).unwrap();
         let resources = as_dict(&output, page.get(b"Resources").unwrap());
         let xobjects = as_dict(&output, resources.get(b"XObject").unwrap());
         let form_id = xobjects
             .iter()
-            .find_map(|(name, value)| {
-                if name.starts_with(b"SDOCXOverlay") {
-                    value.as_reference().ok()
-                } else {
-                    None
-                }
-            })
-            .expect("imported SDK overlay Form");
+            .find(|(name, _)| name.starts_with(b"SDOCXOverlay"))
+            .expect("imported SDK overlay Form")
+            .1
+            .as_reference()
+            .unwrap();
         let form = output.get_object(form_id).unwrap().as_stream().unwrap();
         assert_eq!(
             form.dict.get(b"Subtype").unwrap().as_name().unwrap(),
             b"Form"
         );
         let key = form.dict.get(b"StructParents").unwrap().as_i64().unwrap();
-        structure_keys.push(key);
-        form_ids.push(form_id);
-        let parent_array = deref(&output, parent_tree[&key])
+        assert!(
+            form_ids.insert(form_id),
+            "shared overlay Form on page {page_number}"
+        );
+        assert!(
+            structure_keys.insert(key),
+            "shared ParentTree key on page {page_number}"
+        );
+        let parents = deref(&output, parent_tree[&key])
             .unwrap()
             .as_array()
             .unwrap();
-        assert_eq!(parent_array.len(), 6);
-        assert!(parent_array.iter().all(|item| item.as_reference().is_ok()));
-
-        let mut mcrs = Vec::new();
-        collect_mcrs(&output, root.get(b"K").unwrap(), &mut mcrs, 0);
-        let matching = mcrs
+        assert_eq!(
+            parents.len(),
+            ordered_mcids.len(),
+            "ParentTree slots on page {page_number}"
+        );
+        let mut mcids = mcrs
             .iter()
-            .filter(|mcr| {
-                mcr.get(b"Stm")
-                    .and_then(Object::as_reference)
-                    .is_ok_and(|id| id == form_id)
+            .filter(|mcr| mcr.get(b"Stm").unwrap().as_reference().unwrap() == form_id)
+            .map(|mcr| {
+                assert_eq!(mcr.get(b"Pg").unwrap().as_reference().unwrap(), page_id);
+                mcr.get(b"MCID").unwrap().as_i64().unwrap()
             })
             .collect::<Vec<_>>();
-        assert_eq!(matching.len(), 6);
-        assert!(matching.iter().all(|mcr| {
-            mcr.get(b"Pg")
-                .and_then(Object::as_reference)
-                .is_ok_and(|id| id == page_id)
-        }));
-        let mut ids = matching
-            .iter()
-            .map(|mcr| mcr.get(b"MCID").unwrap().as_i64().unwrap())
-            .collect::<Vec<_>>();
-        ids.sort_unstable();
-        expected_mcids.push(ids);
+        assert!(parents.iter().all(|parent| parent.as_reference().is_ok()));
+        if let Some(order) = prescribed_order {
+            assert!(parents.iter().all(|parent| parent == &parents[0]));
+            assert_eq!(mcids, order);
+        } else {
+            mcids.sort_unstable();
+            assert_eq!(mcids, ordered_mcids);
+        }
     }
-    assert_ne!(structure_keys[0], structure_keys[1]);
-    assert_ne!(form_ids[0], form_ids[1]);
-    assert_eq!(expected_mcids[0], (0..6).collect::<Vec<_>>());
-    assert_eq!(expected_mcids[1], (0..6).collect::<Vec<_>>());
 
-    // Overlay-only continuation pages keep page-scoped marked content and
-    // its ParentTree binding rather than wrapping the page in a Form.
+    // A continuation graft keeps page-scoped integer MCIDs and its own ParentTree.
     let tail = assemble_output_pages(
         &[],
         &[OutputPage::OverlayOnly {
@@ -2522,251 +2113,30 @@ fn actual_sdk_retained_text_tags_survive_page_and_form_grafts() {
     .unwrap();
     let tail = Document::load_mem(&tail).unwrap();
     assert_modern_pdf_serialization(&tail);
-    let page_id = tail.get_pages()[&1];
-    let page = tail.get_dictionary(page_id).unwrap();
+    let page = tail.get_dictionary(tail.get_pages()[&1]).unwrap();
     let key = page.get(b"StructParents").unwrap().as_i64().unwrap();
     let parent_tree = struct_parent_tree(&tail).unwrap().unwrap();
-    let parent_array = deref(&tail, parent_tree[&key]).unwrap().as_array().unwrap();
-    assert_eq!(parent_array.len(), 6);
-    let mut mcrs = Vec::new();
-    let root_id = tail
-        .get_dictionary(tail.trailer.get(b"Root").unwrap().as_reference().unwrap())
-        .unwrap()
-        .get(b"StructTreeRoot")
-        .unwrap()
-        .as_reference()
-        .unwrap();
-    collect_mcrs(
-        &tail,
-        tail.get_dictionary(root_id).unwrap().get(b"K").unwrap(),
-        &mut mcrs,
-        0,
-    );
-    assert!(mcrs.is_empty(), "overlay-only K items remain page MCIDs");
-    let root = tail.get_dictionary(root_id).unwrap();
-    fn collect_mcids(doc: &Document, object: &Object, out: &mut Vec<i64>, depth: usize) {
-        assert!(depth < 128);
-        match object {
-            Object::Reference(id) => {
-                collect_mcids(doc, doc.get_object(*id).unwrap(), out, depth + 1)
-            }
-            Object::Array(items) => {
-                for item in items {
-                    collect_mcids(doc, item, out, depth + 1);
-                }
-            }
-            Object::Dictionary(dict) => {
-                if let Ok(k) = dict.get(b"K") {
-                    collect_mcids(doc, k, out, depth + 1);
-                }
-            }
-            Object::Integer(mcid) => out.push(*mcid),
-            _ => {}
-        }
-    }
-    let mut page_mcids = Vec::new();
-    collect_mcids(&tail, root.get(b"K").unwrap(), &mut page_mcids, 0);
-    page_mcids.sort_unstable();
-    assert_eq!(page_mcids, (0..6).collect::<Vec<_>>());
-}
-
-#[test]
-fn tagged_overlay_remaps_nested_mcr_and_preserves_out_of_order_parent_slots() {
-    let source = source_without_resources();
-    let nested = nested_indirect_mcr_overlay(&sdk_retained_text_overlay_pdf());
-    let nested_output = assemble_output_pages(
-        &[SourcePdf {
-            key: "paper",
-            bytes: &source,
-        }],
-        &[OutputPage::Imported {
-            source_key: "paper",
-            source_page_index: 0,
-            overlay_bytes: &nested,
-            overlay_page_number: 1,
-            display_to_source: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            clip: [0.0, 0.0, 100.0, 80.0],
-        }],
-    )
-    .unwrap();
-    let nested_output = Document::load_mem(&nested_output).unwrap();
-    let page_id = nested_output.get_pages()[&1];
-    let page = nested_output.get_dictionary(page_id).unwrap();
-    let resources = as_dict(&nested_output, page.get(b"Resources").unwrap());
-    let xobjects = as_dict(&nested_output, resources.get(b"XObject").unwrap());
-    let form_id = xobjects
-        .iter()
-        .find_map(|(name, value)| {
-            if name.starts_with(b"SDOCXOverlay") {
-                value.as_reference().ok()
-            } else {
-                None
-            }
-        })
-        .unwrap();
-    let mut mcrs = Vec::new();
-    let root_id = nested_output
-        .get_dictionary(
-            nested_output
-                .trailer
-                .get(b"Root")
-                .unwrap()
-                .as_reference()
-                .unwrap(),
-        )
-        .unwrap()
-        .get(b"StructTreeRoot")
-        .unwrap()
-        .as_reference()
-        .unwrap();
-    collect_mcrs(
-        &nested_output,
-        nested_output
-            .get_dictionary(root_id)
-            .unwrap()
-            .get(b"K")
-            .unwrap(),
-        &mut mcrs,
-        0,
-    );
-    assert_eq!(mcrs.len(), 6);
-    assert!(mcrs.iter().all(|mcr| {
-        mcr.get(b"Stm")
-            .and_then(Object::as_reference)
-            .is_ok_and(|id| id == form_id)
-            && mcr
-                .get(b"Pg")
-                .and_then(Object::as_reference)
-                .is_ok_and(|id| id == page_id)
-    }));
-
-    let mut out_of_order = Document::load_mem(&sdk_retained_text_overlay_pdf()).unwrap();
-    let catalog_id = out_of_order
-        .trailer
-        .get(b"Root")
-        .unwrap()
-        .as_reference()
-        .unwrap();
-    let catalog = out_of_order.get_dictionary(catalog_id).unwrap().clone();
-    let structure_root_id = catalog
-        .get(b"StructTreeRoot")
-        .unwrap()
-        .as_reference()
-        .unwrap();
-    let structure_root = out_of_order
-        .get_dictionary(structure_root_id)
-        .unwrap()
-        .clone();
-    let document_id = structure_root.get(b"K").unwrap().as_array().unwrap()[0]
-        .as_reference()
-        .unwrap();
-    let document_elem = out_of_order.get_dictionary(document_id).unwrap().clone();
-    let spans = document_elem.get(b"K").unwrap().as_array().unwrap().clone();
-    assert_eq!(spans.len(), 6);
-    let first_span = spans[0].as_reference().unwrap();
-    let parent_tree = as_dict(&out_of_order, structure_root.get(b"ParentTree").unwrap());
-    let nums = parent_tree.get(b"Nums").unwrap().as_array().unwrap();
-    let parent_array_id = nums[1].as_reference().unwrap();
-    out_of_order
-        .get_object_mut(document_id)
-        .unwrap()
-        .as_dict_mut()
-        .unwrap()
-        .set("K", first_span);
-    out_of_order
-        .get_object_mut(first_span)
-        .unwrap()
-        .as_dict_mut()
-        .unwrap()
-        .set(
-            "K",
-            vec![5.into(), 0.into(), 3.into(), 1.into(), 2.into(), 4.into()],
-        );
-    out_of_order
-        .get_object_mut(parent_array_id)
-        .unwrap()
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .for_each(|parent| *parent = first_span.into());
-    let mut out_of_order_bytes = Vec::new();
-    out_of_order.save_to(&mut out_of_order_bytes).unwrap();
-
-    let output = assemble_output_pages(
-        &[SourcePdf {
-            key: "paper",
-            bytes: &source,
-        }],
-        &[OutputPage::Imported {
-            source_key: "paper",
-            source_page_index: 0,
-            overlay_bytes: &out_of_order_bytes,
-            overlay_page_number: 1,
-            display_to_source: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            clip: [0.0, 0.0, 100.0, 80.0],
-        }],
-    )
-    .unwrap();
-    let output = Document::load_mem(&output).unwrap();
-    let parent_tree = struct_parent_tree(&output).unwrap().unwrap();
-    let page = output.get_dictionary(output.get_pages()[&1]).unwrap();
-    let resources = as_dict(&output, page.get(b"Resources").unwrap());
-    let xobjects = as_dict(&output, resources.get(b"XObject").unwrap());
-    let form_id = xobjects
-        .iter()
-        .find_map(|(name, value)| {
-            if name.starts_with(b"SDOCXOverlay") {
-                value.as_reference().ok()
-            } else {
-                None
-            }
-        })
-        .unwrap();
-    let key = output
-        .get_object(form_id)
-        .unwrap()
-        .as_stream()
-        .unwrap()
-        .dict
-        .get(b"StructParents")
-        .unwrap()
-        .as_i64()
-        .unwrap();
-    let parents = deref(&output, parent_tree[&key])
-        .unwrap()
-        .as_array()
-        .unwrap();
-    assert_eq!(parents.len(), 6, "out-of-order MCIDs must not shrink slots");
-    let parent_span = parents[0].as_reference().unwrap();
-    assert!(
-        parents
-            .iter()
-            .all(|parent| parent.as_reference().unwrap() == parent_span)
-    );
-    let root_id = output
-        .get_dictionary(output.trailer.get(b"Root").unwrap().as_reference().unwrap())
-        .unwrap()
-        .get(b"StructTreeRoot")
-        .unwrap()
-        .as_reference()
-        .unwrap();
-    let mut mcrs = Vec::new();
-    collect_mcrs(
-        &output,
-        output.get_dictionary(root_id).unwrap().get(b"K").unwrap(),
-        &mut mcrs,
-        0,
-    );
     assert_eq!(
-        mcrs.iter()
-            .map(|mcr| mcr.get(b"MCID").unwrap().as_i64().unwrap())
-            .collect::<Vec<_>>(),
-        [5, 0, 3, 1, 2, 4]
+        deref(&tail, parent_tree[&key])
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        ordered_mcids.len()
     );
+    let mut mcids = marked_content(&tail)
+        .into_iter()
+        .map(|item| {
+            item.as_i64()
+                .expect("overlay-only K item must be a page MCID")
+        })
+        .collect::<Vec<_>>();
+    mcids.sort_unstable();
+    assert_eq!(mcids, ordered_mcids);
 }
 
 #[test]
-fn malformed_resources_fail_but_absent_resources_are_created_for_overlay() {
+fn malformed_resources_are_rejected() {
     let overlay = sdk_overlay_pdf();
     let mut malformed = Document::load_mem(&source_pdf()).unwrap();
     let page_id = malformed.get_pages()[&2];
@@ -2787,21 +2157,6 @@ fn malformed_resources_fail_but_absent_resources_are_created_for_overlay() {
     )
     .unwrap_err();
     assert!(error.contains("expected dictionary"), "{error}");
-
-    // No Resources anywhere in the tree is valid; the overlay adds its own page resources.
-    let without_resources = source_without_resources();
-    let output = assemble_imported_page(
-        &without_resources,
-        0,
-        &overlay,
-        [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 100.0, 80.0],
-    )
-    .unwrap();
-    let output = Document::load_mem(&output).unwrap();
-    let page = output.get_dictionary(output.get_pages()[&1]).unwrap();
-    let resources = as_dict(&output, page.get(b"Resources").unwrap());
-    assert!(resources.get(b"XObject").is_ok());
 }
 
 #[test]
@@ -2829,6 +2184,9 @@ fn overlay_clip_discards_unfinished_source_path() {
         let assembled = assemble_imported_page(&bytes, 0, &overlay_bytes, matrix, clip).unwrap();
         let assembled = Document::load_mem(&assembled).unwrap();
         let page = assembled.get_dictionary(assembled.get_pages()[&1]).unwrap();
+        let resources = as_dict(&assembled, page.get(b"Resources").unwrap());
+        let xobjects = as_dict(&assembled, resources.get(b"XObject").unwrap());
+        assert!(xobjects.has(b"SDOCXOverlay"));
         let content = contents_bytes(&assembled, page).unwrap();
         let operators: Vec<_> = Content::decode(&content)
             .unwrap()

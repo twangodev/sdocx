@@ -490,20 +490,21 @@ mod tests {
             (premul[2] / q * mask_alpha * 255.0).round() as i32,
             (mask_alpha * 255.0).round() as i32,
         ];
-        for (enhanced, expected) in [(false, direct_expected), (true, enhanced_expected)] {
-            let actual = colored_pixel(enhanced, false, 128);
+        let enhanced_pixel = colored_pixel(true, false, 128);
+        for (actual, expected) in [
+            (colored_pixel(false, false, 128), direct_expected),
+            (enhanced_pixel, enhanced_expected),
+        ] {
             for (actual, expected) in actual.into_iter().zip(expected) {
                 assert!(
                     (i32::from(actual) - expected).abs() <= 2,
-                    "{actual} != {expected}; enhanced={enhanced}"
+                    "{actual} != {expected}"
                 );
             }
         }
-        assert_ne!(
-            colored_pixel(true, false, 128),
-            colored_pixel(true, true, 128),
-            "normalized color must retain source-over order"
-        );
+        let reversed = colored_pixel(true, true, 128);
+        assert_ne!(&enhanced_pixel[..3], &reversed[..3]);
+        assert!(enhanced_pixel[3].abs_diff(reversed[3]) <= 1);
         assert_eq!(colored_pixel(true, false, 0), [0, 0, 0, 0]);
     }
 

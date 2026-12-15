@@ -997,53 +997,6 @@ mod tests {
         assert!(code.body.is_none());
     }
 
-    #[test]
-    fn decodes_table_rows_cells_and_text() {
-        let text = empty_text_object();
-        let mut cell = 0_u32.to_le_bytes().to_vec();
-        cell.push(1);
-        cell.push(1);
-        cell.push(0);
-        for value in [0_u32, 1, 1, 0xffeeeeee] {
-            cell.extend_from_slice(&value.to_le_bytes());
-        }
-        for value in [0.0_f64, 0.0, 50.0, 24.0] {
-            cell.extend_from_slice(&value.to_le_bytes());
-        }
-        cell.push(0);
-        cell.extend_from_slice(&(text.len() as u32).to_le_bytes());
-        cell.extend_from_slice(&text);
-
-        let mut row = 0_u32.to_le_bytes().to_vec();
-        row.push(0);
-        row.push(0);
-        row.extend_from_slice(&24.0_f32.to_le_bytes());
-        row.extend_from_slice(&7_u32.to_le_bytes());
-        row.extend_from_slice(&1_u32.to_le_bytes());
-        row.extend_from_slice(&(cell.len() as u32).to_le_bytes());
-        row.extend_from_slice(&cell);
-
-        let mut flexible = 1_u32.to_le_bytes().to_vec();
-        flexible.extend_from_slice(&50.0_f32.to_le_bytes());
-        flexible.extend_from_slice(&1_u32.to_le_bytes());
-        flexible.extend_from_slice(&(row.len() as u32).to_le_bytes());
-        flexible.extend_from_slice(&row);
-        let mut data = object_base_frame();
-        data.extend_from_slice(&object_frame(22, 0x0c, &flexible));
-
-        let table = parse_table_object(&data, &ParseLimits::default(), "test table", 0).unwrap();
-
-        assert_eq!(table.column_widths, [50.0]);
-        assert_eq!(table.rows[0].index, 7);
-        assert_eq!(table.rows[0].height, 24.0);
-        let cell = &table.rows[0].cells[0];
-        assert_eq!(cell.column_index, 0);
-        assert_eq!(cell.row_span, 1);
-        assert_eq!(cell.column_span, 1);
-        assert!(cell.has_own_background_color);
-        assert_eq!(cell.content.text, "");
-    }
-
     fn table_record(fixed: &[u8], properties: &[u8], fields: &[u8], flexible: &[u8]) -> Vec<u8> {
         let mut data = vec![0; 4];
         data.push(properties.len() as u8);
@@ -1193,15 +1146,21 @@ mod tests {
         assert_eq!(style.border.unwrap().left.color, 0xff112233);
         assert_eq!(style.default_cell_border.unwrap().right.color, 0xff445568);
         let row = &table.rows[0];
+        assert_eq!(row.index, 7);
+        assert_eq!(row.height, 24.0);
         assert_eq!(row.max_height, Some(800.0));
         assert_eq!(row.min_height, Some(80.0));
+        let cell = &row.cells[0];
         assert_eq!(
-            row.cells[0].border.as_ref().unwrap().bottom.color,
-            0xff010206
+            (cell.column_index, cell.row_span, cell.column_span),
+            (3, 2, 4)
         );
+        assert!(cell.has_own_background_color);
+        assert_eq!(cell.content.text, "");
+        assert_eq!(cell.border.as_ref().unwrap().bottom.color, 0xff010206);
         assert_eq!(row.metadata.field_mask, [2, 2]);
         assert!(row.metadata.flexible_trailing_data.is_empty());
-        assert!(row.cells[0].metadata.flexible_trailing_data.is_empty());
+        assert!(cell.metadata.flexible_trailing_data.is_empty());
         assert_eq!(style.metadata.fixed_trailing_data, [0xa1, 0xa2]);
         assert!(style.metadata.flexible_trailing_data.is_empty());
     }
@@ -1233,16 +1192,19 @@ mod tests {
 
     #[test]
     fn every_table_style_field_decodes_alone_and_rejects_truncated_data() {
+        let limits = ParseLimits::default();
         for (bit, payload) in table_style_fields().into_iter().enumerate() {
-            let mut fields = vec![0; 2];
-            fields[bit / 8] = 1 << (bit % 8);
+            let fields = (1_u16 << bit).to_le_bytes();
             let bytes = table_object_with_style(&[], &fields, &payload);
-            parse_table_object(&bytes, &ParseLimits::default(), "test table", 0).unwrap();
-            for length in 0..payload.len() {
-                let bytes = table_object_with_style(&[], &fields, &payload[..length]);
+            parse_table_object(&bytes, &limits, "test table", 0).unwrap();
+            for end in 0..payload.len() {
+                let bytes = table_object_with_style(&[], &fields, &payload[..end]);
                 assert!(
-                    parse_table_object(&bytes, &ParseLimits::default(), "test table", 0).is_err(),
-                    "bit {bit}, length {length}"
+                    matches!(
+                        parse_table_object(&bytes, &limits, "test table", 0),
+                        Err(crate::Error::Format(_))
+                    ),
+                    "expected a format error for table style field {bit} with {end} bytes"
                 );
             }
         }

@@ -1,5 +1,10 @@
 //! Exercise mixed scripts, paragraph settings, and text cache invalidation.
-#![cfg(feature = "render")]
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_page.rs"]
+mod pdf_page;
+#[cfg(feature = "pdf")]
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
 
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -8,6 +13,8 @@ use sdocx::{
     RichTextBox, RichTextParagraph, RichTextParagraphType, RichTextRun, RichTextSpan,
     RichTextSpanType, SpanIntervalType, render_page_svg,
 };
+
+const PAGE_SIZE: (u32, u32) = (480, 360);
 
 fn fragment() -> impl Strategy<Value = String> {
     prop_oneof![
@@ -172,8 +179,8 @@ fn document(text_box: RichTextBox) -> Document {
     Document {
         pages: vec![Page {
             uuid: "page".into(),
-            width: 480,
-            height: 360,
+            width: PAGE_SIZE.0,
+            height: PAGE_SIZE.1,
             content_bbox: BoundingBox::default(),
             background_color: None,
             template: None,
@@ -209,6 +216,15 @@ fn svg(document: &Document, dark: bool) -> String {
         .svg
 }
 
+#[cfg(feature = "pdf")]
+fn pdf(document: &Document) -> Result<Vec<u8>, sdocx::PdfError> {
+    sdocx::render_document_pdf(
+        document,
+        &RenderOptions::default(),
+        &sdocx::PdfOptions::default(),
+    )
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
@@ -228,14 +244,45 @@ proptest! {
 
     #[test]
     fn arbitrary_rich_text_exports_pdf_or_reports_why(text_box in text_box()) {
-        let pdf = sdocx::render_document_pdf(
-            &document(text_box),
-            &RenderOptions::default(),
-            &sdocx::PdfOptions::default(),
-        );
-        if let Ok(bytes) = pdf {
-            prop_assert!(lopdf::Document::load_mem(&bytes).is_ok());
+        let has_text = !text_box.text.is_empty();
+        let document = document(text_box);
+        match pdf(&document) {
+            Ok(bytes) => {
+                pdf_page::read_single_page_at_96_dpi(&bytes, PAGE_SIZE)?;
+            }
+            Err(sdocx::PdfError::UnsupportedText { page_index: 0, message })
+            | Err(sdocx::PdfError::Conversion(message)) if has_text => {
+                prop_assert!(!message.trim().is_empty());
+            }
+            Err(error) => prop_assert!(false, "unexpected single-page text error: {error}"),
         }
+    }
+}
+
+#[cfg(feature = "pdf")]
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn bounded_rich_text_exports_single_page_pdf(
+        text in "[a-zA-Z]{1,12}",
+        font_size in 14.0_f32..24.0,
+    ) {
+        let text_box = text_fixture::plain_text(
+            &text,
+            BoundingBox {
+                x_min: 8.0,
+                y_min: 8.0,
+                x_max: 408.0,
+                y_max: 108.0,
+            },
+            font_size,
+        );
+        let document = document(text_box);
+        let bytes = pdf(&document)?;
+        let exported = pdf_page::read_single_page_at_96_dpi(&bytes, PAGE_SIZE)?;
+        let extracted = exported.extract_text(&[1])?;
+        prop_assert_eq!(extracted.trim(), text);
     }
 }
 
@@ -295,7 +342,7 @@ proptest! {
                 let render = |cache: &mut sdocx::DocumentTextCache| {
                     cache
                         .render_layout_page_svg(document, layout, page, &options, fonts)
-                        .map(|page| (page.svg, format!("{:?}", page.text_diagnostics)))
+                        .map(|page| (page.svg, page.text_diagnostics))
                 };
                 prop_assert_eq!(render(&mut shared), render(&mut sdocx::DocumentTextCache::default()));
             }

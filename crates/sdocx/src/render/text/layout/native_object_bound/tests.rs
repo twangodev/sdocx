@@ -55,17 +55,7 @@ fn source_table() -> RichTextTable {
 
 pub(in crate::render) fn caller_capture_source() -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
         bbox: bounds([0.0, 0.0, 400.0, 1000.0]),
-        rotation_degrees: None,
-        text: "\u{fffc}".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: None,
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
         object_spans: vec![RichTextObjectSpan {
             object_type: crate::ObjectType::Table,
             object_data: Vec::new(),
@@ -74,9 +64,7 @@ pub(in crate::render) fn caller_capture_source() -> RichTextBox {
             layout_option: ObjectSpanLayoutOption::Block,
             layout_constraint: ObjectSpanLayoutConstraint::OverPages,
         }],
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..crate::render::tests::plain_text("\u{fffc}")
     }
 }
 

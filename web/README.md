@@ -28,8 +28,11 @@ note was saved.
 
 Open **Export document** to download a PDF of all pages by default. Choose
 Current page or a custom range such as `1–3, 5` for a subset. Selections are
-validated by the shared Rust parser and exported in document order. Multiple
-SVG/PNG pages download as a ZIP with original page numbers; JSON and the
+validated by the shared Rust parser and exported in document order. A continuous
+note with an embedded PDF background can span several pages in the downloaded
+PDF even when the viewer shows a single page.
+
+Multiple SVG/PNG pages download as a ZIP with original page numbers; JSON and the
 SVG + PNG + JSON bundle always include the whole document. PNG resolution
 applies only to PNG and the bundle. Downloads keep the dialog open for another
 export; closing it during export does not cancel the task. The worker calls the same Rust `sdocx` / Krilla PDF engine as the CLI:
@@ -77,3 +80,7 @@ SDOCX_CORPUS_DIR="$PWD/../hf" bun run test:e2e
 
 Each top-level `.sdocx` file needs a matching `.pdf` export from Samsung Notes.
 The tests compare visible page counts and check SVG, replay, and PDF output across themes.
+
+The V14 fountain test uses a checked-in notebook. Two additional notebook paths
+enable fixture-specific checks. Set `SDOCX_DEBUG_FIXTURE` for dense replay and
+scrubbing, and `SDOCX_MARKER4_FIXTURE` for the six-stroke highlighter capture.

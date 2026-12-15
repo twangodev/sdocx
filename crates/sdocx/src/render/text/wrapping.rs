@@ -1388,21 +1388,8 @@ mod tests {
 
     pub(super) fn text(value: &str) -> RichTextBox {
         RichTextBox {
-            text_area_type: None,
-            bbox: BoundingBox::default(),
-            rotation_degrees: None,
-            text: value.into(),
-            color: None,
-            highlight_color: None,
-            underline: false,
             font_size: Some(45.0),
-            runs: Vec::new(),
-            spans: Vec::new(),
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..crate::render::tests::plain_text(value)
         }
     }
 
@@ -1527,9 +1514,10 @@ mod tests {
     }
 
     #[test]
-    fn rtl_ligature_geometry_keeps_logical_source_and_svg_compatibility() {
-        let content = text("لا אב");
-        let line = wrap_with_fonts(&content, 0..5, 1000.0, &arabic_fonts())
+    fn rtl_ligature_positions_preserve_logical_source_before_and_after_justification() {
+        let content = text("لا  אב");
+        let styled = StyledText::new(&content, TextContext::Placed, TextSettings::default());
+        let mut line = wrap_with_fonts(&content, 0..6, 1000.0, &arabic_fonts())
             .unwrap()
             .remove(0);
         assert!(!line.native_positioned);
@@ -1538,49 +1526,46 @@ mod tests {
                 .iter()
                 .map(|placement| placement.cluster.source.clone())
                 .collect::<Vec<_>>(),
-            [0..2, 2..3, 3..4, 4..5]
+            [0..2, 2..3, 3..4, 4..5, 5..6]
         );
         assert_eq!(
             line.visual_order,
             [
+                LineEntry::Text(4),
                 LineEntry::Text(3),
                 LineEntry::Text(2),
                 LineEntry::Text(1),
                 LineEntry::Text(0)
             ]
         );
+        let positions = |line: &WrappedLine, canonical| {
+            (0..line.placements.len())
+                .map(|index| line.text_position(index, canonical).unwrap().x)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            (0..4)
-                .map(|index| line.text_position(index, true).unwrap().x)
-                .collect::<Vec<_>>(),
-            [70.400390625, 56.09619140625, 26.015625, 0.0]
+            positions(&line, true),
+            [84.70458984375, 70.400390625, 56.09619140625, 26.015625, 0.0]
         );
         assert_eq!(
-            (0..4)
-                .map(|index| line.text_position(index, false).unwrap().x)
-                .collect::<Vec<_>>(),
-            [0.0, 25.6640625, 39.96826171875, 70.048828125]
+            positions(&line, false),
+            [
+                0.0,
+                25.6640625,
+                39.96826171875,
+                54.2724609375,
+                84.35302734375
+            ]
         );
-        assert_eq!(line.advance_for_paint(true), Some(96.064453125));
-    }
-
-    #[test]
-    fn justification_positions_rtl_ligatures_without_replacing_svg_geometry() {
-        let content = text("لا  אב");
-        let styled = StyledText::new(&content, TextContext::Placed, TextSettings::default());
-        let mut line = wrap_with_fonts(&content, 0..6, 1000.0, &arabic_fonts())
-            .unwrap()
-            .remove(0);
         assert_eq!(line.advance_for_paint(true), Some(110.36865234375));
+
         line.justify(&styled, 200.0).unwrap();
         assert!(!line.native_positioned);
         assert_eq!(line.source, 0..6);
         assert_eq!(line.advance_for_paint(true), Some(200.0));
         assert_eq!(line.advance_for_paint(false), Some(200.0));
         assert_eq!(
-            (0..5)
-                .map(|index| line.text_position(index, true).unwrap().x)
-                .collect::<Vec<_>>(),
+            positions(&line, true),
             [
                 174.3359375,
                 115.216064453125,
@@ -1590,9 +1575,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            (0..5)
-                .map(|index| line.text_position(index, false).unwrap().x)
-                .collect::<Vec<_>>(),
+            positions(&line, false),
             [
                 0.0,
                 25.6640625,
@@ -1675,7 +1658,7 @@ mod tests {
     }
 
     #[test]
-    fn obstacle_retry_retains_the_mutated_object_width_before_readmission() {
+    fn obstacle_retry_keeps_prepared_width_and_admits_oversized_leading_object() {
         let mut content = text("AA\u{fffc}");
         content.font_size = Some(10.0);
         content.object_spans = vec![image(2, 21.0, ObjectSpanLayoutOption::Inline)];
@@ -1686,53 +1669,37 @@ mod tests {
         let mut paragraph = paragraph_with_object(&styled, &renderer, 70.0);
         let first = paragraph
             .candidate(70.0, |placement| {
-                placement.object.width = 61.0;
-                placement.object.advance = 61.0;
+                placement.object.width = 81.0;
+                placement.object.advance = 81.0;
             })
             .unwrap()
             .unwrap();
         assert_eq!(first.source, 0..3);
+        assert_eq!(first.objects[0].object.width, 81.0);
         paragraph.restore(first);
         let retried = paragraph
-            .candidate(70.0, |_| panic!("old overflow skips callback"))
+            .candidate(70.0, |_| {
+                panic!("an overflowing inline object skips preparation")
+            })
             .unwrap()
             .unwrap();
         assert_eq!(retried.source, 0..2);
         paragraph.commit(retried.source.end);
-        let object = paragraph.candidate(70.0, |_| {}).unwrap().unwrap();
-        assert_eq!(object.source, 2..3);
-        assert_eq!(object.advance, 61.0);
-        assert_eq!(object.objects[0].x, 4.0);
-    }
 
-    #[test]
-    fn ordinary_object_overflow_skips_callback_but_first_object_overflow_invokes_it() {
-        let mut content = text("A\u{fffc}B");
-        content.font_size = Some(10.0);
-        content.object_spans = vec![image(1, 40.0, ObjectSpanLayoutOption::Inline)];
-        let settings = TextSettings::default();
-        let styled = StyledText::new(&content, TextContext::Flow, settings);
-        let fonts = FontBook::default();
-        let renderer = TextRenderer::new(settings, &fonts);
-        let mut paragraph = paragraph_with_object(&styled, &renderer, 20.0);
-        let first = paragraph
-            .candidate(20.0, |_| panic!("ordinary old overflow skips callback"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(first.source, 0..1);
-        paragraph.commit(first.source.end);
         let mut calls = 0;
         let object = paragraph
-            .candidate(20.0, |placement| {
+            .candidate(70.0, |placement| {
                 calls += 1;
+                assert_eq!(placement.object.advance, 81.0);
                 placement.object.width = 61.0;
                 placement.object.advance = 61.0;
             })
             .unwrap()
             .unwrap();
         assert_eq!(calls, 1);
-        assert_eq!(object.source, 1..2);
+        assert_eq!(object.source, 2..3);
         assert_eq!(object.advance, 61.0);
+        assert_eq!(object.objects[0].x, 4.0);
     }
 
     #[test]

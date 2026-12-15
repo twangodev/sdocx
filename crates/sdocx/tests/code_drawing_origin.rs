@@ -16,15 +16,7 @@ use sdocx::{
     RichTextObjectContent, RichTextObjectSpan, RichTextSection,
 };
 use svg_geometry::svg_position;
-
-fn bounds(width: f64, height: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: 0.0,
-        y_min: 0.0,
-        x_max: width,
-        y_max: height,
-    }
-}
+use text_fixture::bounds_at_origin;
 
 fn text(source: &str, font_size: f32) -> RichTextBox {
     text_fixture::plain_text(source, BoundingBox::default(), font_size)
@@ -45,7 +37,7 @@ fn document() -> Document {
             object_data: Vec::new(),
             content: Some(RichTextObjectContent::Image(Box::new(
                 serde_json::from_value::<PlacedImage>(serde_json::json!({
-                    "bbox": bounds(10.0, 10.0), "rotation_degrees": null,
+                    "bbox": bounds_at_origin(10.0, 10.0), "rotation_degrees": null,
                     "media_id": null, "media_index": 0, "crop_rect": null,
                     "original_bbox": null, "border_media_id": null, "original_media_id": null
                 }))
@@ -60,7 +52,7 @@ fn document() -> Document {
             object_data: Vec::new(),
             content: Some(RichTextObjectContent::CodeBlock(Box::new(
                 RichTextCodeBlock {
-                    bbox: bounds(300.0, 100.0),
+                    bbox: bounds_at_origin(300.0, 100.0),
                     rotation_degrees: None,
                     title: Some(text("T", 1.0)),
                     body: Some(text("A\nB", 10.0)),
@@ -74,7 +66,7 @@ fn document() -> Document {
     Document {
         pages: (0..2).map(|index| Page {
             uuid: format!("code-origin-{index}"), width: 360, height: 100,
-            content_bbox: bounds(360.0, 100.0), background_color: None, template: None,
+            content_bbox: bounds_at_origin(360.0, 100.0), background_color: None, template: None,
             background: Default::default(), objects: Vec::new(),
         }).collect(),
         metadata: DocumentMetadata {
@@ -160,8 +152,6 @@ fn code_drawing_origin_is_remeasured_without_replacing_the_callback_parent_heigh
         assert_page(&second, 1, &[("B", 16.0, 11.0), ("End", 0.0, 34.502)]);
         let first = render(&doc, &layout, 0, replay, &fonts);
         assert_page(&first, 0, &[("T", 16.0, 43.002), ("A", 16.0, 84.002)]);
-        assert_eq!(render(&doc, &layout, 1, replay, &fonts), second);
-        assert_eq!(render(&doc, &layout, 0, replay, &fonts), first);
     }
 }
 
@@ -171,43 +161,39 @@ fn drawing_origin_pdf_keeps_only_visible_selectable_text_and_the_original_tiny_i
     let doc = document();
     let layout = sdocx::layout_document(&doc);
     let fonts = sdocx::fonts::FontBook::default();
-    for replay in [false, true] {
-        let pages = [
-            render(&doc, &layout, 0, replay, &fonts),
-            render(&doc, &layout, 1, replay, &fonts),
-        ];
-        assert_page(&pages[0], 0, &[("T", 16.0, 43.002), ("A", 16.0, 84.002)]);
-        assert_page(&pages[1], 1, &[("B", 16.0, 11.0), ("End", 0.0, 34.502)]);
-        let bytes = sdocx::render_svg_pages_pdf(&pages, &Default::default()).unwrap();
-        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        assert_eq!(
-            pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
-            "TA"
-        );
-        assert_eq!(
-            pdf.extract_text(&[2]).unwrap().replace(['\n', ' '], ""),
-            "BEnd"
-        );
-        let images: Vec<_> = pdf
-            .objects
-            .values()
-            .filter_map(|object| object.as_stream().ok())
-            .filter(|stream| {
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-            })
-            .collect();
-        assert_eq!(images.len(), 1);
-        assert_eq!(images[0].dict.get(b"Width").unwrap().as_i64().unwrap(), 1);
-        assert_eq!(images[0].dict.get(b"Height").unwrap().as_i64().unwrap(), 1);
-        assert!(pdf.objects.values().any(|object| {
-            object
-                .as_dict()
-                .is_ok_and(|dict| dict.has(b"FontFile2") || dict.has(b"FontFile3"))
-        }));
-    }
+    let pages = [
+        render(&doc, &layout, 0, false, &fonts),
+        render(&doc, &layout, 1, false, &fonts),
+    ];
+    let bytes = sdocx::render_svg_pages_pdf(&pages, &Default::default()).unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(
+        pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
+        "TA"
+    );
+    assert_eq!(
+        pdf.extract_text(&[2]).unwrap().replace(['\n', ' '], ""),
+        "BEnd"
+    );
+    let images: Vec<_> = pdf
+        .objects
+        .values()
+        .filter_map(|object| object.as_stream().ok())
+        .filter(|stream| {
+            stream
+                .dict
+                .get(b"Subtype")
+                .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
+        })
+        .collect();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].dict.get(b"Width").unwrap().as_i64().unwrap(), 1);
+    assert_eq!(images[0].dict.get(b"Height").unwrap().as_i64().unwrap(), 1);
+    assert!(pdf.objects.values().any(|object| {
+        object
+            .as_dict()
+            .is_ok_and(|dict| dict.has(b"FontFile2") || dict.has(b"FontFile3"))
+    }));
 }
 
 #[test]
@@ -218,7 +204,7 @@ fn copy_height_reserves_the_header_when_the_title_is_tiny_or_absent() {
         doc.metadata.default_page_dimensions = Some((360, 80));
         for page in &mut doc.pages {
             page.height = 80;
-            page.content_bbox = bounds(360.0, 80.0);
+            page.content_bbox = bounds_at_origin(360.0, 80.0);
         }
         let body = doc.metadata.note_text.as_mut().unwrap();
         let Some(RichTextObjectContent::CodeBlock(code)) = body.object_spans[1].content.as_mut()

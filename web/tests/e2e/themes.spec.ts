@@ -1,5 +1,6 @@
 import { corpusNotebooks } from '../fixtures/optional-notebooks';
 import { test, expect } from '../fixtures/browser';
+import { pdfObjectText } from '../fixtures/pdf-objects';
 import { readFileSync } from 'node:fs';
 import { PDFDocument, PDFName, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
 
@@ -39,9 +40,12 @@ async function rasterizeSvg(svg: string): Promise<Uint8ClampedArray> {
 
 for (const fixture of corpusNotebooks()) {
 	test(`${fixture.name} preserves visible vectors across document themes`, async ({ page }, testInfo) => {
+		const expectedImageCounts = fixture.name === 'image-placement.sdocx' ? [3, 2, 2] : undefined;
+		const marker4Fixture = fixture.name === 'marker4-highlighter.sdocx';
 		const reference = await PDFDocument.load(readFileSync(fixture.reference));
 		const pageCount = reference.getPageCount();
 		expect(pageCount).toBeGreaterThan(0);
+		if (expectedImageCounts) expect(pageCount).toBe(expectedImageCounts.length);
 		test.setTimeout(testInfo.timeout + pageCount * 10_000);
 		await page.route('**/__theme.sdocx', route => route.fulfill({ path: fixture.path }));
 		await page.goto('/');
@@ -79,6 +83,8 @@ for (const fixture of corpusNotebooks()) {
 			));
 			expect(pages, 'Visible pages in Samsung reference PDF').toHaveLength(pageCount);
 			for (const [pageIndex, { sourcePage, hasImages, hasMarker4 }] of pages.entries()) {
+				const expectedImageCount = expectedImageCounts?.[pageIndex];
+				const expectImages = expectedImageCount === undefined ? hasImages : expectedImageCount > 0;
 				let original: ThemeVectors | undefined;
 				for (const mode of ['auto', 'light', 'dark']) {
 					const row = await test.step(`Page ${pageIndex + 1}, ${mode}`, async () => {
@@ -122,19 +128,20 @@ for (const fixture of corpusNotebooks()) {
 						expect(row.visible, 'Content distinguishable from paper').toBeGreaterThan(0);
 						expect(row.filters).toBe(0);
 						expect(row.images).toEqual(original.images);
-						if (hasImages) expect(row.images.length).toBeGreaterThan(0);
+						if (expectedImageCount !== undefined) expect(row.images, 'SVG image placements').toHaveLength(expectedImageCount);
+						else if (expectImages) expect(row.images.length).toBeGreaterThan(0);
 						else expect(row.images).toHaveLength(0);
 						expect(row.paths, 'Theme must not change vector geometry').toEqual(original.paths);
 						const pdf = await PDFDocument.load(new Uint8Array(row.pdf));
 						expect(pdf.getPageCount()).toBe(1);
-						const objects = pdf.context.enumerateIndirectObjects().map(([, value]) => value);
-						const dictionaries = objects.map(value => value instanceof PDFRawStream ? value.dict.toString() : value.toString()).join('\n');
-						if (hasImages) expect(dictionaries).toContain('/Subtype /Image');
+						const dictionaries = pdfObjectText(pdf).dictionaries();
+						if (expectImages) expect(dictionaries).toContain('/Subtype /Image');
 						else expect(dictionaries).not.toContain('/Subtype /Image');
-						const contents = objects.filter((v): v is PDFRawStream => v instanceof PDFRawStream && v.dict.get(PDFName.of('Subtype'))?.toString() !== '/Image')
+						const contents = pdf.context.enumerateIndirectObjects().map(([, value]) => value)
+							.filter((v): v is PDFRawStream => v instanceof PDFRawStream && v.dict.get(PDFName.of('Subtype'))?.toString() !== '/Image')
 							.map(v => Buffer.from(decodePDFRawStream(v).decode()).toString('latin1')).join('\n');
 						expect(contents).toMatch(mode === 'dark' ? /0\.145\d+ g\b/ : /0\.988\d+ g\b/);
-						if (hasMarker4) expect(dictionaries).toContain(mode === 'dark' ? '/Lighten' : '/Darken');
+						if (marker4Fixture || hasMarker4) expect(dictionaries).toContain(mode === 'dark' ? '/BM /Lighten' : '/BM /Darken');
 						await testInfo.attach(`page-${pageIndex + 1}-${mode}.svg`, { body: row.svg, contentType: 'image/svg+xml' });
 					});
 				}

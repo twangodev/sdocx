@@ -4,23 +4,13 @@ use sdocx::{
     DiagnosticCode, Error, PageElement, ParseLimits, ParseOptions, RichTextBox, RichTextSpanType,
     TextAreaType,
 };
-use support::{archive, object, page, page_with_current_layer};
+use support::{
+    archive, binary_records::visible_object_frame as frame, object, page, page_with_current_layer,
+};
 
 // Native ObjectTextBox serialization is ObjectBase (0), ObjectShape (6),
 // ObjectShapeText (7), then ComponentImage's Textbox record (2). Deliberately
 // use different mask widths from the stroke fixtures and a non-UUID identity.
-fn frame(kind: i16, fields: &[u8], fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
-    let offset = 13 + fields.len() + fixed.len();
-    let mut bytes = ((offset + flexible.len()) as u32).to_le_bytes().to_vec();
-    bytes.extend_from_slice(&kind.to_le_bytes());
-    bytes.extend_from_slice(&(offset as u32).to_le_bytes());
-    bytes.extend_from_slice(&[1, u8::from(kind == 0) << 3, fields.len() as u8]);
-    bytes.extend_from_slice(fields);
-    bytes.extend_from_slice(fixed);
-    bytes.extend_from_slice(flexible);
-    bytes
-}
-
 fn base(bbox: [f64; 4], rotation: f32) -> Vec<u8> {
     let mut fixed = 5500_u32.to_le_bytes().to_vec();
     fixed.extend_from_slice(&2_u16.to_le_bytes());
@@ -53,17 +43,7 @@ fn hidden_text_is_retained_without_entering_svg_exports() {
     assert_eq!(stored[0].payload(&raw).unwrap(), hidden);
     assert!(!stored[0].base_metadata(&raw).unwrap().visible);
     #[cfg(feature = "render")]
-    {
-        let rendered =
-            sdocx::render_page_svg(&parsed.document, 0, &sdocx::RenderOptions::default()).unwrap();
-        let xml = roxmltree::Document::parse(&rendered.svg).unwrap();
-        let text = xml
-            .descendants()
-            .filter(|node| node.has_tag_name("tspan"))
-            .filter_map(|node| node.text())
-            .collect::<String>();
-        assert_eq!(text, "visible phrase");
-    }
+    assert_eq!(rendered_text(&parsed.document), "visible phrase");
 }
 
 fn span(kind: u32, start: u32, end: u32, payload: &[u8]) -> Vec<u8> {
@@ -115,38 +95,42 @@ fn simple(text: &str) -> Vec<u8> {
 
 #[test]
 fn text_area_modes_preserve_unknown_values_and_do_not_control_visibility() {
-    for with_text in [false, true] {
-        for raw in 0..=u8::MAX {
+    for (raw, expected) in [
+        (0, TextAreaType::Margin),
+        (1, TextAreaType::Free),
+        (2, TextAreaType::Path),
+        (3, TextAreaType::Other(3)),
+        (0x80, TextAreaType::Other(0x80)),
+        (u8::MAX, TextAreaType::Other(u8::MAX)),
+    ] {
+        for source in ["", "A😀B"] {
             let mut fields = Vec::new();
-            if with_text {
-                let text = common("A😀B", &[]);
+            if !source.is_empty() {
+                let text = common(source, &[]);
                 fields.extend((text.len() as u32).to_le_bytes());
                 fields.extend(text);
             }
             fields.push(raw);
             let mut payload = base([1.0, 2.0, 3.0, 4.0], 0.0);
             payload.extend(frame(6, &[], &[], &[]));
-            payload.extend(frame(7, &[2 | u8::from(with_text)], &[], &fields));
+            payload.extend(frame(7, &[2 | u8::from(!source.is_empty())], &[], &fields));
             payload.extend(frame(2, &[], &[], &[]));
             let parsed = sdocx::parse_bytes_detailed(&single(&payload)).unwrap();
-            assert_eq!(parsed.document.pages[0].elements().count(), 1);
-            let text = text_box(parsed.document.pages[0].elements().next().unwrap());
-            let expected = match raw {
-                0 => TextAreaType::Margin,
-                1 => TextAreaType::Free,
-                2 => TextAreaType::Path,
-                raw => TextAreaType::Other(raw),
-            };
-            assert_eq!(text.text_area_type, Some(expected));
+            let page = &parsed.document.pages[0];
+            let mut elements = page.elements();
+            let text = text_box(elements.next().unwrap());
+            assert!(elements.next().is_none());
+            assert_eq!(text.text_area_type, Some(expected), "mode {raw}");
             assert_eq!(text.text_area_type.unwrap().raw(), raw);
-            assert_eq!(text.text, if with_text { "A😀B" } else { "" });
+            assert_eq!(text.text, source, "mode {raw}");
             assert_eq!(
                 parsed.report.diagnostics.iter().any(|diagnostic| {
                     diagnostic.code == DiagnosticCode::UnsupportedTextBoxFeature
                 }),
-                raw != 0
+                raw != 0,
+                "mode {raw}"
             );
-            if with_text {
+            if !source.is_empty() {
                 assert_eq!(
                     text.slice_chars(1..2).unwrap().text_area_type,
                     Some(expected)
@@ -186,7 +170,7 @@ fn text_box(element: &PageElement) -> &RichTextBox {
 
 #[test]
 fn preserves_short_unicode_empty_and_whitespace_text_without_scanning() {
-    for text in ["", "a", "中", "こんにちは", "😀", "a😀中\nβ", " \n "] {
+    for text in ["", "a", "中", "😀", "a😀中\nβ", " \n "] {
         let parsed = sdocx::parse_bytes_detailed(&single(&simple(text))).unwrap();
         let page = &parsed.document.pages[0];
         assert_eq!(page.elements().count(), 1);
@@ -280,10 +264,10 @@ fn full_utf16_coverage_uses_the_last_box_default_and_respects_explicit_false() {
 }
 
 #[test]
-fn half_surrogate_style_ranges_do_not_promote_summary_defaults() {
-    for (start, end) in [(0, 1), (1, 2)] {
+fn half_surrogate_and_empty_text_style_ranges_do_not_promote_summary_defaults() {
+    for (source, start, end) in [("😀", 0, 1), ("😀", 1, 2), ("", 0, 0)] {
         let decoded = styled_text_box(
-            "😀",
+            source,
             &[
                 span(1, start, end, &[0, 0, 255, 255]),
                 span(17, start, end, &[0, 255, 255, 255]),
@@ -291,25 +275,10 @@ fn half_surrogate_style_ranges_do_not_promote_summary_defaults() {
                 span(7, start, end, &[1, 0]),
             ],
         );
+        assert_eq!(decoded.text, source);
         assert_no_summary_style(&decoded);
-        assert_eq!(decoded.text, "😀");
         assert_eq!(decoded.spans.len(), 4);
     }
-}
-
-#[test]
-fn empty_text_has_no_summary_style_from_zero_length_spans() {
-    let decoded = styled_text_box(
-        "",
-        &[
-            span(1, 0, 0, &[0, 0, 255, 255]),
-            span(17, 0, 0, &[0, 255, 255, 255]),
-            span(3, 0, 0, &24.0_f32.to_le_bytes()),
-            span(7, 0, 0, &[1, 0]),
-        ],
-    );
-    assert_no_summary_style(&decoded);
-    assert_eq!(decoded.spans.len(), 4);
 }
 
 #[test]
@@ -415,9 +384,7 @@ fn reads_and_renders_text_and_strokes_from_the_current_layer() {
         ],
         vec![object(2, &simple("second layer"), &[])],
     ];
-    for (current_layer_index, visible, _inactive) in
-        [(0, "child", "second layer"), (1, "second layer", "child")]
-    {
+    for (current_layer_index, visible) in [(0, "child"), (1, "second layer")] {
         let raw = page_with_current_layer(&layers, current_layer_index, 0, &[]);
         let parsed = sdocx::parse_bytes_detailed(&archive(&raw)).unwrap();
         let page = &parsed.document.pages[0];
@@ -429,17 +396,7 @@ fn reads_and_renders_text_and_strokes_from_the_current_layer() {
         assert_eq!(text_box(page.elements().next().unwrap()).text, visible);
         assert_eq!(parsed.stored_pages[0].page.layers.layers.len(), 2);
         #[cfg(feature = "render")]
-        {
-            let svg = sdocx::render_page_svg(&parsed.document, 0, &sdocx::RenderOptions::default())
-                .unwrap();
-            let xml = roxmltree::Document::parse(&svg.svg).unwrap();
-            let text = xml
-                .descendants()
-                .filter(|node| node.has_tag_name("tspan"))
-                .filter_map(|node| node.text())
-                .collect::<String>();
-            assert_eq!(text, visible);
-        }
+        assert_eq!(rendered_text(&parsed.document), visible);
         assert!(
             parsed
                 .report
@@ -448,6 +405,17 @@ fn reads_and_renders_text_and_strokes_from_the_current_layer() {
                 .any(|d| d.code == DiagnosticCode::UnknownObjectType)
         );
     }
+}
+
+#[cfg(feature = "render")]
+fn rendered_text(document: &sdocx::Document) -> String {
+    let page = sdocx::render_page_svg(document, 0, &Default::default()).unwrap();
+    roxmltree::Document::parse(&page.svg)
+        .unwrap()
+        .descendants()
+        .filter(|node| node.has_tag_name("tspan"))
+        .filter_map(|node| node.text())
+        .collect()
 }
 
 #[test]

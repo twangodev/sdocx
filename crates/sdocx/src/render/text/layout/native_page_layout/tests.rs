@@ -4,21 +4,10 @@ use crate::{Color, RichTextBox};
 
 pub(super) fn source(text: &str, font_size: Option<f32>) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: text.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
         font_size,
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
         gravity: Some(0),
+        ..crate::render::tests::plain_text(text)
     }
 }
 

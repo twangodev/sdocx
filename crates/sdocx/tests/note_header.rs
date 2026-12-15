@@ -7,13 +7,7 @@ use sdocx::{
     Color, Error, FormatVersion, ParseLimits, parse_note_bytes, parse_note_bytes_with_limits,
 };
 use sha2::{Digest, Sha256};
-use support::binary_records::fixed_frame;
-
-fn utf16(value: &str) -> Vec<u8> {
-    let mut bytes = (value.encode_utf16().count() as u16).to_le_bytes().to_vec();
-    bytes.extend(value.encode_utf16().flat_map(|unit| unit.to_le_bytes()));
-    bytes
-}
+use support::binary_records::{fixed_frame, utf16};
 
 fn text_object() -> Vec<u8> {
     let mut base = 5500_u32.to_le_bytes().to_vec();

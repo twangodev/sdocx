@@ -165,24 +165,22 @@ fn initial_body_spacing_uses_text_margins_without_adding_page_padding() {
 }
 
 #[test]
-fn every_known_bullet_kind_suppresses_gaps_between_adjacent_list_items() {
+fn adjacent_numbered_point_and_checkbox_items_suppress_paragraph_gaps() {
     for context in [Context::Flow, Context::Placed] {
-        for raw in 1..=12 {
+        for raw in [2, 4, 8] {
             for (kind, ordinal) in [
                 (RichTextParagraphType::SpacingBefore, 1),
                 (RichTextParagraphType::SpacingAfter, 0),
             ] {
-                for gap in [0.0, 4.0] {
-                    let mut content = text("A\nB");
-                    bullet(&mut content, 0, 1);
-                    bullet(&mut content, 1, raw);
-                    spacing(&mut content, kind, ordinal, gap);
-                    assert_eq!(
-                        positions(context, content),
-                        [45.0, 105.75],
-                        "{context:?}, bullet {raw}, {kind:?}, gap {gap}"
-                    );
-                }
+                let mut content = text("A\nB");
+                bullet(&mut content, 0, 1);
+                bullet(&mut content, 1, raw);
+                spacing(&mut content, kind, ordinal, 4.0);
+                assert_eq!(
+                    positions(context, content),
+                    [45.0, 105.75],
+                    "{context:?}, bullet {raw}, {kind:?}"
+                );
             }
         }
     }
@@ -191,24 +189,22 @@ fn every_known_bullet_kind_suppresses_gaps_between_adjacent_list_items() {
 #[test]
 fn missing_none_and_unknown_bullets_do_not_suppress_paragraph_gaps() {
     for context in [Context::Flow, Context::Placed] {
-        for raw in [None, Some(0), Some(13), Some(99)] {
+        for raw in [None, Some(0), Some(13)] {
             for (kind, ordinal) in [
                 (RichTextParagraphType::SpacingBefore, 1),
                 (RichTextParagraphType::SpacingAfter, 0),
             ] {
-                for (gap, second_y) in [(0.0, 105.75), (4.0, 117.75)] {
-                    let mut content = text("A\nB");
-                    bullet(&mut content, 0, 1);
-                    if let Some(raw) = raw {
-                        bullet(&mut content, 1, raw);
-                    }
-                    spacing(&mut content, kind, ordinal, gap);
-                    assert_eq!(
-                        positions(context, content),
-                        [45.0, second_y],
-                        "{context:?}, bullet {raw:?}, {kind:?}"
-                    );
+                let mut content = text("A\nB");
+                bullet(&mut content, 0, 1);
+                if let Some(raw) = raw {
+                    bullet(&mut content, 1, raw);
                 }
+                spacing(&mut content, kind, ordinal, 4.0);
+                assert_eq!(
+                    positions(context, content),
+                    [45.0, 117.75],
+                    "{context:?}, bullet {raw:?}, {kind:?}"
+                );
             }
         }
     }

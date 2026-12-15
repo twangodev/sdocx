@@ -38,20 +38,18 @@ fn nan_document() -> Document {
 }
 
 #[test]
-fn unchanged_nan_source_and_inspection_retain_authoritative_reflow() {
-    let document = nan_document();
-    let layout = layout_document(&document);
-    for page in &layout.pages {
-        let source = page.body_text_reflow(&document).unwrap();
-        assert_eq!(source.text, "A ".repeat(500));
-        assert_eq!(source.margins.unwrap()[0].to_bits(), 0x7fc0_0042);
-    }
-}
-
-#[test]
-fn malformed_source_identity_rejects_changed_nan_bits_locations_and_content() {
+fn malformed_source_identity_preserves_unchanged_nan_and_rejects_edits() {
     let original = nan_document();
     let layout = layout_document(&original);
+    for page in &layout.pages {
+        let source = page.body_text_reflow(&original).unwrap();
+        assert_eq!(
+            source.text,
+            original.metadata.note_text.as_ref().unwrap().text
+        );
+        assert_eq!(source.margins.unwrap()[0].to_bits(), 0x7fc0_0042);
+    }
+
     for edit in 0..4 {
         let mut changed = original.clone();
         let body = changed.metadata.note_text.as_mut().unwrap();
@@ -71,9 +69,9 @@ fn malformed_source_identity_rejects_changed_nan_bits_locations_and_content() {
 #[test]
 fn malformed_source_identity_does_not_resurrect_edited_inspection() {
     let document = nan_document();
+    let original = layout_document(&document);
     for edit in 0..3 {
-        let mut layout = layout_document(&document);
-        let page = &mut layout.pages[1];
+        let mut page = original.pages[1].clone();
         let index = page.body_text.as_ref().unwrap().object_index;
         let PageObjectContent::Element(PageElement::TextBox(inspection)) =
             &mut page.page.objects[index].content

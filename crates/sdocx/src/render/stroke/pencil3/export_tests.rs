@@ -33,6 +33,19 @@ fn pencil3_native_profile_stroke() -> Stroke {
     stroke
 }
 
+fn pencil3_profile_options(paper_sampler: render::Pencil3PaperSampler) -> RenderOptions {
+    RenderOptions {
+        pencil3_profile: Some(render::Pencil3RenderProfile {
+            screen_width: 2560,
+            screen_height: 1440,
+            canvas_width: 320,
+            canvas_height: 180,
+            paper_sampler,
+        }),
+        ..RenderOptions::default()
+    }
+}
+
 #[test]
 fn pencil3_fallback_preserves_supported_saved_rgb() {
     let mut stroke = pencil3_native_profile_stroke();
@@ -85,6 +98,11 @@ fn pencil3_zero_saved_alpha_is_transparent_in_fallback_and_replay() {
         }),
         ..RenderOptions::default()
     };
+    let plain = RenderOptions::default();
+    let routes = [&plain, &options].map(|opts| {
+        let background = render_document_svg(&empty, opts).remove(0).svg;
+        (opts, raster(&background))
+    });
     for color in [None, Some(Color { r: 255, g: 0, b: 0 })] {
         let mut stroke = pencil3_native_profile_stroke();
         stroke.rendering.as_mut().unwrap().style.color_argb = Some(0x0012_3456);
@@ -92,7 +110,8 @@ fn pencil3_zero_saved_alpha_is_transparent_in_fallback_and_replay() {
         let mut page = page.clone();
         page.objects = vec![stroke.clone().into()];
         let doc = document(page);
-        for opts in [&RenderOptions::default(), &options] {
+        let layout = layout_document(&doc);
+        for (opts, background) in &routes {
             let prepared = render::prepare_stroke_for_viewport_with_theme(
                 &stroke,
                 RenderTheme::for_canvas(false),
@@ -100,14 +119,12 @@ fn pencil3_zero_saved_alpha_is_transparent_in_fallback_and_replay() {
                 [320, 180],
             );
             assert_eq!(prepared.opacity, 0.0);
-            let layout = layout_document(&doc);
             let svg = render_document_svg(&doc, opts).remove(0).svg;
             let replay = render_layout_page_replay_svg(&doc, &layout, 0, opts)
                 .unwrap()
                 .svg;
-            let background = render_document_svg(&empty, opts).remove(0).svg;
-            assert_eq!(raster(&svg), raster(&background));
-            assert_eq!(raster(&replay), raster(&background));
+            assert_eq!(raster(&svg), *background);
+            assert_eq!(raster(&replay), *background);
         }
     }
 
@@ -163,16 +180,7 @@ fn pencil3_public_profile_retains_native_particles_and_shared_intrinsic_assets()
     second.bbox.x_max -= 100.;
     page.objects = vec![stroke.into(), second.into()];
     let doc = document(page);
-    let options = RenderOptions {
-        pencil3_profile: Some(render::Pencil3RenderProfile {
-            screen_width: 2560,
-            screen_height: 1440,
-            canvas_width: 320,
-            canvas_height: 180,
-            paper_sampler: render::Pencil3PaperSampler::ClampToEdge,
-        }),
-        ..RenderOptions::default()
-    };
+    let options = pencil3_profile_options(render::Pencil3PaperSampler::ClampToEdge);
     let svg = render_document_svg(&doc, &options).remove(0).svg;
     assert_eq!(
         svg.matches("data:image/png;base64,").count(),
@@ -188,9 +196,6 @@ fn pencil3_public_profile_retains_native_particles_and_shared_intrinsic_assets()
     {
         let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
         assert_eq!(tree.size().width(), 320.);
-    }
-    #[cfg(feature = "pdf")]
-    {
         let bytes =
             crate::render_document_pdf(&doc, &options, &crate::PdfOptions::default()).unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
@@ -215,16 +220,7 @@ fn pencil3_public_profile_retains_native_particles_and_shared_intrinsic_assets()
 fn pencil3_tool1_profile_exposes_particles() {
     let mut stroke = pencil3_native_profile_stroke();
     stroke.rendering.as_mut().unwrap().tool_type_raw = 1;
-    let options = RenderOptions {
-        pencil3_profile: Some(render::Pencil3RenderProfile {
-            screen_width: 2560,
-            screen_height: 1440,
-            canvas_width: 320,
-            canvas_height: 180,
-            paper_sampler: render::Pencil3PaperSampler::ClampToEdge,
-        }),
-        ..RenderOptions::default()
-    };
+    let options = pencil3_profile_options(render::Pencil3PaperSampler::ClampToEdge);
     let prepared = render::prepare_stroke_for_viewport_with_theme(
         &stroke,
         RenderTheme::for_canvas(false),
@@ -236,144 +232,100 @@ fn pencil3_tool1_profile_exposes_particles() {
 }
 
 #[test]
-fn pencil3_tool3_profile_exposes_particles_and_replay() {
-    let mut stroke = pencil3_native_profile_stroke();
-    stroke.rendering.as_mut().unwrap().tool_type_raw = 3;
-    let source = crate::ink::pencil_source::prepare_pencil3_v3_source(&stroke, 2560, 1440).unwrap();
-    assert!(!source.records.is_empty());
-    let options = RenderOptions {
-        pencil3_profile: Some(render::Pencil3RenderProfile {
-            screen_width: 2560,
-            screen_height: 1440,
-            canvas_width: 320,
-            canvas_height: 180,
-            paper_sampler: render::Pencil3PaperSampler::ClampToEdge,
-        }),
-        ..RenderOptions::default()
-    };
-    let theme = RenderTheme::for_canvas(false);
-    let prepared =
-        render::prepare_stroke_for_viewport_with_theme(&stroke, theme, &options, [320, 180]);
-    assert_eq!(prepared.profile, Some("Pencil3V3"));
-    assert_eq!(prepared.points.len(), source.records.len());
-    for (point, record) in prepared.points.iter().zip(&source.records) {
-        assert_eq!(
-            (point.x, point.y),
-            (f64::from(record[0]), f64::from(record[1]))
-        );
-    }
-    assert_eq!(prepared.sample_ends.as_ref(), Some(&source.sample_ends));
-    assert_eq!(source.sample_ends.last(), Some(&source.records.len()));
-    assert_ne!(
-        render::prepare_stroke_for_viewport_with_theme(
-            &stroke,
-            theme,
-            &RenderOptions::default(),
-            [320, 180],
-        )
-        .profile,
-        Some("Pencil3V3")
-    );
-    assert_ne!(
-        render::prepare_stroke_for_viewport_with_theme(&stroke, theme, &options, [321, 180])
-            .profile,
-        Some("Pencil3V3")
-    );
-
-    let mut page = page_with_uncolored_stroke();
-    page.width = 320;
-    page.height = 180;
-    page.objects = vec![stroke.into()];
-    let doc = document(page);
-    let layout = layout_document(&doc);
-    let normal = render::render_layout_page_svg(&doc, &layout, 0, &options).unwrap();
-    let replay = render_layout_page_replay_svg(&doc, &layout, 0, &options).unwrap();
-    assert_eq!(normal.svg.matches("data:image/png;base64,").count(), 2);
-    assert_eq!(replay.svg.matches("data:image/png;base64,").count(), 2);
-    let xml = roxmltree::Document::parse(&replay.svg).unwrap();
-    let group = xml
-        .descendants()
-        .find(|n| n.attribute("data-replay-stroke") == Some("0"))
-        .unwrap();
-    let parts: Vec<_> = group
-        .descendants()
-        .filter_map(|n| n.attribute("data-replay-part"))
-        .collect();
-    assert_eq!(
-        parts,
-        (1..=source.records.len())
-            .map(|i| i.to_string())
-            .collect::<Vec<_>>()
-    );
-}
-
-#[test]
 fn pencil3_replay_retains_particles_resources_and_source_cutoffs() {
-    let stroke = pencil3_native_profile_stroke();
-    let mut page = page_with_uncolored_stroke();
-    page.width = 320;
-    page.height = 180;
-    page.objects = vec![stroke.clone().into()];
-    let doc = document(page);
-    let layout = layout_document(&doc);
-    for sampler in [
-        render::Pencil3PaperSampler::Repeat,
-        render::Pencil3PaperSampler::ClampToEdge,
-    ] {
-        let options = RenderOptions {
-            pencil3_profile: Some(render::Pencil3RenderProfile {
-                screen_width: 2560,
-                screen_height: 1440,
-                canvas_width: 320,
-                canvas_height: 180,
-                paper_sampler: sampler,
-            }),
-            ..RenderOptions::default()
-        };
-        let prepared = render::prepare_stroke_for_viewport_with_theme(
-            &stroke,
-            RenderTheme::for_canvas(false),
-            &options,
-            [320, 180],
-        );
-        assert_eq!(prepared.profile, Some("Pencil3V3"));
-        assert_eq!(prepared.points.len(), 48);
-        let ends = prepared.sample_ends.as_ref().unwrap();
-        assert_eq!(ends.len(), stroke.points.len());
-        assert_eq!(ends[0], 7);
-        assert_eq!(ends.last(), Some(&48));
-        assert!(ends.windows(2).all(|pair| pair[0] <= pair[1]));
-        let normal = render::render_layout_page_svg(&doc, &layout, 0, &options).unwrap();
-        let replay = render_layout_page_replay_svg(&doc, &layout, 0, &options).unwrap();
-        let xml = roxmltree::Document::parse(&replay.svg).unwrap();
-        let group = xml
-            .descendants()
-            .find(|n| n.attribute("data-replay-stroke") == Some("0"))
-            .unwrap();
-        let parts: Vec<_> = group
-            .descendants()
-            .filter_map(|n| n.attribute("data-replay-part"))
-            .collect();
-        assert_eq!(parts, (1..=48).map(|i| i.to_string()).collect::<Vec<_>>());
-        assert!(!group.descendants().any(|n| n.has_tag_name("defs")));
-        assert_eq!(replay.svg.matches("data:image/png;base64,").count(), 2);
-        #[cfg(feature = "pdf")]
-        {
-            let raster = |svg: &str| {
-                let tree =
-                    resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default()).unwrap();
-                let mut pixmap = resvg::tiny_skia::Pixmap::new(80, 45).unwrap();
-                resvg::render(
-                    &tree,
-                    resvg::tiny_skia::Transform::from_scale(0.25, 0.25),
-                    &mut pixmap.as_mut(),
-                );
-                pixmap
-            };
-            assert_eq!(raster(&normal.svg).data(), raster(&replay.svg).data());
+    use render::Pencil3PaperSampler::{ClampToEdge, Repeat};
+
+    for (tool, samplers) in [(2, &[Repeat, ClampToEdge][..]), (3, &[ClampToEdge][..])] {
+        let mut stroke = pencil3_native_profile_stroke();
+        stroke.rendering.as_mut().unwrap().tool_type_raw = tool;
+        let source =
+            crate::ink::pencil_source::prepare_pencil3_v3_source(&stroke, 2560, 1440).unwrap();
+        assert!(!source.records.is_empty());
+        assert_eq!(source.sample_ends.len(), stroke.points.len());
+        assert_eq!(source.sample_ends.last(), Some(&source.records.len()));
+        assert!(source.sample_ends.windows(2).all(|pair| pair[0] <= pair[1]));
+        if tool == 2 {
+            assert_eq!(source.sample_ends[0], 7);
         }
-        #[cfg(not(feature = "pdf"))]
-        assert_eq!(normal.width, replay.width);
+        let expected_points: Vec<_> = source
+            .records
+            .iter()
+            .map(|record| Point {
+                x: f64::from(record[0]),
+                y: f64::from(record[1]),
+            })
+            .collect();
+        let expected_parts: Vec<_> = (1..=source.records.len()).map(|i| i.to_string()).collect();
+
+        let mut page = page_with_uncolored_stroke();
+        page.width = 320;
+        page.height = 180;
+        page.objects = vec![stroke.clone().into()];
+        let doc = document(page);
+        let layout = layout_document(&doc);
+
+        for &sampler in samplers {
+            let options = pencil3_profile_options(sampler);
+            let prepared = render::prepare_stroke_for_viewport_with_theme(
+                &stroke,
+                RenderTheme::for_canvas(false),
+                &options,
+                [320, 180],
+            );
+            let case = format!("tool {tool}, {sampler:?}");
+            assert_eq!(prepared.profile, Some("Pencil3V3"), "{case}");
+            assert_eq!(
+                prepared.points.as_ref(),
+                expected_points.as_slice(),
+                "{case}"
+            );
+            assert_eq!(
+                prepared.sample_ends.as_ref(),
+                Some(&source.sample_ends),
+                "{case}"
+            );
+
+            let normal = render::render_layout_page_svg(&doc, &layout, 0, &options).unwrap();
+            let replay = render_layout_page_replay_svg(&doc, &layout, 0, &options).unwrap();
+            for svg in [&normal.svg, &replay.svg] {
+                assert_eq!(svg.matches("data:image/png;base64,").count(), 2, "{case}");
+            }
+            let xml = roxmltree::Document::parse(&replay.svg).unwrap();
+            let group = xml
+                .descendants()
+                .find(|n| n.attribute("data-replay-stroke") == Some("0"))
+                .unwrap();
+            let parts: Vec<_> = group
+                .descendants()
+                .filter_map(|n| n.attribute("data-replay-part"))
+                .collect();
+            assert_eq!(parts, expected_parts, "{case}");
+            assert!(
+                !group.descendants().any(|n| n.has_tag_name("defs")),
+                "{case}"
+            );
+            #[cfg(feature = "pdf")]
+            if tool == 2 {
+                let raster = |svg: &str| {
+                    let tree =
+                        resvg::usvg::Tree::from_str(svg, &resvg::usvg::Options::default()).unwrap();
+                    let mut pixmap = resvg::tiny_skia::Pixmap::new(80, 45).unwrap();
+                    resvg::render(
+                        &tree,
+                        resvg::tiny_skia::Transform::from_scale(0.25, 0.25),
+                        &mut pixmap.as_mut(),
+                    );
+                    pixmap
+                };
+                assert_eq!(
+                    raster(&normal.svg).data(),
+                    raster(&replay.svg).data(),
+                    "{case}"
+                );
+            }
+            #[cfg(not(feature = "pdf"))]
+            assert_eq!(normal.width, replay.width, "{case}");
+        }
     }
 }
 
@@ -605,14 +557,27 @@ fn pencil3_public_profile_falls_back_for_unverified_selector_or_canvas() {
             .svg,
         "mismatched replay canvas uses the same fallback",
     );
-    let geometry = render::prepare_stroke_for_viewport_with_theme(
-        &pencil3_native_profile_stroke(),
-        RenderTheme::for_canvas(false),
-        &options,
-        [320, 180],
-    )
-    .profile;
-    assert_ne!(geometry, Some("Pencil3V3"));
+    let mut stroke = pencil3_native_profile_stroke();
+    let theme = RenderTheme::for_canvas(false);
+    let viewport_profile = |stroke: &Stroke, options: &RenderOptions, viewport| {
+        render::prepare_stroke_for_viewport_with_theme(stroke, theme, options, viewport).profile
+    };
+    assert_ne!(
+        viewport_profile(&stroke, &options, [320, 180]),
+        Some("Pencil3V3")
+    );
+
+    stroke.rendering.as_mut().unwrap().tool_type_raw = 3;
+    let clamp = pencil3_profile_options(render::Pencil3PaperSampler::ClampToEdge);
+    assert_ne!(
+        viewport_profile(&stroke, &clamp, [321, 180]),
+        Some("Pencil3V3")
+    );
+    assert_ne!(
+        viewport_profile(&stroke, &RenderOptions::default(), [320, 180]),
+        Some("Pencil3V3")
+    );
+
     let mut unsupported = pencil3_native_profile_stroke();
     unsupported.rendering.as_mut().unwrap().advanced_settings = Some("3;".into());
     let mut page = doc.pages[0].clone();

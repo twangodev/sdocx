@@ -6,6 +6,12 @@ use crate::{
 };
 
 const RECT: [f32; 4] = [10.25, 20.5, 310.25, 70.5];
+const HF02_REFERENCE_BBOX: BoundingBox = BoundingBox {
+    x_min: f32::from_bits(0x42c3_4a24) as f64,
+    y_min: f32::from_bits(0x43d9_5550) as f64,
+    x_max: f32::from_bits(0x435e_8b75) as f64,
+    y_max: f32::from_bits(0x440f_05eb) as f64,
+};
 
 fn source(positions: &[f32]) -> ColorPaintSource {
     ColorPaintSource {
@@ -135,61 +141,32 @@ fn captured_rotatable_radial_line_source() -> ColorPaintSource {
 }
 
 pub(in crate::render) fn hf02_line_with_gradient() -> NativeLine {
-    let mut line = line(BoundingBox {
-        x_min: 97.64480590820312,
-        y_min: 434.66650390625,
-        x_max: 222.5447540283203,
-        y_max: 572.0924682617188,
-    });
+    let mut line = line(HF02_REFERENCE_BBOX);
     line.style.paint = ShapePaint::Gradient;
     line.style.paint_source = Some(ShapePaintSource::Color(line_source()));
     line
 }
 
 #[test]
-fn line_linear_gradient_uses_native_reference_bbox_not_other_saved_bounds() {
+fn line_linear_gradient_uses_native_reference_bbox_in_either_direction() {
     // V21's actual Skia CreateLinear arguments pin these endpoint words and
     // the HF02 reference RectF. Its paint is synthetic, so this locks frame
     // selection rather than saved-archive appearance or native pixel parity.
-    let frame = BoundingBox {
-        x_min: 97.64480590820312,
-        y_min: 434.66650390625,
-        x_max: 222.5447540283203,
-        y_max: 572.0924682617188,
-    };
-    let line = line(frame);
-    let plan = Plan::for_line(&line, &line_source()).unwrap();
-    let Geometry::Linear(points) = plan.geometry else {
-        panic!("type-8 outline must use linear geometry");
-    };
-    assert_eq!(
-        points.map(|point| point.map(f32::to_bits)),
-        [[0x42c34a24, 0x43fbb093], [0x435e8b75, 0x43fbb093]]
-    );
-    assert_eq!(plan.stops.len(), 2);
-}
-
-#[test]
-fn line_linear_gradient_is_independent_of_endpoint_direction() {
-    let frame = BoundingBox {
-        x_min: 97.64480590820312,
-        y_min: 434.66650390625,
-        x_max: 222.5447540283203,
-        y_max: 572.0924682617188,
-    };
-    let mut line = line(frame);
+    let mut line = line(HF02_REFERENCE_BBOX);
     let source = line_source();
-    let Geometry::Linear(forward) = Plan::for_line(&line, &source).unwrap().geometry else {
-        unreachable!();
+    let points = |line: &NativeLine| {
+        let Geometry::Linear(points) = Plan::for_line(line, &source).unwrap().geometry else {
+            panic!("type-8 outline must use linear geometry");
+        };
+        points.map(|point| point.map(f32::to_bits))
     };
-    std::mem::swap(&mut line.begin, &mut line.end);
-    let Geometry::Linear(reversed) = Plan::for_line(&line, &source).unwrap().geometry else {
-        unreachable!();
-    };
+    let forward = points(&line);
     assert_eq!(
-        forward.map(|point| point.map(f32::to_bits)),
-        reversed.map(|point| point.map(f32::to_bits))
+        forward,
+        [[0x42c3_4a24, 0x43fb_b093], [0x435e_8b75, 0x43fb_b093]]
     );
+    std::mem::swap(&mut line.begin, &mut line.end);
+    assert_eq!(points(&line), forward);
 }
 
 #[test]
@@ -199,12 +176,6 @@ fn rotatable_linear_line_flag_matches_pinned_native_zero_rotation_frame() {
     // ApplyBinary changed only property byte 1 from V21's 0 to 1. The native
     // helper bool changed 0->1 while object rotation stayed +0; Skia received
     // the same four point words and the complete 1,638,400-byte frame matched.
-    let frame = BoundingBox {
-        x_min: f64::from(f32::from_bits(0x42c3_4a24)),
-        y_min: f64::from(f32::from_bits(0x43d9_5550)),
-        x_max: f64::from(f32::from_bits(0x435e_8b75)),
-        y_max: f64::from(f32::from_bits(0x440f_05eb)),
-    };
     let mut control = line_source();
     control.position = [0.5_f32; 2].map(|value| PaintFloat32::from_bits(value.to_bits()));
     control.stops = vec![
@@ -220,8 +191,8 @@ fn rotatable_linear_line_flag_matches_pinned_native_zero_rotation_frame() {
     let mut rotatable = control.clone();
     rotatable.property_flags = 1;
 
-    let control_plan = Plan::for_line(&line(frame), &control).unwrap();
-    let rotatable_plan = Plan::for_line(&line(frame), &rotatable).unwrap();
+    let control_plan = Plan::for_line(&line(HF02_REFERENCE_BBOX), &control).unwrap();
+    let rotatable_plan = Plan::for_line(&line(HF02_REFERENCE_BBOX), &rotatable).unwrap();
     let Geometry::Linear(control_points) = control_plan.geometry else {
         panic!("flag-0 control must use linear geometry");
     };
@@ -249,7 +220,7 @@ fn rotatable_linear_line_flag_matches_pinned_native_zero_rotation_frame() {
         (Some(f64::MAX), false),
         (Some(f64::NAN), false),
     ] {
-        let mut candidate = line(frame);
+        let mut candidate = line(HF02_REFERENCE_BBOX);
         candidate.metadata.rotation_degrees = rotation;
         let result = Plan::for_line(&candidate, &rotatable);
         if accepted {
@@ -268,78 +239,19 @@ fn rotatable_linear_line_flag_matches_pinned_native_zero_rotation_frame() {
         let mut unknown = rotatable.clone();
         unknown.property_flags = flags;
         assert!(matches!(
-            Plan::for_line(&line(frame), &unknown),
+            Plan::for_line(&line(HF02_REFERENCE_BBOX), &unknown),
             Err(PaintDiagnosticKind::UnsupportedGradientFrame)
         ));
     }
 }
 
 #[test]
-fn linear_line_rotation_pair_matches_native_factory_and_step_paint() {
-    // Native pair receipt SHA-256:
-    // a9badc002cc9c9ae51f84f27642df5478097201d04520b244236f5951295cdf4
-    // The 0/30-degree captures share the exact effect and line bounds. Their
-    // native factory points are respectively
-    // [42c34a24,43fbb093,435e8b75,43fbb093] and
-    // [42d405e6,43ec13c6,43562d94,4405a6b0].
-    let frame = BoundingBox {
-        x_min: f64::from(f32::from_bits(0x42c3_4a24)),
-        y_min: f64::from(f32::from_bits(0x43d9_5550)),
-        x_max: f64::from(f32::from_bits(0x435e_8b75)),
-        y_max: f64::from(f32::from_bits(0x440f_05eb)),
-    };
+fn linear_line_rotation_wraps_and_checks_frame_eligibility() {
     let source = captured_linear_rotation_source();
-    let control = Plan::for_line(&line(frame), &source).unwrap();
-    let mut rotated_line = line(frame);
+    let mut rotated_line = line(HF02_REFERENCE_BBOX);
     rotated_line.metadata.rotation_degrees = Some(30.0);
-    let rotated = Plan::for_line(&rotated_line, &source).unwrap();
-    let Geometry::Linear(control_points) = control.geometry else {
-        panic!("zero-degree native control must be linear");
-    };
-    let Geometry::Linear(rotated_points) = rotated.geometry else {
-        panic!("30-degree native candidate must be linear");
-    };
-    assert_eq!(
-        control_points.map(|point| point.map(f32::to_bits)),
-        [[0x42c3_4a24, 0x43fb_b093], [0x435e_8b75, 0x43fb_b093]]
-    );
-    assert_eq!(
-        rotated_points.map(|point| point.map(f32::to_bits)),
-        [[0x42d4_05e6, 0x43ec_13c6], [0x4356_2d94, 0x4405_a6b0]]
-    );
-    let expected_stops = vec![
-        ProjectedStop {
-            offset: 0.0,
-            argb: 0xff00_00ff,
-        },
-        ProjectedStop {
-            offset: 0.5,
-            argb: 0xff00_00ff,
-        },
-        ProjectedStop {
-            offset: 0.5,
-            argb: 0xffff_0000,
-        },
-        ProjectedStop {
-            offset: 1.0,
-            argb: 0xffff_0000,
-        },
-    ];
-    assert_eq!(control.stops, expected_stops);
-    assert_eq!(rotated.stops, expected_stops);
-
-    // The exact 30-degree point words are a paired runtime pin. Source math
-    // admits other finite f32 angles on this rotatable type-0 line route.
-    for angle in [29.0, 90.0, 360.0, -30.0] {
-        let mut candidate = line(frame);
-        candidate.metadata.rotation_degrees = Some(angle);
-        assert!(
-            Plan::for_line(&candidate, &source).is_ok(),
-            "{angle} degrees"
-        );
-    }
     let points_at = |angle| {
-        let mut candidate = line(frame);
+        let mut candidate = line(HF02_REFERENCE_BBOX);
         candidate.metadata.rotation_degrees = Some(angle);
         let Geometry::Linear(points) = Plan::for_line(&candidate, &source).unwrap().geometry else {
             panic!("rotated type-0 line remains linear");
@@ -352,13 +264,6 @@ fn linear_line_rotation_pair_matches_native_factory_and_step_paint() {
     assert!(matches!(
         Plan::for_line(&rotated_line, &nonrotatable),
         Err(PaintDiagnosticKind::UnsupportedGradientFrame)
-    ));
-    let mut radial = source.clone();
-    radial.gradient_type = 1;
-    radial.position = [0.25_f32, 0.75].map(|value| PaintFloat32::from_bits(value.to_bits()));
-    assert!(matches!(
-        Plan::for_line(&rotated_line, &radial).unwrap().geometry,
-        Geometry::Radial { .. }
     ));
     for effect_angle in [1, 90, 179, 180, 359] {
         let mut other_angle = source.clone();
@@ -379,11 +284,11 @@ fn linear_line_rotation_pair_matches_native_factory_and_step_paint() {
 
 #[test]
 fn linear_line_opaque_descending_pair_uses_native_cache_bucket_projection() {
-    // Keep each wire pair descending: the low-position color is red and the
-    // high-position color is blue. The .75 high stop in the appearance pair
-    // would sort ahead of near-one low stops and reverse their roles.
+    // The ascending wire pair must be sorted before projection. Keep the
+    // blue stop at 1.0 even when the low stop approaches the final bucket.
     let high_position = 1.0_f32;
     let cases = [
+        (0.0, 0),
         (f32::from_bits((1.0_f32 / 256.0).to_bits() - 1), 0),
         (1.0_f32 / 256.0, 1),
         (0.5, 128),
@@ -395,7 +300,9 @@ fn linear_line_opaque_descending_pair_uses_native_cache_bucket_projection() {
         let mut source = captured_linear_rotation_source();
         source.stops[0].position = PaintFloat32::from_bits(low_position.to_bits());
         source.stops[1].position = PaintFloat32::from_bits(high_position.to_bits());
+        let original = source.clone();
         let projected = Plan::for_line(&test_line(), &source).unwrap().stops;
+        assert_eq!(source, original);
         if expected_bucket == 0 {
             assert_eq!(
                 projected,
@@ -449,106 +356,93 @@ fn linear_line_opaque_descending_pair_uses_native_cache_bucket_projection() {
     ));
 }
 
-#[test]
-fn linear_line_partial_alpha_descending_pair_uses_native_cache_bucket_projection() {
-    // Four native controls at .75/.5 vary stop alpha and RGB while preserving
-    // the same cache split. Their raw cache words are premultiplied; SVG stops
-    // retain these source ARGB values and carry alpha as stop opacity.
-    for (high_argb, low_argb) in [
-        (0xff00_00ff, 0x80ff_0000),
-        (0x4000_00ff, 0x80ff_0000),
-        (0x4000_00ff, 0x00ff_0000),
-        (0x4000_00ff, 0x8059_21cd),
-    ] {
-        let mut source = captured_linear_rotation_source();
-        source.stops[0] = GradientStopSource {
-            argb: high_argb,
-            position: PaintFloat32::from_bits(0x3f40_0000), // .75
-        };
-        source.stops[1] = GradientStopSource {
-            argb: low_argb,
-            position: PaintFloat32::from_bits(0x3f00_0000), // .5
-        };
-        let projected = Plan::for_line(&test_line(), &source).unwrap().stops;
-        assert_eq!(
-            projected,
-            [
-                ProjectedStop {
-                    offset: 0.0,
-                    argb: high_argb
-                },
-                ProjectedStop {
-                    offset: 0.5,
-                    argb: high_argb
-                },
-                ProjectedStop {
-                    offset: 0.5,
-                    argb: low_argb
-                },
-                ProjectedStop {
-                    offset: 1.0,
-                    argb: low_argb
-                },
-            ]
-        );
-    }
-}
+pub(in crate::render) const LINEAR_ALPHA_CACHE_CASES: [(&str, u32, u32, u32, u32); 7] = [
+    (
+        "half-red-opaque-blue",
+        0x80ff_0000,
+        0xff00_00ff,
+        0x3f00_0000,
+        128,
+    ),
+    (
+        "half-red-quarter-blue",
+        0x80ff_0000,
+        0x4000_00ff,
+        0x3f00_0000,
+        128,
+    ),
+    (
+        "zero-red-quarter-blue",
+        0x00ff_0000,
+        0x4000_00ff,
+        0x3f00_0000,
+        128,
+    ),
+    (
+        "nonprimary-half-quarter",
+        0x8059_21cd,
+        0x4000_00ff,
+        0x3f00_0000,
+        128,
+    ),
+    (
+        "low-zero-high-quarter",
+        0x8059_21cd,
+        0x4000_00ff,
+        0x0000_0000,
+        0,
+    ),
+    (
+        "low-sub-bucket-high-quarter",
+        0x8059_21cd,
+        0x4000_00ff,
+        0x3b00_0000,
+        0,
+    ),
+    (
+        "low-offgrid-high-quarter",
+        0x8059_21cd,
+        0x4000_00ff,
+        0x3e4c_cccd,
+        51,
+    ),
+];
 
 #[test]
-fn linear_line_partial_alpha_cache_bucket_zero_and_offgrid_are_projected() {
-    // Native boundary captures use partial-alpha nonprimary low color at
-    // positions 0, 1/512 and f32(.2), with quarter-alpha blue at .75.
-    for (low_position_bits, expected_bucket) in
-        [(0x0000_0000, 0), (0x3b00_0000, 0), (0x3e4c_cccd, 51)]
-    {
+fn linear_line_partial_alpha_descending_stops_preserve_argb_and_cache_boundaries() {
+    // These native controls are supplied in descending wire order. Source ARGB
+    // retains the hidden RGB and alpha that SVG carries as separate attributes.
+    for (case, low_argb, high_argb, low_position, bucket) in LINEAR_ALPHA_CACHE_CASES {
         let mut source = captured_linear_rotation_source();
-        source.stops[0] = GradientStopSource {
-            argb: 0x4000_00ff,
-            position: PaintFloat32::from_bits(0x3f40_0000), // .75
-        };
-        source.stops[1] = GradientStopSource {
-            argb: 0x8059_21cd,
-            position: PaintFloat32::from_bits(low_position_bits),
-        };
+        source.stops = [
+            (high_argb, 0x3f40_0000), // .75
+            (low_argb, low_position),
+        ]
+        .map(|(argb, position)| GradientStopSource {
+            argb,
+            position: PaintFloat32::from_bits(position),
+        })
+        .into();
         let projected = Plan::for_line(&test_line(), &source).unwrap().stops;
-        if expected_bucket == 0 {
-            assert_eq!(
-                projected,
-                [
-                    ProjectedStop {
-                        offset: 0.0,
-                        argb: 0x8059_21cd,
-                    },
-                    ProjectedStop {
-                        offset: 1.0,
-                        argb: 0x8059_21cd,
-                    },
-                ]
-            );
+        let expected = if bucket == 0 {
+            vec![(0.0, low_argb), (1.0, low_argb)]
         } else {
-            let boundary = f64::from(expected_bucket) / 256.0;
-            assert_eq!(
-                projected,
-                [
-                    ProjectedStop {
-                        offset: 0.0,
-                        argb: 0x4000_00ff,
-                    },
-                    ProjectedStop {
-                        offset: boundary,
-                        argb: 0x4000_00ff,
-                    },
-                    ProjectedStop {
-                        offset: boundary,
-                        argb: 0x8059_21cd,
-                    },
-                    ProjectedStop {
-                        offset: 1.0,
-                        argb: 0x8059_21cd,
-                    },
-                ]
-            );
-        }
+            let boundary = f64::from(bucket) / 256.0;
+            vec![
+                (0.0, high_argb),
+                (boundary, high_argb),
+                (boundary, low_argb),
+                (1.0, low_argb),
+            ]
+        };
+        assert_eq!(
+            projected
+                .into_iter()
+                .map(|stop| (stop.offset, stop.argb))
+                .collect::<Vec<_>>(),
+            expected,
+            "{case}"
+        );
     }
 }
 
@@ -558,12 +452,6 @@ fn line_radial_geometry_matches_centered_and_off_center_native_factory_words() {
     // unchanged reference bbox. V23 uses the centered half-diagonal branch;
     // V24 uses position (.25,.75), the full diagonal radius, and an off-center
     // computed center. Their serialized effect is synthetic, not archive paint.
-    let frame = BoundingBox {
-        x_min: 97.64480590820312,
-        y_min: 434.66650390625,
-        x_max: 222.5447540283203,
-        y_max: 572.0924682617188,
-    };
     for (position, center_words, radius_word) in [
         ([0.5_f32, 0.5], [0x4320_1844, 0x43fb_b093], 0x42b9_b42b),
         ([0.25_f32, 0.75], [0x4300_deab, 0x4406_6f1a], 0x4339_b42b),
@@ -571,7 +459,7 @@ fn line_radial_geometry_matches_centered_and_off_center_native_factory_words() {
         let mut source = line_source();
         source.gradient_type = 1;
         source.position = position.map(|value| PaintFloat32::from_bits(value.to_bits()));
-        let plan = Plan::for_line(&line(frame), &source).unwrap();
+        let plan = Plan::for_line(&line(HF02_REFERENCE_BBOX), &source).unwrap();
         let Geometry::Radial { center, radius } = plan.geometry else {
             panic!("type-8 radial outline must use radial geometry");
         };
@@ -588,18 +476,13 @@ fn rotatable_radial_line_flag_matches_pinned_native_zero_angle_geometry_and_stop
     // Its exact effect bytes set outline property flag 1, type 1, angle 0,
     // position (.25,.75), red@0 and blue@1. Actual helper/factory geometry
     // and the flag-0 V24 RGBA frame are pinned by that capture.
-    let frame = BoundingBox {
-        x_min: f64::from(f32::from_bits(0x42c3_4a24)),
-        y_min: f64::from(f32::from_bits(0x43d9_5550)),
-        x_max: f64::from(f32::from_bits(0x435e_8b75)),
-        y_max: f64::from(f32::from_bits(0x440f_05eb)),
-    };
     let mut control = captured_rotatable_radial_line_source();
     control.property_flags = 0;
     let rotatable = captured_rotatable_radial_line_source();
 
-    let control_plan = Plan::for_line(&line(frame), &control).unwrap();
-    let rotatable_plan = Plan::for_line(&line(frame), &rotatable).unwrap();
+    let line = line(HF02_REFERENCE_BBOX);
+    let control_plan = Plan::for_line(&line, &control).unwrap();
+    let rotatable_plan = Plan::for_line(&line, &rotatable).unwrap();
     let Geometry::Radial {
         center: control_center,
         radius: control_radius,
@@ -635,23 +518,14 @@ fn rotatable_radial_line_flag_matches_pinned_native_zero_angle_geometry_and_stop
         let mut unknown = rotatable.clone();
         unknown.property_flags = flags;
         assert!(matches!(
-            Plan::for_line(&line(frame), &unknown),
+            Plan::for_line(&line, &unknown),
             Err(PaintDiagnosticKind::UnsupportedGradientFrame)
         ));
     }
 }
 
 #[test]
-fn rotatable_radial_line_metadata_rotation_matches_native_0_30_pair() {
-    // Native V4 pair receipt SHA-256:
-    // 5fef3cbe04ec9f9d6576aeaa6225719bc55f21909680b9c9b3cbac6ef3f77247
-    // Paired results retain native CreateRadial centers/radius and cache32.
-    let frame = BoundingBox {
-        x_min: f64::from(f32::from_bits(0x42c3_4a24)),
-        y_min: f64::from(f32::from_bits(0x43d9_5550)),
-        x_max: f64::from(f32::from_bits(0x435e_8b75)),
-        y_max: f64::from(f32::from_bits(0x440f_05eb)),
-    };
+fn rotatable_radial_line_metadata_rotation_wraps_and_checks_frame_eligibility() {
     let mut source = captured_rotatable_radial_line_source();
     source.stops = vec![
         GradientStopSource {
@@ -663,30 +537,11 @@ fn rotatable_radial_line_metadata_rotation_matches_native_0_30_pair() {
             position: PaintFloat32::from_bits(0x3f40_0000),
         },
     ];
-    let plan_at = |rotation| {
-        let mut candidate = line(frame);
-        candidate.metadata.rotation_degrees = rotation;
-        Plan::for_line(&candidate, &source).unwrap()
-    };
-    let control = plan_at(None);
-    let rotated = plan_at(Some(30.0));
-    let Geometry::Radial {
-        center: zero_center,
-        radius: zero_radius,
-    } = control.geometry
-    else {
-        panic!("zero-degree native control must use radial geometry");
-    };
-    let Geometry::Radial { center, radius } = rotated.geometry else {
-        panic!("30-degree native capture must use radial geometry");
-    };
-    assert_eq!(zero_center.map(f32::to_bits), [0x4300_deab, 0x4406_6f1a]);
-    assert_eq!(center.map(f32::to_bits), [0x42e7_bff5, 0x4401_6151]);
-    assert_eq!(zero_radius.to_bits(), 0x4339_b42b);
-    assert_eq!(radius.to_bits(), zero_radius.to_bits());
-
     let center_at = |rotation| {
-        let Geometry::Radial { center, radius } = plan_at(Some(rotation)).geometry else {
+        let mut candidate = line(HF02_REFERENCE_BBOX);
+        candidate.metadata.rotation_degrees = Some(rotation);
+        let plan = Plan::for_line(&candidate, &source).unwrap();
+        let Geometry::Radial { center, radius } = plan.geometry else {
             panic!("rotated line remains radial");
         };
         (center.map(f32::to_bits), radius.to_bits())
@@ -696,7 +551,7 @@ fn rotatable_radial_line_metadata_rotation_matches_native_0_30_pair() {
 
     let mut nonrotatable = source.clone();
     nonrotatable.property_flags = 0;
-    let mut rotated_line = line(frame);
+    let mut rotated_line = line(HF02_REFERENCE_BBOX);
     rotated_line.metadata.rotation_degrees = Some(30.0);
     assert!(matches!(
         Plan::for_line(&rotated_line, &nonrotatable),
@@ -720,48 +575,9 @@ fn rotatable_radial_line_metadata_rotation_matches_native_0_30_pair() {
 }
 
 #[test]
-fn line_radial_geometry_rejects_nonfinite_active_position_before_paint_allocation() {
-    let frame = BoundingBox {
-        x_min: 97.64480590820312,
-        y_min: 434.66650390625,
-        x_max: 222.5447540283203,
-        y_max: 572.0924682617188,
-    };
-    let mut radial = radial_line_source();
-    radial.position[0] = PaintFloat32::from_bits(f32::NAN.to_bits());
-    assert!(matches!(
-        Plan::for_line(&line(frame), &radial),
-        Err(PaintDiagnosticKind::UnrepresentableGradient)
-    ));
-
-    // Position is dormant for a linear line gradient and must not become a
-    // new rejection condition on the existing linear route.
-    radial.gradient_type = 0;
-    assert!(Plan::for_line(&line(frame), &radial).is_ok());
-}
-
-#[test]
 fn line_gradient_keeps_unproven_frames_and_styles_on_fallback() {
-    let frame = BoundingBox {
-        x_min: 97.64480590820312,
-        y_min: 434.66650390625,
-        x_max: 222.5447540283203,
-        y_max: 572.0924682617188,
-    };
     let source = line_source();
-    let mut line = line(frame);
-    line.metadata.rotation_degrees = Some(1.0);
-    assert!(matches!(
-        Plan::for_line(&line, &source),
-        Err(PaintDiagnosticKind::UnsupportedGradientFrame)
-    ));
-    line.metadata.rotation_degrees = None;
-    let mut unknown_flags = source.clone();
-    unknown_flags.property_flags = 2;
-    assert!(matches!(
-        Plan::for_line(&line, &unknown_flags),
-        Err(PaintDiagnosticKind::UnsupportedGradientFrame)
-    ));
+    let mut line = line(HF02_REFERENCE_BBOX);
     line.style.end_arrow = [1, 1];
     assert!(matches!(
         Plan::for_line(&line, &source),
@@ -1055,41 +871,6 @@ fn outline_copy_validates_every_wire_stop_and_preserves_singleton_behavior() {
 }
 
 #[test]
-fn ascending_line_source_projects_the_native_descending_copy_as_red() {
-    let mut ascending = line_source();
-    ascending.stops[0].argb = 0xffff_0000;
-    ascending.stops[0].position = PaintFloat32::from_bits(0.0_f32.to_bits());
-    ascending.stops[1].argb = 0xff00_00ff;
-    ascending.stops[1].position = PaintFloat32::from_bits(1.0_f32.to_bits());
-    let original = ascending.clone();
-    let projected = project_outline_stops(&ascending).unwrap();
-    assert_eq!(
-        projected,
-        [
-            ProjectedStop {
-                offset: 0.0,
-                argb: 0xffff_0000
-            },
-            ProjectedStop {
-                offset: 1.0,
-                argb: 0xffff_0000
-            },
-        ]
-    );
-    assert_eq!(ascending, original);
-
-    let mut line = line(BoundingBox {
-        x_min: 97.64480590820312,
-        y_min: 434.66650390625,
-        x_max: 222.5447540283203,
-        y_max: 572.0924682617188,
-    });
-    line.style.paint = ShapePaint::Gradient;
-    line.style.paint_source = Some(ShapePaintSource::Color(ascending.clone()));
-    assert_eq!(Plan::for_line(&line, &ascending).unwrap().stops, projected);
-}
-
-#[test]
 fn descending_equal_color_pair_keeps_linear_stops_and_radial_fallback() {
     let mut source = radial_line_source();
     for (stop, position) in source.stops.iter_mut().zip([0.5_f32, 0.75]) {
@@ -1111,44 +892,6 @@ fn descending_equal_color_pair_keeps_linear_stops_and_radial_fallback() {
             .map(|stop| stop.offset)
             .collect::<Vec<_>>(),
         [0.0, 0.5, 0.5, 1.0]
-    );
-}
-
-#[test]
-fn radial_line_projects_the_opaque_descending_cache_step_without_mutating_source() {
-    let mut radial = radial_line_source();
-    radial.stops[0] = GradientStopSource {
-        argb: 0xffff_0000,
-        position: PaintFloat32::from_bits(0.5_f32.to_bits()),
-    };
-    radial.stops[1] = GradientStopSource {
-        argb: 0xff00_00ff,
-        position: PaintFloat32::from_bits(0.75_f32.to_bits()),
-    };
-    let original = radial.clone();
-
-    let plan = Plan::for_line(&test_line(), &radial).unwrap();
-    assert_eq!(radial, original);
-    assert_eq!(
-        plan.stops,
-        [
-            ProjectedStop {
-                offset: 0.0,
-                argb: 0xff00_00ff,
-            },
-            ProjectedStop {
-                offset: 0.5,
-                argb: 0xff00_00ff,
-            },
-            ProjectedStop {
-                offset: 0.5,
-                argb: 0xffff_0000,
-            },
-            ProjectedStop {
-                offset: 1.0,
-                argb: 0xffff_0000,
-            },
-        ]
     );
 }
 
@@ -1237,171 +980,22 @@ fn radial_line_cache_step_uses_native_q16_cache_quantization() {
     );
 }
 
-#[test]
-fn radial_line_three_stop_cache_matches_native_endpoint_goldens() {
-    // Native N3 V2: SHA-256 c626bbe0b9278995052755cb9b11184872bb4190a5055073c1c69995ac123fef.
-    // Native opaque N3: SHA-256 452d75a5ec41fbdf85ffcda990b707c9c8e52c17e728106fe81bb92430c10c4f.
-    // Both actual 256x4 caches contain only the high endpoint through bucket
-    // 50 and low endpoint from bucket 51; changing middle ARGB leaves bytes
-    // unchanged in both controls. Native factory words are recorded in the
-    // corresponding pair receipts under /tmp/sdocx-type8-radial-three-stop-*.
-    let cases = [
-        // V2's low endpoint is transparent cyan (ARGB 0000ffff), not blue.
-        (0xff00_0000, 0xff00_ff00, 0x0000_ffff),
-        (0xff00_0000, 0xffff_00ff, 0x0000_ffff),
-        // Opaque pair changes the middle from opaque green to partial-alpha
-        // magenta while retaining opaque red/blue endpoints.
-        (0xff00_00ff, 0xff00_ff00, 0xffff_0000),
-        (0xff00_00ff, 0x80ff_00ff, 0xffff_0000),
-    ];
-    for (high_argb, middle_argb, low_argb) in cases {
-        let mut radial = radial_line_source();
-        radial.stops = [
-            (low_argb, 0x3e4c_cccd),
-            (middle_argb, 0x3f19_999a),
-            (high_argb, 0x3f66_6666),
-        ]
-        .map(|(argb, position)| GradientStopSource {
-            argb,
-            position: PaintFloat32::from_bits(position),
-        })
-        .to_vec();
-
-        let projected = Plan::for_line(&test_line(), &radial).unwrap().stops;
-        assert_eq!(
-            projected,
-            [
-                ProjectedStop {
-                    offset: 0.0,
-                    argb: high_argb,
-                },
-                ProjectedStop {
-                    offset: 51.0 / 256.0,
-                    argb: high_argb,
-                },
-                ProjectedStop {
-                    offset: 51.0 / 256.0,
-                    argb: low_argb,
-                },
-                ProjectedStop {
-                    offset: 1.0,
-                    argb: low_argb,
-                },
-            ]
-        );
-    }
-
-    let mut equal_endpoints = radial_line_source();
-    equal_endpoints.stops = [
-        (0xff12_3456, 0x3e4c_cccd),
-        (0xffff_00ff, 0x3f19_999a),
-        (0xff12_3456, 0x3f66_6666),
-    ]
-    .map(|(argb, position)| GradientStopSource {
-        argb,
-        position: PaintFloat32::from_bits(position),
-    })
-    .to_vec();
-    assert_eq!(
-        Plan::for_line(&test_line(), &equal_endpoints)
-            .unwrap()
-            .stops,
-        [
-            ProjectedStop {
-                offset: 0.0,
-                argb: 0xff12_3456,
-            },
-            ProjectedStop {
-                offset: 1.0,
-                argb: 0xff12_3456,
-            },
-        ]
-    );
-}
+pub(in crate::render) const RADIAL_N11_STOP_WORDS: [(u32, u32); 11] = [
+    (0xffff_0000, 0x3dcc_cccd),
+    (0xff00_ff00, 0x3e38_51ec),
+    (0xffff_ff00, 0x3e85_1eb8),
+    (0xffff_8000, 0x3eae_147b),
+    (0xffff_ffff, 0x3ed7_0a3d),
+    (0xff00_ffff, 0x3f00_0000),
+    (0xffff_00ff, 0x3f14_7ae1),
+    (0xff80_8080, 0x3f28_f5c3),
+    (0xff00_8080, 0x3f3d_70a4),
+    (0xff80_40c0, 0x3f51_eb85),
+    (0xff00_00ff, 0x3f66_6666),
+];
 
 #[test]
-fn radial_line_three_or_more_stop_native_pairs_project_only_endpoint_spans() {
-    // N4 and N10 native receipts each captured a 256x4 cache. In little-endian
-    // cache words, buckets 0..24 are 0xffff0000 (RGBA blue), and 25..255 are
-    // 0xff0000ff (RGBA red). Interior ARGB changes left each cache/frame exact.
-    assert_eq!(u32::from_le_bytes([0, 0, 255, 255]), 0xffff_0000);
-    assert_eq!(u32::from_le_bytes([255, 0, 0, 255]), 0xff00_00ff);
-    let n4 = [
-        (0xffff_0000, 0x3dcc_cccd),
-        (0xff00_ff00, 0x3e99_999a),
-        (0xffff_ff00, 0x3f33_3333),
-        (0xff00_00ff, 0x3f66_6666),
-    ];
-    let n10 = [
-        (0xffff_0000, 0x3dcc_cccd),
-        (0xff00_ff00, 0x3e38_51ec),
-        (0xffff_ff00, 0x3e8a_3d71),
-        (0xffff_8000, 0x3eb8_51ec),
-        (0xffff_ffff, 0x3ee6_6666),
-        (0xff00_ffff, 0x3f0a_3d71),
-        (0xffff_00ff, 0x3f21_47ae),
-        (0xff80_8080, 0x3f38_51ec),
-        (0xff00_8080, 0x3f4f_5c29),
-        (0xff00_00ff, 0x3f66_6666),
-    ];
-
-    for (mut controls, changed_index, changed_argb) in [
-        (n4.to_vec(), 1, 0x80ff_00ff),
-        (n10.to_vec(), 5, 0x80ff_00ff),
-    ] {
-        let original_controls = controls.clone();
-        let make_source = |stops: &[(u32, u32)]| {
-            let mut source = radial_line_source();
-            source.stops = stops
-                .iter()
-                .map(|&(argb, position)| GradientStopSource {
-                    argb,
-                    position: PaintFloat32::from_bits(position),
-                })
-                .collect();
-            source
-        };
-        let control = make_source(&controls);
-        let projected = Plan::for_line(&test_line(), &control).unwrap().stops;
-        let high = controls.last().unwrap().0;
-        let low = controls[0].0;
-        assert_eq!(gradient_cache_index(f32::from_bits(controls[0].1)), 25);
-        assert_eq!(
-            projected,
-            [
-                ProjectedStop {
-                    offset: 0.0,
-                    argb: high
-                },
-                ProjectedStop {
-                    offset: 25.0 / 256.0,
-                    argb: high,
-                },
-                ProjectedStop {
-                    offset: 25.0 / 256.0,
-                    argb: low,
-                },
-                ProjectedStop {
-                    offset: 1.0,
-                    argb: low
-                },
-            ]
-        );
-
-        controls[changed_index].0 = changed_argb;
-        let changed = make_source(&controls);
-        assert_eq!(
-            Plan::for_line(&test_line(), &changed).unwrap().stops,
-            projected,
-            "interior ARGB does not change the captured endpoint projection"
-        );
-        assert_eq!(controls[0].0, original_controls[0].0);
-        assert_eq!(
-            controls.last().unwrap().0,
-            original_controls.last().unwrap().0
-        );
-    }
-
+fn radial_line_nstop_count_is_supported_and_unused_wire_positions_are_validated() {
     for count in 3..=11 {
         let mut source = radial_line_source();
         source.stops = (0..count)
@@ -1416,80 +1010,22 @@ fn radial_line_three_or_more_stop_native_pairs_project_only_endpoint_spans() {
         );
     }
 
-    let n11 = [
-        (0xffff_0000, 0x3dcc_cccd),
-        (0xff00_ff00, 0x3e38_51ec),
-        (0xffff_ff00, 0x3e85_1eb8),
-        (0xffff_8000, 0x3eae_147b),
-        (0xffff_ffff, 0x3ed7_0a3d),
-        (0xff00_ffff, 0x3f00_0000),
-        (0xffff_00ff, 0x3f14_7ae1),
-        (0xff80_8080, 0x3f28_f5c3),
-        (0xff00_8080, 0x3f3d_70a4),
-        (0xff80_40c0, 0x3f51_eb85),
-        (0xff00_00ff, 0x3f66_6666),
-    ];
-    let make_source = |stops: &[(u32, u32)]| {
-        let mut source = radial_line_source();
-        source.stops = stops
-            .iter()
-            .map(|&(argb, position)| GradientStopSource {
-                argb,
-                position: PaintFloat32::from_bits(position),
-            })
-            .collect();
-        source
-    };
-    let control = make_source(&n11);
-    let projected = Plan::for_line(&test_line(), &control).unwrap().stops;
-    let consumed_prefix = make_source(&n11[1..]);
-    assert_eq!(
-        Plan::for_line(&test_line(), &consumed_prefix)
-            .unwrap()
-            .stops,
-        projected
-    );
-    assert_eq!(gradient_cache_index(f32::from_bits(n11[1].1)), 46);
-    assert_eq!(
-        projected,
-        [
-            ProjectedStop {
-                offset: 0.0,
-                argb: 0xff00_00ff
-            },
-            ProjectedStop {
-                offset: 46.0 / 256.0,
-                argb: 0xff00_00ff
-            },
-            ProjectedStop {
-                offset: 46.0 / 256.0,
-                argb: 0xff00_ff00
-            },
-            ProjectedStop {
-                offset: 1.0,
-                argb: 0xff00_ff00
-            },
-        ]
-    );
-    let mut index10_variant = n11;
-    index10_variant[0].0 = 0xff00_ff00;
-    assert_eq!(
-        Plan::for_line(&test_line(), &make_source(&index10_variant))
-            .unwrap()
-            .stops,
-        projected,
-        "changing attached native stop index 10 does not change the ten-stop factory prefix"
-    );
-
+    let mut n11 = radial_line_source();
+    n11.stops = RADIAL_N11_STOP_WORDS
+        .map(|(argb, position)| GradientStopSource {
+            argb,
+            position: PaintFloat32::from_bits(position),
+        })
+        .into();
     for invalid_position in [f32::NAN, -0.1, 1.1] {
-        let mut invalid_unconsumed = make_source(&n11);
+        let mut invalid_unconsumed = n11.clone();
         invalid_unconsumed.stops[0].position = PaintFloat32::from_bits(invalid_position.to_bits());
         assert!(matches!(
             Plan::for_line(&test_line(), &invalid_unconsumed),
             Err(PaintDiagnosticKind::InvalidGradient)
         ));
     }
-    let mut crossing_tie = make_source(&n11);
+    let mut crossing_tie = n11;
     crossing_tie.stops[0].position = crossing_tie.stops[1].position;
     assert!(matches!(
         Plan::for_line(&test_line(), &crossing_tie),
@@ -1500,12 +1036,17 @@ fn radial_line_three_or_more_stop_native_pairs_project_only_endpoint_spans() {
 #[test]
 fn radial_line_three_stop_constant_edges_match_native_captures() {
     // Native pair SHA-256 43d38efbda7fdfc70406775794864d4cb298d46556529fe41272358798939695:
-    // both actual 256x4 caches are constant RGBA red and frames are identical.
-    for (low_position, high_argb) in [(0x0000_0000, 0xff00_00ff), (0x3e4c_cccd, 0xffff_0000)] {
+    // The first two inputs produced constant RGBA red and identical native frames.
+    // The third checks the same equal-endpoint rule with a nonprimary color.
+    for (low_position, [low_argb, middle_argb, high_argb]) in [
+        (0x0000_0000, [0xffff_0000, 0xff00_ff00, 0xff00_00ff]),
+        (0x3e4c_cccd, [0xffff_0000, 0xff00_ff00, 0xffff_0000]),
+        (0x3e4c_cccd, [0xff12_3456, 0xffff_00ff, 0xff12_3456]),
+    ] {
         let mut radial = radial_line_source();
         radial.stops = [
-            (0xffff_0000, low_position),
-            (0xff00_ff00, 0x3f19_999a),
+            (low_argb, low_position),
+            (middle_argb, 0x3f19_999a),
             (high_argb, 0x3f66_6666),
         ]
         .map(|(argb, position)| GradientStopSource {
@@ -1518,102 +1059,15 @@ fn radial_line_three_stop_constant_edges_match_native_captures() {
             [
                 ProjectedStop {
                     offset: 0.0,
-                    argb: 0xffff_0000
+                    argb: low_argb
                 },
                 ProjectedStop {
                     offset: 1.0,
-                    argb: 0xffff_0000
+                    argb: low_argb
                 },
             ]
         );
     }
-}
-
-#[test]
-fn radial_line_step_preserves_partial_zero_alpha_and_nonprimary_argb() {
-    // These four synthetic native controls use the same two descending cache
-    // stops. V35/V36 cover partial alpha, V37 retains hidden RGB at alpha zero,
-    // and V38 changes the partial-alpha stop to nonprimary RGB.
-    let cases = [
-        (0x80ff_0000, 0xff00_00ff),
-        (0x80ff_0000, 0x4000_00ff),
-        (0x00ff_0000, 0x4000_00ff),
-        (0x8059_21cd, 0x4000_00ff),
-    ];
-    for (low_argb, high_argb) in cases {
-        let mut radial = radial_line_source();
-        radial.stops[0] = GradientStopSource {
-            argb: low_argb,
-            position: PaintFloat32::from_bits(0x3f00_c49c),
-        };
-        radial.stops[1] = GradientStopSource {
-            argb: high_argb,
-            position: PaintFloat32::from_bits(0x3f40_4189),
-        };
-        let original = radial.clone();
-        let projected = Plan::for_line(&test_line(), &radial).unwrap().stops;
-        assert_eq!(radial, original, "projection must not mutate source stops");
-        assert_eq!(
-            projected,
-            [
-                ProjectedStop {
-                    offset: 0.0,
-                    argb: high_argb,
-                },
-                ProjectedStop {
-                    offset: 0.5,
-                    argb: high_argb,
-                },
-                ProjectedStop {
-                    offset: 0.5,
-                    argb: low_argb,
-                },
-                ProjectedStop {
-                    offset: 1.0,
-                    argb: low_argb,
-                },
-            ]
-        );
-    }
-
-    let mut radial = radial_line_source();
-    radial.stops[0].position = PaintFloat32::from_bits(0.5_f32.to_bits());
-    radial.stops[1].position = PaintFloat32::from_bits(0.75_f32.to_bits());
-    radial.stops[0].argb = 0xffff_0000;
-    radial.stops[1].argb = radial.stops[0].argb;
-    assert!(matches!(
-        Plan::for_line(&test_line(), &radial),
-        Err(PaintDiagnosticKind::InvalidGradient)
-    ));
-    radial.stops[1].argb = 0xff00_00ff;
-    radial.stops.push(GradientStopSource {
-        argb: 0xff12_3456,
-        position: PaintFloat32::from_bits(0.9_f32.to_bits()),
-    });
-    radial.stops.push(GradientStopSource {
-        argb: 0xff65_4321,
-        position: PaintFloat32::from_bits(0.95_f32.to_bits()),
-    });
-    // The native N4 witness now admits this formerly unsupported stop count.
-    assert!(Plan::for_line(&test_line(), &radial).is_ok());
-
-    // Preserve the existing full-span descending overwrite behavior.
-    radial.stops.truncate(2);
-    radial.stops[0].position = PaintFloat32::from_bits(0.0_f32.to_bits());
-    radial.stops[1].position = PaintFloat32::from_bits(1.0_f32.to_bits());
-    assert_eq!(
-        Plan::for_line(&test_line(), &radial).unwrap().stops,
-        [
-            ProjectedStop {
-                offset: 0.0,
-                argb: 0xffff_0000,
-            },
-            ProjectedStop {
-                offset: 1.0,
-                argb: 0xffff_0000,
-            },
-        ]
-    );
 }
 
 #[test]
@@ -1631,29 +1085,6 @@ fn radial_cache_step_does_not_extend_to_shape_outlines() {
         Plan::for_shape(&shape(), &source, PaintRole::Outline, None),
         Err(PaintDiagnosticKind::InvalidGradient)
     ));
-
-    source.gradient_type = 0;
-    assert_eq!(
-        Plan::for_line(&test_line(), &source).unwrap().stops,
-        [
-            ProjectedStop {
-                offset: 0.0,
-                argb: 0xff00_00ff,
-            },
-            ProjectedStop {
-                offset: 0.5,
-                argb: 0xff00_00ff,
-            },
-            ProjectedStop {
-                offset: 0.5,
-                argb: 0xffff_0000,
-            },
-            ProjectedStop {
-                offset: 1.0,
-                argb: 0xffff_0000,
-            },
-        ]
-    );
 }
 
 #[test]

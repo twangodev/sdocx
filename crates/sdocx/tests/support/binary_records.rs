@@ -1,9 +1,35 @@
+#![allow(
+    dead_code,
+    reason = "Each fixture uses a subset of the record encoders."
+)]
+
 pub fn fixed_frame(kind: i16, fixed: &[u8]) -> Vec<u8> {
     frame(kind, &[], fixed, &[])
 }
 
 pub fn frame(kind: i16, field_mask: &[u8], fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
     frame_with_masks(kind, &[], field_mask, fixed, flexible)
+}
+
+pub fn frame_with_numeric_masks(
+    kind: i16,
+    properties: u16,
+    fields: u32,
+    fixed: &[u8],
+    flexible: &[u8],
+) -> Vec<u8> {
+    frame_with_masks(
+        kind,
+        &properties.to_le_bytes(),
+        &fields.to_le_bytes(),
+        fixed,
+        flexible,
+    )
+}
+
+pub fn visible_object_frame(kind: i16, fields: &[u8], fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
+    let visible = u8::from(kind == 0) << 3;
+    frame_with_masks(kind, &[visible], fields, fixed, flexible)
 }
 
 pub fn frame_with_masks(
@@ -25,6 +51,17 @@ pub fn frame_with_masks(
     bytes.extend(field_mask);
     bytes.extend(fixed);
     bytes.extend(flexible);
+    bytes
+}
+
+pub fn coordinate_bytes(values: &[f64]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+pub fn utf16(value: &str) -> Vec<u8> {
+    let length = u16::try_from(value.encode_utf16().count()).unwrap();
+    let mut bytes = length.to_le_bytes().to_vec();
+    bytes.extend(value.encode_utf16().flat_map(u16::to_le_bytes));
     bytes
 }
 

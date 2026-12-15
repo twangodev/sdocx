@@ -112,16 +112,14 @@ fn math_envelopes_preserve_formulas_and_decode_margins_angles_and_plot_reference
 
 #[test]
 fn every_math_field_is_optional_and_truncated_fields_cannot_borrow_later_frames() {
+    let next_frame = frame_with_masks(99, &[], &[], &[0; 1024], &[]);
     for (bit, data) in fields().into_iter().enumerate() {
         decode(&math(&[], &[1 << bit], &[], &data)).unwrap();
-        for length in 0..data.len() {
-            let payload = [
-                math(&[], &[1 << bit], &[], &data[..length]),
-                frame_with_masks(99, &[], &[], &[0; 1024], &[]),
-            ]
-            .concat();
-            assert!(decode(&payload).is_err(), "bit {bit}, length {length}");
-        }
+        support::assert_rejects_truncated_field(bit, &data, |truncated| {
+            let mut payload = math(&[], &[1 << bit], &[], truncated);
+            payload.extend_from_slice(&next_frame);
+            decode(&payload)
+        });
     }
 }
 
@@ -326,21 +324,16 @@ fn plot_records_expose_graph_expressions_and_styles_without_implying_render_supp
 }
 
 #[test]
-fn plot_fields_reject_all_truncated_prefixes_even_with_a_following_frame() {
+fn plot_fields_reject_truncation_even_with_a_following_frame() {
     let limits = ParseLimits::default();
+    let next_frame = frame_with_masks(99, &[], &[], &[0; 512], &[]);
     for (bit, data) in plot_fields().into_iter().enumerate() {
         decode_plot(&plot(&[1 << bit], &data), &limits).unwrap();
-        for length in 0..data.len() {
-            let payload = [
-                plot(&[1 << bit], &data[..length]),
-                frame_with_masks(99, &[], &[], &[0; 512], &[]),
-            ]
-            .concat();
-            assert!(
-                decode_plot(&payload, &limits).is_err(),
-                "bit {bit}, length {length}"
-            );
-        }
+        support::assert_rejects_truncated_field(bit, &data, |truncated| {
+            let mut payload = plot(&[1 << bit], truncated);
+            payload.extend_from_slice(&next_frame);
+            decode_plot(&payload, &limits)
+        });
     }
 }
 

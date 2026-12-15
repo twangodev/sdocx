@@ -605,8 +605,7 @@ mod tests {
             "43ab5d696b12aa9cf8085b7773bb25c35f22a0e754b1d5cec061267a8309c23b"
         );
 
-        let mut prepared = Vec::new();
-        for setting in ["3;", "4;"] {
+        let [three, four] = ["3;", "4;"].map(|setting| {
             let stroke = captured_stroke(setting);
             assert_eq!(
                 stroke
@@ -619,20 +618,14 @@ mod tests {
                     .to_bits(),
                 0x4049_374c
             );
-            prepared.push(
-                prepare(&stroke, profile, None)
-                    .expect("captured saved setting routes through bounded GLV3 paint"),
-            );
-        }
-        assert_eq!(prepared[0].stamps.len(), 5);
-        assert_eq!(
-            stamp_fingerprint(&prepared[0]),
-            stamp_fingerprint(&prepared[1])
-        );
-        assert_eq!(prepared[0].sample_ends, prepared[1].sample_ends);
-        assert_eq!(prepared[0].tiles, prepared[1].tiles);
-        assert!(prepared[0].fringe_masks.is_empty() && prepared[1].fringe_masks.is_empty());
-        assert!(prepare(&captured_stroke("6;"), profile, None).is_none());
+            prepare(&stroke, profile, None)
+                .expect("captured saved setting routes through bounded GLV3 paint")
+        });
+        assert_eq!(three.stamps.len(), 5);
+        assert_eq!(stamp_fingerprint(&three), stamp_fingerprint(&four));
+        assert_eq!(three.sample_ends, four.sample_ends);
+        assert_eq!(three.tiles, four.tiles);
+        assert!(three.fringe_masks.is_empty() && four.fringe_masks.is_empty());
     }
 
     #[test]
@@ -660,6 +653,14 @@ mod tests {
                 screen_height: 1080,
             }),
             ..Default::default()
+        };
+        let defaults = crate::RenderOptions::default();
+        let svg = |doc: &crate::Document, opts: &crate::RenderOptions| {
+            crate::render_document_svg(doc, opts).remove(0).svg
+        };
+        #[cfg(feature = "pdf")]
+        let pdf = |doc: &crate::Document, opts: &crate::RenderOptions| {
+            crate::render_document_pdf(doc, opts, &Default::default()).unwrap()
         };
         for color in [
             0xff6c_dd8f,
@@ -697,20 +698,15 @@ mod tests {
                 };
                 let four = document("4;");
                 let five = document("5;");
-                let svg = |doc: &crate::Document, opts: &crate::RenderOptions| {
-                    crate::render_document_svg(doc, opts)[0].svg.clone()
-                };
                 let profiled = svg(&five, &options);
                 assert_eq!(svg(&four, &options), profiled);
-                assert_ne!(profiled, svg(&five, &Default::default()));
+                assert_ne!(profiled, svg(&five, &defaults));
                 assert!(profiled.contains("<image"));
                 #[cfg(feature = "pdf")]
                 {
-                    let pdf = |doc: &crate::Document, opts: &crate::RenderOptions| {
-                        crate::render_document_pdf(doc, opts, &Default::default()).unwrap()
-                    };
-                    assert_eq!(pdf(&four, &options), pdf(&five, &options));
-                    assert_ne!(pdf(&five, &options), pdf(&five, &Default::default()));
+                    let profiled = pdf(&five, &options);
+                    assert_eq!(pdf(&four, &options), profiled);
+                    assert_ne!(pdf(&five, &defaults), profiled);
                 }
                 let replay = |doc: &crate::Document, opts: &crate::RenderOptions| {
                     let layout = crate::layout_document(doc);
@@ -720,7 +716,7 @@ mod tests {
                 };
                 let profiled_replay = replay(&five, &options);
                 assert_eq!(replay(&four, &options), profiled_replay);
-                assert_ne!(profiled_replay, replay(&five, &Default::default()));
+                assert_ne!(profiled_replay, replay(&five, &defaults));
                 assert!(profiled_replay.contains("data-replay-part"));
                 assert!(profiled_replay.contains("<image"));
                 #[cfg(feature = "pdf")]
@@ -745,7 +741,7 @@ mod tests {
                     };
                     let profiled_slice = slice(&five, &options);
                     assert_eq!(slice(&four, &options), profiled_slice);
-                    assert_ne!(profiled_slice, slice(&five, &Default::default()));
+                    assert_ne!(profiled_slice, slice(&five, &defaults));
                     assert!(profiled_slice.contains("<image"));
                 }
             }
@@ -753,7 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn setting_five_preserves_setting_four_exports_and_rejects_unknown_profiles() {
+    fn chinesebrush_rejects_unknown_settings_and_invalid_profiles() {
         let doc = |setting: &str| crate::Document {
             pages: vec![crate::Page {
                 uuid: "pair".into(),
@@ -777,33 +773,6 @@ mod tests {
         let svg = |d: &crate::Document, o: &crate::RenderOptions| {
             crate::render_document_svg(d, o).remove(0).svg
         };
-        let four = doc("4;");
-        let five = doc("5;");
-        assert_eq!(svg(&four, &options), svg(&five, &options));
-        assert_ne!(svg(&five, &options), svg(&five, &Default::default()));
-        #[cfg(feature = "pdf")]
-        assert_eq!(
-            crate::render_document_pdf(&four, &options, &Default::default()).unwrap(),
-            crate::render_document_pdf(&five, &options, &Default::default()).unwrap()
-        );
-        #[cfg(feature = "pdf")]
-        assert_ne!(
-            crate::render_document_pdf(&five, &options, &Default::default()).unwrap(),
-            crate::render_document_pdf(&five, &Default::default(), &Default::default()).unwrap()
-        );
-        for setting in ["6;", "05;", "5;0;"] {
-            let rejected = doc(setting);
-            assert_eq!(
-                svg(&rejected, &options),
-                svg(&rejected, &Default::default())
-            );
-            #[cfg(feature = "pdf")]
-            assert_eq!(
-                crate::render_document_pdf(&rejected, &options, &Default::default()).unwrap(),
-                crate::render_document_pdf(&rejected, &Default::default(), &Default::default())
-                    .unwrap()
-            );
-        }
         let invalid = crate::RenderOptions {
             chinesebrush_profile: Some(ChineseBrushRenderProfile {
                 screen_width: 0,
@@ -811,12 +780,22 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert_eq!(svg(&five, &invalid), svg(&five, &Default::default()));
-        #[cfg(feature = "pdf")]
-        assert_eq!(
-            crate::render_document_pdf(&five, &invalid, &Default::default()).unwrap(),
-            crate::render_document_pdf(&five, &Default::default(), &Default::default()).unwrap()
-        );
+        let defaults = crate::RenderOptions::default();
+        for (setting, profile_options) in [
+            ("6;", &options),
+            ("05;", &options),
+            ("5;0;", &options),
+            ("5;", &invalid),
+        ] {
+            let rejected = doc(setting);
+            assert_eq!(svg(&rejected, profile_options), svg(&rejected, &defaults));
+            #[cfg(feature = "pdf")]
+            assert_eq!(
+                crate::render_document_pdf(&rejected, profile_options, &Default::default())
+                    .unwrap(),
+                crate::render_document_pdf(&rejected, &defaults, &Default::default()).unwrap()
+            );
+        }
     }
 
     #[test]

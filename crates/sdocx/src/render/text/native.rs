@@ -800,7 +800,7 @@ mod tests {
     use crate::fonts::FontBook;
     use krilla::tagging::TagTree;
     use krilla::{Document, geom::Size, page::PageSettings, text::Glyph};
-    use lopdf::{Object, content::Content};
+    use lopdf::content::Content;
     use std::ops::Range;
 
     #[test]
@@ -879,21 +879,9 @@ mod tests {
         use crate::render::RenderTheme;
 
         let content = crate::RichTextBox {
-            text_area_type: None,
-            bbox: crate::BoundingBox::default(),
-            rotation_degrees: None,
-            text: text.into(),
             color: Some(Color { r: 0, g: 0, b: 0 }),
-            highlight_color: None,
-            underline: false,
             font_size: Some(17.0),
-            runs: Vec::new(),
-            spans: Vec::new(),
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..crate::render::tests::plain_text(text)
         };
         let fonts = FontBook::default();
         let settings = TextSettings::resolved();
@@ -1361,18 +1349,26 @@ mod tests {
     }
 
     #[test]
-    fn bold_pen_width_is_one_quarter_pdf_point_at_each_dpi() {
+    fn bold_uses_a_quarter_point_outline_before_one_selectable_fill_at_each_dpi() {
         for dpi in [72.0_f32, 96.0, 144.0] {
             let mut run = run();
             run.paint.bold = true;
             let pdf = pdf_at_dpi(&block("A", run), dpi);
-            let widths = operations(&pdf)
-                .into_iter()
-                .filter(|operation| operation.operator == "w")
-                .map(|operation| operation.operands[0].as_float().unwrap())
+            let operations = operations(&pdf);
+            let paint = operations
+                .iter()
+                .map(|op| op.operator.as_str())
+                .filter(|name| matches!(*name, "S" | "s" | "BT"))
                 .collect::<Vec<_>>();
-            assert_eq!(widths.len(), 1);
-            assert!((widths[0] * (72.0 / dpi) - 0.25).abs() < 0.000001);
+            assert!(
+                matches!(paint.as_slice(), ["S" | "s", "BT"]),
+                "{dpi} DPI: {paint:?}"
+            );
+            let mut widths = operations.iter().filter(|op| op.operator == "w");
+            let width = widths.next().unwrap().operands[0].as_float().unwrap();
+            assert!(widths.next().is_none());
+            assert!((width * (72.0 / dpi) - 0.25).abs() < 0.000001);
+            assert_eq!(pdf.extract_text(&[1]).unwrap().trim(), "A");
         }
     }
 
@@ -1571,34 +1567,6 @@ mod tests {
             object
                 .as_dict()
                 .is_ok_and(|dictionary| dictionary.has(b"FontFile2"))
-        }));
-    }
-
-    #[test]
-    fn pdf_bold_strokes_before_one_embedded_fill() {
-        let mut run = run();
-        run.paint.bold = true;
-        let pdf = pdf(&block("A", run));
-        assert_eq!(pdf.extract_text(&[1]).unwrap().trim(), "A");
-        let operations = operations(&pdf);
-        let stroke = operations
-            .iter()
-            .position(|operation| matches!(operation.operator.as_str(), "S" | "s"))
-            .unwrap();
-        let text = operations
-            .iter()
-            .position(|operation| operation.operator == "BT")
-            .unwrap();
-        assert!(stroke < text);
-        assert_eq!(
-            operations
-                .iter()
-                .filter(|operation| operation.operator == "BT")
-                .count(),
-            1
-        );
-        assert!(operations.iter().any(|operation| {
-            operation.operator == "w" && matches!(operation.operands.first(), Some(Object::Real(width)) if (*width - 0.25).abs() < 0.00001)
         }));
     }
 

@@ -1,37 +1,27 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 use sdocx::{
-    BoundingBox, Color, Document, DocumentMetadata, Page, PageElement, RenderColorMode,
-    RenderOptions, RichTextBox, RichTextSpan, RichTextSpanType, SpanIntervalType, TextDiagnostic,
+    Color, Document, DocumentMetadata, Page, PageElement, RenderColorMode, RenderOptions,
+    RichTextBox, RichTextSpan, RichTextSpanType, SpanIntervalType, TextDiagnostic,
     TextDiagnosticKind, render_page_svg,
 };
 
 fn text_box(spans: Vec<RichTextSpan>) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 100_000.0,
-            y_max: 100.0,
-        },
-        rotation_degrees: None,
-        text: "A".repeat(10_000),
         color: Some(Color {
             r: 38,
             g: 38,
             b: 38,
         }),
-        highlight_color: None,
-        underline: false,
-        font_size: Some(10.0),
-        runs: Vec::new(),
         spans,
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..text_fixture::plain_text(
+            "A".repeat(10_000),
+            text_fixture::bounds_at_origin(100_000.0, 100.0),
+            10.0,
+        )
     }
 }
 
@@ -104,8 +94,7 @@ fn ten_thousand_style_boundaries_preserve_rendered_output_in_both_themes() {
                 codepoints: vec![65],
             }],
         );
-        let tree = roxmltree::Document::parse(&actual.svg).unwrap();
-        let source = tree
+        let source = actual_tree
             .descendants()
             .filter(|node| node.has_tag_name("tspan"))
             .filter_map(|node| node.text())

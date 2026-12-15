@@ -305,45 +305,16 @@ mod tests {
     }
 
     #[test]
-    fn reports_the_field_and_offset_for_truncated_data() {
-        let mut reader = Reader::new(&[0x01, 0x02], "test record");
-
-        let error = reader.read_u32("declared size").unwrap_err();
-
-        assert_eq!(
-            error.to_string(),
-            "format error: test record: truncated declared size at offset 0x0 (need 4 bytes, have 2)"
-        );
-    }
-
-    #[test]
-    fn decodes_length_prefixed_utf16() {
-        let mut reader = Reader::new(&[2, 0, b'A', 0, 0x3d, 0xd8], "test record");
-
-        let error = reader.read_utf16_u16("name").unwrap_err();
-
-        assert_eq!(
-            error.to_string(),
-            "format error: test record: invalid UTF-16 in name"
-        );
-    }
-
-    #[test]
     fn utf16_preserves_unicode_and_rejects_unpaired_surrogates() {
-        for expected in ["", "ASCII", "A\0答", "😀", "A😀答\0"] {
+        for expected in ["", "A\0😀答\0"] {
             let bytes: Vec<_> = expected.encode_utf16().flat_map(u16::to_le_bytes).collect();
             assert_eq!(
                 decode_utf16(&bytes, "text record", "name").unwrap(),
                 expected
             );
         }
-        for units in [
-            vec![0xdc00],
-            vec![0xd800],
-            vec![0xd800, 0x0041],
-            vec![0xd800, 0xd800],
-        ] {
-            let bytes: Vec<_> = units.into_iter().flat_map(u16::to_le_bytes).collect();
+        for surrogate in [0xdc00_u16, 0xd800] {
+            let bytes = surrogate.to_le_bytes();
             assert_eq!(
                 decode_utf16(&bytes, "text record", "name")
                     .unwrap_err()

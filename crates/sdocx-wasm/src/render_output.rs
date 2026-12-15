@@ -101,6 +101,7 @@ mod tests {
         ));
         let pdf = serde_json::to_value(pdf).unwrap();
         for (report, page_index) in pdf["pages"].as_array().unwrap().iter().zip([2, 0, 2]) {
+            assert!(report.get("paper_page").is_none());
             assert_eq!(report["page_index"], page_index);
             assert_eq!(report["source_page_index"], 7);
             assert_eq!(report["paint_diagnostics"], expected);

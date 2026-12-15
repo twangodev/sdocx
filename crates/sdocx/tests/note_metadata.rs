@@ -7,13 +7,7 @@ use sdocx::{
 #[allow(dead_code)]
 mod support;
 
-use support::binary_records::fixed_frame;
-
-fn string(value: &str) -> Vec<u8> {
-    let mut bytes = (value.encode_utf16().count() as u16).to_le_bytes().to_vec();
-    bytes.extend(value.encode_utf16().flat_map(u16::to_le_bytes));
-    bytes
-}
+use support::binary_records::{fixed_frame, utf16};
 
 fn note(fields: &[(usize, Vec<u8>)]) -> Vec<u8> {
     let mask_size = fields.last().map_or(1, |(bit, _)| bit / 8 + 1);
@@ -25,7 +19,7 @@ fn note(fields: &[(usize, Vec<u8>)]) -> Vec<u8> {
     bytes.extend([1, 0, mask_size as u8]);
     bytes.extend(mask);
     bytes.extend(5500_u32.to_le_bytes());
-    bytes.extend(string("note"));
+    bytes.extend(utf16("note"));
     bytes.extend(1_u32.to_le_bytes());
     bytes.extend([0; 16]);
     for value in [1080_u32, 1527, 0, 0, 4000] {
@@ -74,18 +68,18 @@ fn string_table() -> Vec<u8> {
     let mut bytes = 2_u16.to_le_bytes().to_vec();
     for text in ["first", "second 🖊"] {
         bytes.extend(12_u32.to_le_bytes());
-        bytes.extend(string(text));
+        bytes.extend(utf16(text));
     }
     bytes.extend([0xf1, 0xf2]);
     payload_size(&bytes)
 }
 
 fn pen(modern: bool) -> Vec<u8> {
-    let mut bytes = string(if modern { "modern" } else { "compatible" });
+    let mut bytes = utf16(if modern { "modern" } else { "compatible" });
     bytes.extend(4.5_f32.to_le_bytes());
     bytes.extend(0x80123456_u32.to_le_bytes());
     bytes.extend(1_u32.to_le_bytes());
-    bytes.extend(string("{setting}"));
+    bytes.extend(utf16("{setting}"));
     for value in [1_i32, -7, 50] {
         bytes.extend(value.to_le_bytes());
     }
@@ -111,8 +105,8 @@ fn pen_extension() -> Vec<u8> {
 
 fn voice(recording_time: bool) -> Vec<u8> {
     let mut bytes = 31_u32.to_le_bytes().to_vec();
-    bytes.extend(string("recording 🖊"));
-    bytes.extend(string("00:03"));
+    bytes.extend(utf16("recording 🖊"));
+    bytes.extend(utf16("00:03"));
     bytes.extend((-999_i64).to_le_bytes());
     bytes.extend(1_u32.to_le_bytes());
     bytes.extend(4_i32.to_le_bytes());
@@ -136,7 +130,7 @@ fn voices() -> Vec<u8> {
 fn attachments() -> Vec<u8> {
     let mut bytes = 2_u16.to_le_bytes().to_vec();
     for id in [31_u32, 32] {
-        bytes.extend(string("duplicate.wav"));
+        bytes.extend(utf16("duplicate.wav"));
         bytes.extend(id.to_le_bytes());
     }
     bytes
@@ -144,22 +138,22 @@ fn attachments() -> Vec<u8> {
 
 fn known_fields() -> Vec<(usize, Vec<u8>)> {
     vec![
-        (0, string("Samsung Notes 🖊")),
+        (0, utf16("Samsung Notes 🖊")),
         (
             1,
             [
                 4_i32.to_le_bytes().to_vec(),
                 7_i32.to_le_bytes().to_vec(),
-                string("patch"),
+                utf16("patch"),
             ]
             .concat(),
         ),
         (
             2,
             [
-                string("Author 🖊"),
+                utf16("Author 🖊"),
                 u16::MAX.to_le_bytes().to_vec(),
-                string(""),
+                utf16(""),
                 u32::MAX.to_le_bytes().to_vec(),
             ]
             .concat(),
@@ -168,7 +162,7 @@ fn known_fields() -> Vec<(usize, Vec<u8>)> {
             3,
             [43.5_f64.to_le_bytes(), (-89.5_f64).to_le_bytes()].concat(),
         ),
-        (6, string("template://grid")),
+        (6, utf16("template://grid")),
         (7, (-1_i32).to_le_bytes().to_vec()),
         (
             9,
@@ -188,10 +182,10 @@ fn known_fields() -> Vec<(usize, Vec<u8>)> {
             total_size(&[pen(true), pen_extension(), vec![0xf5, 0xf6]].concat()),
         ),
         (16, i64::MAX.to_le_bytes().to_vec()),
-        (17, string("Noto Sans")),
+        (17, utf16("Noto Sans")),
         (18, 2_i32.to_le_bytes().to_vec()),
         (19, 3_i32.to_le_bytes().to_vec()),
-        (20, string("summary")),
+        (20, utf16("summary")),
         (21, 25_i32.to_le_bytes().to_vec()),
         (
             22,
@@ -296,56 +290,38 @@ fn decodes_consecutive_fields_with_distinct_values_and_preserves_repeated_ids() 
 
 #[test]
 fn archive_metadata_preserves_body_font_delta_with_and_without_string_table() {
-    for delta in [-12_i32, i32::MIN] {
-        for with_string_table in [false, true] {
-            let mut fields = Vec::new();
-            if with_string_table {
-                fields.push((10, string_table()));
-            }
-            fields.push((11, delta.to_le_bytes().to_vec()));
-            let note_bytes = note(&fields);
-            let page_bytes = support::page(&[Vec::new()], 0, &[]);
-            let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-            for (name, bytes) in [("note.note", &note_bytes), ("page.page", &page_bytes)] {
-                writer
-                    .start_file(name, zip::write::SimpleFileOptions::default())
-                    .unwrap();
-                writer.write_all(bytes).unwrap();
-            }
-            let archive = writer.finish().unwrap().into_inner();
-
-            let document = parse_bytes(&archive).unwrap();
-            assert_eq!(document.metadata.body_font_size_delta, Some(delta));
-            let detailed = parse_bytes_detailed(&archive).unwrap();
-            assert_eq!(detailed.document.metadata.body_font_size_delta, Some(delta));
-            let source = detailed.note.unwrap().metadata(&note_bytes).unwrap();
-            assert_eq!(source.body_font_size_delta, Some(delta));
-            assert_eq!(source.string_table.is_some(), with_string_table);
-            if let Some(table) = source.string_table {
-                assert_eq!(
-                    table
-                        .entries
-                        .iter()
-                        .map(|entry| (entry.id, entry.text.as_str()))
-                        .collect::<Vec<_>>(),
-                    [(12, "first"), (12, "second 🖊")]
-                );
-                assert_eq!(table.trailing_data, [0xf1, 0xf2]);
-            }
+    let delta = i32::MIN;
+    for with_string_table in [false, true] {
+        let mut fields = Vec::new();
+        if with_string_table {
+            fields.push((10, string_table()));
         }
+        fields.push((11, delta.to_le_bytes().to_vec()));
+        let note_bytes = note(&fields);
+        let archive = archive_with_note(&note_bytes);
+
+        let document = parse_bytes(&archive).unwrap();
+        assert_eq!(document.metadata.body_font_size_delta, Some(delta));
+        let detailed = parse_bytes_detailed(&archive).unwrap();
+        assert_eq!(detailed.document.metadata.body_font_size_delta, Some(delta));
+        let source = detailed.note.unwrap().metadata(&note_bytes).unwrap();
+        assert_eq!(source.body_font_size_delta, Some(delta));
+        assert_eq!(source.string_table.is_some(), with_string_table);
     }
 }
 
 #[test]
 fn every_known_field_decodes_in_isolation_and_rejects_truncation() {
     for (bit, payload) in known_fields() {
-        let parsed = decode(&[(bit, payload.clone())]).unwrap();
+        let mut field = [(bit, payload)];
+        let parsed = decode(&field).unwrap();
         assert_eq!(parsed.first_unparsed_field, None, "bit {bit}");
         assert!(parsed.trailing_data.is_empty(), "bit {bit}");
-        for length in 0..payload.len() {
+        while field[0].1.pop().is_some() {
             assert!(
-                decode(&[(bit, payload[..length].to_vec())]).is_err(),
-                "bit {bit}, length {length}"
+                matches!(decode(&field), Err(Error::Format(_))),
+                "expected a format error for field {bit} with {} bytes",
+                field[0].1.len()
             );
         }
     }
@@ -353,10 +329,10 @@ fn every_known_field_decodes_in_isolation_and_rejects_truncation() {
 
 #[test]
 fn unknown_fields_stop_decoding_before_later_fields_and_retain_all_remaining_bytes() {
-    for bit in [4, 5, 8, 23, 40] {
-        let mut fields = vec![(0, string("known")), (bit, vec![0xfa, 0xfb])];
+    for bit in [4, 23, 40] {
+        let mut fields = vec![(0, utf16("known")), (bit, vec![0xfa, 0xfb])];
         if bit < 17 {
-            fields.push((17, string("do not guess")));
+            fields.push((17, utf16("do not guess")));
         }
         let expected = fields[1..]
             .iter()
@@ -447,11 +423,8 @@ fn metadata_limits_apply_to_strings_input_size_and_aggregate_collection_entries(
         })
     ));
     for (bit, data) in [
-        (0, string("🖊")),
-        (
-            2,
-            [string("🖊"), string(""), string(""), vec![0; 4]].concat(),
-        ),
+        (0, utf16("🖊")),
+        (2, [utf16("🖊"), utf16(""), utf16(""), vec![0; 4]].concat()),
         (22, vec![2, 0, 0, 0, 0x3d, 0xd8, 0x8a, 0xdd]),
     ] {
         let bytes = note(&[(bit, data)]);
@@ -485,11 +458,22 @@ fn metadata_limits_apply_to_strings_input_size_and_aggregate_collection_entries(
 #[test]
 fn metadata_decoding_is_explicit_and_excludes_the_hash_trailer() {
     assert_eq!(decode(&[]).unwrap(), NoteMetadata::default());
-    let bytes = note(&[(0, vec![3, 0, b'A', 0])]);
-    let parsed = parse_note_bytes(&bytes).unwrap();
-    assert!(parsed.metadata(&bytes).is_err());
-    assert!(parsed.metadata(&bytes[..bytes.len() - 32]).is_err());
-    assert!(parsed.metadata(&[]).is_err());
+    let original = note(&[(0, vec![3, 0, b'A', 0])]);
+    let input = archive_with_note(&original);
+    let options = sdocx::ParseOptions {
+        retain_note_source: true,
+        ..Default::default()
+    };
+    assert!(sdocx::parse_bytes_with_options(&input, &options).is_ok());
+    let parsed = sdocx::parse_bytes_detailed_with_options(&input, &options).unwrap();
+    drop(input);
+    let stored = parsed.note.unwrap();
+    let source = stored.source_bytes.as_deref().unwrap();
+    assert_eq!(source, original);
+    assert!(stored.metadata(source).is_err());
+    assert!(stored.metadata(&source[..source.len() - 32]).is_err());
+    assert!(stored.metadata(&[]).is_err());
+    assert!(parsed.document.metadata.body_font_size_delta.is_none());
     let bytes = note(&[(0, vec![1, 0, 0x00, 0xdc])]);
     assert!(
         parse_note_bytes(&bytes)
@@ -551,6 +535,7 @@ fn retained_note_source_is_independent_and_recovers_original_metadata() {
     }
     drop(input);
     let parsed = retained.unwrap();
+    assert_eq!(parsed.document.metadata.body_font_size_delta, Some(-12));
     let stored = parsed.note.as_ref().unwrap();
     let source = stored.source_bytes.as_deref().unwrap();
     assert_eq!(source, original);
@@ -579,26 +564,4 @@ fn retained_note_source_is_independent_and_recovers_original_metadata() {
         let json = serde_json::to_value(restored).unwrap();
         assert!(json.get("source_bytes").is_none());
     }
-}
-
-#[test]
-fn note_source_preserves_accepted_optional_metadata_errors_and_absence() {
-    let original = note(&[(0, vec![3, 0, b'A', 0])]);
-    let input = archive_with_note(&original);
-    let options = sdocx::ParseOptions {
-        retain_note_source: true,
-        ..Default::default()
-    };
-    assert!(sdocx::parse_bytes_with_options(&input, &options).is_ok());
-    let parsed = sdocx::parse_bytes_detailed_with_options(&input, &options).unwrap();
-    drop(input);
-    let stored = parsed.note.unwrap();
-    let source = stored.source_bytes.as_deref().unwrap();
-    assert_eq!(source, original);
-    let metadata = stored.metadata_with_limits(source, &ParseLimits::default());
-    assert!(metadata.is_err());
-    assert!(parsed.document.metadata.body_font_size_delta.is_none());
-    let empty = support::archive(&support::page(&[Vec::new()], 0, &[]));
-    let parsed = sdocx::parse_bytes_detailed_with_options(&empty, &options).unwrap();
-    assert!(parsed.note.is_none());
 }

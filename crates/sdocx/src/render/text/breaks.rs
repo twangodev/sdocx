@@ -58,80 +58,52 @@ mod tests {
     use super::*;
     use BreakKind::{Allowed, Mandatory};
 
-    fn candidates(text: &str) -> Vec<(usize, BreakKind)> {
-        break_candidates(text)
+    fn assert_breaks(source: &str, normal: &[(usize, BreakKind)], emergency: &[usize]) {
+        let breaks = break_candidates(source);
+        let actual = breaks
             .candidates
-            .into_iter()
-            .map(|candidate| (candidate.end, candidate.kind))
-            .collect()
+            .iter()
+            .map(|c| (c.end, c.kind))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, normal, "normal breaks in {source:?}");
+        assert_eq!(breaks.emergency, emergency, "graphemes in {source:?}");
     }
 
     #[test]
-    fn cjk_breaks_use_scalar_offsets_instead_of_utf8_bytes() {
-        assert_eq!(
-            candidates("中文测试"),
-            [(1, Allowed), (2, Allowed), (3, Allowed), (4, Mandatory)]
+    fn scalar_offsets_keep_graphemes_intact() {
+        assert_breaks(
+            "中文测试",
+            &[(1, Allowed), (2, Allowed), (3, Allowed), (4, Mandatory)],
+            &[1, 2, 3, 4],
         );
-        assert_eq!(break_candidates("中文测试").emergency, [1, 2, 3, 4]);
+        assert_breaks("e\u{301}x", &[(3, Mandatory)], &[2, 3]);
+        assert_breaks(
+            "A👩‍👩‍👧‍👦B",
+            &[(1, Allowed), (8, Allowed), (9, Mandatory)],
+            &[1, 8, 9],
+        );
+        assert_breaks("a\r\nb", &[(3, Mandatory), (4, Mandatory)], &[1, 3, 4]);
     }
 
     #[test]
     fn nonbreaking_space_and_word_joiner_suppress_normal_breaks() {
         for text in ["ab\u{a0}cd ef", "ab\u{2060}cd ef"] {
-            assert_eq!(candidates(text), [(6, Allowed), (8, Mandatory)]);
-            assert!(break_candidates(text).emergency.contains(&3));
+            assert_breaks(
+                text,
+                &[(6, Allowed), (8, Mandatory)],
+                &[1, 2, 3, 4, 5, 6, 7, 8],
+            );
         }
     }
 
     #[test]
-    fn combining_marks_and_emoji_zwj_sequences_are_indivisible() {
-        assert_eq!(break_candidates("e\u{301}x").emergency, [2, 3]);
-        assert_eq!(candidates("e\u{301}x"), [(3, Mandatory)]);
-        assert_eq!(break_candidates("A👩‍👩‍👧‍👦B").emergency, [1, 8, 9]);
-        assert_eq!(
-            candidates("A👩‍👩‍👧‍👦B"),
-            [(1, Allowed), (8, Allowed), (9, Mandatory)]
+    fn break_offsets_include_leading_repeated_and_trailing_spaces() {
+        assert_breaks("", &[], &[]);
+        assert_breaks("   ", &[(3, Mandatory)], &[1, 2, 3]);
+        assert_breaks(
+            " a  b   ",
+            &[(1, Allowed), (4, Allowed), (8, Mandatory)],
+            &[1, 2, 3, 4, 5, 6, 7, 8],
         );
-    }
-
-    #[test]
-    fn crlf_is_one_mandatory_break_and_one_grapheme() {
-        assert_eq!(candidates("a\r\nb"), [(3, Mandatory), (4, Mandatory)]);
-        assert_eq!(break_candidates("a\r\nb").emergency, [1, 3, 4]);
-    }
-
-    #[test]
-    fn leading_repeated_and_trailing_spaces_remain_in_source_ranges() {
-        let source = " a  b   ";
-        let breaks = break_candidates(source);
-        assert_eq!(
-            candidates(source),
-            [(1, Allowed), (4, Allowed), (8, Mandatory)]
-        );
-        let mut start = 0;
-        let chunks = breaks
-            .candidates
-            .iter()
-            .map(|candidate| {
-                let chunk = source
-                    .chars()
-                    .skip(start)
-                    .take(candidate.end - start)
-                    .collect::<String>();
-                start = candidate.end;
-                chunk
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(chunks, [" ", "a  ", "b   "]);
-        assert_eq!(chunks.concat(), source);
-    }
-
-    #[test]
-    fn empty_text_has_no_breaks_but_spaces_have_a_terminal_break() {
-        let empty = break_candidates("");
-        assert!(empty.candidates.is_empty());
-        assert!(empty.emergency.is_empty());
-        assert_eq!(candidates("   "), [(3, Mandatory)]);
-        assert_eq!(break_candidates("   ").emergency, [1, 2, 3]);
     }
 }

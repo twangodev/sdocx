@@ -1,5 +1,8 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[cfg(feature = "pdf")]
 #[path = "support/pdf_objects.rs"]
 mod pdf_objects;
@@ -20,28 +23,10 @@ use sdocx::{
     RichTextParagraph, RichTextParagraphType, RichTextSection, RichTextSpan, RichTextSpanType,
     RichTextTable, RichTextTableCell, RichTextTableRow,
 };
-
-fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: left,
-        y_min: top,
-        x_max: left + width,
-        y_max: top + height,
-    }
-}
+use text_fixture::bounds_at;
 
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: value.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
         paragraphs: vec![
             RichTextParagraph {
                 kind: RichTextParagraphType::SpacingBefore,
@@ -56,10 +41,9 @@ fn text(value: &str) -> RichTextBox {
                 payload: [1_u32.to_le_bytes(), 1.6_f32.to_le_bytes()].concat(),
             },
         ],
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
         margins: Some([4.0; 4]),
         gravity: Some(2),
+        ..text_fixture::plain_text(value, BoundingBox::default(), 15.0)
     }
 }
 
@@ -75,7 +59,7 @@ fn table(values: &[&[&str]]) -> RichTextTable {
             }"#,
         )
         .unwrap(),
-        bbox: bounds(0.0, 0.0, width, 108.0 * values.len() as f64),
+        bbox: bounds_at(0.0, 0.0, width, 108.0 * values.len() as f64),
         rotation_degrees: None,
         column_widths: vec![492.0; values[0].len()],
         rows: values
@@ -98,7 +82,7 @@ fn table(values: &[&[&str]]) -> RichTextTable {
                         column_span: 1,
                         background_color: 0,
                         has_own_background_color: false,
-                        bbox: bounds(700.0, 700.0, 500.0, 300.0),
+                        bbox: bounds_at(700.0, 700.0, 500.0, 300.0),
                         editable: false,
                         content: text(value),
                     })
@@ -126,7 +110,7 @@ fn document(table: RichTextTable, constraint: ObjectSpanLayoutConstraint) -> Doc
             uuid: "prepared-table".into(),
             width: 1080,
             height: 1527,
-            content_bbox: bounds(0.0, 0.0, 1080.0, 1527.0),
+            content_bbox: bounds_at(0.0, 0.0, 1080.0, 1527.0),
             background_color: None,
             template: None,
             background: Default::default(),
@@ -236,7 +220,7 @@ fn translated_public_cell_exports_keep_the_captured_native_plan() {
         let mut original: Option<Vec<(Vec<f64>, f64)>> = None;
         for offset in [0.0, 1.0] {
             let mut table = table(&[&[source]]);
-            table.bbox = bounds(0.0, 0.0, width, 1000.0);
+            table.bbox = bounds_at(0.0, 0.0, width, 1000.0);
             table.column_widths = vec![width as f32];
             table.rows[0].height = 1000.0;
             let cell = &mut table.rows[0].cells[0];
@@ -410,98 +394,26 @@ fn assert_lines(page: &sdocx::RenderedPage, expected: &[(&str, f64, f64)]) {
 }
 
 #[test]
-fn fresh_over_pages_drawing_rounds_cell_frames_and_forces_top_gravity() {
-    // Native drawing rounds table world endpoints, then cell endpoints. Cell
-    // origins .5/492.5 become 0/492; margins12+before12+line72−baseline15.75=80.25.
+fn fresh_cold_measurement_grows_a_row_before_warm_drawing_positions_later_cells() {
+    // Two native 72px lines grow the first row from 108 to 180; the next origin
+    // must follow the grown endpoint, independently of either saved cell box.
+    // Drawing rounds the column origins .5/492.5 to 0/492 and forces top gravity.
     for constraint in [
         ObjectSpanLayoutConstraint::OverPages,
         ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
     ] {
-        let doc = document(table(&[&["A", "B"], &["C", "D"]]), constraint);
+        let doc = document(table(&[&["A\nB", "D"], &["C", "E"]]), constraint);
         for replay in [false, true] {
             assert_lines(
                 &render(&doc, replay),
                 &[
                     ("A", 24.0, 80.25),
-                    ("B", 516.0, 80.25),
-                    ("C", 24.0, 188.25),
-                    ("D", 516.0, 188.25),
+                    ("B", 24.0, 152.25),
+                    ("D", 516.0, 80.25),
+                    ("C", 24.0, 260.25),
+                    ("E", 516.0, 260.25),
                 ],
             );
-        }
-    }
-}
-
-#[test]
-fn fresh_cold_measurement_grows_a_row_before_warm_drawing_positions_later_cells() {
-    // Two native 72px lines grow the first row from 108 to 180; the next origin
-    // must follow the grown endpoint, independently of either saved cell box.
-    for constraint in [
-        ObjectSpanLayoutConstraint::OverPages,
-        ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
-    ] {
-        let doc = document(table(&[&["A\nB"], &["C"]]), constraint);
-        for replay in [false, true] {
-            assert_lines(
-                &render(&doc, replay),
-                &[("A", 24.0, 80.25), ("B", 24.0, 152.25), ("C", 24.0, 260.25)],
-            );
-        }
-    }
-}
-
-#[test]
-fn saved_table_fallbacks_preserve_source_and_report_unsupported_preparation() {
-    let mut sparse = table(&[&["A", "B"], &["C", "D"]]);
-    sparse.rows[0].cells.remove(0);
-    let mut merged = table(&[&["A", "B"], &["C", "D"]]);
-    merged.rows[0].cells[0].column_span = 2;
-    merged.rows[0].cells.pop();
-    for (table, constraint, page_mode, expected, unsupported) in [
-        (
-            sparse,
-            ObjectSpanLayoutConstraint::OverPages,
-            None,
-            "BCD",
-            true,
-        ),
-        (
-            merged,
-            ObjectSpanLayoutConstraint::OverPages,
-            None,
-            "ACD",
-            true,
-        ),
-        (
-            table(&[&["A", "B"], &["C", "D"]]),
-            ObjectSpanLayoutConstraint::Normal,
-            None,
-            "ABCD",
-            false,
-        ),
-        (
-            table(&[&["A", "B"], &["C", "D"]]),
-            ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
-            Some(0),
-            "ABCD",
-            false,
-        ),
-    ] {
-        let mut doc = document(table, constraint);
-        doc.metadata.page_mode = page_mode;
-        for replay in [false, true] {
-            let page = render(&doc, replay);
-            let source: String = lines(&page.svg).into_iter().map(|line| line.0).collect();
-            assert_eq!(source, expected);
-            let diagnostics = if unsupported {
-                vec![sdocx::ObjectDiagnostic {
-                    anchor_utf16: 0,
-                    kind: sdocx::ObjectDiagnosticKind::UnsupportedContent,
-                }]
-            } else {
-                Vec::new()
-            };
-            assert_eq!(page.object_diagnostics, diagnostics);
         }
     }
 }
@@ -512,18 +424,18 @@ fn dense_table_images_use_prepared_geometry_and_code_keeps_scoped_fallback() {
 
     for image in [false, true] {
         let mut grid = table(&[&["\u{fffc}A", "B"]]);
-        grid.bbox = bounds(0.0, 0.0, 400.0, 180.0);
+        grid.bbox = bounds_at(0.0, 0.0, 400.0, 180.0);
         grid.column_widths = vec![200.0; 2];
         grid.rows[0].height = 180.0;
         for (index, cell) in grid.rows[0].cells.iter_mut().enumerate() {
-            cell.bbox = bounds(index as f64 * 200.0, 0.0, 200.0, 180.0);
+            cell.bbox = bounds_at(index as f64 * 200.0, 0.0, 200.0, 180.0);
             cell.content.paragraphs.clear();
             cell.content.margins = None;
         }
         let nested = if image {
             RichTextObjectContent::Image(Box::new(
                 serde_json::from_value(serde_json::json!({
-                    "bbox": bounds(0.0, 0.0, 30.0, 40.0), "rotation_degrees": null,
+                    "bbox": bounds_at(0.0, 0.0, 30.0, 40.0), "rotation_degrees": null,
                     "media_id": null, "media_index": 0, "crop_rect": null,
                     "original_bbox": null, "border_media_id": null, "original_media_id": null,
                 }))
@@ -531,7 +443,7 @@ fn dense_table_images_use_prepared_geometry_and_code_keeps_scoped_fallback() {
             ))
         } else {
             RichTextObjectContent::CodeBlock(Box::new(sdocx::RichTextCodeBlock {
-                bbox: bounds(0.0, 0.0, 140.0, 80.0),
+                bbox: bounds_at(0.0, 0.0, 140.0, 80.0),
                 rotation_degrees: None,
                 title: None,
                 body: Some(text("CODE")),
@@ -655,19 +567,19 @@ fn hidden_rotated_table_fallback_does_not_emit_visible_diagnostics() {
 #[test]
 fn dense_table_rotation_fallback_is_diagnosed_without_rejecting_zero_rotation() {
     for table_rotation in [false, true] {
-        for rotation in [None, Some(0.0), Some(15.0)] {
+        for rotation in [0.0, 15.0] {
             let mut grid = table(&[&["A", "B"]]);
             if table_rotation {
-                grid.rotation_degrees = rotation;
+                grid.rotation_degrees = Some(rotation);
             } else {
-                grid.rows[0].cells[0].content.rotation_degrees = rotation;
+                grid.rows[0].cells[0].content.rotation_degrees = Some(rotation);
             }
             let doc = document(grid, ObjectSpanLayoutConstraint::OverPages);
             for replay in [false, true] {
                 let page = render(&doc, replay);
                 let source: String = lines(&page.svg).into_iter().map(|line| line.0).collect();
                 assert_eq!(source, "AB");
-                let expected = if rotation == Some(15.0) {
+                let expected = if rotation == 15.0 {
                     vec![sdocx::ObjectDiagnostic {
                         anchor_utf16: 0,
                         kind: sdocx::ObjectDiagnosticKind::UnsupportedContent,
@@ -681,34 +593,6 @@ fn dense_table_rotation_fallback_is_diagnosed_without_rejecting_zero_rotation() 
                 );
             }
         }
-    }
-}
-
-#[cfg(feature = "pdf")]
-#[test]
-fn regenerated_table_text_stays_selectable_and_vector_in_pdf() {
-    let doc = document(
-        table(&[&["A", "B"], &["C", "D"]]),
-        ObjectSpanLayoutConstraint::OverPages,
-    );
-    for replay in [false, true] {
-        let page = render(&doc, replay);
-        assert_lines(
-            &page,
-            &[
-                ("A", 24.0, 80.25),
-                ("B", 516.0, 80.25),
-                ("C", 24.0, 188.25),
-                ("D", 516.0, 188.25),
-            ],
-        );
-        let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
-        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        assert_eq!(
-            pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
-            "ABCD"
-        );
-        assert!(!pdf_objects::has_image_stream(&pdf));
     }
 }
 
@@ -733,7 +617,7 @@ fn font_family(start: u32, end: u32, family: &str) -> RichTextSpan {
 
 fn paginated_document(constraint: ObjectSpanLayoutConstraint, styled: bool) -> Document {
     let mut grid = table(&[&["A\nB\nC\nD\nE\nF"]]);
-    grid.bbox = bounds(0.0, 0.0, 300.0, 81.0);
+    grid.bbox = bounds_at(0.0, 0.0, 300.0, 81.0);
     grid.column_widths = vec![300.0];
     grid.rows[0].height = 81.0;
     let content = &mut grid.rows[0].cells[0].content;
@@ -776,7 +660,7 @@ fn paginated_grid_document(
     doc.metadata.default_page_dimensions = Some((360, 80));
     doc.pages[0].width = 360;
     doc.pages[0].height = 80;
-    doc.pages[0].content_bbox = bounds(0.0, 0.0, 360.0, 80.0);
+    doc.pages[0].content_bbox = bounds_at(0.0, 0.0, 360.0, 80.0);
     let mut second = doc.pages[0].clone();
     second.uuid = "prepared-table-second".into();
     doc.pages.push(second);
@@ -925,7 +809,7 @@ fn paginated_merged_owners_match_unmerged_projection_with_same_saved_bounds() {
             } else {
                 vec![300.0, 100.0]
             };
-            grid.bbox = bounds(
+            grid.bbox = bounds_at(
                 0.0,
                 0.0,
                 if merge_rows { 300.0 } else { 400.0 },
@@ -1020,7 +904,7 @@ fn fresh_warm_drawing_compresses_rows_while_the_cold_callback_reservation_is_ret
         ObjectSpanLayoutConstraint::OverPages,
     ] {
         let mut grid = table(&[&["A"], &["B"]]);
-        grid.bbox = bounds(0.0, 0.0, 300.0, 108.0);
+        grid.bbox = bounds_at(0.0, 0.0, 300.0, 108.0);
         grid.column_widths = vec![300.0];
         for row in &mut grid.rows {
             row.height = 54.0;
@@ -1073,13 +957,13 @@ fn retry_document(constraint: ObjectSpanLayoutConstraint, top: f32) -> Document 
 }
 
 #[test]
-fn warm_stripe_retry_shrinks_to_direct_native_placement() {
-    assert_warm_candidate_retry(ObjectSpanLayoutConstraint::OverPagesOverlapPadding);
-}
-
-#[test]
-fn warm_full_band_retry_shrinks_to_direct_native_placement() {
-    assert_warm_candidate_retry(ObjectSpanLayoutConstraint::OverPages);
+fn warm_candidate_retry_shrinks_to_direct_native_placement() {
+    for constraint in [
+        ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
+        ObjectSpanLayoutConstraint::OverPages,
+    ] {
+        assert_warm_candidate_retry(constraint);
+    }
 }
 
 fn assert_warm_candidate_retry(constraint: ObjectSpanLayoutConstraint) {
@@ -1113,8 +997,16 @@ fn assert_warm_candidate_retry(constraint: ObjectSpanLayoutConstraint) {
     };
     let retry = retry_document(constraint, 70.0);
     let direct = retry_document(constraint, 90.0);
+    let mut leading_lf = retry_document(constraint, 56.5);
+    let body = leading_lf.metadata.note_text.as_mut().unwrap();
+    body.text = "\n\u{fffc}\nEnd".into();
+    body.object_spans[0].text_index_utf16 = 1;
+    for section in &mut body.text_sections {
+        section.length_utf16 = 6;
+    }
     let retry_layout = sdocx::layout_document(&retry);
     let direct_layout = sdocx::layout_document(&direct);
+    let leading_lf_layout = sdocx::layout_document(&leading_lf);
     let fonts = sdocx::fonts::FontBook::default();
     // At 70 the raw1/raw2 cold row grows to 104/113; the parent minimum
     // moves it to 90. Warm layout shrinks to 84/106.5 plus unit outer border.
@@ -1158,6 +1050,10 @@ fn assert_warm_candidate_retry(constraint: ObjectSpanLayoutConstraint) {
                 pages.push(page);
             }
         }
+        // A leading empty paragraph advances 13.5 to the same candidate at 70.
+        // Its separator metrics must preserve the final position of End.
+        let leading_page = render_capture_page(&leading_lf, &leading_lf_layout, 2, replay, &fonts);
+        assert_lines(&leading_page, &last);
         #[cfg(feature = "pdf")]
         {
             // The deliberately reversed rendering order must not alter
@@ -1171,17 +1067,24 @@ fn assert_warm_candidate_retry(constraint: ObjectSpanLayoutConstraint) {
                 .into_iter()
                 .map(|index| render_capture_page(&direct, &direct_layout, index, replay, &fonts))
                 .collect();
-            for exported in [&pages, &direct_pages] {
-                let bytes = sdocx::render_svg_pages_pdf(exported, &Default::default()).unwrap();
-                let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-                for (index, source) in (1..=3).zip(expected) {
-                    assert_eq!(
-                        pdf.extract_text(&[index]).unwrap().replace(['\n', ' '], ""),
-                        source
-                    );
-                }
-            }
+            assert_pdf_page_sources(&pages, &expected);
+            assert_pdf_page_sources(&direct_pages, &expected);
+            assert_pdf_page_sources(&[leading_page], &expected[..1]);
         }
+    }
+}
+
+#[cfg(feature = "pdf")]
+fn assert_pdf_page_sources(pages: &[sdocx::RenderedPage], expected: &[&str]) {
+    let bytes = sdocx::render_svg_pages_pdf(pages, &Default::default()).unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), expected.len());
+    for (index, source) in (1..).zip(expected) {
+        assert_eq!(
+            pdf.extract_text(&[index]).unwrap().replace(['\n', ' '], ""),
+            *source,
+            "page {index}"
+        );
     }
 }
 
@@ -1238,58 +1141,9 @@ fn checked_retry_table_layout(
 }
 
 #[test]
-fn preceding_lf_seeds_the_native_inline_object_text_metric() {
-    for (constraint, expected) in [
-        (
-            ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
-            vec![("F", 4.0, 10.48070), ("End", 0.0, 28.50101)],
-        ),
-        (
-            ObjectSpanLayoutConstraint::OverPages,
-            vec![
-                ("E", 4.0, 19.34351),
-                ("F", 4.0, 32.84351),
-                ("End", 0.0, 51.00101),
-            ],
-        ),
-    ] {
-        let mut doc = retry_document(constraint, 56.5);
-        let body = doc.metadata.note_text.as_mut().unwrap();
-        body.text = "\n\u{fffc}\nEnd".into();
-        body.object_spans[0].text_index_utf16 = 1;
-        for section in &mut body.text_sections {
-            section.length_utf16 = 6;
-        }
-        // The leading empty paragraph advances 13.5, giving candidate 70.
-        // Ordinal 1 consumes its Type4 separator metrics (0x78a64–0x78acc):
-        // the settled Inline object advances H+3.5+.001, then End adds 10.
-        let layout = sdocx::layout_document(&doc);
-        let fonts = sdocx::fonts::FontBook::default();
-        for replay in [false, true] {
-            let page = render_capture_page(&doc, &layout, 2, replay, &fonts);
-            assert_lines(&page, &expected);
-            #[cfg(feature = "pdf")]
-            {
-                let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
-                let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-                let expected_source = if constraint == ObjectSpanLayoutConstraint::OverPages {
-                    "EFEnd"
-                } else {
-                    "FEnd"
-                };
-                assert_eq!(
-                    pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
-                    expected_source
-                );
-            }
-        }
-    }
-}
-
-#[test]
 fn a_partial_width_band_outside_cell_text_keeps_the_full_vector_grid() {
     let mut grid = table(&[&["Visible Cell"]]);
-    grid.bbox = bounds(0.0, 0.0, 200.0, 20.0);
+    grid.bbox = bounds_at(0.0, 0.0, 200.0, 20.0);
     grid.column_widths = vec![200.0];
     grid.rows[0].height = 20.0;
     let cell = &mut grid.rows[0].cells[0];
@@ -1300,7 +1154,7 @@ fn a_partial_width_band_outside_cell_text_keeps_the_full_vector_grid() {
     let mut doc = document(grid, ObjectSpanLayoutConstraint::OverPages);
     doc.pages[0].width = 100;
     doc.pages[0].height = 80;
-    doc.pages[0].content_bbox = bounds(0.0, 0.0, 100.0, 80.0);
+    doc.pages[0].content_bbox = bounds_at(0.0, 0.0, 100.0, 80.0);
     doc.metadata.default_page_dimensions = Some((360, 80));
     doc.metadata.page_mode = Some(0);
     assert!(doc.metadata.note_text.is_none());

@@ -127,15 +127,21 @@ Neither diagnostic list covers every invisible object or omitted pixel.
 The additive WASM `render_svg_detailed` and `render_pdf_pages_detailed` methods
 return output and diagnostics together from one render/export. Existing
 `render_svg`, `render_pdf` and `render_pdf_pages` methods retain their payload-only
-results. The browser uses detailed results and validates their report shape and
-selected visible-page order; it does not synthesize diagnostics or read a mutable
-last-report field. PDF selections retain caller order and repeated pages.
+results. The browser validates each report against the selection and displays
+the diagnostics from that render.
 
-`page_index` in detailed reports identifies the zero-based visible-layout page;
-`source_page_index` identifies its backing parsed-document page. PDF report array
-position is the output ordinal. Page-indexed PDF rendering errors use that output
-ordinal; `InvalidPageIndex` instead identifies the requested visible-layout index.
-These identities can differ after reflow or an ordered/repeated export selection.
+`page_index` identifies the zero-based visible page and `source_page_index`
+identifies its backing page in the parsed document. The PDF report array has
+one entry per physical output page. Ordinary exports preserve the requested
+order and repeats. Page-indexed PDF rendering errors use the output position.
+`InvalidPageIndex` identifies the requested visible index.
+
+For [retained PDF paper](pdf-paper-preservation.md), a single continuous canvas
+can produce several physical pages. All reports identify visible and source page
+zero. Each also carries `paper_page.index` and `paper_page.count` from the export
+plan. The browser checks that the sequence starts at zero, has no gaps or
+repeats, and contains every planned page. CLI warnings and download notices
+identify the physical PDF page. Ordinary reports omit `paper_page`.
 
 Parser inspection, document preview, export-dialog page preview and completed
 download reports have separate scopes. Preview results are guarded by document

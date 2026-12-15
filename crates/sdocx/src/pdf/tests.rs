@@ -195,41 +195,8 @@ fn generated_pdf_mixed_rewrites_preserve_serialized_graph_boundaries() {
 }
 
 #[test]
-fn nested_actual_text_is_removed_but_outer_siblings_and_mcids_remain() {
-    use lopdf::{Document, Object, content::Operation};
-
-    let document = Document::new();
-    let mut content = lopdf::content::Content {
-        operations: vec![
-            bdc(actual_text_properties("whole source", 0)),
-            Operation::new("BMC", vec![Object::Name(b"Artifact".to_vec())]),
-            bdc(actual_text_properties("glyph replacement", 1)),
-            Operation::new("EMC", Vec::new()),
-            Operation::new("EMC", Vec::new()),
-            Operation::new("EMC", Vec::new()),
-            bdc(actual_text_properties("neighbor", 2)),
-            Operation::new("EMC", Vec::new()),
-        ],
-    };
-
-    assert_eq!(
-        flatten_nested_actual_text_content(&document, (0, 0), &mut content).unwrap(),
-        1
-    );
-    let outer = content.operations[0].operands[1].as_dict().unwrap();
-    assert_eq!(
-        outer.get(b"ActualText").unwrap().as_str().unwrap(),
-        b"whole source"
-    );
-    let nested = content.operations[2].operands[1].as_dict().unwrap();
-    assert!(!nested.has(b"ActualText"));
-    assert_eq!(nested.get(b"MCID").unwrap().as_i64().unwrap(), 1);
-    let sibling = content.operations[6].operands[1].as_dict().unwrap();
-    assert_eq!(
-        sibling.get(b"ActualText").unwrap().as_str().unwrap(),
-        b"neighbor"
-    );
-
+fn an_unclosed_actual_text_span_is_rejected() {
+    let document = lopdf::Document::new();
     let mut malformed = marked_content(&[Some("unclosed")]);
     malformed.operations.pop();
     assert!(flatten_nested_actual_text_content(&document, (0, 0), &mut malformed).is_err());
@@ -331,7 +298,7 @@ fn nested_named_property_is_inlined_without_mutating_shared_resources() {
 }
 
 #[test]
-fn nested_actual_text_pass_handles_content_arrays_and_preserves_noop_bytes() {
+fn split_streams_keep_outer_and_sibling_text_and_the_nested_mcid() {
     use lopdf::{Document, Object, Stream, content::Content};
 
     let mut source = PdfDocument::new();
@@ -393,32 +360,18 @@ fn nested_actual_text_pass_handles_content_arrays_and_preserves_noop_bytes() {
     let page_id = flattened.get_pages()[&1];
     let content = Content::decode(&flattened.get_page_content(page_id).unwrap()).unwrap();
     assert_eq!(flattened.get_page_contents(page_id).len(), 1);
-    assert_eq!(
-        content.operations[0].operands[1]
-            .as_dict()
-            .unwrap()
+    let properties = |index: usize| content.operations[index].operands[1].as_dict().unwrap();
+    let actual_text = |index| {
+        properties(index)
             .get(b"ActualText")
             .unwrap()
             .as_str()
-            .unwrap(),
-        b"whole source"
-    );
-    assert!(
-        !content.operations[2].operands[1]
-            .as_dict()
             .unwrap()
-            .has(b"ActualText")
-    );
-    assert_eq!(
-        content.operations[6].operands[1]
-            .as_dict()
-            .unwrap()
-            .get(b"ActualText")
-            .unwrap()
-            .as_str()
-            .unwrap(),
-        b"sibling"
-    );
+    };
+    assert_eq!(actual_text(0), b"whole source");
+    assert!(!properties(2).has(b"ActualText"));
+    assert_eq!(properties(2).get(b"MCID").unwrap().as_i64().unwrap(), 1);
+    assert_eq!(actual_text(6), b"sibling");
 }
 
 fn native_ink_registry() -> NativeInkRegistry {
@@ -458,29 +411,42 @@ fn native_ink_registry() -> NativeInkRegistry {
 }
 
 #[test]
-fn retained_pdf_rejects_a_registered_but_pruned_native_ink_id() {
-    let tree = usvg::Tree::from_str(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><g id="other"/></svg>"#,
-        &usvg::Options::default(),
-    )
-    .unwrap();
-    let mut document = PdfDocument::new();
-    let mut page =
-        document.start_page_with(PageSettings::new(Size::from_wh(100.0, 100.0).unwrap()));
-    let mut surface = page.surface();
-    let result = draw_retained_page(
-        &mut surface,
-        &tree,
-        Size::from_wh(100.0, 100.0).unwrap(),
-        &NativeTextRegistry::default(),
-        &native_ink_registry(),
-        0,
-        &mut NativePdfPainter::new(72.0),
-    );
-    assert!(matches!(result, Err(SvgError::Ink(message)) if message.contains("pruned from SVG")));
-    surface.finish();
-    page.finish();
-    document.finish().unwrap();
+fn retained_pdf_requires_exactly_one_svg_node_per_registered_ink_id() {
+    let id = "sdocx-native-ink-0";
+    let duplicate = format!(r#"<g id="{id}"/><g id="{id}"/>"#);
+    for (groups, count, reason) in [
+        (r#"<g id="other"/>"#, 0, "pruned from SVG"),
+        (duplicate.as_str(), 2, "duplicate SVG IDs"),
+    ] {
+        let tree = usvg::Tree::from_str(
+            &format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{groups}</svg>"#
+            ),
+            &usvg::Options::default(),
+        )
+        .unwrap();
+        assert_eq!(SvgNodeIndex::new(tree.root()).count(id), count);
+        let size = Size::from_wh(100.0, 100.0).unwrap();
+        let mut document = PdfDocument::new();
+        let mut page = document.start_page_with(PageSettings::new(size));
+        let mut surface = page.surface();
+        let result = draw_retained_page(
+            &mut surface,
+            &tree,
+            size,
+            &NativeTextRegistry::default(),
+            &native_ink_registry(),
+            0,
+            &mut NativePdfPainter::new(72.0),
+        );
+        assert!(
+            matches!(result, Err(SvgError::Ink(message)) if message.contains(reason)),
+            "{reason}"
+        );
+        surface.finish();
+        page.finish();
+        document.finish().unwrap();
+    }
 }
 
 #[test]
@@ -522,36 +488,6 @@ fn node_index_keeps_first_depth_first_duplicate_and_ignores_empty_lookup() {
     assert_eq!(index.count(""), 0);
     assert!(index.first("missing").is_none());
     assert_eq!(index.count("missing"), 0);
-}
-
-#[test]
-fn retained_pdf_rejects_duplicate_native_ink_svg_ids() {
-    let id = "sdocx-native-ink-0";
-    let tree = usvg::Tree::from_str(
-        &format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><g id="{id}"/><g id="{id}"/></svg>"#
-        ),
-        &usvg::Options::default(),
-    )
-    .unwrap();
-    assert_eq!(SvgNodeIndex::new(tree.root()).count(id), 2);
-    let mut document = PdfDocument::new();
-    let mut page =
-        document.start_page_with(PageSettings::new(Size::from_wh(100.0, 100.0).unwrap()));
-    let mut surface = page.surface();
-    let result = draw_retained_page(
-        &mut surface,
-        &tree,
-        Size::from_wh(100.0, 100.0).unwrap(),
-        &NativeTextRegistry::default(),
-        &native_ink_registry(),
-        0,
-        &mut NativePdfPainter::new(72.0),
-    );
-    assert!(matches!(result, Err(SvgError::Ink(message)) if message.contains("duplicate SVG IDs")));
-    surface.finish();
-    page.finish();
-    document.finish().unwrap();
 }
 
 #[test]
@@ -599,6 +535,29 @@ fn retained_pdf_replaces_only_typed_ink_marker_and_keeps_real_images() {
             }
         });
     assert_eq!(images, 1, "only the original source image remains");
+    let page_images = pdf.get_page_images(pdf.get_pages()[&1]).unwrap();
+    let [image] = &page_images[..] else {
+        panic!("expected the original page image")
+    };
+    assert_eq!((image.width, image.height), (4, 3));
+    let pixels = pdf
+        .get_object(image.id)
+        .unwrap()
+        .as_stream()
+        .unwrap()
+        .decompressed_content()
+        .unwrap();
+    let red = [255, 0, 0];
+    let green = [0, 255, 0];
+    let blue = [0, 0, 255];
+    let yellow = [255, 255, 0];
+    assert_eq!(
+        pixels,
+        [
+            red, red, green, green, red, red, green, green, blue, blue, yellow, yellow
+        ]
+        .concat()
+    );
     assert!(
         forms >= 1,
         "the typed ink marker was replaced by a PDF Form"
@@ -752,23 +711,21 @@ fn retained_pdf_qualifies_local_ink_ids_across_pages() {
 }
 
 #[test]
-fn default_options_preserve_native_font_configuration() {
+fn default_and_cloned_pdf_options_retain_bundled_font_sources() {
     let fonts = FontBook::default();
-    let options = PdfOptions::default();
-    assert!(options.native_font_names.is_some());
-    assert_eq!(
-        options.native_font_names.as_ref(),
-        fonts.native_name_config()
-    );
-    assert_eq!(
-        options.font_book().native_name_config(),
-        fonts.native_name_config()
-    );
     let face = fonts.resolve("Roboto", false, false).unwrap();
-    assert_eq!(
-        options.font_book().registered_source(&face),
-        fonts.registered_source(&face)
-    );
+    let source = fonts.registered_source(&face).unwrap();
+    let from_book = PdfOptions::from_font_book(&fonts);
+    for options in [PdfOptions::default(), from_book.clone(), from_book] {
+        assert!(options.native_font_names.is_some());
+        assert_eq!(
+            options.native_font_names.as_ref(),
+            fonts.native_name_config()
+        );
+        let restored = options.font_book();
+        assert_eq!(restored.native_name_config(), fonts.native_name_config());
+        assert_eq!(restored.registered_source(&face).as_ref(), Some(&source));
+    }
 }
 
 #[test]
@@ -802,36 +759,10 @@ fn font_book_constructor_preserves_caller_configuration() {
 }
 
 #[test]
-fn font_book_constructor_and_option_clones_retain_registered_sources() {
-    let fonts = FontBook::default();
-    let face = fonts.resolve("Roboto", false, false).unwrap();
-    let source = fonts.registered_source(&face).unwrap();
-    let options = PdfOptions::from_font_book(&fonts);
-    for options in [options.clone(), options] {
-        assert_eq!(
-            options.font_book().registered_source(&face),
-            Some(source.clone())
-        );
-    }
-}
-
-#[test]
-fn changed_database_invalidates_retained_registered_sources() {
-    let mut options = PdfOptions::default();
-    options.font_database = Arc::new(options.font_database.as_ref().clone());
-    let fonts = options.font_book();
-    assert!(Arc::ptr_eq(&fonts.database(), &options.font_database));
-    assert_eq!(
-        fonts.native_name_config(),
-        options.native_font_names.as_ref()
-    );
-    let face = fonts.resolve("Roboto", false, false).unwrap();
-    assert!(fonts.registered_source(&face).is_none());
-}
-
-#[test]
-fn changed_native_configuration_invalidates_retained_registered_sources() {
-    let options = PdfOptions {
+fn changing_the_database_or_native_configuration_invalidates_registered_sources() {
+    let mut replaced_database = PdfOptions::default();
+    replaced_database.font_database = Arc::new(replaced_database.font_database.as_ref().clone());
+    let replaced_names = PdfOptions {
         native_font_names: Some(
             NativeFontNameConfig::new("custom-family")
                 .unwrap()
@@ -840,11 +771,14 @@ fn changed_native_configuration_invalidates_retained_registered_sources() {
         ),
         ..Default::default()
     };
-    let fonts = options.font_book();
-    assert_eq!(
-        fonts.native_name_config(),
-        options.native_font_names.as_ref()
-    );
-    let face = fonts.resolve("Roboto", false, false).unwrap();
-    assert!(fonts.registered_source(&face).is_none());
+    for options in [replaced_database, replaced_names] {
+        let fonts = options.font_book();
+        assert!(Arc::ptr_eq(&fonts.database(), &options.font_database));
+        assert_eq!(
+            fonts.native_name_config(),
+            options.native_font_names.as_ref()
+        );
+        let face = fonts.resolve("Roboto", false, false).unwrap();
+        assert!(fonts.registered_source(&face).is_none());
+    }
 }

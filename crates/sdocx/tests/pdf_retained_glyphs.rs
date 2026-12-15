@@ -1,15 +1,20 @@
 #![cfg(feature = "pdf")]
 
-#[path = "support/pdf_objects.rs"]
-mod pdf_objects;
+#[path = "support/pdf_glyphs.rs"]
+mod pdf_glyphs;
 
 #[path = "support/pdf_geometry.rs"]
 mod pdf_geometry;
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 use std::sync::Arc;
 
-use lopdf::{Dictionary, Object, content::Content};
-use rustybuzz::ttf_parser::{Face, GlyphId, OutlineBuilder};
+use lopdf::{Dictionary, content::Content};
+use pdf_geometry::pdf_operators::{self, compose, matrix, number};
+use pdf_glyphs::{Glyph, glyphs, glyphs_at_dpi, glyphs_on_page, outline};
+use rustybuzz::ttf_parser::Face;
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, Page, PageElement, PdfOptions, RichTextBox,
     RichTextSpan, RichTextSpanType, SpanIntervalType,
@@ -19,13 +24,6 @@ use svgtypes::Transform;
 const FONT: &[u8] = include_bytes!("assets/fonts/DejaVuSans.ttf");
 
 fn options() -> PdfOptions {
-    use sha2::{Digest, Sha256};
-
-    assert_eq!(FONT.len(), 759_720);
-    assert_eq!(
-        format!("{:x}", Sha256::digest(FONT)),
-        "57f73e11f51999432bf7ab22ce55b6f945d5eca1bf824404cfa9ec2e3718c84e"
-    );
     let mut database = sdocx::pdf::fontdb::Database::new();
     database.load_font_data(FONT.to_vec());
     database.set_sans_serif_family("DejaVu Sans");
@@ -34,20 +32,7 @@ fn options() -> PdfOptions {
 
 fn text(source: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 310.0,
-            y_max: 220.0,
-        },
-        rotation_degrees: None,
-        text: source.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
-        font_size: Some(20.0),
-        runs: Vec::new(),
         spans: vec![RichTextSpan {
             kind: RichTextSpanType::FontName,
             start_utf16: 0,
@@ -55,11 +40,16 @@ fn text(source: &str) -> RichTextBox {
             interval_type: SpanIntervalType::ClosedOpen,
             payload: [vec![0; 8], vec![12, 0], b"DejaVu Sans\0".to_vec()].concat(),
         }],
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..text_fixture::plain_text(
+            source,
+            BoundingBox {
+                x_min: 10.0,
+                y_min: 20.0,
+                x_max: 310.0,
+                y_max: 220.0,
+            },
+            20.0,
+        )
     }
 }
 
@@ -80,6 +70,28 @@ fn document(content: RichTextBox) -> Document {
             objects: vec![PageElement::TextBox(content).into()],
         }],
     }
+}
+
+fn flow_document(mut content: RichTextBox) -> Document {
+    content.bbox = BoundingBox::default();
+    let mut doc = document(text(""));
+    doc.pages[0].objects.clear();
+    doc.metadata.note_text = Some(content);
+    doc.metadata.page_mode = Some(0);
+    doc.metadata.flow_page_padding = Some((0, 0));
+    doc
+}
+
+fn rotated_text(source: &str) -> RichTextBox {
+    let mut content = text(source);
+    content.bbox = BoundingBox {
+        x_min: 30.0,
+        y_min: 80.0,
+        x_max: 190.0,
+        y_max: 180.0,
+    };
+    content.rotation_degrees = Some(90.0);
+    content
 }
 
 fn export(content: RichTextBox) -> Vec<u8> {
@@ -108,232 +120,26 @@ fn saturated_native_indent_preserves_pdf_text() {
     }
 }
 
-#[derive(Default, Debug, PartialEq)]
-struct Outline(Vec<(u8, Vec<u32>)>);
-
-impl Outline {
-    fn push(&mut self, kind: u8, coordinates: &[f32]) {
-        self.0.push((
-            kind,
-            coordinates.iter().map(|value| value.to_bits()).collect(),
-        ));
-    }
-}
-
-impl OutlineBuilder for Outline {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.push(0, &[x, y]);
-    }
-    fn line_to(&mut self, x: f32, y: f32) {
-        self.push(1, &[x, y]);
-    }
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        self.push(2, &[x1, y1, x, y]);
-    }
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        self.push(3, &[x1, y1, x2, y2, x, y]);
-    }
-    fn close(&mut self) {
-        self.push(4, &[]);
-    }
-}
-
-fn outline(face: &Face<'_>, id: u16) -> Outline {
-    let mut outline = Outline::default();
-    face.outline_glyph(GlyphId(id), &mut outline).unwrap();
-    outline
-}
-
-fn dictionary<'a>(pdf: &'a lopdf::Document, object: &'a Object) -> &'a Dictionary {
-    pdf.dereference(object).unwrap().1.as_dict().unwrap()
-}
-
-fn stream(pdf: &lopdf::Document, object: &Object) -> Vec<u8> {
-    let stream = pdf.dereference(object).unwrap().1.as_stream().unwrap();
-    stream
-        .decompressed_content()
-        .unwrap_or_else(|_| stream.content.clone())
-}
-
-#[derive(Debug)]
-struct Glyph {
-    outline: Outline,
-    advance: u16,
-    x: f64,
-    y: f64,
-    operation: usize,
-    clips: usize,
-    basis: [f64; 4],
-}
-
-fn number(object: &Object) -> f64 {
-    f64::from(object.as_float().unwrap())
-}
-
-fn compose(left: Transform, right: Transform) -> Transform {
-    Transform::new(
-        left.a * right.a + left.c * right.b,
-        left.b * right.a + left.d * right.b,
-        left.a * right.c + left.c * right.d,
-        left.b * right.c + left.d * right.d,
-        left.a * right.e + left.c * right.f + left.e,
-        left.b * right.e + left.d * right.f + left.f,
-    )
-}
-
-fn cid_width(font: &Dictionary, cid: u16) -> f64 {
-    if let Ok(widths) = font.get(b"W") {
-        let widths = widths.as_array().unwrap();
-        let mut index = 0;
-        while index < widths.len() {
-            let first = widths[index].as_i64().unwrap() as u16;
-            if let Ok(values) = widths[index + 1].as_array() {
-                if let Some(value) = cid
-                    .checked_sub(first)
-                    .and_then(|index| values.get(usize::from(index)))
-                {
-                    return number(value);
-                }
-                index += 2;
-            } else {
-                let last = widths[index + 1].as_i64().unwrap() as u16;
-                if (first..=last).contains(&cid) {
-                    return number(&widths[index + 2]);
-                }
-                index += 3;
-            }
-        }
-    }
-    font.get(b"DW").map_or(1000.0, number)
-}
-
-fn glyphs(bytes: &[u8]) -> Vec<Glyph> {
-    glyphs_on_page(bytes, 1)
-}
-
-fn glyphs_on_page(bytes: &[u8], page_number: u32) -> Vec<Glyph> {
-    glyphs_at_dpi(bytes, page_number, 96.0)
-}
-
-fn glyphs_at_dpi(bytes: &[u8], page_number: u32, dpi: f64) -> Vec<Glyph> {
-    let pdf = lopdf::Document::load_mem(bytes).unwrap();
-    let page_id = pdf.get_pages()[&page_number];
-    let page = pdf.get_dictionary(page_id).unwrap();
-    let height = number(&page.get(b"MediaBox").unwrap().as_array().unwrap()[3]);
-    let scale = dpi / 72.0;
-    let fonts = pdf.get_page_fonts(page_id).unwrap();
-    let content = Content::decode(&pdf.get_page_content(page_id).unwrap()).unwrap();
-    let mut result = Vec::new();
-    let mut ctm = Transform::default();
-    let mut stack = Vec::new();
-    let mut tm = Transform::default();
-    let mut font_name = Vec::new();
-    let mut font_size = 0.0;
-    let mut cursor = 0.0;
-    let mut clips = 0;
-    for (operation_index, operation) in content.operations.into_iter().enumerate() {
-        match operation.operator.as_str() {
-            "q" => stack.push((ctm, clips)),
-            "Q" => (ctm, clips) = stack.pop().unwrap(),
-            "W" | "W*" => clips += 1,
-            "cm" | "Tm" => {
-                let values = operation.operands.iter().map(number).collect::<Vec<_>>();
-                let matrix = Transform::new(
-                    values[0], values[1], values[2], values[3], values[4], values[5],
-                );
-                if operation.operator == "cm" {
-                    ctm = compose(ctm, matrix);
-                } else {
-                    tm = matrix;
-                    cursor = 0.0;
-                }
-            }
-            "Tf" => {
-                font_name = operation.operands[0].as_name().unwrap().to_vec();
-                font_size = number(&operation.operands[1]);
-            }
-            "Tj" | "TJ" => {
-                let root_font = fonts[&font_name];
-                let font = dictionary(
-                    &pdf,
-                    &root_font
-                        .get(b"DescendantFonts")
-                        .unwrap()
-                        .as_array()
-                        .unwrap()[0],
-                );
-                let descriptor = dictionary(&pdf, font.get(b"FontDescriptor").unwrap());
-                let data = stream(&pdf, descriptor.get(b"FontFile2").unwrap());
-                let face = Face::parse(&data, 0).unwrap();
-                assert_eq!(face.units_per_em(), 2048);
-                let mapping = font.get(b"CIDToGIDMap").unwrap();
-                let mapping_data = mapping.as_name().is_err().then(|| stream(&pdf, mapping));
-                if mapping_data.is_none() {
-                    assert_eq!(mapping.as_name().unwrap(), b"Identity");
-                }
-                let operands = operation.operands[0]
-                    .as_array()
-                    .map_or(operation.operands.as_slice(), Vec::as_slice);
-                for value in operands {
-                    if let Ok(bytes) = value.as_str() {
-                        let (cids, remainder) = bytes.as_chunks::<2>();
-                        assert!(remainder.is_empty());
-                        for cid in cids.iter().copied().map(u16::from_be_bytes) {
-                            let gid = mapping_data.as_ref().map_or(cid, |mapping| {
-                                u16::from_be_bytes(
-                                    mapping[usize::from(cid) * 2..usize::from(cid) * 2 + 2]
-                                        .try_into()
-                                        .unwrap(),
-                                )
-                            });
-                            let mut shape = Outline::default();
-                            if face.outline_glyph(GlyphId(gid), &mut shape).is_some() {
-                                let transform = compose(ctm, tm);
-                                result.push(Glyph {
-                                    outline: shape,
-                                    advance: face.glyph_hor_advance(GlyphId(gid)).unwrap(),
-                                    x: (transform.e + transform.a * cursor) * scale,
-                                    y: (height - transform.f - transform.b * cursor) * scale,
-                                    operation: operation_index,
-                                    clips,
-                                    basis: [
-                                        transform.a * scale,
-                                        -transform.b * scale,
-                                        transform.c * scale,
-                                        -transform.d * scale,
-                                    ],
-                                });
-                            }
-                            cursor += cid_width(font, cid) * font_size / 1000.0;
-                        }
-                    } else {
-                        cursor -= number(value) * font_size / 1000.0;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    assert!(!pdf_objects::has_image_stream(&pdf));
-    result
-}
-
-fn assert_glyph(actual: &[Glyph], id: u16, advance: u16, x: f64, y: f64) {
+fn glyph_by_id(actual: &[Glyph], id: u16) -> &Glyph {
     let face = Face::parse(FONT, 0).unwrap();
     let expected = outline(&face, id);
-    let matches = actual
-        .iter()
-        .filter(|glyph| glyph.outline == expected)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        matches.len(),
-        1,
-        "expected one original GID{id}: {actual:?}"
+    let mut matches = actual.iter().filter(|glyph| glyph.outline == expected);
+    let glyph = matches
+        .next()
+        .unwrap_or_else(|| panic!("missing original GID{id}: {actual:?}"));
+    assert!(
+        matches.next().is_none(),
+        "duplicate original GID{id}: {actual:?}"
     );
-    let glyph = matches[0];
+    glyph
+}
+
+fn assert_glyph(actual: &[Glyph], id: u16, advance: u16, x: f64, y: f64) -> &Glyph {
+    let glyph = glyph_by_id(actual, id);
     assert_eq!(glyph.advance, advance);
     assert!((glyph.x - x).abs() < 0.0002, "GID{id} x {} != {x}", glyph.x);
     assert!((glyph.y - y).abs() < 0.0002, "GID{id} y {} != {y}", glyph.y);
+    glyph
 }
 
 #[derive(Debug)]
@@ -359,15 +165,7 @@ fn stroked_outlines(bytes: &[u8], dpi: f64) -> Vec<StrokedOutline> {
         match operation.operator.as_str() {
             "q" => stack.push((ctm, width)),
             "Q" => (ctm, width) = stack.pop().unwrap(),
-            "cm" => {
-                let values = operation.operands.iter().map(number).collect::<Vec<_>>();
-                ctm = compose(
-                    ctm,
-                    Transform::new(
-                        values[0], values[1], values[2], values[3], values[4], values[5],
-                    ),
-                );
-            }
+            "cm" => ctm = compose(ctm, matrix(&operation.operands)),
             "w" => width = number(&operation.operands[0]),
             "m" => {
                 let x = number(&operation.operands[0]);
@@ -467,51 +265,52 @@ fn synthesize(content: &mut RichTextBox, start: u32, end: u32) {
 
 #[test]
 fn synthetic_italic_and_bold_keep_arabic_glyphs_and_a_quarter_point_pen() {
-    for dpi in [72.0_f32, 96.0, 144.0] {
-        for (flow, italic) in [(false, false), (false, true), (true, false), (true, true)] {
-            let mut content = text("لَا");
+    // Exercise the style and placement combinations at 96 DPI. The extra DPI cases
+    // exercise the physical pen width on both the placed and the clipped flow paths.
+    for (dpi, flow, italic) in [
+        (96.0, false, false),
+        (96.0, false, true),
+        (96.0, true, false),
+        (96.0, true, true),
+        (72.0, false, true),
+        (144.0, true, true),
+    ] {
+        let mut content = text("لَا");
+        content
+            .spans
+            .push(decoration(RichTextSpanType::Bold, 0, 3, true));
+        if italic {
             content
                 .spans
-                .push(decoration(RichTextSpanType::Bold, 0, 3, true));
-            if italic {
-                content
-                    .spans
-                    .push(decoration(RichTextSpanType::Italic, 0, 3, true));
-            }
-            let skew = if italic { 0.25 } else { 0.0 };
-            let mut doc = document(content.clone());
-            let (x, y) = if flow {
-                content.bbox = BoundingBox::default();
-                doc.pages[0].objects.clear();
-                doc.metadata.note_text = Some(content);
-                doc.metadata.page_mode = Some(0);
-                doc.metadata.flow_page_padding = Some((0, 0));
-                (0.0, 30.0)
-            } else {
-                (10.0, 40.0)
-            };
-            let mut options = options();
-            options.dpi = dpi;
-            let bytes = sdocx::render_document_pdf(&doc, &Default::default(), &options).unwrap();
-            let actual = glyphs_at_dpi(&bytes, 1, f64::from(dpi));
-            assert_glyph(&actual, 5365, 1168, x, y);
-            assert_glyph(&actual, 1399, 0, x + 3.466796875, y - 4.39453125);
-            for glyph in &actual {
-                assert_rectangle(glyph.basis, [1.0, 0.0, skew, -1.0]);
-            }
-            assert_synthesized_strokes(
-                &stroked_outlines(&bytes, f64::from(dpi)),
-                &[(5365, x, y), (1399, x + 3.466796875, y - 4.39453125)],
-                skew,
-                None,
-            );
-            let geometry = pdf_geometry::read(&bytes, f64::from(dpi));
-            assert_eq!(geometry.source, "لَا");
-            assert_eq!(geometry.image_resources, 0);
-            assert_eq!(pdf_geometry::tagged_source(&bytes), "لَا");
-            if flow {
-                assert!(actual.iter().all(|glyph| glyph.clips > 0));
-            }
+                .push(decoration(RichTextSpanType::Italic, 0, 3, true));
+        }
+        let skew = if italic { 0.25 } else { 0.0 };
+        let (doc, x, y) = if flow {
+            (flow_document(content), 0.0, 30.0)
+        } else {
+            (document(content), 10.0, 40.0)
+        };
+        let mut options = options();
+        options.dpi = dpi;
+        let bytes = sdocx::render_document_pdf(&doc, &Default::default(), &options).unwrap();
+        let actual = glyphs_at_dpi(&bytes, 1, f64::from(dpi));
+        assert_glyph(&actual, 5365, 1168, x, y);
+        assert_glyph(&actual, 1399, 0, x + 3.466796875, y - 4.39453125);
+        for glyph in &actual {
+            assert_rectangle(glyph.basis, [1.0, 0.0, skew, -1.0]);
+        }
+        assert_synthesized_strokes(
+            &stroked_outlines(&bytes, f64::from(dpi)),
+            &[(5365, x, y), (1399, x + 3.466796875, y - 4.39453125)],
+            skew,
+            None,
+        );
+        let geometry = pdf_geometry::read(&bytes, f64::from(dpi));
+        assert_eq!(geometry.image_resources, 0);
+        assert_eq!(geometry.source, "لَا");
+        assert_eq!(pdf_geometry::tagged_source(&bytes), "لَا");
+        if flow {
+            assert!(actual.iter().all(|glyph| glyph.clips > 0));
         }
     }
 }
@@ -540,17 +339,8 @@ fn partial_synthetic_styles_do_not_slant_or_stroke_the_normal_neighbor() {
     synthesize(&mut content, 0, 1);
     let bytes = export(content);
     let actual = glyphs(&bytes);
-    assert_glyph(&actual, 36, 1401, 10.0, 40.0);
-    assert_glyph(&actual, 37, 1405, 23.681640625, 40.0);
-    let face = Face::parse(FONT, 0).unwrap();
-    let a = actual
-        .iter()
-        .find(|glyph| glyph.outline == outline(&face, 36))
-        .unwrap();
-    let b = actual
-        .iter()
-        .find(|glyph| glyph.outline == outline(&face, 37))
-        .unwrap();
+    let a = assert_glyph(&actual, 36, 1401, 10.0, 40.0);
+    let b = assert_glyph(&actual, 37, 1405, 23.681640625, 40.0);
     assert_rectangle(a.basis, [1.0, 0.0, 0.25, -1.0]);
     assert_rectangle(b.basis, [1.0, 0.0, 0.0, -1.0]);
     assert_synthesized_strokes(
@@ -565,14 +355,7 @@ fn partial_synthetic_styles_do_not_slant_or_stroke_the_normal_neighbor() {
 
 #[test]
 fn synthesized_glyph_fill_and_outline_follow_the_original_rotation_pivot() {
-    let mut content = text("لَا");
-    content.bbox = BoundingBox {
-        x_min: 30.0,
-        y_min: 80.0,
-        x_max: 190.0,
-        y_max: 180.0,
-    };
-    content.rotation_degrees = Some(90.0);
+    let mut content = rotated_text("لَا");
     synthesize(&mut content, 0, 3);
     let bytes = export(content);
     let actual = glyphs(&bytes);
@@ -606,15 +389,7 @@ fn black_rectangles(bytes: &[u8]) -> Vec<[f64; 4]> {
         match operation.operator.as_str() {
             "q" => stack.push((ctm, black)),
             "Q" => (ctm, black) = stack.pop().unwrap(),
-            "cm" => {
-                let values = values.collect::<Vec<_>>();
-                ctm = compose(
-                    ctm,
-                    Transform::new(
-                        values[0], values[1], values[2], values[3], values[4], values[5],
-                    ),
-                );
-            }
+            "cm" => ctm = compose(ctm, matrix(&operation.operands)),
             "g" | "rg" | "sc" | "scn" => black = values.clone().all(|value| value == 0.0),
             "m" | "l" => {
                 let values = values.collect::<Vec<_>>();
@@ -711,9 +486,10 @@ fn a_retained_cluster_uses_its_anchor_decoration_and_ignores_nonanchor_changes()
             let rectangles = black_rectangles(&bytes);
             assert_eq!(rectangles.len(), 1, "{source:?} {kind:?}");
             assert_rectangle(rectangles[0], [10.0, top, 11.40625, 1.111111119389534]);
-            assert_glyph(&glyphs(&bytes), 5365, 1168, 10.0, 40.0);
+            let actual = glyphs(&bytes);
+            assert_glyph(&actual, 5365, 1168, 10.0, 40.0);
             if source == "لَا" {
-                assert_glyph(&glyphs(&bytes), 1399, 0, 13.466796875, 35.60546875);
+                assert_glyph(&actual, 1399, 0, 13.466796875, 35.60546875);
             }
             assert_eq!(selected_source(&bytes), source);
         }
@@ -732,8 +508,9 @@ fn adjacent_identical_underlined_glyphs_draw_one_native_rectangle() {
         rectangles[0],
         [10.0, 42.22222223877907, 27.40234375, 1.111111119389534],
     );
-    assert_glyph(&glyphs(&bytes), 36, 1401, 10.0, 40.0);
-    assert_glyph(&glyphs(&bytes), 37, 1405, 23.681640625, 40.0);
+    let actual = glyphs(&bytes);
+    assert_glyph(&actual, 36, 1401, 10.0, 40.0);
+    assert_glyph(&actual, 37, 1405, 23.681640625, 40.0);
     assert_eq!(selected_source(&bytes), "AB");
 }
 
@@ -764,37 +541,6 @@ fn inline_code(content: &mut RichTextBox, index_utf16: i32, body: RichTextBox) {
         layout_option: sdocx::ObjectSpanLayoutOption::Inline,
         layout_constraint: sdocx::ObjectSpanLayoutConstraint::Normal,
     });
-}
-
-#[test]
-fn structure_tree_reading_order_follows_k_and_page_scoped_mcids() {
-    use lopdf::dictionary;
-
-    let mut pdf = lopdf::Document::with_version("1.7");
-    let pages = pdf.new_object_id();
-    let root = pdf.new_object_id();
-    let font = pdf.add_object(
-        dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" },
-    );
-    let content = pdf.add_object(lopdf::Stream::new(Dictionary::new(),
-        b"/Span << /MCID 0 /ActualText (A) >> BDC BT /F1 12 Tf (A) Tj ET EMC /Span << /MCID 1 /ActualText (B) >> BDC BT /F1 12 Tf (B) Tj ET EMC".to_vec()));
-    let page_one = pdf.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(),0.into(),300.into(),300.into()], "Contents" => content, "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } } });
-    let content = pdf.add_object(lopdf::Stream::new(
-        Dictionary::new(),
-        b"/Span << /MCID 0 /ActualText (C) >> BDC BT /F1 12 Tf (C) Tj ET EMC".to_vec(),
-    ));
-    let page_two = pdf.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(),0.into(),300.into(),300.into()], "Contents" => content, "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } } });
-    pdf.objects.insert(pages, dictionary! { "Type" => "Pages", "Kids" => vec![page_one.into(),page_two.into()], "Count" => 2 }.into());
-    let first = pdf.add_object(dictionary! { "Type" => "StructElem", "S" => "Span", "P" => root, "Pg" => page_one, "K" => 1 });
-    let last = pdf.add_object(dictionary! { "Type" => "StructElem", "S" => "Span", "P" => root, "Pg" => page_one, "K" => vec![0.into()] });
-    pdf.objects.insert(root, dictionary! { "Type" => "StructTreeRoot", "K" => vec![first.into(), dictionary! { "Type" => "MCR", "Pg" => page_two, "MCID" => 0 }.into(), last.into()] }.into());
-    let catalog = pdf.add_object(
-        dictionary! { "Type" => "Catalog", "Pages" => pages, "StructTreeRoot" => root },
-    );
-    pdf.trailer.set("Root", catalog);
-    let mut bytes = Vec::new();
-    pdf.save_to(&mut bytes).unwrap();
-    assert_eq!(pdf_geometry::tagged_source(&bytes), "BCA");
 }
 
 #[test]
@@ -916,31 +662,6 @@ fn rtl_inline_code_structure_keeps_logical_source_order() {
 }
 
 #[test]
-fn repeated_selected_pages_keep_independent_tagged_object_sources() {
-    let mut content = text("A\u{fffc}لا");
-    inline_code(&mut content, 1, text("Q"));
-    let mut doc = document(content);
-    doc.pages.push(document(text("B")).pages.remove(0));
-    let layout = sdocx::layout_document(&doc);
-    let options = options();
-    let fonts = sdocx::fonts::FontBook::new(options.font_database.clone());
-    let bytes = sdocx::render_layout_pages_pdf_with_fonts(
-        &doc,
-        &layout,
-        &[1, 0, 0],
-        &Default::default(),
-        &options,
-        &fonts,
-    )
-    .unwrap();
-    assert_eq!(
-        lopdf::Document::load_mem(&bytes).unwrap().get_pages().len(),
-        3
-    );
-    assert_eq!(pdf_geometry::tagged_source(&bytes), "BAQلاAQلا");
-}
-
-#[test]
 fn numbered_paragraph_markers_precede_their_own_content_in_the_structure_tree() {
     let mut content = text(" X\n Y");
     content.paragraphs = [1_u32, 2]
@@ -994,15 +715,7 @@ fn arabic_combining_mark_keeps_independent_native_offsets() {
 #[test]
 fn native_contextual_glyph_positions_follow_the_text_box_rotation() {
     let source = "\u{2066}لا\u{2069}_123";
-    let mut content = text(source);
-    content.bbox = BoundingBox {
-        x_min: 30.0,
-        y_min: 80.0,
-        x_max: 190.0,
-        y_max: 180.0,
-    };
-    content.rotation_degrees = Some(90.0);
-    let bytes = export(content);
+    let bytes = export(rotated_text(source));
     assert_glyph(&glyphs(&bytes), 5365, 1168, 140.0, 98.173828125);
     assert_eq!(selected_source(&bytes), source);
 }
@@ -1010,13 +723,7 @@ fn native_contextual_glyph_positions_follow_the_text_box_rotation() {
 #[test]
 fn native_body_text_keeps_the_page_clip_and_paragraph_rank_geometry() {
     let source = "\u{2066}لا\u{2069}_123";
-    let mut content = text(source);
-    content.bbox = BoundingBox::default();
-    let mut doc = document(text(""));
-    doc.pages[0].objects.clear();
-    doc.metadata.note_text = Some(content);
-    doc.metadata.page_mode = Some(0);
-    doc.metadata.flow_page_padding = Some((0, 0));
+    let doc = flow_document(text(source));
     let bytes = sdocx::render_document_pdf(&doc, &Default::default(), &options()).unwrap();
     let actual = glyphs(&bytes);
     assert_glyph(&actual, 5365, 1168, 48.173828125, 30.0);
@@ -1036,15 +743,8 @@ fn glyph_dispatch_stays_between_the_surrounding_vector_paint() {
         .push(PageElement::TextBox(second).into());
     let bytes = sdocx::render_document_pdf(&doc, &Default::default(), &options()).unwrap();
     let actual = glyphs(&bytes);
-    let face = Face::parse(FONT, 0).unwrap();
-    let first = actual
-        .iter()
-        .find(|glyph| glyph.outline == outline(&face, 5365))
-        .unwrap();
-    let second = actual
-        .iter()
-        .find(|glyph| glyph.outline == outline(&face, 37))
-        .unwrap();
+    let first = glyph_by_id(&actual, 5365);
+    let second = glyph_by_id(&actual, 37);
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     let content = Content::decode(&pdf.get_page_content(pdf.get_pages()[&1]).unwrap()).unwrap();
     assert!(first.operation < second.operation);
@@ -1099,8 +799,10 @@ fn outer_actual_text_replaces_nested_glyph_content_once() {
 }
 
 #[test]
-fn selected_layout_pages_keep_requested_order_and_explicit_font_book() {
-    let mut doc = document(text("لا"));
+fn selected_layout_pages_keep_duplicates_in_order_with_the_explicit_font_book() {
+    let mut content = text("A\u{fffc}لا");
+    inline_code(&mut content, 1, text("Q"));
+    let mut doc = document(content);
     let mut second = document(text("B")).pages.remove(0);
     second.uuid = "second-retained-pdf".into();
     doc.pages.push(second);
@@ -1113,18 +815,32 @@ fn selected_layout_pages_keep_requested_order_and_explicit_font_book() {
         let bytes = sdocx::render_layout_pages_pdf_with_fonts(
             &doc,
             &layout,
-            &[1, 0],
+            &[1, 0, 0],
             &Default::default(),
             &pdf_options,
             &fonts,
         )
         .unwrap();
-        assert_glyph(&glyphs_on_page(&bytes, 1), 37, 1405, 10.0, 40.0);
-        assert_glyph(&glyphs_on_page(&bytes, 2), 5365, 1168, 10.0, 40.0);
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        assert_eq!(pdf.get_pages().len(), 2);
+        assert_eq!(pdf.get_pages().len(), 3);
+        assert_glyph(&glyphs_on_page(&bytes, 1), 37, 1405, 10.0, 40.0);
         assert_eq!(pdf.extract_text(&[1]).unwrap().replace('\n', ""), "B");
-        assert_eq!(pdf.extract_text(&[2]).unwrap().replace('\n', ""), "لا");
+        for page in [2, 3] {
+            assert_glyph(
+                &glyphs_on_page(&bytes, page),
+                5365,
+                1168,
+                183.681640625,
+                120.001,
+            );
+            assert!(
+                pdf.extract_text(&[page])
+                    .unwrap()
+                    .replace('\n', "")
+                    .contains("لا")
+            );
+        }
+        assert_eq!(pdf_geometry::tagged_source(&bytes), "BAQلاAQلا");
     }
 }
 

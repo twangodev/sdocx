@@ -1578,7 +1578,7 @@ mod tests {
         let mut public_stroke = serialized_stroke(NATIVE_PAYLOAD);
         let records = sample_brushpen_glv10_host(&public_stroke, 1920, 1080).unwrap();
         for (w, h) in [(0, 1080), (1920, -1), (16385, 1080), (1920, 16385)] {
-            assert!(sample_brushpen_glv10_host(&public_stroke, w, h).is_none());
+            assert!(crate::sample_brushpen_glv10_host(&public_stroke, w, h).is_none());
         }
         let original = public_stroke.rendering.as_ref().unwrap();
         assert!(original.properties.millisecond_timestamps);
@@ -1605,7 +1605,6 @@ mod tests {
             records
         );
 
-        assert!(crate::sample_brushpen_glv10_host(&public_stroke, 0, 1080).is_none());
         let mut invalid = public_stroke.clone();
         invalid.pressures.pop();
         assert!(crate::sample_brushpen_glv10_host(&invalid, 1920, 1080).is_none());

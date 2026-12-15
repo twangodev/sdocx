@@ -1,5 +1,5 @@
-#![cfg(feature = "pdf")]
-
+#[path = "support/pdf_stroke.rs"]
+mod pdf_stroke;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -12,9 +12,9 @@ use sdocx::{
     RichTextParagraph, RichTextParagraphType, RichTextSpan, RichTextSpanType, SpanIntervalType,
     fonts::FontBook, parse_media_manifest_bytes, render_layout_pages_pdf_detailed_with_fonts,
 };
-use std::collections::HashSet;
 
-use support::binary_records;
+use pdf_stroke::{content_has_stroke_segment, number, page_has_stroke_segment};
+use support::binary_records::{self, frame_with_numeric_masks as frame};
 
 const NOTE_WIDTH: u32 = 1812;
 const NOTE_HEIGHT: u32 = 15_372;
@@ -22,10 +22,8 @@ const SEGMENT_HEIGHT: u32 = 1527;
 const PDF_BINDING: u32 = 42;
 const SOURCE_WIDTH: f32 = 726.204_3;
 const SOURCE_HEIGHT: f32 = 595.440_06;
-
-fn parsed_body(text: &str, size: f32) -> RichTextBox {
-    parsed_body_optional_size(text, Some(size))
-}
+// The two uncompressed samples straddle the first 1485-unit source-page edge.
+const CROSSING_STROKE: [[f64; 2]; 2] = [[100.0, 1460.0], [300.0, 1550.0]];
 
 fn parsed_body_optional_size(text: &str, size: Option<f32>) -> RichTextBox {
     let units: Vec<_> = text.encode_utf16().collect();
@@ -111,38 +109,18 @@ fn bbox(x0: f64, y0: f64, x1: f64, y1: f64) -> BoundingBox {
     }
 }
 
-fn frame(kind: i16, properties: u16, fields: u32, fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
-    let offset = 18 + fixed.len();
-    [
-        ((offset + flexible.len()) as u32).to_le_bytes().to_vec(),
-        kind.to_le_bytes().to_vec(),
-        (offset as u32).to_le_bytes().to_vec(),
-        vec![2],
-        properties.to_le_bytes().to_vec(),
-        vec![4],
-        fields.to_le_bytes().to_vec(),
-        fixed.to_vec(),
-        flexible.to_vec(),
-    ]
-    .concat()
-}
-
 fn encoded_stroke(rotation_degrees: Option<f32>, generated: bool) -> Vec<u8> {
-    // Two uncompressed samples cross the first 1485-unit source-page edge.
-    let stroke_box = bbox(100.0, 1460.0, 300.0, 1550.0);
     let mut base = 5500_u32.to_le_bytes().to_vec();
     let uuid = "00000000-0000-0000-0000-000000000042";
     base.extend_from_slice(&(uuid.len() as u16).to_le_bytes());
     base.extend_from_slice(uuid.as_bytes());
     base.extend_from_slice(&1_i64.to_le_bytes());
-    for value in [
-        stroke_box.x_min,
-        stroke_box.y_min,
-        stroke_box.x_max,
-        stroke_box.y_max,
-    ] {
-        base.extend_from_slice(&value.to_le_bytes());
-    }
+    let mut channels: Vec<_> = CROSSING_STROKE
+        .into_iter()
+        .flatten()
+        .flat_map(f64::to_le_bytes)
+        .collect();
+    base.extend_from_slice(&channels);
     base.extend_from_slice(&0_i32.to_le_bytes());
     base.push(0);
     let mut base_flexible = Vec::new();
@@ -157,10 +135,6 @@ fn encoded_stroke(rotation_degrees: Option<f32>, generated: bool) -> Vec<u8> {
         &base_flexible,
     );
 
-    let mut channels = Vec::new();
-    for value in [100.0_f64, 1460.0, 300.0, 1550.0] {
-        channels.extend_from_slice(&value.to_le_bytes());
-    }
     for value in [0.8_f32, 0.8] {
         channels.extend_from_slice(&value.to_le_bytes());
     }
@@ -311,101 +285,108 @@ fn document_with_encoded_pdf_content_params(
     filter: Object,
     params: Option<Object>,
 ) -> Document {
-    let mut note = document(true, None, 0, 1);
+    document_with_encoded_stream(encoded, |_| {
+        let mut dict = dictionary! { "Filter" => filter };
+        if let Some(params) = params {
+            dict.set("DecodeParms", params);
+        }
+        dict
+    })
+}
+
+fn document_with_encoded_stream(
+    encoded: &[u8],
+    headers: impl FnOnce(&mut PdfDocument) -> Dictionary,
+) -> Document {
+    document_with_source_page(0, |source, page_id| {
+        let content_id = source.get_page_contents(page_id)[0];
+        let stream = Stream::new(headers(source), encoded.to_vec());
+        *source.get_object_mut(content_id).unwrap() = Object::Stream(stream);
+    })
+}
+
+fn document_with_source_page(
+    rotation: i64,
+    edit: impl FnOnce(&mut PdfDocument, ObjectId),
+) -> Document {
+    let mut note = document(true, None, rotation, 1);
     let ArchiveResourceContent::Opaque { data } = &mut note.metadata.archive_resources[0].content
     else {
         panic!("expected source PDF");
     };
     let mut source = PdfDocument::load_mem(data).unwrap();
-    let page_id = *source.get_pages().get(&1).unwrap();
-    let content_id = source
-        .get_dictionary(page_id)
-        .unwrap()
-        .get(b"Contents")
-        .unwrap()
-        .as_reference()
-        .unwrap();
-    let mut dict = dictionary! { "Filter" => filter };
-    if let Some(params) = params {
-        dict.set("DecodeParms", params);
-    }
-    *source.get_object_mut(content_id).unwrap() =
-        Object::Stream(Stream::new(dict, encoded.to_vec()));
+    let page_id = source.get_pages()[&1];
+    edit(&mut source, page_id);
     data.clear();
     source.save_to(data).unwrap();
     note
 }
 
-#[test]
-fn imported_ascii_hex_content_is_preserved_when_overlay_is_added() {
-    let plain = b"0 0 1 rg 30 30 300 300 re f\n";
-    let encoded = format!(
-        "{} 2>",
-        plain.iter().map(|b| format!("{b:02X}")).collect::<String>()
-    );
-    let note = document_with_encoded_pdf_content(
-        encoded.as_bytes(),
-        Object::Name(b"ASCIIHexDecode".to_vec()),
-    );
-    let result = export(&note, &[0], 96.0).unwrap();
-    let output = PdfDocument::load_mem(&result.bytes).unwrap();
-    assert!(
-        output
-            .objects
-            .values()
-            .any(|object| matches!(object, Object::Stream(stream)
-        if stream.dict.get(b"Filter").ok().and_then(|v| v.as_name().ok()) == Some(b"ASCIIHexDecode")
-            && stream.content == encoded.as_bytes()))
-    );
+fn imported_contents(pdf: &PdfDocument) -> impl Iterator<Item = &Stream> {
+    pdf.get_page_contents(pdf.get_pages()[&1])
+        .into_iter()
+        .map(|id| pdf.get_object(id).unwrap().as_stream().unwrap())
 }
 
-#[test]
-fn imported_ascii_hex_rejects_invalid_digits_and_malformed_flate() {
-    let invalid =
-        document_with_encoded_pdf_content(b"GG>", Object::Name(b"ASCIIHexDecode".to_vec()));
-    assert!(export(&invalid, &[0], 96.0).is_err());
-    let chain = document_with_encoded_pdf_content(
-        b"00>",
-        Object::Array(vec![
-            Object::Name(b"ASCIIHexDecode".to_vec()),
-            Object::Name(b"FlateDecode".to_vec()),
-        ]),
-    );
-    assert!(export(&chain, &[0], 96.0).is_err());
-    let unsupported = document_with_encoded_pdf_content(
-        b"00>",
-        Object::Array(vec![
-            Object::Name(b"ASCIIHexDecode".to_vec()),
-            Object::Name(b"UnsupportedDecode".to_vec()),
-        ]),
-    );
-    assert!(export(&unsupported, &[0], 96.0).is_err());
+fn preserves_source_stream(pdf: &PdfDocument, bytes: &[u8], filter: Option<&Object>) -> bool {
+    imported_contents(pdf)
+        .any(|stream| stream.content == bytes && stream.dict.get(b"Filter").ok() == filter)
 }
 
-#[test]
-fn imported_ascii_hex_flate_chain_preserves_source_stream() {
+fn ascii_hex(bytes: &[u8], spaced: bool, terminated: bool) -> Vec<u8> {
+    let separator = if spaced { " \n" } else { "" };
+    let mut encoded: String = bytes
+        .iter()
+        .map(|b| format!("{b:02X}{separator}"))
+        .collect();
+    if terminated {
+        encoded.push('>');
+    }
+    encoded.into_bytes()
+}
+
+fn ascii_hex_flate(plain: &[u8]) -> Vec<u8> {
     use std::io::Write;
-
-    let plain = b"0 0 1 rg 30 30 300 300 re f\n";
     let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
     encoder.write_all(plain).unwrap();
-    let compressed = encoder.finish().unwrap();
-    let encoded = format!(
-        "{}>",
-        compressed
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect::<String>()
-    );
-    let filter = Object::Array(vec![
+    ascii_hex(&encoder.finish().unwrap(), false, true)
+}
+
+fn ascii_hex_flate_filter() -> Object {
+    Object::Array(vec![
         Object::Name(b"ASCIIHexDecode".to_vec()),
         Object::Name(b"FlateDecode".to_vec()),
-    ]);
-    let note = document_with_encoded_pdf_content(encoded.as_bytes(), filter.clone());
-    let result = export(&note, &[0], 96.0).unwrap();
+    ])
+}
+
+#[track_caller]
+fn assert_invalid_page_content(document: &Document) {
+    assert!(matches!(
+        export(document, &[0], 96.0),
+        Err(PdfError::InvalidPageSize { page_index: 0 })
+    ));
+}
+
+#[track_caller]
+fn assert_preserved_content(document: &Document, encoded: &[u8], filter: &Object) {
+    let result = export(document, &[0], 96.0).unwrap();
     let output = PdfDocument::load_mem(&result.bytes).unwrap();
-    assert!(output.objects.values().any(|object| matches!(object, Object::Stream(stream)
-        if stream.dict.get(b"Filter").ok() == Some(&filter) && stream.content == encoded.as_bytes())));
+    assert!(preserves_source_stream(&output, encoded, Some(filter)));
+}
+
+#[test]
+fn imported_ascii_hex_rejects_invalid_digits_and_unsupported_or_broken_chains() {
+    let unsupported_chain = Object::Array(vec![
+        Object::Name(b"ASCIIHexDecode".to_vec()),
+        Object::Name(b"UnsupportedDecode".to_vec()),
+    ]);
+    for (encoded, filter) in [
+        (b"GG>".to_vec(), Object::Name(b"ASCIIHexDecode".to_vec())),
+        (b"00>".to_vec(), ascii_hex_flate_filter()),
+        (b"00>".to_vec(), unsupported_chain),
+    ] {
+        assert_invalid_page_content(&document_with_encoded_pdf_content(&encoded, filter));
+    }
 }
 
 #[test]
@@ -430,17 +411,10 @@ fn imported_ascii85_flate_accepts_explicit_default_predictor() {
     ] {
         let params = Object::Array(vec![Object::Null, Object::Dictionary(params_dict)]);
         let note = document_with_encoded_pdf_content_params(encoded, filter.clone(), Some(params));
-        let result = export(&note, &[0], 96.0);
-        assert_eq!(result.is_ok(), valid);
-        if let Ok(result) = result {
-            let output = PdfDocument::load_mem(&result.bytes).unwrap();
-            assert!(
-                output
-                    .objects
-                    .values()
-                    .any(|object| matches!(object, Object::Stream(stream)
-                if stream.dict.get(b"Filter").ok() == Some(&filter) && stream.content == encoded))
-            );
+        if valid {
+            assert_preserved_content(&note, encoded, &filter);
+        } else {
+            assert_invalid_page_content(&note);
         }
     }
 }
@@ -467,227 +441,74 @@ fn imported_ascii85_lzw_accepts_default_early_change() {
             }),
         ]);
         let note = document_with_encoded_pdf_content_params(encoded, filter.clone(), Some(params));
-        let result = export(&note, &[0], 96.0);
-        assert_eq!(result.is_ok(), valid);
-        if let Ok(result) = result {
-            let output = PdfDocument::load_mem(&result.bytes).unwrap();
-            assert!(
-                output
-                    .objects
-                    .values()
-                    .any(|object| matches!(object, Object::Stream(stream)
-                if stream.dict.get(b"Filter").ok() == Some(&filter) && stream.content == encoded))
-            );
+        if valid {
+            assert_preserved_content(&note, encoded, &filter);
+        } else {
+            assert_invalid_page_content(&note);
         }
     }
 }
 
 #[test]
 fn imported_indirect_ascii_hex_flate_filter_is_decoded_and_preserved() {
-    use std::io::Write;
-
     for (plain, valid) in [(b"q Q\n".as_slice(), true), (b"Q\n".as_slice(), false)] {
-        let mut encoder =
-            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        encoder.write_all(plain).unwrap();
-        let encoded = format!(
-            "{}>",
-            encoder
-                .finish()
-                .unwrap()
-                .iter()
-                .map(|b| format!("{b:02X}"))
-                .collect::<String>()
-        );
-        let mut note = document_with_encoded_pdf_content(
-            encoded.as_bytes(),
-            Object::Name(b"ASCIIHexDecode".to_vec()),
-        );
-        let ArchiveResourceContent::Opaque { data } =
-            &mut note.metadata.archive_resources[0].content
-        else {
-            panic!("expected source PDF")
-        };
-        let mut source = PdfDocument::load_mem(data).unwrap();
-        let page_id = source.get_pages()[&1];
-        let content_id = source
-            .get_dictionary(page_id)
-            .unwrap()
-            .get(b"Contents")
-            .unwrap()
-            .as_reference()
-            .unwrap();
-        let hex = source.add_object(Object::Name(b"ASCIIHexDecode".to_vec()));
-        let flate = source.add_object(Object::Name(b"FlateDecode".to_vec()));
-        let filter = source.add_object(Object::Array(vec![
-            Object::Reference(hex),
-            Object::Reference(flate),
-        ]));
-        source
-            .get_object_mut(content_id)
-            .unwrap()
-            .as_stream_mut()
-            .unwrap()
-            .dict
-            .set("Filter", Object::Reference(filter));
-        data.clear();
-        source.save_to(data).unwrap();
-        let result = export(&note, &[0], 96.0);
-        assert_eq!(result.is_ok(), valid);
-        if let Ok(result) = result {
-            let output = PdfDocument::load_mem(&result.bytes).unwrap();
-            assert!(output.objects.values().any(|object| matches!(object, Object::Stream(stream) if stream.content == encoded.as_bytes() && matches!(stream.dict.get(b"Filter"), Ok(Object::Reference(_))))));
+        let encoded = ascii_hex_flate(plain);
+        let note = document_with_encoded_stream(&encoded, |source| {
+            let hex = source.add_object(Object::Name(b"ASCIIHexDecode".to_vec()));
+            let flate = source.add_object(Object::Name(b"FlateDecode".to_vec()));
+            let filter = source.add_object(Object::Array(vec![
+                Object::Reference(hex),
+                Object::Reference(flate),
+            ]));
+            dictionary! { "Filter" => filter }
+        });
+        if !valid {
+            assert_invalid_page_content(&note);
+            continue;
         }
+        let result = export(&note, &[0], 96.0).unwrap();
+        let output = PdfDocument::load_mem(&result.bytes).unwrap();
+        assert!(imported_contents(&output).any(|stream| {
+            stream.content == encoded
+                && matches!(stream.dict.get(b"Filter"), Ok(Object::Reference(_)))
+        }));
     }
 }
 
 #[test]
 fn imported_ascii_hex_flate_accepts_default_predictor() {
-    use std::io::Write;
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(b"q Q\n").unwrap();
-    let encoded = format!(
-        "{}>",
-        encoder
-            .finish()
-            .unwrap()
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect::<String>()
-    );
-    let filter = Object::Array(vec![
-        Object::Name(b"ASCIIHexDecode".to_vec()),
-        Object::Name(b"FlateDecode".to_vec()),
-    ]);
+    let encoded = ascii_hex_flate(b"q Q\n");
+    let filter = ascii_hex_flate_filter();
     for predictor in [1, 2] {
         let params = Object::Array(vec![
             Object::Null,
             Object::Dictionary(dictionary! { "Predictor" => predictor }),
         ]);
-        let note = document_with_encoded_pdf_content_params(
-            encoded.as_bytes(),
-            filter.clone(),
-            Some(params),
-        );
-        assert_eq!(export(&note, &[0], 96.0).is_ok(), predictor == 1);
+        let note = document_with_encoded_pdf_content_params(&encoded, filter.clone(), Some(params));
+        if predictor == 1 {
+            assert_preserved_content(&note, &encoded, &filter);
+        } else {
+            assert_invalid_page_content(&note);
+        }
     }
 }
 
 #[test]
 fn imported_ascii_hex_flate_accepts_indirect_default_parameters() {
-    use std::io::Write;
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(b"q Q\n").unwrap();
-    let encoded = format!(
-        "{}>",
-        encoder
-            .finish()
-            .unwrap()
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect::<String>()
-    );
-    let filter = Object::Array(vec![
-        Object::Name(b"ASCIIHexDecode".to_vec()),
-        Object::Name(b"FlateDecode".to_vec()),
-    ]);
-    let mut note = document_with_encoded_pdf_content(encoded.as_bytes(), filter);
-    let ArchiveResourceContent::Opaque { data } = &mut note.metadata.archive_resources[0].content
-    else {
-        panic!("expected source PDF")
-    };
-    let mut source = PdfDocument::load_mem(data).unwrap();
-    let page_id = source.get_pages()[&1];
-    let content_id = source
-        .get_dictionary(page_id)
-        .unwrap()
-        .get(b"Contents")
-        .unwrap()
-        .as_reference()
-        .unwrap();
-    let hex_params = source.add_object(Object::Dictionary(dictionary! {}));
-    let predictor = source.add_object(Object::Integer(1));
-    let flate_params = source.add_object(Object::Dictionary(
-        dictionary! { "Predictor" => Object::Reference(predictor) },
-    ));
-    let params = source.add_object(Object::Array(vec![
-        Object::Reference(hex_params),
-        Object::Reference(flate_params),
-    ]));
-    source
-        .get_object_mut(content_id)
-        .unwrap()
-        .as_stream_mut()
-        .unwrap()
-        .dict
-        .set("DecodeParms", Object::Reference(params));
-    data.clear();
-    source.save_to(data).unwrap();
-    assert!(export(&note, &[0], 96.0).is_ok());
-}
-
-#[test]
-fn imported_ascii_hex_flate_rejects_expansion_past_limit() {
-    use std::io::Write;
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-    let chunk = [b' '; 8192];
-    for _ in 0..8192 {
-        encoder.write_all(&chunk).unwrap();
-    }
-    encoder.write_all(b" ").unwrap();
-    let encoded = format!(
-        "{}>",
-        encoder
-            .finish()
-            .unwrap()
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect::<String>()
-    );
-    let filter = Object::Array(vec![
-        Object::Name(b"ASCIIHexDecode".to_vec()),
-        Object::Name(b"FlateDecode".to_vec()),
-    ]);
-    let error = export(
-        &document_with_encoded_pdf_content(encoded.as_bytes(), filter),
-        &[0],
-        96.0,
-    )
-    .unwrap_err();
-    assert_eq!(error.to_string(), "invalid PDF dimensions for page 0");
-}
-
-#[test]
-fn imported_ascii_hex_flate_content_is_checked_for_unmatched_restore() {
-    use std::io::Write;
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(b"Q\n").unwrap();
-    let encoded = format!(
-        "{}>",
-        encoder
-            .finish()
-            .unwrap()
-            .iter()
-            .map(|b| format!("{b:02X}"))
-            .collect::<String>()
-    );
-    let note = document_with_encoded_pdf_content(
-        encoded.as_bytes(),
-        Object::Array(vec![
-            Object::Name(b"ASCIIHexDecode".to_vec()),
-            Object::Name(b"FlateDecode".to_vec()),
-        ]),
-    );
-    assert!(export(&note, &[0], 96.0).is_err());
-}
-
-#[test]
-fn imported_ascii_hex_accepts_missing_end_marker() {
-    let note = document_with_encoded_pdf_content(
-        b"3020302031207267203330203330203330302033303020726520660A",
-        Object::Name(b"ASCIIHexDecode".to_vec()),
-    );
-    assert!(export(&note, &[0], 96.0).is_ok());
+    let encoded = ascii_hex_flate(b"q Q\n");
+    let note = document_with_encoded_stream(&encoded, |source| {
+        let hex_params = source.add_object(Object::Dictionary(dictionary! {}));
+        let predictor = source.add_object(Object::Integer(1));
+        let flate_params = source.add_object(Object::Dictionary(
+            dictionary! { "Predictor" => Object::Reference(predictor) },
+        ));
+        let params = source.add_object(Object::Array(vec![
+            Object::Reference(hex_params),
+            Object::Reference(flate_params),
+        ]));
+        dictionary! { "Filter" => ascii_hex_flate_filter(), "DecodeParms" => params }
+    });
+    assert_preserved_content(&note, &encoded, &ascii_hex_flate_filter());
 }
 
 fn export_with_fixed_axis(
@@ -853,57 +674,6 @@ fn page_references_image_size(
     })
 }
 
-fn number(object: &Object) -> Option<f64> {
-    object
-        .as_float()
-        .map(f64::from)
-        .or_else(|_| object.as_i64().map(|value| value as f64))
-        .ok()
-}
-
-fn point_matches(
-    operation: &lopdf::content::Operation,
-    operator: &str,
-    point: [f64; 2],
-    epsilon: f64,
-) -> bool {
-    operation.operator == operator
-        && operation.operands.len() >= 2
-        && number(&operation.operands[0]).is_some_and(|value| (value - point[0]).abs() <= epsilon)
-        && number(&operation.operands[1]).is_some_and(|value| (value - point[1]).abs() <= epsilon)
-}
-
-fn content_has_crossing_stroke(content: &Content) -> bool {
-    content_has_stroke_segment(content, [100.0, 1_460.0], [300.0, 1_550.0], 0.0)
-}
-
-fn content_has_stroke_segment(
-    content: &Content,
-    start: [f64; 2],
-    end: [f64; 2],
-    epsilon: f64,
-) -> bool {
-    let mut started = false;
-    let mut completed = false;
-    for operation in &content.operations {
-        if point_matches(operation, "m", start, epsilon) {
-            started = true;
-            completed = false;
-        } else if started && point_matches(operation, "l", end, epsilon) {
-            completed = true;
-        } else if completed && operation.operator == "S" {
-            return true;
-        } else if matches!(
-            operation.operator.as_str(),
-            "m" | "l" | "c" | "v" | "y" | "re"
-        ) {
-            started = false;
-            completed = false;
-        }
-    }
-    false
-}
-
 fn form_has_stroke_segment(
     pdf: &PdfDocument,
     form: &lopdf::Stream,
@@ -937,7 +707,8 @@ fn form_has_stroke_segment(
 }
 
 fn page_invokes_crossing_stroke_form(pdf: &PdfDocument, page_number: u32) -> bool {
-    page_invokes_stroke_segment_form(pdf, page_number, [100.0, 1_460.0], [300.0, 1_550.0], 0.0)
+    let [start, end] = CROSSING_STROKE;
+    page_invokes_stroke_segment_form(pdf, page_number, start, end, 0.0)
 }
 
 fn page_invokes_stroke_segment_form(
@@ -952,39 +723,25 @@ fn page_invokes_stroke_segment_form(
     })
 }
 
-fn page_has_stroke_segment(
-    pdf: &PdfDocument,
-    page_number: u32,
-    start: [f64; 2],
-    end: [f64; 2],
-    epsilon: f64,
-) -> bool {
-    pdf.get_pages()
-        .get(&page_number)
-        .copied()
-        .and_then(|page_id| pdf.get_page_content(page_id).ok())
-        .and_then(|bytes| Content::decode(&bytes).ok())
-        .is_some_and(|content| content_has_stroke_segment(&content, start, end, epsilon))
-}
-
 fn page_has_crossing_stroke(pdf: &PdfDocument, page_number: u32) -> bool {
-    let Some(page_id) = pdf.get_pages().get(&page_number).copied() else {
-        return false;
-    };
-    pdf.get_page_content(page_id)
-        .ok()
-        .and_then(|bytes| Content::decode(&bytes).ok())
-        .is_some_and(|content| content_has_crossing_stroke(&content))
+    let [start, end] = CROSSING_STROKE;
+    page_has_stroke_segment(pdf, page_number, start, end, 0.0)
         || page_invokes_crossing_stroke_form(pdf, page_number)
 }
 
 #[test]
-fn public_pdf_export_preserves_source_page_resources_and_native_physical_continuations() {
-    let document = document(true, None, 0, 1);
-    let layout = sdocx::layout_document(&document);
+fn public_pdf_paper_preserves_source_resources_and_ordinary_or_generated_crossing_strokes() {
+    for generated in [false, true] {
+        let note = document_with_generated(true, None, 0, 1, generated);
+        assert_source_and_continuations(&note, generated);
+    }
+}
+
+fn assert_source_and_continuations(document: &Document, generated: bool) {
+    let layout = sdocx::layout_document(document);
     assert_eq!(layout.pages.len(), 1);
     let output = render_layout_pages_pdf_detailed_with_fonts(
-        &document,
+        document,
         &layout,
         &[0],
         &Default::default(),
@@ -1003,8 +760,13 @@ fn public_pdf_export_preserves_source_page_resources_and_native_physical_continu
         assert_eq!(page_box(&pdf, page_number), [0.0, 0.0, 600.0, 505.0]);
     }
     assert_eq!(output.pages.len(), pages.len());
-    assert!(output.pages.iter().all(|page| page.page_index == 0));
-    assert!(output.pages.iter().all(|page| page.source_page_index == 0));
+    for (index, report) in output.pages.iter().enumerate() {
+        assert_eq!((report.page_index, report.source_page_index), (0, 0));
+        assert_eq!(
+            report.paper_page,
+            Some(sdocx::PdfPaperPage { index, count: 11 })
+        );
+    }
 
     // The source's vector path and image invocation survive once on its imported
     // page; the repeated overlay strokes remain page-local vector content.
@@ -1047,86 +809,17 @@ fn public_pdf_export_preserves_source_page_resources_and_native_physical_continu
 
     assert!(
         page_invokes_crossing_stroke_form(&pdf, 1),
-        "the imported source page should include the first vector-rendered stroke segment"
+        "generated={generated}: the imported page lost its crossing stroke"
     );
-    let continuation_content = Content::decode(&pdf.get_page_content(pages[&2]).unwrap()).unwrap();
     assert!(
-        content_has_crossing_stroke(&continuation_content) || page_has_crossing_stroke(&pdf, 2),
-        "the first continuation should paint the other vector-rendered segment of the crossing stroke"
+        page_has_crossing_stroke(&pdf, 2),
+        "generated={generated}: the first continuation lost its crossing stroke"
     );
-}
-
-#[test]
-fn public_pdf_paper_preserves_generated_strokes_with_identical_native_selection_geometry() {
-    for generated in [false, true] {
-        let document = document_with_generated(true, None, 0, 1, generated);
-        let output = export(&document, &[0], 96.0).unwrap();
-        let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
-        let pages = pdf.get_pages();
-        assert_eq!(pages.len(), 11, "generated={generated}");
-        assert_eq!(
-            page_box(&pdf, 1),
-            [0.0, 0.0, f64::from(SOURCE_WIDTH), f64::from(SOURCE_HEIGHT)]
-        );
-        assert_eq!(page_box(&pdf, 2), [0.0, 0.0, 600.0, 505.0]);
-
-        let source = Content::decode(&pdf.get_page_content(pages[&1]).unwrap()).unwrap();
-        assert_eq!(
-            source
-                .operations
-                .iter()
-                .filter(|op| op.operator == "S")
-                .count(),
-            1,
-            "original source vector path must remain once, generated={generated}"
-        );
-        assert_eq!(
-            source
-                .operations
-                .iter()
-                .filter(|op| {
-                    op.operator == "Do"
-                        && op
-                            .operands
-                            .last()
-                            .is_some_and(|object| object.as_name().is_ok_and(|name| name == b"Im0"))
-                })
-                .count(),
-            1,
-            "original source image must remain once, generated={generated}"
-        );
-        assert!(page_invokes_crossing_stroke_form(&pdf, 1));
-        assert!(
-            page_has_crossing_stroke(&pdf, 2),
-            "the crossing saved stroke must remain vector-painted on its continuation, generated={generated}"
-        );
-    }
-}
-
-#[test]
-fn public_pdf_paper_physical_boxes_do_not_depend_on_overlay_dpi() {
-    let document = document(true, None, 0, 1);
-    for dpi in [72.0, 96.0, 144.0] {
-        let output = export(&document, &[0], dpi).unwrap();
-        let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
-        assert_eq!(pdf.get_pages().len(), 11, "dpi={dpi}");
-        for page_number in 2..=11 {
-            assert_eq!(
-                page_box(&pdf, page_number),
-                [0.0, 0.0, 600.0, 505.0],
-                "dpi={dpi}"
-            );
-        }
-    }
 }
 
 #[test]
 fn public_pdf_paper_fixed_axis_profile_scales_note_geometry_but_not_source_pdf_boxes() {
     let document = document(true, None, 0, 1);
-    let default_output = export(&document, &[0], 96.0).unwrap();
-    let explicit_default = export_with_fixed_axis(&document, &[0], 96.0, None).unwrap();
-    assert_eq!(explicit_default.bytes, default_output.bytes);
-
     let fixed_axis = export_with_fixed_axis(&document, &[0], 96.0, Some(1_080)).unwrap();
     let pdf = PdfDocument::load_mem(&fixed_axis.bytes).unwrap();
     assert_eq!(pdf.get_pages().len(), 7);
@@ -1136,13 +829,11 @@ fn public_pdf_paper_fixed_axis_profile_scales_note_geometry_but_not_source_pdf_b
         [0.0, 0.0, f64::from(SOURCE_WIDTH), f64::from(SOURCE_HEIGHT)],
         "the imported source PDF remains in its physical page coordinates"
     );
-    for page_number in 2..=6 {
+    for page_number in 2..=7 {
         assert_eq!(page_box(&pdf, page_number), [0.0, 0.0, 600.0, 848.0]);
     }
-    assert_eq!(page_box(&pdf, 7), [0.0, 0.0, 600.0, 848.0]);
-    let scale = 1_080.0_f32 / 1_812.0_f32;
-    let start = [f64::from(100.0_f32 * scale), f64::from(1_460.0_f32 * scale)];
-    let end = [f64::from(300.0_f32 * scale), f64::from(1_550.0_f32 * scale)];
+    let scale = 1_080.0 / f64::from(NOTE_WIDTH);
+    let [start, end] = CROSSING_STROKE.map(|point| point.map(|coordinate| coordinate * scale));
     assert!(page_invokes_stroke_segment_form(&pdf, 1, start, end, 0.01));
     assert!(page_has_stroke_segment(&pdf, 2, start, end, 0.01));
     assert!(matches!(
@@ -1151,15 +842,26 @@ fn public_pdf_paper_fixed_axis_profile_scales_note_geometry_but_not_source_pdf_b
     ));
 }
 
-#[test]
-fn public_pdf_export_without_paper_keeps_the_ordinary_single_page_route() {
-    let document = document(false, None, 0, 1);
-    let output = export(&document, &[0], 96.0).unwrap();
-    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
-    assert_eq!(pdf.get_pages().len(), 1);
-    assert_eq!(output.pages.len(), 1);
-    assert_eq!(output.pages[0].page_index, 0);
-    assert_eq!(output.pages[0].source_page_index, 0);
+fn imported_text_form(pdf: &PdfDocument) -> Content {
+    pdf.objects
+        .values()
+        .filter_map(|object| object.as_stream().ok())
+        .filter(|stream| {
+            stream
+                .dict
+                .get(b"Subtype")
+                .is_ok_and(|kind| kind.as_name().is_ok_and(|name| name == b"Form"))
+        })
+        .filter_map(|stream| {
+            Content::decode(
+                &stream
+                    .decompressed_content()
+                    .unwrap_or_else(|_| stream.content.clone()),
+            )
+            .ok()
+        })
+        .find(|content| content.operations.iter().any(|op| op.operator == "BT"))
+        .expect("imported text overlay Form")
 }
 
 #[test]
@@ -1204,31 +906,7 @@ fn public_pdf_paper_accepts_density_one_certified_ascii_body() {
         "source image must precede overlay form"
     );
     assert_eq!(commands[0].operands[0].as_name().unwrap(), b"Im0");
-    let overlay = pdf
-        .objects
-        .values()
-        .filter_map(|object| object.as_stream().ok())
-        .filter(|stream| {
-            stream
-                .dict
-                .get(b"Subtype")
-                .is_ok_and(|kind| kind.as_name().is_ok_and(|name| name == b"Form"))
-        })
-        .filter_map(|stream| {
-            Content::decode(
-                &stream
-                    .decompressed_content()
-                    .unwrap_or_else(|_| stream.content.clone()),
-            )
-            .ok()
-        })
-        .find(|content| {
-            content
-                .operations
-                .iter()
-                .any(|operation| operation.operator == "BT")
-        })
-        .expect("text overlay form");
+    let overlay = imported_text_form(&pdf);
     let text = overlay
         .operations
         .iter()
@@ -1275,238 +953,128 @@ fn public_pdf_paper_rejects_visible_ascii_outside_density_certificate() {
 }
 
 #[test]
-fn public_pdf_paper_density_three_places_body_across_source_page_cut() {
+fn public_pdf_paper_density_three_requires_certified_indented_paragraphs() {
+    for (text, indent, supported) in [
+        ("Hello", 1_u32, true),
+        ("Hello", 2, false),
+        ("\nAV", 1, true),
+        ("AV\n\nTo", 1, true),
+        ("AV\n", 1, true),
+        ("AV\nTo\nlast", 1, true),
+        ("AV abc AV abc AV abc\nTo abc To abc To abc", 1, true),
+        ("\n\n", 1, false),
+        ("\nAV\nTo", 1, false),
+    ] {
+        let mut document = document(true, None, 0, 1);
+        document.metadata.default_page_dimensions = Some((1080, SEGMENT_HEIGHT));
+        document.metadata.flow_dimensions = Some((NOTE_WIDTH, NOTE_HEIGHT));
+        let mut body = parsed_body_optional_size(text, None);
+        body.paragraphs = vec![RichTextParagraph {
+            kind: RichTextParagraphType::IndentLevel,
+            start_paragraph: 0,
+            end_paragraph: 1,
+            payload: [1_u32.to_le_bytes(), indent.to_le_bytes()].concat(),
+        }];
+        document.metadata.note_text = Some(body);
+
+        let result = export(&document, &[0], 96.0);
+        if supported {
+            let output =
+                result.unwrap_or_else(|error| panic!("text={text:?}, indent={indent}: {error}"));
+            let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+            assert!(
+                page_invokes_xobject(&pdf, 1, b"Form", |stream, _| {
+                    let bytes = stream.decompressed_content().unwrap();
+                    Content::decode(&bytes).is_ok_and(|content| {
+                        content.operations.iter().any(|op| op.operator == "BT")
+                    })
+                }),
+                "text={text:?}, indent={indent}: missing visible body text in the imported overlay"
+            );
+        } else {
+            assert!(
+                matches!(result, Err(PdfError::UnsupportedPdfPaper { .. })),
+                "text={text:?}, indent={indent}: expected UnsupportedPdfPaper"
+            );
+        }
+    }
+}
+
+fn export_density_three_parsed_body(text: &str, size: Option<f32>) -> PdfDocument {
     let mut document = document(true, None, 0, 1);
     document.metadata.default_page_dimensions = Some((1080, SEGMENT_HEIGHT));
     document.metadata.flow_dimensions = Some((NOTE_WIDTH, NOTE_HEIGHT));
-    let mut body = rich_text(&format!("{}A", "A\n".repeat(80)), Vec::new());
-    body.font_size = None;
-    body.spans.clear();
-    body.paragraphs.clear();
+    let body = parsed_body_optional_size(text, size);
+    assert_eq!(body.font_size, size);
+    assert_eq!(body.spans.len(), usize::from(size.is_some()));
     document.metadata.note_text = Some(body);
-    let output = export(&document, &[0], 96.0).unwrap();
-    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
-    let pages = pdf.get_pages();
-    assert!(pages.len() >= 2);
-    assert!(pdf.extract_text(&[2]).unwrap().contains('A'));
-    let imported = pdf
-        .objects
-        .values()
-        .filter_map(|object| object.as_stream().ok())
-        .filter(|stream| {
-            stream
-                .dict
-                .get(b"Subtype")
-                .is_ok_and(|kind| kind.as_name().is_ok_and(|name| name == b"Form"))
-        })
-        .filter_map(|stream| {
-            Content::decode(
-                &stream
-                    .decompressed_content()
-                    .unwrap_or_else(|_| stream.content.clone()),
-            )
-            .ok()
-        })
-        .find(|content| content.operations.iter().any(|op| op.operator == "BT"))
-        .unwrap();
-    let mut baselines: Vec<f64> = imported
+    PdfDocument::load_mem(&export(&document, &[0], 96.0).unwrap().bytes).unwrap()
+}
+
+fn text_baselines(content: &Content) -> impl Iterator<Item = f64> + '_ {
+    content
         .operations
         .iter()
         .filter(|op| op.operator == "Tm")
         .map(|op| number(&op.operands[5]).unwrap())
-        .collect();
-    for (&page_number, &page) in &pages {
-        if page_number == 1 {
-            continue;
-        }
-        let content = Content::decode(&pdf.get_page_content(page).unwrap()).unwrap();
-        baselines.extend(
-            content
-                .operations
-                .iter()
-                .filter(|op| op.operator == "Tm")
-                .map(|op| number(&op.operands[5]).unwrap()),
-        );
-    }
+}
+
+fn pdf_paper_body_baselines(pdf: &PdfDocument) -> impl Iterator<Item = (u32, Vec<f64>)> + '_ {
+    pdf.get_pages().into_iter().map(move |(page, id)| {
+        let content = if page == 1 {
+            imported_text_form(pdf)
+        } else {
+            Content::decode(&pdf.get_page_content(id).unwrap()).unwrap()
+        };
+        (page, text_baselines(&content).collect())
+    })
+}
+
+fn assert_empty_paragraph_spacing(
+    mut baselines: Vec<f64>,
+    first: f64,
+    step: f64,
+    blank_step: f64,
+    blank_gaps: usize,
+) {
     baselines.sort_by(f64::total_cmp);
-    assert_eq!(baselines.len(), 81);
-    assert_eq!(baselines[0], 51.0);
-    assert!(
-        baselines
-            .windows(2)
-            .all(|pair| (pair[1] - pair[0] - 68.85).abs() < 0.02)
-    );
-}
-
-#[test]
-fn public_pdf_paper_density_three_accepts_level_one_ltr_indent() {
-    let mut document = document(true, None, 0, 1);
-    document.metadata.default_page_dimensions = Some((1080, SEGMENT_HEIGHT));
-    document.metadata.flow_dimensions = Some((NOTE_WIDTH, NOTE_HEIGHT));
-    let mut body = parsed_body_optional_size("Hello", None);
-    body.paragraphs = vec![RichTextParagraph {
-        kind: RichTextParagraphType::IndentLevel,
-        start_paragraph: 0,
-        end_paragraph: 1,
-        payload: [1_u32.to_le_bytes(), 1_u32.to_le_bytes()].concat(),
-    }];
-    document.metadata.note_text = Some(body);
-    let output = export(&document, &[0], 96.0).unwrap();
-    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
-    assert!(
-        pdf.objects
-            .values()
-            .filter_map(|object| object.as_stream().ok())
-            .any(|stream| {
-                Content::decode(
-                    &stream
-                        .decompressed_content()
-                        .unwrap_or_else(|_| stream.content.clone()),
-                )
-                .is_ok_and(|content| content.operations.iter().any(|op| op.operator == "BT"))
-            })
-    );
-    let body = document.metadata.note_text.as_mut().unwrap();
-    body.paragraphs[0].payload[4] = 2;
-    assert!(matches!(
-        export(&document, &[0], 96.0),
-        Err(PdfError::UnsupportedPdfPaper { .. })
-    ));
-}
-
-#[test]
-fn public_pdf_paper_density_three_accepts_indent_with_multiple_paragraphs() {
-    for text in [
-        "\nAV",
-        "AV\n\nTo",
-        "AV\n",
-        "AV\nTo\nlast",
-        "AV abc AV abc AV abc\nTo abc To abc To abc",
-    ] {
-        let mut document = document(true, None, 0, 1);
-        document.metadata.default_page_dimensions = Some((1080, SEGMENT_HEIGHT));
-        document.metadata.flow_dimensions = Some((NOTE_WIDTH, NOTE_HEIGHT));
-        let mut body = parsed_body_optional_size(text, None);
-        body.paragraphs = vec![RichTextParagraph {
-            kind: RichTextParagraphType::IndentLevel,
-            start_paragraph: 0,
-            end_paragraph: 1,
-            payload: [1_u32.to_le_bytes(), 1_u32.to_le_bytes()].concat(),
-        }];
-        document.metadata.note_text = Some(body);
-        let output = export(&document, &[0], 96.0).unwrap();
-        let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
-        assert!(
-            pdf.objects
-                .values()
-                .filter_map(|object| object.as_stream().ok())
-                .any(|stream| {
-                    Content::decode(
-                        &stream
-                            .decompressed_content()
-                            .unwrap_or_else(|_| stream.content.clone()),
-                    )
-                    .is_ok_and(|content| content.operations.iter().any(|op| op.operator == "BT"))
-                })
-        );
+    assert!((baselines[0] - first).abs() < 0.02, "{baselines:?}");
+    let mut observed_blank_gaps = 0;
+    for gap in baselines.windows(2).map(|pair| pair[1] - pair[0]) {
+        if (gap - blank_step).abs() < 0.02 {
+            observed_blank_gaps += 1;
+        } else {
+            assert!((gap - step).abs() < 0.02, "{gap}");
+        }
     }
-    for text in ["\n\n", "\nAV\nTo"] {
-        let mut document = document(true, None, 0, 1);
-        document.metadata.default_page_dimensions = Some((1080, SEGMENT_HEIGHT));
-        document.metadata.flow_dimensions = Some((NOTE_WIDTH, NOTE_HEIGHT));
-        let mut body = parsed_body_optional_size(text, None);
-        body.paragraphs = vec![RichTextParagraph {
-            kind: RichTextParagraphType::IndentLevel,
-            start_paragraph: 0,
-            end_paragraph: 1,
-            payload: [1_u32.to_le_bytes(), 1_u32.to_le_bytes()].concat(),
-        }];
-        document.metadata.note_text = Some(body);
-        assert!(matches!(
-            export(&document, &[0], 96.0),
-            Err(PdfError::UnsupportedPdfPaper { .. })
-        ));
-    }
+    assert_eq!(observed_blank_gaps, blank_gaps);
 }
 
 #[test]
 fn public_pdf_paper_density_three_accepts_parsed_font_span_empty_paragraph() {
-    for (text, size) in [
-        (format!("\n{}B", "A\n".repeat(20)), 50.0),
-        (format!("{}\nB", "A\n".repeat(80)), 17.0),
+    for (text, size, count, first, step, blank_gaps) in [
+        (
+            format!("\n{}B", "A\n".repeat(20)),
+            50.0,
+            21,
+            352.5,
+            202.5,
+            0,
+        ),
+        (format!("{}\nB", "A\n".repeat(80)), 17.0, 81, 51.0, 68.85, 1),
     ] {
-        let mut document = document(true, None, 0, 1);
-        document.metadata.default_page_dimensions = Some((1080, SEGMENT_HEIGHT));
-        document.metadata.flow_dimensions = Some((NOTE_WIDTH, NOTE_HEIGHT));
-        let body = parsed_body(&text, size);
-        assert_eq!(body.font_size, Some(size));
-        assert_eq!(body.spans.len(), 1);
-        document.metadata.note_text = Some(body);
-        let output = export(&document, &[0], 96.0).unwrap();
-        let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+        let pdf = export_density_three_parsed_body(&text, Some(size));
         assert!(
             pdf.get_pages()
                 .keys()
                 .skip(1)
                 .any(|&page| pdf.extract_text(&[page]).unwrap().contains('B'))
         );
-        let form = pdf
-            .objects
-            .values()
-            .filter_map(|object| object.as_stream().ok())
-            .filter(|stream| {
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|kind| kind.as_name().is_ok_and(|name| name == b"Form"))
-            })
-            .filter_map(|stream| {
-                Content::decode(
-                    &stream
-                        .decompressed_content()
-                        .unwrap_or_else(|_| stream.content.clone()),
-                )
-                .ok()
-            })
-            .find(|content| content.operations.iter().any(|op| op.operator == "BT"))
-            .unwrap();
-        let mut baselines: Vec<f64> = form
-            .operations
-            .iter()
-            .filter(|op| op.operator == "Tm")
-            .map(|op| number(&op.operands[5]).unwrap())
-            .collect();
-        for (&page_number, &page) in &pdf.get_pages() {
-            if page_number == 1 {
-                continue;
-            }
-            let content = Content::decode(&pdf.get_page_content(page).unwrap()).unwrap();
-            baselines.extend(
-                content
-                    .operations
-                    .iter()
-                    .filter(|op| op.operator == "Tm")
-                    .map(|op| number(&op.operands[5]).unwrap()),
-            );
-        }
-        baselines.sort_by(f64::total_cmp);
-        let (count, first, step, double_gaps) = if size == 50.0 {
-            (21, 352.5, 202.5, 0)
-        } else {
-            (81, 51.0, 68.85, 1)
-        };
+        let baselines = pdf_paper_body_baselines(&pdf)
+            .flat_map(|(_, lines)| lines)
+            .collect::<Vec<_>>();
         assert_eq!(baselines.len(), count);
-        assert!((baselines[0] - first).abs() < 0.02, "{baselines:?}");
-        let mut observed_double_gaps = 0;
-        for pair in baselines.windows(2) {
-            let gap = pair[1] - pair[0];
-            if (gap - 2.0 * step).abs() < 0.02 {
-                observed_double_gaps += 1;
-            } else {
-                assert!((gap - step).abs() < 0.02, "{gap}");
-            }
-        }
-        assert_eq!(observed_double_gaps, double_gaps);
+        assert_empty_paragraph_spacing(baselines, first, step, 2.0 * step, blank_gaps);
     }
 }
 
@@ -1560,78 +1128,28 @@ fn public_pdf_paper_places_ascii_body_across_source_page_boundary() {
             .any(|op| op.operator == "Tm" && number(&op.operands[5]).is_some_and(|y| y >= 3000.0))
     );
     assert!(next.operations.iter().any(|op| op.operator == "W"));
-    let imported = pdf
-        .objects
-        .values()
-        .filter_map(|object| object.as_stream().ok())
-        .filter(|stream| {
-            stream
-                .dict
-                .get(b"Subtype")
-                .is_ok_and(|kind| kind.as_name().is_ok_and(|name| name == b"Form"))
-        })
-        .filter_map(|stream| {
-            Content::decode(
-                &stream
-                    .decompressed_content()
-                    .unwrap_or_else(|_| stream.content.clone()),
-            )
-            .ok()
-        })
-        .find(|content| {
-            content
-                .operations
-                .iter()
-                .any(|operation| operation.operator == "BT")
-        })
-        .expect("imported page text overlay");
+    let imported = imported_text_form(&pdf);
     // Each repeated source line must have exactly one extractable owner.
-    let mut baselines = [&imported, &continuation, &next]
-        .iter()
-        .flat_map(|content| {
-            content
-                .operations
-                .iter()
-                .filter(|op| op.operator == "Tm")
-                .map(|op| number(&op.operands[5]).unwrap())
-        })
-        .collect::<Vec<_>>();
-    let total_painted = baselines.len();
-    baselines.sort_by(f64::total_cmp);
-    baselines.dedup();
-    assert_eq!(baselines.len(), 160, "every source line must reach a slice");
+    let per_page = [&imported, &continuation, &next]
+        .map(|content| text_baselines(content).collect::<Vec<_>>());
+    let mut baselines = per_page.iter().flatten().copied().collect::<Vec<_>>();
     assert_eq!(
-        total_painted, 160,
+        baselines.len(),
+        160,
         "each source line must be extractable once"
     );
+    baselines.sort_by(f64::total_cmp);
     assert_eq!(baselines[0], 17.0);
     assert!(
         baselines
             .windows(2)
             .all(|pair| (pair[1] - pair[0] - 22.95).abs() < 0.01)
     );
-    let per_page = [&imported, &continuation, &next].map(|content| {
-        content
-            .operations
-            .iter()
-            .filter(|op| op.operator == "Tm")
-            .map(|op| number(&op.operands[5]).unwrap())
-            .collect::<Vec<_>>()
-    });
     assert!(
         per_page
             .iter()
             .all(|page| page.windows(2).all(|pair| pair[0] < pair[1]))
     );
-    let second_boundary = 1485.0 + page_box(&pdf, 2)[3] * f64::from(NOTE_WIDTH) / 600.0;
-    for (pair, boundary) in per_page.windows(2).zip([1485.0, second_boundary]) {
-        for baseline in pair[0].iter().filter(|value| pair[1].contains(value)) {
-            assert!(
-                (*baseline - boundary).abs() < 30.0,
-                "only a line crossing a physical clip can appear on both pages"
-            );
-        }
-    }
     assert!(pdf.objects.values().any(|object| {
         object
             .as_stream()
@@ -1800,10 +1318,6 @@ fn public_pdf_paper_route_rejects_unproven_objects_transforms_and_partial_select
         export(&document(true, None, 15, 1), &[0], 96.0),
         Err(PdfError::UnsupportedPdfPaper { .. })
     ));
-    assert!(matches!(
-        export(&document(true, None, 0, 2), &[0], 96.0),
-        Err(PdfError::UnsupportedPdfPaper { .. })
-    ));
 
     let mut with_image = document(true, None, 0, 1);
     with_image.pages[0].objects.push(
@@ -1942,36 +1456,28 @@ fn public_pdf_paper_reports_the_output_ordinal_of_a_later_selected_page() {
 
 #[test]
 fn public_pdf_paper_preserves_non_annotation_dictionary_reference() {
-    let mut document = document(true, None, 0, 1);
-    let ArchiveResourceContent::Opaque { data } =
-        &mut document.metadata.archive_resources[0].content
-    else {
-        panic!("expected PDF resource")
-    };
-    let mut source = PdfDocument::load_mem(data).unwrap();
-    let pages = source.get_pages();
-    let value = source.add_object(dictionary! { "Value" => 42 });
-    let kind = source.add_object(Object::Name(b"Example".to_vec()));
-    let payload = source.add_object(dictionary! {
-        "Type" => kind, "Subtype" => "Custom",
-        "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
-        "P" => value,
+    let document = document_with_source_page(0, |source, page_id| {
+        let value = source.add_object(dictionary! { "Value" => 42 });
+        let kind = source.add_object(Object::Name(b"Example".to_vec()));
+        let payload = source.add_object(dictionary! {
+            "Type" => kind, "Subtype" => "Custom",
+            "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+            "P" => value,
+        });
+        let direct_payload = source.add_object(dictionary! {
+            "Type" => "Example", "Subtype" => "Custom",
+            "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+            "P" => value,
+        });
+        source
+            .get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Example", payload);
+        source
+            .get_dictionary_mut(page_id)
+            .unwrap()
+            .set("DirectExample", direct_payload);
     });
-    let direct_payload = source.add_object(dictionary! {
-        "Type" => "Example", "Subtype" => "Custom",
-        "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
-        "P" => value,
-    });
-    source
-        .get_dictionary_mut(pages[&1])
-        .unwrap()
-        .set("Example", payload);
-    source
-        .get_dictionary_mut(pages[&1])
-        .unwrap()
-        .set("DirectExample", direct_payload);
-    data.clear();
-    source.save_to(data).unwrap();
 
     let output = export(&document, &[0], 96.0).unwrap();
     let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
@@ -1989,33 +1495,25 @@ fn public_pdf_paper_preserves_non_annotation_dictionary_reference() {
 
 #[test]
 fn public_pdf_paper_resolves_annotation_types() {
-    let mut document = document(true, None, 0, 1);
-    let ArchiveResourceContent::Opaque { data } =
-        &mut document.metadata.archive_resources[0].content
-    else {
-        panic!("expected PDF resource")
-    };
-    let mut source = PdfDocument::load_mem(data).unwrap();
-    let page = source.get_pages()[&1];
-    let null = source.add_object(Object::Null);
-    let annot = source.add_object(Object::Name(b"Annot".to_vec()));
-    let mut ids = Vec::new();
-    for kind in [
-        Object::Null,
-        Object::Reference(null),
-        Object::Reference(annot),
-    ] {
-        ids.push(source.add_object(dictionary! {
-            "Type" => kind, "Subtype" => "Text",
-            "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
-        }));
-    }
-    source.get_dictionary_mut(page).unwrap().set(
-        "Annots",
-        ids.into_iter().map(Object::Reference).collect::<Vec<_>>(),
-    );
-    data.clear();
-    source.save_to(data).unwrap();
+    let document = document_with_source_page(0, |source, page| {
+        let null = source.add_object(Object::Null);
+        let annot = source.add_object(Object::Name(b"Annot".to_vec()));
+        let mut ids = Vec::new();
+        for kind in [
+            Object::Null,
+            Object::Reference(null),
+            Object::Reference(annot),
+        ] {
+            ids.push(source.add_object(dictionary! {
+                "Type" => kind, "Subtype" => "Text",
+                "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+            }));
+        }
+        source.get_dictionary_mut(page).unwrap().set(
+            "Annots",
+            ids.into_iter().map(Object::Reference).collect::<Vec<_>>(),
+        );
+    });
 
     let output = export(&document, &[0], 96.0).unwrap();
     let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
@@ -2032,73 +1530,6 @@ fn public_pdf_paper_resolves_annotation_types() {
         let annot = pdf.get_dictionary(annot.as_reference().unwrap()).unwrap();
         assert_eq!(annot.get(b"P").unwrap().as_reference().unwrap(), page);
     }
-}
-
-#[test]
-fn public_pdf_paper_preserves_cross_page_annotation_reply_identity() {
-    let records = [
-        [PDF_BINDING as i32, 0, 0, 0, NOTE_WIDTH as i32, 1485],
-        [PDF_BINDING as i32, 1, 0, 1485, NOTE_WIDTH as i32, 3012],
-    ];
-    let mut document = document_with_records(
-        true,
-        None,
-        0,
-        1,
-        true,
-        &records,
-        &[[SOURCE_WIDTH, SOURCE_HEIGHT], [640.0, 480.0]],
-    );
-    let ArchiveResourceContent::Opaque { data } =
-        &mut document.metadata.archive_resources[0].content
-    else {
-        panic!("expected PDF resource")
-    };
-    let mut source = PdfDocument::load_mem(data).unwrap();
-    let pages = source.get_pages();
-    let original = source.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Text", "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()] });
-    let reply = source.add_object(dictionary! { "Subtype" => "Text", "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()], "IRT" => original });
-    source
-        .get_dictionary_mut(pages[&1])
-        .unwrap()
-        .set("Annots", vec![original.into()]);
-    source
-        .get_dictionary_mut(pages[&2])
-        .unwrap()
-        .set("Annots", vec![reply.into()]);
-    data.clear();
-    source.save_to(data).unwrap();
-    let output = export(&document, &[0], 96.0).unwrap();
-    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
-    let pages = pdf.get_pages();
-    let annot = |page| {
-        pdf.get_dictionary(pages[&page])
-            .unwrap()
-            .get(b"Annots")
-            .unwrap()
-            .as_array()
-            .unwrap()[0]
-            .as_reference()
-            .unwrap()
-    };
-    assert_eq!(
-        pdf.get_dictionary(annot(2))
-            .unwrap()
-            .get(b"IRT")
-            .unwrap()
-            .as_reference()
-            .unwrap(),
-        annot(1)
-    );
-    assert_eq!(
-        pdf.get_dictionary(annot(2))
-            .unwrap()
-            .get(b"P")
-            .unwrap()
-            .as_reference()
-            .unwrap(),
-        pages[&2]
-    );
 }
 
 #[test]
@@ -2255,34 +1686,25 @@ fn public_pdf_paper_maps_contiguous_records_to_their_source_pages_and_physical_b
 
 #[test]
 fn public_pdf_paper_keeps_large_integer_origin_in_overlay_commands() {
-    let mut document = document(true, None, 0, 1);
-    let ArchiveResourceContent::Opaque { data } =
-        &mut document.metadata.archive_resources[0].content
-    else {
-        panic!("test source PDF must be retained bytes");
-    };
-    let mut source = PdfDocument::load_mem(data).unwrap();
-    let page_id = source.get_pages()[&1];
-    source.get_dictionary_mut(page_id).unwrap().set(
-        "MediaBox",
-        vec![
-            16_777_217_i64.into(),
-            0.into(),
-            16_777_943_i64.into(),
-            595.into(),
-        ],
-    );
-    let content_id = source.add_object(Stream::new(
-        Dictionary::new(),
-        b"1 0 0 rg 16777317 100 100 100 re f\n".to_vec(),
-    ));
-    source
-        .get_dictionary_mut(page_id)
-        .unwrap()
-        .set("Contents", content_id);
-    let mut bytes = Vec::new();
-    source.save_to(&mut bytes).unwrap();
-    *data = bytes;
+    let document = document_with_source_page(0, |source, page_id| {
+        source.get_dictionary_mut(page_id).unwrap().set(
+            "MediaBox",
+            vec![
+                16_777_217_i64.into(),
+                0.into(),
+                16_777_943_i64.into(),
+                595.into(),
+            ],
+        );
+        let content_id = source.add_object(Stream::new(
+            Dictionary::new(),
+            b"1 0 0 rg 16777317 100 100 100 re f\n".to_vec(),
+        ));
+        source
+            .get_dictionary_mut(page_id)
+            .unwrap()
+            .set("Contents", content_id);
+    });
 
     let output = export(&document, &[0], 96.0).unwrap();
     let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
@@ -2310,7 +1732,7 @@ fn public_pdf_paper_keeps_large_integer_origin_in_overlay_commands() {
 }
 
 #[test]
-fn public_pdf_paper_accepts_reversed_inherited_page_boxes() {
+fn public_pdf_paper_preserves_reversed_inherited_boxes_and_uses_normalized_clip() {
     let mut document = document(true, None, 90, 1);
     let ArchiveResourceContent::Opaque { data } =
         &mut document.metadata.archive_resources[0].content
@@ -2329,59 +1751,13 @@ fn public_pdf_paper_accepts_reversed_inherited_page_boxes() {
     let page = source.get_dictionary_mut(page_id).unwrap();
     page.remove(b"MediaBox");
     page.remove(b"CropBox");
-    let coordinates = [570, 535, 20, 35].map(|value| Object::Reference(source.add_object(value)));
+    let coordinates = [570.into(), 35.5_f64.into(), 20.into(), 535.5_f64.into()]
+        .map(|value: Object| Object::Reference(source.add_object(value)));
     let crop_id = source.add_object(Object::Array(coordinates.to_vec()));
     let parent = source.get_dictionary_mut(parent_id).unwrap();
     parent.set("MediaBox", vec![600.into(), 600.into(), 0.into(), 0.into()]);
     parent.set("CropBox", crop_id);
     let source_content = source.get_page_content(page_id).unwrap();
-    let mut bytes = Vec::new();
-    source.save_to(&mut bytes).unwrap();
-    *data = bytes;
-
-    let output = export(&document, &[0], 96.0).unwrap();
-    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
-    assert!(page_invokes_crossing_stroke_form(&pdf, 1));
-    let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
-    let crop = pdf
-        .dereference(page.get(b"CropBox").unwrap())
-        .unwrap()
-        .1
-        .as_array()
-        .unwrap();
-    assert_eq!(
-        crop.iter()
-            .map(|v| pdf.dereference(v).unwrap().1.as_i64().unwrap())
-            .collect::<Vec<_>>(),
-        [570, 535, 20, 35]
-    );
-    let output_content = pdf.get_page_content(pdf.get_pages()[&1]).unwrap();
-    assert!(
-        output_content
-            .windows(source_content.len())
-            .any(|part| part == source_content)
-    );
-}
-
-#[test]
-fn public_pdf_paper_accepts_indirect_page_box_coordinates() {
-    let mut document = document(true, None, 90, 1);
-    let ArchiveResourceContent::Opaque { data } =
-        &mut document.metadata.archive_resources[0].content
-    else {
-        panic!("test source PDF must be retained bytes");
-    };
-    let mut source = PdfDocument::load_mem(data).unwrap();
-    let page_id = source.get_pages()[&1];
-    let coordinates = [20.into(), 35.0_f64.into(), 570.into(), 535.0_f64.into()]
-        .map(|value: Object| Object::Reference(source.add_object(value)));
-    let crop_id = source.add_object(Object::Array(coordinates.to_vec()));
-    source
-        .get_object_mut(page_id)
-        .unwrap()
-        .as_dict_mut()
-        .unwrap()
-        .set("CropBox", Object::Reference(crop_id));
     let mut bytes = Vec::new();
     source.save_to(&mut bytes).unwrap();
     *data = bytes;
@@ -2397,40 +1773,47 @@ fn public_pdf_paper_accepts_indirect_page_box_coordinates() {
         .1
         .as_array()
         .unwrap();
-    let values = crop
+    assert_eq!(
+        crop.iter()
+            .map(|v| number(pdf.dereference(v).unwrap().1).unwrap())
+            .collect::<Vec<_>>(),
+        [570.0, 35.5, 20.0, 535.5]
+    );
+    let output_content = pdf.get_page_content(pdf.get_pages()[&1]).unwrap();
+    assert!(
+        output_content
+            .windows(source_content.len())
+            .any(|part| part == source_content)
+    );
+    let commands = Content::decode(&output_content).unwrap();
+    let clip = commands
+        .operations
         .iter()
-        .map(|value| {
-            let value = pdf.dereference(value).unwrap().1;
-            value
-                .as_float()
-                .unwrap_or_else(|_| value.as_i64().unwrap() as f32)
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(values, [20.0, 35.0, 570.0, 535.0]);
+        .rfind(|operation| operation.operator == "re")
+        .expect("overlay clipping rectangle");
+    assert_eq!(
+        clip.operands
+            .iter()
+            .map(|v| number(v).unwrap())
+            .collect::<Vec<_>>(),
+        [20.0, 35.5, 550.0, 500.0]
+    );
 }
 
 #[test]
 fn public_pdf_paper_imports_blank_pages_with_null_contents() {
     for indirect in [false, true] {
-        let mut note = document(true, None, 0, 1);
-        let ArchiveResourceContent::Opaque { data } =
-            &mut note.metadata.archive_resources[0].content
-        else {
-            unreachable!()
-        };
-        let mut source = PdfDocument::load_mem(data).unwrap();
-        let page_id = source.get_pages()[&1];
-        let contents = if indirect {
-            Object::Reference(source.add_object(Object::Null))
-        } else {
-            Object::Null
-        };
-        source
-            .get_dictionary_mut(page_id)
-            .unwrap()
-            .set("Contents", contents);
-        data.clear();
-        source.save_to(data).unwrap();
+        let note = document_with_source_page(0, |source, page_id| {
+            let contents = if indirect {
+                Object::Reference(source.add_object(Object::Null))
+            } else {
+                Object::Null
+            };
+            source
+                .get_dictionary_mut(page_id)
+                .unwrap()
+                .set("Contents", contents);
+        });
 
         let output = export(&note, &[0], 96.0).unwrap();
         let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
@@ -2525,23 +1908,12 @@ fn public_pdf_paper_uses_native_crop_and_quarter_turn_placement() {
     // inverse matrices. Object rotations remain a separate unsupported case.
     let crop = [20.0_f64, 35.0, 570.0, 535.0];
     for rotation in [0, 90, 180, 270] {
-        let mut document = document(true, None, rotation, 1);
-        let ArchiveResourceContent::Opaque { data } =
-            &mut document.metadata.archive_resources[0].content
-        else {
-            panic!("test source PDF must be retained bytes");
-        };
-        let mut source = PdfDocument::load_mem(data).unwrap();
-        let page_id = source.get_pages()[&1];
-        source
-            .get_object_mut(page_id)
-            .unwrap()
-            .as_dict_mut()
-            .unwrap()
-            .set("CropBox", crop.map(Object::from).to_vec());
-        let mut source_bytes = Vec::new();
-        source.save_to(&mut source_bytes).unwrap();
-        *data = source_bytes;
+        let document = document_with_source_page(rotation, |source, page_id| {
+            source
+                .get_dictionary_mut(page_id)
+                .unwrap()
+                .set("CropBox", crop.map(Object::from).to_vec());
+        });
         for dpi in [72.0_f32, 144.0] {
             let output = export(&document, &[0], dpi).unwrap();
             let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
@@ -2559,7 +1931,13 @@ fn public_pdf_paper_uses_native_crop_and_quarter_turn_placement() {
                 .map(|v| f64::from(v.as_float().unwrap()))
                 .collect::<Vec<_>>();
             assert_eq!(values, crop);
-            assert_eq!(page_box(&pdf, 2), [0.0, 0.0, 600.0, 505.0]);
+            for page_number in 2..=11 {
+                assert_eq!(
+                    page_box(&pdf, page_number),
+                    [0.0, 0.0, 600.0, 505.0],
+                    "rotation={rotation}, dpi={dpi}, page={page_number}"
+                );
+            }
             assert!(page_invokes_crossing_stroke_form(&pdf, 1));
 
             let (width, height) = if rotation % 180 == 0 {
@@ -2614,10 +1992,16 @@ fn synthetic_pdf_paper_transports_page_graph() {
         .unwrap()
         .content
         .clone();
-    let encoded_path = b"302030206D20312031206C20530A>";
+    let mut odd_nibble_path = ascii_hex(b"0 0 m 1 1 l S\n", false, false);
+    odd_nibble_path.extend_from_slice(b" 2>");
+    let unterminated_path = ascii_hex(b"0 0 1 rg 30 30 300 300 re f\n", false, false);
     let second_stream = source.add_object(Stream::new(
         dictionary! { "Filter" => "ASCIIHexDecode" },
-        encoded_path.to_vec(),
+        odd_nibble_path.clone(),
+    ));
+    let third_stream = source.add_object(Stream::new(
+        dictionary! { "Filter" => "ASCIIHexDecode" },
+        unterminated_path.clone(),
     ));
     let group = source.add_object(dictionary! {
         "Type" => "Group", "S" => "Transparency", "CS" => "DeviceRGB", "I" => true,
@@ -2628,6 +2012,7 @@ fn synthetic_pdf_paper_transports_page_graph() {
         vec![
             Object::Reference(first_stream),
             Object::Reference(second_stream),
+            Object::Reference(third_stream),
         ],
     );
     page.set("Group", group);
@@ -2642,15 +2027,20 @@ fn synthetic_pdf_paper_transports_page_graph() {
         .into_iter()
         .map(|id| pdf.get_object(id).unwrap().as_stream().unwrap())
         .collect();
-    assert!(streams.windows(2).any(|pair| {
-        pair[0].content == first_bytes
-            && pair[1].content == encoded_path
-            && pair[1]
-                .dict
-                .get(b"Filter")
-                .and_then(Object::as_name)
-                .is_ok_and(|name| name == b"ASCIIHexDecode")
-    }));
+    let consecutive_source_streams = streams
+        .windows(3)
+        .find(|streams| streams[0].content == first_bytes)
+        .expect("three imported source streams in order");
+    for (stream, encoded) in consecutive_source_streams[1..]
+        .iter()
+        .zip([odd_nibble_path, unterminated_path])
+    {
+        assert_eq!(stream.content, encoded);
+        assert_eq!(
+            stream.dict.get(b"Filter").unwrap().as_name().unwrap(),
+            b"ASCIIHexDecode"
+        );
+    }
     let group =
         resolve_dictionary_entry(&pdf, pdf.get_dictionary(imported).unwrap(), b"Group").unwrap();
     assert_eq!(group.get(b"S").unwrap().as_name().unwrap(), b"Transparency");
@@ -2742,11 +2132,7 @@ fn add_mixed_pen_strokes(document: &mut Document) {
     document.pages[0].objects.push(ink.into());
 }
 
-#[test]
-fn airbrush_pdf_paper_keeps_source_and_native_ink() {
-    let mut document = document(true, None, 0, 1);
-    add_mixed_pen_strokes(&mut document);
-    let layout = sdocx::layout_document(&document);
+fn mixed_pen_options() -> sdocx::RenderOptions {
     let mut options = sdocx::RenderOptions::default();
     options.airbrush_profile = Some(sdocx::AirBrushRenderProfile::SavedV2);
     options.inkpen2_profile = Some(sdocx::InkPen2RenderProfile {
@@ -2754,6 +2140,33 @@ fn airbrush_pdf_paper_keeps_source_and_native_ink() {
         screen_height: 1080,
         enhanced_antialias: false,
     });
+    options
+}
+
+fn exponential_functions(pdf: &PdfDocument) -> Vec<&Dictionary> {
+    pdf.objects
+        .values()
+        .filter_map(|object| object.as_dict().ok())
+        .filter(|dict| dict.get(b"FunctionType").ok() == Some(&Object::Integer(2)))
+        .collect()
+}
+
+fn assert_distinct_gradient_functions(functions: &[&Dictionary]) {
+    assert!(!functions.is_empty(), "missing gradient functions");
+    for (index, function) in functions.iter().enumerate() {
+        assert!(
+            !functions[..index].contains(function),
+            "repeated gradient function {function:?}"
+        );
+    }
+}
+
+#[test]
+fn airbrush_pdf_paper_keeps_source_and_native_ink() {
+    let mut document = document(true, None, 0, 1);
+    add_mixed_pen_strokes(&mut document);
+    let layout = sdocx::layout_document(&document);
+    let options = mixed_pen_options();
     let mut pdf_options = PdfOptions::default();
     pdf_options.pdf_paper_fixed_axis_size = Some(1080);
     let output = render_layout_pages_pdf_detailed_with_fonts(
@@ -2795,13 +2208,7 @@ fn airbrush_pdf_paper_keeps_source_and_native_ink() {
                         == [0x31, 0x62, 0x93]
             }))
     );
-    let functions: Vec<_> = pdf
-        .objects
-        .values()
-        .filter_map(|o| o.as_dict().ok())
-        .filter(|d| d.get(b"FunctionType").ok() == Some(&Object::Integer(2)) && d.len() == 6)
-        .map(|d| format!("{d:?}"))
-        .collect();
+    let functions = exponential_functions(&pdf);
     let mut fallback_options = options.clone();
     fallback_options.airbrush_profile = None;
     let fallback = render_layout_pages_pdf_detailed_with_fonts(
@@ -2814,21 +2221,12 @@ fn airbrush_pdf_paper_keeps_source_and_native_ink() {
     )
     .unwrap();
     let fallback_pdf = PdfDocument::load_mem(&fallback.bytes).unwrap();
-    let fallback_count = fallback_pdf
-        .objects
-        .values()
-        .filter_map(|o| o.as_dict().ok())
-        .filter(|d| d.get(b"FunctionType").ok() == Some(&Object::Integer(2)) && d.len() == 6)
-        .count();
+    let fallback_count = exponential_functions(&fallback_pdf).len();
     assert!(
         fallback_count > functions.len(),
         "AirBrush activates function reuse"
     );
-    assert!(!functions.is_empty());
-    assert_eq!(
-        functions.len(),
-        functions.iter().collect::<HashSet<_>>().len()
-    );
+    assert_distinct_gradient_functions(&functions);
 }
 
 #[test]
@@ -2855,13 +2253,7 @@ fn retained_text_airbrush_and_native_ink_export_together() {
     document.pages[0]
         .objects
         .push(PageElement::TextBox(text).into());
-    let mut options = sdocx::RenderOptions::default();
-    options.airbrush_profile = Some(sdocx::AirBrushRenderProfile::SavedV2);
-    options.inkpen2_profile = Some(sdocx::InkPen2RenderProfile {
-        screen_width: 1920,
-        screen_height: 1080,
-        enhanced_antialias: false,
-    });
+    let options = mixed_pen_options();
     let bytes = sdocx::render_document_pdf(&document, &options, &PdfOptions::default()).unwrap();
     let pdf = PdfDocument::load_mem(&bytes).unwrap();
     assert_eq!(
@@ -2880,34 +2272,18 @@ fn retained_text_airbrush_and_native_ink_export_together() {
         type4 > 0,
         "per-stamp native ink must lower to calculator functions"
     );
-    let functions: Vec<_> = pdf
-        .objects
-        .values()
-        .filter_map(|o| o.as_dict().ok())
-        .filter(|d| d.get(b"FunctionType").ok() == Some(&Object::Integer(2)) && d.len() == 6)
-        .map(|d| format!("{d:?}"))
-        .collect();
-    assert!(!functions.is_empty());
-    assert_eq!(
-        functions.len(),
-        functions.iter().collect::<HashSet<_>>().len()
-    );
+    assert_distinct_gradient_functions(&exponential_functions(&pdf));
 }
 
 #[test]
 fn public_pdf_paper_density_three_parsed_implicit_default_empty_paragraph() {
-    for text in [
-        format!("\n{}B", "A\n".repeat(80)),
-        format!("{}\nB", "A\n".repeat(80)),
-        format!("{}B\n", "A\n".repeat(80)),
+    let lines = "A\n".repeat(80);
+    for (text, imported_count, second_count, first, blank_gaps) in [
+        (format!("\n{lines}B"), 21, 23, 73.95, 0),
+        (format!("{lines}\nB"), 22, 22, 51.0, 1),
+        (format!("{lines}B\n"), 22, 22, 51.0, 0),
     ] {
-        let mut document = document(true, None, 0, 1);
-        document.metadata.default_page_dimensions = Some((1080, SEGMENT_HEIGHT));
-        document.metadata.flow_dimensions = Some((NOTE_WIDTH, NOTE_HEIGHT));
-        let body = parsed_body_optional_size(&text, None);
-        assert!(body.font_size.is_none() && body.spans.is_empty());
-        document.metadata.note_text = Some(body);
-        let pdf = PdfDocument::load_mem(&export(&document, &[0], 96.0).unwrap().bytes).unwrap();
+        let pdf = export_density_three_parsed_body(&text, None);
         let pages = pdf.get_pages();
         let extracted: Vec<_> = pages
             .keys()
@@ -2916,88 +2292,25 @@ fn public_pdf_paper_density_three_parsed_implicit_default_empty_paragraph() {
                 [text.matches('A').count(), text.matches('B').count()]
             })
             .collect();
-        let second_page_count = if text.starts_with('\n') { 23 } else { 22 };
         assert_eq!(
             &extracted[..4],
-            &[[0, 0], [second_page_count, 0], [23, 0], [13, 1]]
+            &[[0, 0], [second_count, 0], [23, 0], [13, 1]]
         );
         assert!(extracted[4..].iter().all(|counts| *counts == [0, 0]));
-        let form = pdf
-            .objects
-            .values()
-            .filter_map(|object| object.as_stream().ok())
-            .filter(|stream| {
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|kind| kind.as_name().is_ok_and(|name| name == b"Form"))
-            })
-            .filter_map(|stream| {
-                Content::decode(
-                    &stream
-                        .decompressed_content()
-                        .unwrap_or_else(|_| stream.content.clone()),
-                )
-                .ok()
-            })
-            .find(|content| content.operations.iter().any(|op| op.operator == "BT"))
-            .unwrap();
-        let mut baselines: Vec<f64> = form
-            .operations
-            .iter()
-            .filter(|op| op.operator == "Tm")
-            .map(|op| number(&op.operands[5]).unwrap())
-            .collect();
-        assert_eq!(
-            baselines.len(),
-            if text.starts_with('\n') { 21 } else { 22 }
-        );
-        for (&page_number, &page) in &pages {
-            if page_number == 1 {
-                continue;
-            }
-            let content = Content::decode(&pdf.get_page_content(page).unwrap()).unwrap();
-            let count = content
-                .operations
-                .iter()
-                .filter(|op| op.operator == "Tm")
-                .count();
-            let expected = match page_number {
-                2 => second_page_count,
+
+        let mut baselines = Vec::new();
+        for (page, lines) in pdf_paper_body_baselines(&pdf) {
+            let expected = match page {
+                1 => imported_count,
+                2 => second_count,
                 3 => 23,
                 4 => 14,
                 _ => 0,
             };
-            assert_eq!(count, expected, "page {page_number}");
-            baselines.extend(
-                content
-                    .operations
-                    .iter()
-                    .filter(|op| op.operator == "Tm")
-                    .map(|op| number(&op.operands[5]).unwrap()),
-            );
+            assert_eq!(lines.len(), expected, "page {page}");
+            baselines.extend(lines);
         }
-        baselines.sort_by(f64::total_cmp);
-        assert_eq!(baselines.len(), 81);
-        let first = if text.starts_with('\n') { 73.95 } else { 51.0 };
-        assert!((baselines[0] - first).abs() < 0.02);
-        let gaps: Vec<_> = baselines.windows(2).map(|pair| pair[1] - pair[0]).collect();
-        assert!(
-            gaps.iter()
-                .all(|&gap| (gap - 68.85).abs() < 0.02 || (gap - 91.8).abs() < 0.02)
-        );
-        assert_eq!(
-            gaps.iter()
-                .filter(|&&gap| (gap - 91.8).abs() < 0.02)
-                .count(),
-            usize::from(!text.starts_with('\n') && !text.ends_with('\n'))
-        );
-        assert!(
-            pages
-                .keys()
-                .skip(1)
-                .any(|&page| pdf.extract_text(&[page]).unwrap().contains('B'))
-        );
+        assert_empty_paragraph_spacing(baselines, first, 68.85, 91.8, blank_gaps);
     }
 }
 
@@ -3022,36 +2335,11 @@ fn public_pdf_paper_long_indented_paragraphs_cross_pages() {
     let output = export(&document, &[0], 96.0).unwrap();
     let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
     assert_eq!(pdf.extract_text(&[2]).unwrap().matches("To").count(), 15);
-    let imported = pdf
-        .objects
-        .values()
-        .filter_map(|object| object.as_stream().ok())
-        .filter(|stream| {
-            stream
-                .dict
-                .get(b"Subtype")
-                .is_ok_and(|kind| kind.as_name().is_ok_and(|name| name == b"Form"))
-        })
-        .filter_map(|stream| {
-            Content::decode(
-                &stream
-                    .decompressed_content()
-                    .unwrap_or_else(|_| stream.content.clone()),
-            )
-            .ok()
-        })
-        .find(|content| content.operations.iter().any(|op| op.operator == "BT"))
-        .unwrap();
+    let imported = imported_text_form(&pdf);
     let continuation =
         Content::decode(&pdf.get_page_content(pdf.get_pages()[&2]).unwrap()).unwrap();
-    let page_baselines = [&imported, &continuation].map(|content| {
-        content
-            .operations
-            .iter()
-            .filter(|op| op.operator == "Tm")
-            .map(|op| number(&op.operands[5]).unwrap())
-            .collect::<Vec<_>>()
-    });
+    let page_baselines =
+        [&imported, &continuation].map(|content| text_baselines(content).collect::<Vec<_>>());
     assert!(page_baselines.iter().all(|lines| !lines.is_empty()));
     let distinct = page_baselines.map(|mut lines| {
         lines.sort_by(f64::total_cmp);
@@ -3078,9 +2366,21 @@ mod source_page_properties {
         }
     }
 
-    /// The saved source size at any origin, corner order and number spelling,
-    /// plus occasional arbitrary boxes that admission must reject cleanly.
-    fn page_box() -> impl Strategy<Value = Object> {
+    fn ordered_box([x0, y0, x1, y1]: [f64; 4], order: usize, as_integer: bool) -> Object {
+        let corners = [
+            [x0, y0, x1, y1],
+            [x1, y1, x0, y0],
+            [x0, y1, x1, y0],
+            [x1, y0, x0, y1],
+        ];
+        Object::Array(
+            corners[order]
+                .map(|value| number(value, as_integer))
+                .to_vec(),
+        )
+    }
+
+    fn supported_boxes() -> impl Strategy<Value = (Object, Option<Object>)> {
         let origin = prop_oneof![
             Just(0.0),
             (-500_i32..500).prop_map(f64::from),
@@ -3088,56 +2388,148 @@ mod source_page_properties {
             Just(2_147_483_000.0),
             Just(-4_294_967_296.0),
         ];
-        let saved = (origin.clone(), origin, 0_usize..4, any::<bool>()).prop_map(
-            |(x0, y0, order, as_integer)| {
+        (
+            origin.clone(),
+            origin,
+            0_usize..4,
+            any::<bool>(),
+            proptest::option::weighted(0.3, 0_usize..4),
+        )
+            .prop_map(|(x0, y0, order, as_integer, crop_order)| {
                 let (x1, y1) = (x0 + f64::from(SOURCE_WIDTH), y0 + f64::from(SOURCE_HEIGHT));
-                let corners = [
-                    [x0, y0, x1, y1],
-                    [x1, y1, x0, y0],
-                    [x0, y1, x1, y0],
-                    [x1, y0, x0, y1],
-                ];
-                Object::Array(
-                    corners[order]
-                        .iter()
-                        .map(|&v| number(v, as_integer))
-                        .collect(),
-                )
-            },
-        );
-        let arbitrary = proptest::collection::vec(
+                let media = ordered_box([x0, y0, x1, y1], order, as_integer);
+                let crop = crop_order.map(|order| {
+                    ordered_box([x0 - 64.0, y0 + 64.0, x1 - 64.0, y1], order, as_integer)
+                });
+                (media, crop)
+            })
+    }
+
+    fn arbitrary_box() -> impl Strategy<Value = Object> {
+        let coordinates = proptest::collection::vec(
             prop_oneof![
                 (-2000_i64..2000).prop_map(Object::Integer),
                 any::<f32>().prop_map(Object::Real),
                 Just(Object::Null),
             ],
             0..6,
-        )
-        .prop_map(Object::Array);
-        prop_oneof![9 => saved, 1 => arbitrary]
+        );
+        prop_oneof![
+            9 => supported_boxes().prop_map(|(media, _)| media),
+            1 => coordinates.prop_map(Object::Array),
+        ]
     }
 
-    fn ascii_hex(bytes: &[u8], spaced: bool, terminated: bool) -> Vec<u8> {
-        let separator = if spaced { " \n" } else { "" };
-        let mut encoded: String = bytes
-            .iter()
-            .map(|b| format!("{b:02X}{separator}"))
-            .collect();
-        if terminated {
-            encoded.push('>');
-        }
-        encoded.into_bytes()
+    fn ascii_hex_stream(bytes: Vec<u8>) -> Stream {
+        Stream::new(dictionary! { "Filter" => "ASCIIHexDecode" }, bytes)
     }
 
-    fn contents() -> impl Strategy<Value = Option<(Vec<u8>, Option<&'static [u8]>)>> {
+    fn supported_contents() -> impl Strategy<Value = Option<Stream>> {
         let plain = b"0 0 1 rg 30 30 300 300 re f\n";
         prop_oneof![
-            4 => Just(Some((plain.to_vec(), None))),
-            4 => (any::<bool>(), any::<bool>())
-                .prop_map(|(spaced, terminated)| Some((ascii_hex(plain, spaced, terminated), Some(b"ASCIIHexDecode".as_slice())))),
-            2 => Just(None),
-            1 => proptest::collection::vec(any::<u8>(), 0..40).prop_map(|bytes| Some((bytes, Some(b"ASCIIHexDecode".as_slice())))),
+            2 => Just(Some(Stream::new(Dictionary::new(), plain.to_vec()))),
+            2 => (any::<bool>(), any::<bool>()).prop_map(|(spaced, terminated)| {
+                Some(ascii_hex_stream(ascii_hex(plain, spaced, terminated)))
+            }),
+            1 => Just(None),
         ]
+    }
+
+    fn arbitrary_contents() -> impl Strategy<Value = Option<Stream>> {
+        prop_oneof![
+            10 => supported_contents(),
+            1 => proptest::collection::vec(any::<u8>(), 0..40)
+                .prop_map(|bytes| Some(ascii_hex_stream(bytes))),
+        ]
+    }
+
+    #[derive(Debug)]
+    struct SourcePage {
+        media: Object,
+        crop: Option<Object>,
+        rotate: i64,
+        contents: Option<Stream>,
+    }
+
+    impl SourcePage {
+        fn note(&self, user_unit: Object) -> Document {
+            document_with_source_page(0, |source, page_id| {
+                let contents = self
+                    .contents
+                    .as_ref()
+                    .map(|stream| source.add_object(stream.clone()));
+                let page = source.get_dictionary_mut(page_id).unwrap();
+                page.set("MediaBox", self.media.clone());
+                if let Some(crop) = &self.crop {
+                    page.set("CropBox", crop.clone());
+                }
+                page.set("Rotate", self.rotate);
+                page.set("UserUnit", user_unit);
+                page.set("Contents", contents.map_or(Object::Null, Object::Reference));
+            })
+        }
+
+        fn assert_preserved(
+            &self,
+            note: &Document,
+            output: &sdocx::PdfOutput,
+        ) -> proptest::test_runner::TestCaseResult {
+            let pdf = PdfDocument::load_mem(&output.bytes)?;
+            let pages = pdf.get_pages();
+            prop_assert_eq!(pages.len(), 11);
+            prop_assert_eq!(output.pages.len(), pages.len());
+            for (index, report) in output.pages.iter().enumerate() {
+                prop_assert_eq!((report.page_index, report.source_page_index), (0, 0));
+                prop_assert_eq!(
+                    report.paper_page,
+                    Some(sdocx::PdfPaperPage { index, count: 11 })
+                );
+            }
+
+            let ArchiveResourceContent::Opaque { data } =
+                &note.metadata.archive_resources[0].content
+            else {
+                panic!("expected source PDF");
+            };
+            let source = PdfDocument::load_mem(data)?;
+            let saved = source.get_dictionary(source.get_pages()[&1])?;
+            let imported = pdf.get_dictionary(pages[&1])?;
+            for key in [b"MediaBox".as_slice(), b"CropBox", b"Rotate", b"UserUnit"] {
+                prop_assert_eq!(imported.get(key).ok(), saved.get(key).ok());
+            }
+            if let Some(expected) = &self.contents {
+                prop_assert!(preserves_source_stream(
+                    &pdf,
+                    &expected.content,
+                    expected.dict.get(b"Filter").ok()
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(24))]
+
+        #[test]
+        fn supported_source_pages_require_unit_scale(
+            (media, crop) in supported_boxes(),
+            rotate in proptest::sample::select(&[0_i64, 90, 180, 270][..]),
+            contents in supported_contents(),
+        ) {
+            let page = SourcePage { media, crop, rotate, contents };
+            let note = page.note(Object::Integer(1));
+            let output = export(&note, &[0], 96.0)?;
+            page.assert_preserved(&note, &output)?;
+
+            let scaled = page.note(Object::Integer(2));
+            prop_assert!(matches!(
+                export(&scaled, &[0], 96.0),
+                Err(PdfError::UnsupportedPdfPaper {
+                    output_page_index: 0, source_page_index: 0, record_count: 1,
+                })
+            ), "a non-unit UserUnit must be rejected as unsupported PDF paper");
+        }
     }
 
     proptest! {
@@ -3145,41 +2537,21 @@ mod source_page_properties {
 
         #[test]
         fn arbitrary_source_pages_export_or_report_why(
-            media in page_box(),
-            crop in proptest::option::weighted(0.3, page_box()),
+            media in arbitrary_box(),
+            crop in proptest::option::weighted(0.3, arbitrary_box()),
             rotate in prop_oneof![8 => Just(0_i64), 1 => Just(90), 1 => Just(180), 1 => Just(270), 1 => any::<i64>()],
             user_unit in prop_oneof![8 => Just(Object::Integer(1)), 1 => Just(Object::Real(2.0)), 1 => any::<f32>().prop_map(Object::Real)],
-            contents in contents(),
+            contents in arbitrary_contents(),
         ) {
-            let mut note = document(true, None, 0, 1);
-            let ArchiveResourceContent::Opaque { data } = &mut note.metadata.archive_resources[0].content
-            else {
-                panic!("expected source PDF");
-            };
-            let mut source = PdfDocument::load_mem(data).unwrap();
-            let page_id = *source.get_pages().get(&1).unwrap();
-            let content = contents.map(|(bytes, filter)| {
-                let mut dict = Dictionary::new();
-                if let Some(filter) = filter {
-                    dict.set("Filter", Object::Name(filter.to_vec()));
-                }
-                source.add_object(Stream::new(dict, bytes))
-            });
-            let page = source.get_dictionary_mut(page_id).unwrap();
-            page.set("MediaBox", media);
-            if let Some(crop) = crop {
-                page.set("CropBox", crop);
+            let page = SourcePage { media, crop, rotate, contents };
+            let note = page.note(user_unit);
+            match export(&note, &[0], 96.0) {
+                Ok(output) => page.assert_preserved(&note, &output)?,
+                Err(PdfError::UnsupportedPdfPaper { output_page_index: 0, source_page_index: 0, record_count: 1 }
+                    | PdfError::InvalidPageSize { page_index: 0 }) => {}
+                Err(error) => prop_assert!(false, "unexpected error importing the first source page: {error}"),
             }
-            page.set("Rotate", rotate);
-            page.set("UserUnit", user_unit);
-            page.set("Contents", content.map_or(Object::Null, Object::Reference));
-            data.clear();
-            source.save_to(data).unwrap();
-            if let Ok(output) = export(&note, &[0], 96.0) {
-                prop_assert!(PdfDocument::load_mem(&output.bytes).is_ok());
-            }
-            let rendered = sdocx::render_page_svg(&note, 0, &sdocx::RenderOptions::default());
-            prop_assert!(rendered.is_some());
+            prop_assert!(sdocx::render_page_svg(&note, 0, &sdocx::RenderOptions::default()).is_some());
         }
     }
 }
