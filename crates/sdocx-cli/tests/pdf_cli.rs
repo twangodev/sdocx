@@ -90,18 +90,18 @@ impl Fixture {
 }
 
 #[test]
-fn marker2_opt_in_accepts_pdf_and_rejects_png() {
-    let fixture = Fixture::new();
-    let pdf = fixture.run(&["--marker2-at-2x", "-o", "output.pdf"]);
+fn marker2_opt_in_accepts_svg_and_rejects_png() {
+    let fixture = Fixture::with_ids(&["one1"]);
+    let svg = fixture.run(&["--marker2-at-2x", "-o", "output.svg"]);
     assert!(
-        pdf.status.success(),
+        svg.status.success(),
         "{}",
-        String::from_utf8_lossy(&pdf.stderr)
+        String::from_utf8_lossy(&svg.stderr)
     );
     assert!(
-        std::fs::read(fixture.0.join("output.pdf"))
+        std::fs::read_to_string(fixture.0.join("output.svg"))
             .unwrap()
-            .starts_with(b"%PDF")
+            .starts_with("<svg")
     );
     let png = fixture.run(&["--marker2-at-2x", "-o", "output.png"]);
     assert!(!png.status.success());
@@ -164,17 +164,7 @@ fn marker2_pdf_cli_propagates_scale_to_core() {
 }
 
 fn text_object(value: &str) -> Vec<u8> {
-    fn frame(kind: i16, fields: &[u8], fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
-        let offset = 13 + fields.len() + fixed.len();
-        let mut bytes = ((offset + flexible.len()) as u32).to_le_bytes().to_vec();
-        bytes.extend_from_slice(&kind.to_le_bytes());
-        bytes.extend_from_slice(&(offset as u32).to_le_bytes());
-        bytes.extend_from_slice(&[1, u8::from(kind == 0) << 3, fields.len() as u8]);
-        bytes.extend_from_slice(fields);
-        bytes.extend_from_slice(fixed);
-        bytes.extend_from_slice(flexible);
-        bytes
-    }
+    use support::binary_records::{frame_with_masks, sized};
     let mut base = 5500_u32.to_le_bytes().to_vec();
     base.extend_from_slice(&2_u16.to_le_bytes());
     base.extend_from_slice(b"tx");
@@ -186,13 +176,11 @@ fn text_object(value: &str) -> Vec<u8> {
     let mut common = (value.encode_utf16().count() as u32).to_le_bytes().to_vec();
     common.extend(value.encode_utf16().flat_map(u16::to_le_bytes));
     common.extend_from_slice(&[0; 35]);
-    let mut text = (common.len() as u32).to_le_bytes().to_vec();
-    text.extend_from_slice(&common);
     let payload = [
-        frame(0, &[1, 0, 0, 0, 0], &base, &0_f32.to_le_bytes()),
-        frame(6, &[], &[], &[]),
-        frame(7, &[1], &[], &text),
-        frame(2, &[], &[], &[]),
+        frame_with_masks(0, &[1 << 3], &[1, 0, 0, 0, 0], &base, &0_f32.to_le_bytes()),
+        frame_with_masks(6, &[0], &[], &[], &[]),
+        frame_with_masks(7, &[0], &[1], &[], &sized(&common)),
+        frame_with_masks(2, &[0], &[], &[], &[]),
     ]
     .concat();
     support::object(2, &payload, &[])
@@ -323,10 +311,15 @@ fn invalid_font_or_scale_does_not_overwrite_output() {
         );
     }
     for format in ["svg", "png"] {
-        let result = fixture.run(&["-f", format, "--pdf-dpi", "144"]);
-        assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("--pdf-dpi applies to PDF"));
-        assert!(!fixture.0.join(format!("note.{format}")).exists());
+        for option in ["--pdf-dpi", "--pdf-load-width"] {
+            let result = fixture.run(&["-f", format, option, "144"]);
+            assert!(!result.status.success());
+            assert!(
+                String::from_utf8_lossy(&result.stderr)
+                    .contains(&format!("{option} applies to PDF"))
+            );
+            assert!(!fixture.0.join(format!("note.{format}")).exists());
+        }
     }
 }
 
@@ -337,7 +330,19 @@ fn svg_embeds_the_explicitly_selected_font_and_validates_font_input() {
     let mut font = include_bytes!("../../sdocx/assets/fonts/Roboto-Regular.ttf").to_vec();
     font.extend_from_slice(b"sdocx CLI selected font");
     std::fs::write(fixture.0.join("caller.ttf"), &font).unwrap();
-    let result = fixture.run(&["--font", "caller.ttf", "-o", "selected.svg"]);
+    std::fs::write(
+        fixture.0.join("second.ttf"),
+        include_bytes!("../../sdocx/assets/fonts/Roboto-Regular.ttf"),
+    )
+    .unwrap();
+    let result = fixture.run(&[
+        "--font",
+        "caller.ttf",
+        "--font",
+        "second.ttf",
+        "-o",
+        "selected.svg",
+    ]);
     assert!(
         result.status.success(),
         "{}",
@@ -369,9 +374,20 @@ fn svg_embeds_the_explicitly_selected_font_and_validates_font_input() {
     );
 
     std::fs::write(fixture.0.join("bad.ttf"), b"invalid font").unwrap();
-    for invalid in ["bad.ttf", "missing.ttf"] {
-        let result = fixture.run(&["--font", invalid, "-o", "selected.svg"]);
+    for (invalid, message) in [
+        ("bad.ttf", "no usable font faces"),
+        ("missing.ttf", "cannot load font"),
+    ] {
+        let result = fixture.run(&[
+            "--font",
+            "caller.ttf",
+            "--font",
+            invalid,
+            "-o",
+            "selected.svg",
+        ]);
         assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(message));
         assert_eq!(
             std::fs::read_to_string(fixture.0.join("selected.svg")).unwrap(),
             svg

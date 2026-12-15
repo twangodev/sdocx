@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { strFromU8, unzipSync } from 'fflate';
 import type { ConverterClientPort, ProgressListener } from './client';
 import { DocumentSession } from './document-session.svelte';
 import type { ConverterProgress, DocumentSummary, PdfRenderResult, SvgRenderResult } from './protocol';
@@ -112,13 +113,19 @@ describe('DocumentSession loading', () => {
 
 		const loading = session.load(file('older.sdocx', Promise.resolve(new ArrayBuffer(1))));
 		await Promise.resolve();
+		expect(client.load).toHaveBeenCalledOnce();
+		expect(session.parsing).toBe(true);
 		await session.close();
+		expect(session.parsing).toBe(false);
+		expect(session.rendering).toBe(false);
 		loaded.resolve(emptySummary);
 		await loading;
 
 		expect(session.activeFile).toBeNull();
 		expect(session.summary).toBeNull();
 		expect(session.status).toBe('Waiting for a document');
+		expect(session.parsing).toBe(false);
+		session.destroy();
 	});
 
 	it('propagates a stale close failure without clearing a newer document', async () => {
@@ -179,52 +186,6 @@ describe('document-scoped worker requests', () => {
 	});
 });
 
-describe('DocumentSession PDF exports', () => {
-
-	it('requests document or current-page PDF bytes from the worker', async () => {
-		const client = clientWith(vi.fn(async () => ({ pageCount: 2, inspection: {} })));
-		client.renderPage = vi.fn(async index => svgResult(index));
-		client.exportPdf = vi.fn(async indices => pdfResult(indices));
-		const session = new DocumentSession({ createClient: () => client });
-		session.start();
-		await session.load(file('note.sdocx', Promise.resolve(new ArrayBuffer(1))));
-		const download = vi.spyOn(files, 'downloadBlob').mockImplementation(() => {});
-		session.colorMode = 'dark';
-		await session.downloadExport({ format: 'pdf', pageIndices: [0, 1], pngScale: 1 });
-		await session.downloadExport({ format: 'pdf', pageIndices: [1], pngScale: 1 });
-		expect(vi.mocked(client.exportPdf).mock.calls.map(([pages, mode]) => [pages, mode])).toEqual([[[0, 1], 'dark'], [[1], 'dark']]);
-		expect(download).toHaveBeenNthCalledWith(1, expect.any(Blob), 'note.pdf');
-		expect(download).toHaveBeenNthCalledWith(2, expect.any(Blob), 'note-page-002.pdf');
-		expect(download.mock.calls[0][0].type).toBe('application/pdf');
-		expect(session.exporting).toBe(false);
-		session.destroy();
-	});
-
-	it('does not download a PDF that finishes after cancellation', async () => {
-		const client = clientWith(vi.fn(async () => ({ pageCount: 1, inspection: {} })));
-		client.renderPage = vi.fn(async index => svgResult(index));
-		const session = new DocumentSession({ createClient: () => client });
-		session.start();
-		await session.load(file('note.sdocx', Promise.resolve(new ArrayBuffer(1))));
-		const download = vi.spyOn(files, 'downloadBlob').mockImplementation(() => {});
-		const started = deferred<void>();
-		const converted = deferred<PdfRenderResult>();
-		vi.mocked(client.exportPdf).mockImplementationOnce(async () => {
-			started.resolve();
-			return converted.promise;
-		});
-		const exporting = session.downloadExport({ format: 'pdf', pageIndices: [0], pngScale: 1 });
-		await started.promise;
-		session.cancel();
-		converted.resolve(pdfResult([0]));
-		await exporting;
-		expect(download).not.toHaveBeenCalled();
-		expect(session.exporting).toBe(false);
-		expect(session.exportReports).toEqual([]);
-		session.destroy();
-	});
-});
-
 describe('render report scopes', () => {
 	it('collects ZIP reports once per rendered page while reusing SVG for PNG output', async () => {
 		const client = clientWith(vi.fn(async () => ({ pageCount: 2, inspection: {} })));
@@ -240,9 +201,13 @@ describe('render report scopes', () => {
 		expect(vi.mocked(client.renderPage).mock.calls.map(([page, mode]) => [page, mode])).toEqual([[0, 'dark'], [1, 'dark']]);
 		expect(files.svgToPng).toHaveBeenCalledTimes(2);
 		expect(session.exportReports.map(report => report.page_index)).toEqual([0, 1]);
-		const { unzipSync } = await import('fflate');
 		const entries = unzipSync(new Uint8Array(await download.mock.calls[0][0].arrayBuffer()));
 		expect(Object.keys(entries)).toEqual(['document.json', 'manifest.json', 'note-page-001.svg', 'note-page-001.png', 'note-page-002.svg', 'note-page-002.png']);
+		expect(strFromU8(entries['document.json'])).toBe('{}');
+		expect(JSON.parse(strFromU8(entries['manifest.json']))).toMatchObject({
+			source: 'note.sdocx', pageCount: 2, colorMode: 'dark'
+		});
+		expect(strFromU8(entries['note-page-001.svg'])).toBe('<svg/>');
 		session.destroy();
 	});
 
@@ -256,7 +221,11 @@ describe('render report scopes', () => {
 		const viewerReports = [...session.previewReports];
 		client.renderPage = vi.fn(async index => ({ ...svgResult(index), object_diagnostics: [{ kind: 'OtherNotice', anchor_utf16: 1 }] }));
 		expect((await session.renderExportPreview(1, 'dark')).object_diagnostics[0].kind).toBe('OtherNotice');
-		expect(await session.renderThumbnailSvg(source)).toBe('<svg/>');
+		for (const mode of ['dark', 'light', 'auto'] as const) {
+			session.colorMode = mode;
+			expect(await session.renderThumbnailSvg(source)).toBe('<svg/>');
+			expect(client.renderPage).toHaveBeenLastCalledWith(0, 'auto');
+		}
 		expect(session.previewReports).toEqual(viewerReports);
 		expect(session.exportReports).toEqual([]);
 		client.exportPdf = vi.fn(async (indices: number[]) => {
@@ -265,8 +234,12 @@ describe('render report scopes', () => {
 				...report, object_diagnostics: [{ kind: 'DownloadNotice', anchor_utf16: report.page_index }]
 			})) };
 		});
-		vi.spyOn(files, 'downloadBlob').mockImplementation(() => {});
-		await session.downloadExport({ format: 'pdf', pageIndices: [1, 0, 1], pngScale: 1, colorMode: 'dark' });
+		const download = vi.spyOn(files, 'downloadBlob').mockImplementation(() => {});
+		session.colorMode = 'dark';
+		await session.downloadExport({ format: 'pdf', pageIndices: [1, 0, 1], pngScale: 1 });
+		expect(client.exportPdf).toHaveBeenCalledWith([1, 0, 1], 'dark', expect.any(Function));
+		expect(download.mock.calls[0][0].type).toBe('application/pdf');
+		expect(session.exporting).toBe(false);
 		expect(session.exportReports.map(report => report.page_index)).toEqual([1, 0, 1]);
 		expect(session.exportReports.every(report => report.object_diagnostics[0].kind === 'DownloadNotice')).toBe(true);
 		expect(session.exportColorMode).toBe('dark');
@@ -329,10 +302,7 @@ describe('render report scopes', () => {
 	});
 });
 
-it.each([
-	{ format: 'svg', mediaType: 'image/svg+xml' },
-	{ format: 'png', mediaType: 'image/png' }
-] as const)('downloads single $format pages directly and selected pages as a ZIP', async ({ format, mediaType }) => {
+it('downloads individual images with their media type and multiple pages as a ZIP', async () => {
 	const client = clientWith(vi.fn(async () => ({ pageCount: 3, inspection: {} })));
 	client.renderPage = vi.fn(async index => svgResult(index));
 	vi.spyOn(files, 'svgToPng').mockResolvedValue(new Blob(['png'], { type: 'image/png' }));
@@ -341,16 +311,18 @@ it.each([
 	session.start();
 	try {
 		await session.load(file('note.sdocx', Promise.resolve(new ArrayBuffer(1))));
-		await session.downloadExport({ format, pageIndices: [1], pngScale: 1 });
-		await session.downloadExport({ format, pageIndices: [0, 2], pngScale: 1 });
+		await session.downloadExport({ format: 'png', pageIndices: [0, 2], pngScale: 1 });
 
-		expect(download.mock.calls.map(([blob, name]) => [blob.type, name])).toEqual([
-			[mediaType, `note-page-002.${format}`],
-			['application/zip', `note-selected-${format}.zip`]
-		]);
-		const { unzipSync } = await import('fflate');
-		const archive = unzipSync(new Uint8Array(await download.mock.calls[1][0].arrayBuffer()));
-		expect(Object.keys(archive)).toEqual([`note-page-001.${format}`, `note-page-003.${format}`]);
+		expect(download).toHaveBeenCalledExactlyOnceWith(expect.any(Blob), 'note-selected-png.zip');
+		const [blob] = download.mock.calls[0];
+		expect(blob.type).toBe('application/zip');
+		const archive = unzipSync(new Uint8Array(await blob.arrayBuffer()));
+		expect(Object.keys(archive)).toEqual(['note-page-001.png', 'note-page-003.png']);
+
+		for (const [format, type] of [['svg', 'image/svg+xml'], ['png', 'image/png']] as const) {
+			await session.downloadExport({ format, pageIndices: [1], pngScale: 1 });
+			expect(download).toHaveBeenLastCalledWith(expect.objectContaining({ type }), `note-page-002.${format}`);
+		}
 	} finally {
 		session.destroy();
 	}
@@ -379,7 +351,6 @@ it('snapshots archive pages and colors while settings change', async () => {
 	await exporting;
 	expect(vi.mocked(client.renderPage).mock.calls.map(([page, mode]) => [page, mode])).toEqual([[0, 'dark'], [2, 'dark']]);
 	expect(download).toHaveBeenCalledWith(expect.any(Blob), 'note-selected-svg.zip');
-	const { unzipSync } = await import('fflate');
 	const entries = unzipSync(new Uint8Array(await download.mock.calls[0][0].arrayBuffer()));
 	expect(Object.keys(entries)).toEqual(['note-page-001.svg', 'note-page-003.svg']);
 	session.destroy();
@@ -404,21 +375,6 @@ it('publishes a rendered first page before later pages finish and ignores cancel
 
 
 describe('canonical thumbnail rendering', () => {
-	it('uses Auto regardless of the active viewer mode', async () => {
-		const client = clientWith(vi.fn(async () => emptySummary));
-		client.renderPage = vi.fn(async index => svgResult(index));
-		const session = new DocumentSession({ createClient: () => client });
-		session.start();
-		const source = file('note.sdocx', Promise.resolve(new ArrayBuffer(1)));
-		await session.load(source);
-		for (const mode of ['dark', 'light', 'auto'] as const) {
-			session.colorMode = mode;
-			expect(await session.renderThumbnailSvg(source)).toBe('<svg/>');
-			expect(client.renderPage).toHaveBeenLastCalledWith(0, 'auto');
-		}
-		session.destroy();
-	});
-
 	it('rejects thumbnail results after the document is replaced', async () => {
 		const rendered = deferred<SvgRenderResult>();
 		const client = clientWith(vi.fn(async () => emptySummary));
@@ -438,25 +394,6 @@ describe('canonical thumbnail rendering', () => {
 
 
 describe('export preview colors', () => {
-	it('previews and exports in an independent color mode', async () => {
-		const client = clientWith(vi.fn(async () => ({ pageCount: 2, inspection: {} })));
-		client.renderPage = vi.fn(async index => svgResult(index));
-		client.exportPdf = vi.fn(async indices => pdfResult(indices));
-		vi.spyOn(files, 'downloadBlob').mockImplementation(() => {});
-		const session = new DocumentSession({ createClient: () => client });
-		session.start();
-		await session.load(file('note.sdocx', Promise.resolve(new ArrayBuffer(1))));
-		session.colorMode = 'light';
-		expect(await session.renderExportPreview(1, 'dark')).toEqual(svgResult(1));
-		expect(client.renderPage).toHaveBeenLastCalledWith(1, 'dark');
-		await session.downloadExport({ format: 'pdf', pageIndices: [1], pngScale: 1, colorMode: 'dark' });
-		expect(client.exportPdf).toHaveBeenLastCalledWith([1], 'dark', expect.any(Function));
-		await session.downloadExport({ format: 'svg', pageIndices: [1], pngScale: 1, colorMode: 'dark' });
-		expect(client.renderPage).toHaveBeenLastCalledWith(1, 'dark', expect.any(Function));
-		expect(session.colorMode).toBe('light');
-		session.destroy();
-	});
-
 	it('rejects invalid previews and reports progress only for the current document', async () => {
 		const client = clientWith(vi.fn(async () => ({ pageCount: 1, inspection: {} })));
 		client.renderPage = vi.fn(async index => svgResult(index));
@@ -493,6 +430,7 @@ it('keeps vector rendering progress separate from export progress and clears it 
 	const session = new DocumentSession({ createClient: () => client });
 	session.start();
 	await session.load(file('note.sdocx', Promise.resolve(new ArrayBuffer(1))));
+	const download = vi.spyOn(files, 'downloadBlob').mockImplementation(() => {});
 	const exported = deferred<PdfRenderResult>();
 	let listener: import('./client').ProgressListener | undefined;
 	client.exportPdf = vi.fn((_indices, _mode, progress) => { listener = progress; return exported.promise; });
@@ -506,6 +444,9 @@ it('keeps vector rendering progress separate from export progress and clears it 
 	expect(session.exportWork).toBeNull();
 	exported.resolve(pdfResult([0]));
 	await exporting;
+	expect(download).not.toHaveBeenCalled();
+	expect(session.exporting).toBe(false);
+	expect(session.exportReports).toEqual([]);
 	expect(session.error).toBe('');
 	session.destroy();
 });
@@ -571,23 +512,6 @@ it('stops archive packaging when cancelled while reading encoded PNG bytes', asy
 });
 
 describe('document lifecycle reset ownership', () => {
-	it('clears loading state immediately when a pending worker load is closed', async () => {
-		const loaded = deferred<DocumentSummary>();
-		const client = clientWith(vi.fn(() => loaded.promise));
-		const session = new DocumentSession({ createClient: () => client });
-		session.start();
-		const loading = session.load(file('pending.sdocx', Promise.resolve(new ArrayBuffer(1))));
-		await Promise.resolve();
-		expect(session.parsing).toBe(true);
-		await session.close();
-		expect(session.parsing).toBe(false);
-		expect(session.rendering).toBe(false);
-		loaded.resolve(emptySummary);
-		await loading;
-		expect(session.parsing).toBe(false);
-		session.destroy();
-	});
-
 	it('does not carry rendering state into a zero-page replacement', async () => {
 		const rendered = deferred<SvgRenderResult>();
 		const client = clientWith(vi.fn().mockResolvedValueOnce({ pageCount: 1, inspection: {} }).mockResolvedValueOnce(emptySummary));

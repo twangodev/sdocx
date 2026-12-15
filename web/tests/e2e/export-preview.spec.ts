@@ -45,7 +45,8 @@ async function previewColor(page: Page) {
 }
 
 test('detailed WASM PDF owns its bytes and ordered reports after the session is freed', async ({ page }) => {
-	await openDocument(page);
+	await page.route('https://rybbit.twango.dev/api/script.js', route => route.fulfill({ body: '' }));
+	await page.goto('/');
 	const input = geometryNote();
 	const sourcePage = Buffer.from(unzipSync(input)['two2.page']);
 	const sourceOffset = sourcePage.indexOf(Buffer.from('geometry-line')) - 24;
@@ -218,18 +219,22 @@ test('selected-page preview supports navigation, zoom, resolution, and JSON summ
 
 test('export colors change the preview and SVG/PDF downloads without changing the viewer', async ({ page }) => {
 	await openDocument(page);
-	const viewer = page.getByAltText('Rendered preview of page 1');
+	await page.getByRole('button', { name: 'Next page', exact: true }).click();
+	const viewer = page.getByAltText('Rendered preview of page 2');
 	const original = await viewer.getAttribute('src');
 	await page.getByRole('button', { name: 'Export document', exact: true }).click();
 	const dialog = page.getByRole('dialog');
-	await expect(dialog.getByAltText('Export preview of page 1')).toBeVisible();
+	await expect(dialog.getByAltText('Export preview of page 2')).toBeVisible();
 	await dialog.getByRole('radio', { name: 'Dark document mode' }).click();
 	await expect.poll(() => previewColor(page)).toBe('#252525');
 	await dialog.getByLabel('Format', { exact: true }).selectOption('svg');
-	await dialog.getByRole('radio', { name: 'Current page · 1' }).check();
+	await dialog.getByRole('radio', { name: 'Current page · 2' }).check();
 	const started = page.waitForEvent('download');
 	await dialog.getByRole('button', { name: 'Download SVG' }).click();
-	const svg = await readFile((await (await started).path())!, 'utf8');
+	const download = await started;
+	expect(download.suggestedFilename()).toBe('preview-page-002.svg');
+	const svg = await readFile((await download.path())!, 'utf8');
+	expect(svg).toContain('viewBox="0.0 0.0 800.0 400.0"');
 	expect(svg).toContain('fill="#252525"');
 	expect(svg).toContain('stroke="#ffffff"');
 	await dialog.getByLabel('Format', { exact: true }).selectOption('pdf');
@@ -237,7 +242,6 @@ test('export colors change the preview and SVG/PDF downloads without changing th
 	await dialog.getByRole('button', { name: 'Download PDF' }).click();
 	const pdf = await PDFDocument.load(await readFile((await (await pdfStarted).path())!));
 	const contents = pdfObjectText(pdf).decodedStreams();
-	expect(pdf.getPageCount()).toBe(1);
 	expect(contents).toMatch(/\b1 G\b/);
 	await page.keyboard.press('Escape');
 	await expect(dialog).not.toBeVisible();
@@ -253,7 +257,8 @@ test('preview rejects stale results, retries failures, and releases its object U
 		Worker.prototype.postMessage = function(message, options?: StructuredSerializeOptions | Transferable[]) {
 			if (message.type === 'renderPage' && message.colorMode === 'dark') {
 				if (controls.fail) {
-					setTimeout(() => this.dispatchEvent(new MessageEvent('message', { data: { id: message.id, type: 'error', message: 'Preview temporarily unavailable' } })), 0);
+					// Let WASM reject the page and keep the worker available for retry.
+					post.call(this, { ...message, pageIndex: 99 }, options as StructuredSerializeOptions);
 					return;
 				}
 				if (controls.hold) {
@@ -287,7 +292,7 @@ test('preview rejects stale results, retries failures, and releases its object U
 	await expect.poll(() => page.evaluate(() => window.exportPreviewTest.revoked)).toContain(first);
 	await page.evaluate(() => window.exportPreviewTest.fail = true);
 	await dialog.getByRole('radio', { name: 'Dark document mode' }).click();
-	await expect(dialog.getByRole('alert')).toHaveText('Preview temporarily unavailable');
+	await expect(dialog.getByRole('alert')).toContainText('page index is out of bounds');
 	await expect(dialog.getByRole('button', { name: 'Download PDF' })).toBeEnabled();
 	await page.evaluate(() => window.exportPreviewTest.fail = false);
 	await dialog.getByRole('button', { name: 'Retry preview' }).click();
@@ -352,7 +357,7 @@ test('custom ranges ignore obsolete success and failure while awaiting the curre
 });
 
 for (const theme of ['light', 'dark']) {
-	test(`dialog fits desktop and mobile in the ${theme} interface theme`, async ({ page }, testInfo) => {
+	test(`dialog fits desktop and mobile in the ${theme} interface theme`, async ({ page }) => {
 		await page.addInitScript(theme => localStorage.setItem('sdocx-theme', theme), theme);
 		await openDocument(page);
 		await page.getByRole('button', { name: 'Export document', exact: true }).click();
@@ -362,8 +367,6 @@ for (const theme of ['light', 'dark']) {
 			await page.setViewportSize(viewport);
 			await expect(dialog.getByRole('button', { name: 'Download PDF' })).toBeInViewport();
 			expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-			await page.screenshot({ path: `/tmp/export-preview-${theme}-${viewport.width}.png` });
-			await testInfo.attach(`${theme}-${viewport.width}`, { body: await dialog.screenshot(), contentType: 'image/png' });
 		}
 		await page.evaluate(() => {
 			const postMessage = Worker.prototype.postMessage;

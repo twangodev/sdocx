@@ -34,9 +34,10 @@ const file = (name = 'note.sdocx') => new File(['note'], name);
 
 it('imports sequentially, renders only first pages, and continues after invalid files', async () => {
 	const { processor, save, client, thumbnail } = setup();
-	const results = await processor.run([file(), file('bad.txt'), file('other.sdocx')]);
+	const results = await processor.run([file(), file('bad.txt'), file('other.sdocx')], { collectionId: 'course' });
 	expect(results.map((result) => result.status)).toEqual(['imported', 'failed', 'imported']);
 	expect(save).toHaveBeenCalledTimes(2);
+	expect(save.mock.calls.map(([, collectionId]) => collectionId)).toEqual(['course', 'course']);
 	expect(save.mock.calls[0][0].contentHash).toMatch(/^[a-f0-9]{64}$/);
 	expect(client.renderPage).toHaveBeenCalledTimes(2);
 	expect(client.renderPage).toHaveBeenCalledWith(0, 'auto');
@@ -71,15 +72,6 @@ it('keeps valid imports when thumbnail rendering fails', async () => {
 	await processor.run([file()]);
 	expect(save.mock.calls[0][0].thumbnail).toBeNull();
 });
-
-it('reports duplicates returned by storage', async () => {
-	const { processor, save } = setup();
-	save.mockResolvedValue({ document: { id: 'existing' }, duplicate: true });
-	const results = await processor.run([file()], { collectionId: 'course' });
-	expect(results[0].status).toBe('duplicate');
-	expect(save.mock.calls[0][1]).toBe('course');
-});
-
 
 it('destroys a cancelled run once without creating a replacement worker or hashing a late read', async () => {
 	const { processor, client, save } = setup();

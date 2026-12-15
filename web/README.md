@@ -80,3 +80,7 @@ SDOCX_CORPUS_DIR="$PWD/../hf" bun run test:e2e
 
 Each top-level `.sdocx` file needs a matching `.pdf` export from Samsung Notes.
 The tests compare visible page counts and check SVG, replay, and PDF output across themes.
+
+The V14 fountain test uses a checked-in notebook. Two additional notebook paths
+enable fixture-specific checks. Set `SDOCX_DEBUG_FIXTURE` for dense replay and
+scrubbing, and `SDOCX_MARKER4_FIXTURE` for the six-stroke highlighter capture.

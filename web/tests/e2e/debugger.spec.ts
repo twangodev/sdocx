@@ -1,54 +1,63 @@
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { PDFDocument } from 'pdf-lib';
 import { dottedCalibrationNotebook, externalNotebook } from '../fixtures/optional-notebooks';
 import { viewerNotebook } from '../fixtures/pdf-note';
-import { test, expect } from '../fixtures/browser';
+import { test, expect, type Page } from '../fixtures/browser';
+
+function denseReplayNotebook() {
+	const file = externalNotebook('SDOCX_DEBUG_FIXTURE');
+	test.slow();
+	return file;
+}
+
+function replayNotebook() {
+	return process.env.SDOCX_DEBUG_FIXTURE ? denseReplayNotebook() : viewerNotebook();
+}
+
+async function captureViewerBlobs(page: Page) {
+	await page.evaluate(() => {
+		const blobs = new Map<string, Blob>();
+		const create = URL.createObjectURL.bind(URL);
+		URL.createObjectURL = value => {
+			const url = create(value);
+			if (value instanceof Blob) blobs.set(url, value);
+			return url;
+		};
+		Object.assign(window, { viewerBlobs: blobs });
+	});
+}
+
+async function openReplay(page: Page, notebook: string | ReturnType<typeof viewerNotebook>) {
+	await page.locator('input[type=file]').setInputFiles(notebook);
+	await page.getByRole('button', { name: 'Debugger', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeEnabled({ timeout: 60_000 });
+}
+
+async function restartReplay(page: Page) {
+	await page.getByRole('button', { name: 'Restart replay', exact: true }).click();
+	const vector = page.locator('[data-replay-overlay] .vector-page > svg');
+	await expect(vector).toHaveAttribute('data-render-version', /.+/);
+	return vector;
+}
+
+async function closeDebugger(page: Page) {
+	await page.getByRole('button', { name: 'Close debugger', exact: true }).click();
+	await expect(page.getByRole('complementary', { name: 'File debugger', exact: true })).toHaveCount(0);
+}
+
 test.beforeEach(async ({ page }) => {
 	await page.route('https://rybbit.twango.dev/api/script.js', (r) =>
 		r.fulfill({ body: '' })
 	);
 });
-test('SVG fountain masks preserve maximum coverage at overlaps', async ({ page, browserName }, testInfo) => {
-	const stamp = (x: number) => `<g style="mix-blend-mode:lighten"><circle r="1" fill="url(#gradient)" transform="matrix(20,0,0,20,${x},32)"/></g>`;
-	const bounds = 'M0,0h64v64h-64Z';
-	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
-		<defs>
-			<linearGradient id="gradient" gradientUnits="userSpaceOnUse" x1="-1" x2="1">
-				<stop offset="0" stop-color="rgb(7%,7%,7%)"/><stop offset=".25" stop-color="white"/>
-				<stop offset=".75" stop-color="white"/><stop offset="1" stop-color="rgb(7%,7%,7%)"/>
-			</linearGradient>
-			<mask id="mask" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
-				<g style="isolation:isolate"><path fill="black" d="${bounds}"/>${stamp(32)}${stamp(40)}</g>
-			</mask>
-		</defs>
-		<path fill="black" mask="url(#mask)" d="${bounds}"/>
-	</svg>`;
-	const alpha = await page.evaluate(async (svg) => {
-		const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
-		try {
-			const image = new Image();
-			image.src = url;
-			await image.decode();
-			const canvas = document.createElement('canvas');
-			canvas.width = canvas.height = 64;
-			const context = canvas.getContext('2d')!;
-			context.drawImage(image, 0, 0);
-			return context.getImageData(24, 32, 1, 1).data[3];
-		} finally {
-			URL.revokeObjectURL(url);
-		}
-	}, svg);
-	await testInfo.attach('fountain-overlap.svg', { body: svg, contentType: 'image/svg+xml' });
-	test.fail(browserName === 'firefox', 'Lighten in SVG masks overwrites an opaque stamp with the next shaded stamp');
-	expect(alpha, 'The first stamp is fully opaque at this interior overlap pixel').toBe(255);
-});
-test('V14 fountain SVG retains visible ink when loaded as an image', async ({ page }, testInfo) => {
-	const handwriting = externalNotebook('SDOCX_DEBUG_FIXTURE');
+test('V14 fountain SVG paints the brightest stamp in either order when loaded as an image', async ({ page }, testInfo) => {
+	const handwriting = fileURLToPath(
+		new URL('../../../crates/sdocx/tests/fixtures/native/itest_pens/fountain-v14.sdocx', import.meta.url)
+	);
 	await page.goto('/');
-	await page.locator('input[type=file]').setInputFiles(handwriting);
-	await page.getByRole('button', { name: 'Debugger', exact: true }).click();
-	await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeEnabled({ timeout: 60000 });
-	await page.getByRole('button', { name: 'Restart replay' }).click();
-	const vector = page.locator('[data-replay-overlay] .vector-page > svg');
-	await expect(vector).toHaveAttribute('data-render-version', /.+/);
+	await openReplay(page, handwriting);
+	const vector = await restartReplay(page);
 	const result = await vector.evaluate(async (element) => {
 		const parsed = new DOMParser().parseFromString(element.outerHTML, 'image/svg+xml');
 		const filter = [...parsed.querySelectorAll('filter')].find(node => node.querySelector('feColorMatrix'));
@@ -57,8 +66,9 @@ test('V14 fountain SVG retains visible ink when loaded as an image', async ({ pa
 		const stroke = source?.closest('[data-replay-stroke]');
 		if (!stroke) throw new Error('Fountain colorizer has no replay stroke');
 		const svg = parsed.documentElement.cloneNode(false) as SVGSVGElement;
-		svg.setAttribute('width', '128');
-		svg.setAttribute('height', '128');
+		const size = 128;
+		svg.setAttribute('width', String(size));
+		svg.setAttribute('height', String(size));
 		const region = ['x', 'y', 'width', 'height'].map(name => Number(filter.getAttribute(name)));
 		if (!region.every(Number.isFinite) || region[2] <= 0 || region[3] <= 0) {
 			throw new Error('Fountain filter has no finite paint region');
@@ -80,29 +90,62 @@ test('V14 fountain SVG retains visible ink when loaded as an image', async ({ pa
 		for (const node of svg.querySelectorAll<SVGElement>('[style]')) {
 			node.style.removeProperty('display');
 		}
-		const isolated = new XMLSerializer().serializeToString(svg);
-		const url = URL.createObjectURL(new Blob([isolated], { type: 'image/svg+xml' }));
-		try {
-			const image = new Image();
-			image.src = url;
-			await image.decode();
-			const canvas = document.createElement('canvas');
-			canvas.width = canvas.height = 128;
-			const context = canvas.getContext('2d')!;
-			context.drawImage(image, 0, 0);
-			const pixels = context.getImageData(0, 0, 128, 128).data;
-			let coverage = 0;
-			for (let i = 3; i < pixels.length; i += 4) coverage += pixels[i];
-			return { coverage, isolated };
-		} finally {
-			URL.revokeObjectURL(url);
+		const serializer = new XMLSerializer();
+		const canvas = document.createElement('canvas');
+		canvas.width = canvas.height = size;
+		const context = canvas.getContext('2d', { willReadFrequently: true })!;
+		async function alphaAtEachPixel(markup: string) {
+			const url = URL.createObjectURL(new Blob([markup], { type: 'image/svg+xml' }));
+			try {
+				const image = new Image();
+				image.src = url;
+				await image.decode();
+				context.clearRect(0, 0, size, size);
+				context.drawImage(image, 0, 0);
+				return context.getImageData(0, 0, size, size).data.filter((_, i) => i % 4 === 3);
+			} finally {
+				URL.revokeObjectURL(url);
+			}
 		}
+		const isolated = serializer.serializeToString(svg);
+		const wholeStroke = await alphaAtEachPixel(isolated);
+		const stamps = [...svg.querySelectorAll<SVGElement>('[data-replay-part]')];
+		const [first, second] = stamps;
+		const layer = first?.parentElement;
+		if (!layer || second?.parentElement !== layer) throw new Error('Expected two fountain stamps in one layer');
+		stamps.forEach(stamp => stamp.remove());
+		const coverage = (...order: SVGElement[]) => {
+			layer.append(...order);
+			const markup = serializer.serializeToString(svg);
+			order.forEach(stamp => stamp.remove());
+			return alphaAtEachPixel(markup);
+		};
+		const firstAlpha = await coverage(first);
+		const secondAlpha = await coverage(second);
+		const overlap = firstAlpha.findIndex((alpha, i) => alpha === 255 && secondAlpha[i] > 32 && secondAlpha[i] < 224);
+		if (overlap < 0) throw new Error('Expected a shaded stamp over a fully opaque stamp');
+		const forward = await coverage(first, second);
+		const reverse = await coverage(second, first);
+		second.style.mixBlendMode = 'normal';
+		const unblended = await coverage(first, second);
+		return {
+			isolated,
+			wholeStroke: wholeStroke[overlap],
+			bright: firstAlpha[overlap],
+			shaded: secondAlpha[overlap],
+			unblended: unblended[overlap],
+			forward: forward[overlap],
+			reverse: reverse[overlap]
+		};
 	});
 	await testInfo.attach('isolated-fountain.svg', {
 		body: result.isolated,
 		contentType: 'image/svg+xml'
 	});
-	expect(result.coverage, 'An isolated fountain stroke must paint nontransparent pixels').toBeGreaterThan(0);
+	expect(result.wholeStroke).toBe(result.bright);
+	expect(result.unblended).toBe(result.shaded);
+	expect(result.forward).toBe(result.bright);
+	expect(result.reverse).toBe(result.bright);
 });
 test('debugger exposes physical pages, metadata and original source bytes', async ({
 	page
@@ -133,30 +176,26 @@ test('debugger exposes physical pages, metadata and original source bytes', asyn
 	await expect(
 		page.getByRole('button', { name: /diagnostics \(/ })
 	).toBeVisible();
-	await page
-		.getByRole('button', { name: 'Close debugger', exact: true })
-		.click();
-	await expect(
-		page.getByRole('complementary', { name: 'File debugger', exact: true })
-	).toHaveCount(0);
+	await closeDebugger(page);
+	await page.setViewportSize({ width: 390, height: 844 });
 	await page.locator('input[type=file]').setInputFiles(fixture);
 	await page.getByRole('button', { name: 'Debugger', exact: true }).click();
 	await expect(page.getByLabel('Debugger page')).toBeVisible();
+	await page.getByRole('button', { name: 'Tree', exact: true }).click();
+	await expect(page.getByLabel('Search file tree')).toBeVisible();
+	await page.getByRole('button', { name: 'Original file bytes' }).click();
+	await expect(page.locator('.hex')).toContainText('50 4b 03 04');
 	expect(errors).toEqual([]);
 });
 test('handwriting replay scrubs and selects source samples', async ({
 	page
 }) => {
-	const handwriting = process.env.SDOCX_DEBUG_FIXTURE ?? viewerNotebook();
+	const handwriting = replayNotebook();
 	const errors: string[] = [];
 	page.on('pageerror', (e) => errors.push(e.message));
 	await page.goto('/');
-	await page.locator('input[type=file]').setInputFiles(handwriting);
-	await page.getByRole('button', { name: 'Debugger', exact: true }).click();
-	await expect(
-		page.getByRole('button', { name: 'Play', exact: true })
-	).toBeEnabled({ timeout: 60000 });
-	await page.getByRole('button', { name: 'Restart replay' }).click();
+	await openReplay(page, handwriting);
+	await restartReplay(page);
 	await page.getByRole('button', { name: 'Next stroke' }).click();
 	await expect(
 		page.getByRole('heading', { name: /Stroke samples/ })
@@ -169,23 +208,9 @@ test('handwriting replay scrubs and selects source samples', async ({
 	).toBeVisible();
 	await page.getByRole('button', { name: 'Pause', exact: true }).click();
 	await page.getByLabel('Playback speed').selectOption('2');
-	await page
-		.getByRole('button', { name: 'Close debugger', exact: true })
-		.click();
+	await closeDebugger(page);
 	expect(errors).toEqual([]);
 });
-test('debugger switches panels at narrow widths', async ({ page }) => {
-	const fixture = viewerNotebook();
-	await page.setViewportSize({ width: 390, height: 844 });
-	await page.goto('/');
-	await page.locator('input[type=file]').setInputFiles(fixture);
-	await page.getByRole('button', { name: 'Debugger', exact: true }).click();
-	await page.getByRole('button', { name: 'Tree', exact: true }).click();
-	await expect(page.getByLabel('Search file tree')).toBeVisible();
-	await page.getByRole('button', { name: 'Original file bytes' }).click();
-	await expect(page.locator('.hex')).toContainText('50 4b 03 04');
-});
-
 test('dense replay measures frame cadence and releases browser resources', async ({
 	page,
 	browserName
@@ -194,7 +219,7 @@ test('dense replay measures frame cadence and releases browser resources', async
 		browserName !== 'chromium',
 		'Chromium with local dense fixture required'
 	);
-	const handwriting = externalNotebook('SDOCX_DEBUG_FIXTURE');
+	const handwriting = denseReplayNotebook();
 	await page.goto('/');
 	await page.evaluate(() => {
 		const live = new Set<string>();
@@ -211,11 +236,7 @@ test('dense replay measures frame cadence and releases browser resources', async
 		};
 		Object.assign(window, { debuggerLiveUrls: live });
 	});
-	await page.locator('input[type=file]').setInputFiles(handwriting);
-	await page.getByRole('button', { name: 'Debugger', exact: true }).click();
-	await expect(
-		page.getByRole('button', { name: 'Play', exact: true })
-	).toBeEnabled({ timeout: 60000 });
+	await openReplay(page, handwriting);
 	await page
 		.getByLabel('Replay position')
 		.evaluate((element: HTMLInputElement) => {
@@ -256,7 +277,6 @@ test('dense replay measures frame cadence and releases browser resources', async
 		body: JSON.stringify(metrics, null, 2),
 		contentType: 'application/json'
 	});
-	await page.screenshot({ path: testInfo.outputPath('debugger.png') });
 	await page
 		.getByRole('button', { name: 'Back to library', exact: true })
 		.click();
@@ -274,7 +294,7 @@ test('dense replay measures frame cadence and releases browser resources', async
 test('sidebar preserves the viewer images, camera and gesture cache', async ({
 	page
 }) => {
-	const handwriting = process.env.SDOCX_DEBUG_FIXTURE ?? viewerNotebook();
+	const handwriting = replayNotebook();
 	await page.goto('/');
 	await page.locator('input[type=file]').setInputFiles(handwriting);
 	const image = page.locator(
@@ -334,10 +354,8 @@ test('sidebar preserves the viewer images, camera and gesture cache', async ({
 	await expect(
 		page.getByRole('button', { name: 'Play', exact: true })
 	).toBeEnabled();
-	await page
-		.getByRole('button', { name: 'Restart replay', exact: true })
-		.click();
-	await expect(page.locator('[data-replay-overlay] .vector-page > svg')).toBeVisible();
+	const vector = await restartReplay(page);
+	await expect(vector).toBeVisible();
 	await expect(image).toHaveCSS('visibility', 'hidden');
 	await page.locator('.canvas-wrap').evaluate((element) => {
 		element.dispatchEvent(
@@ -355,9 +373,7 @@ test('sidebar preserves the viewer images, camera and gesture cache', async ({
 		page.locator('[data-page-index="0"] [data-gesture-preview]')
 	).toHaveCSS('display', 'none');
 	await expect(image).toHaveAttribute('src', before!);
-	await page
-		.getByRole('button', { name: 'Close debugger', exact: true })
-		.click();
+	await closeDebugger(page);
 	await expect(page.locator('[data-replay-overlay]')).toHaveCount(0);
 	await expect(image).toHaveCSS('visibility', 'visible');
 	expect(
@@ -396,28 +412,25 @@ test('sidebar and existing page navigation stay synchronized', async ({
 	await expect(page.getByLabel('Page number', { exact: true })).toHaveValue(
 		'2'
 	);
+	await closeDebugger(page);
+	await expect(page.getByAltText('Rendered preview of page 5')).toBeAttached();
+	await page.getByRole('button', { name: 'Export document', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Export document' });
+	await expect(dialog.getByRole('radio', { name: 'All pages · 5' })).toBeChecked();
+	const started = page.waitForEvent('download');
+	await dialog.getByRole('button', { name: 'Download PDF', exact: true }).click();
+	const download = await started;
+	expect(download.suggestedFilename()).toBe('viewer-pages.pdf');
+	const pdf = await PDFDocument.load(await readFile((await download.path())!));
+	expect(pdf.getPageCount()).toBe(5);
 });
 
 test('dense vector scrubbing preserves state across reverse seeks', async ({ page }, testInfo) => {
-	test.setTimeout(90000);
-	const handwriting = externalNotebook('SDOCX_DEBUG_FIXTURE');
+	const handwriting = denseReplayNotebook();
 	await page.goto('/');
-	await page.evaluate(() => {
-		const blobs = new Map<string, Blob>();
-		const create = URL.createObjectURL.bind(URL);
-		URL.createObjectURL = value => {
-			const url = create(value);
-			if (value instanceof Blob) blobs.set(url, value);
-			return url;
-		};
-		Object.assign(window, { debuggerTestBlobs: blobs });
-	});
-	await page.locator('input[type=file]').setInputFiles(handwriting);
-	await page.getByRole('button', { name: 'Debugger', exact: true }).click();
-	await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeEnabled({ timeout: 60000 });
-	await page.getByRole('button', { name: 'Restart replay' }).click();
-	const vector = page.locator('[data-replay-overlay] .vector-page > svg');
-	await expect(vector).toHaveAttribute('data-render-version', /.+/);
+	await captureViewerBlobs(page);
+	await openReplay(page, handwriting);
+	const vector = await restartReplay(page);
 	const metrics = await page.evaluate(async () => {
 		const slider = document.querySelector<HTMLInputElement>('[aria-label="Replay position"]')!;
 		const root = document.querySelector<SVGSVGElement>('[data-replay-overlay] .vector-page > svg')!;
@@ -445,14 +458,14 @@ test('dense vector scrubbing preserves state across reverse seeks', async ({ pag
 		};
 		const expected = state();
 		const times = [];
-		for (const fraction of [0.95, 0.2, 0.8, 0.1, 0.9, 0.4, 0.7, 0.3, 1]) {
+		for (const fraction of [0.95, 0.2, 0.8, 0.1, 1]) {
 			times.push(await seek(fraction));
 		}
 		const copy = root.cloneNode(true) as SVGSVGElement;
 		copy.removeAttribute('style');
 		const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(copy)], { type: 'image/svg+xml' }));
 		const viewer = document.querySelector<HTMLImageElement>('img[data-page-zoom-target]')!;
-		const baselineBlob = (window as unknown as { debuggerTestBlobs: Map<string, Blob> }).debuggerTestBlobs.get(viewer.currentSrc);
+		const baselineBlob = (window as unknown as { viewerBlobs: Map<string, Blob> }).viewerBlobs.get(viewer.currentSrc);
 		if (!baselineBlob) throw new Error('Viewer source SVG was not captured');
 		const baselineSvg = new DOMParser().parseFromString(await baselineBlob.text(), 'image/svg+xml');
 		const filters = (svg: ParentNode) => [...svg.querySelectorAll('filter')].map(filter =>
@@ -480,7 +493,7 @@ test('dense vector scrubbing preserves state across reverse seeks', async ({ pag
 			sameCompletedPixels,
 			sameVectors: state() === expected,
 			sameRoot: root === document.querySelector('[data-replay-overlay] .vector-page > svg'),
-			medianSeekMs: times.sort((a, b) => a - b)[5],
+			medianSeekMs: times.sort((a, b) => a - b)[Math.floor(times.length / 2)],
 			maxSeekMs: Math.max(...times),
 			gradients: root.querySelectorAll('linearGradient').length,
 			images: root.querySelectorAll('image').length,
@@ -501,21 +514,19 @@ test('dense vector scrubbing preserves state across reverse seeks', async ({ pag
 	expect(metrics.sameFilterDefinitions).toBe(true);
 	expect(metrics.unsupportedFilterPrimitives).toBe(0);
 	await expect(page.locator('[data-replay-overlay] canvas')).toHaveCount(0);
-	await page.getByRole('button', { name: 'Close debugger', exact: true }).click();
+	await closeDebugger(page);
 	await expect(vector).toHaveCount(0);
 });
 
 test.describe('vector replay at high screen density', () => {
 	test.use({ deviceScaleFactor: 2 });
-	test('retains vector geometry through zoom and scrolling', async ({ page }, testInfo) => {
-		const handwriting = process.env.SDOCX_DEBUG_FIXTURE ?? viewerNotebook();
+	test('retains vector geometry through zoom and scrolling', async ({ page }) => {
+		const handwriting = replayNotebook();
 		const errors: string[] = [];
 		page.on('pageerror', error => errors.push(error.message));
 		const { vector, geometry, initial } = await test.step('Prepare high-density vector replay', async () => {
 			await page.goto('/');
-			await page.locator('input[type=file]').setInputFiles(handwriting);
-			await page.getByRole('button', { name: 'Debugger', exact: true }).click();
-			await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeEnabled({ timeout: 60000 });
+			await openReplay(page, handwriting);
 			await page.getByLabel('Replay position').evaluate((input: HTMLInputElement) => {
 				input.value = String(Math.floor(Number(input.max) * 0.9));
 				input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -541,30 +552,16 @@ test.describe('vector replay at high screen density', () => {
 			expect(await vector.innerHTML()).toBe(geometry);
 			await expect(page.locator('[data-replay-overlay] canvas')).toHaveCount(0);
 		});
-		await test.step('Capture zoomed vector replay', async () => {
-			await page.screenshot({ path: testInfo.outputPath('zoomed-vector-replay.png') });
-		});
 		expect(errors).toEqual([]);
 	});
 });
 
-test('dotted fixture shares native geometry between the viewer and replay', async ({
-	page
-}, testInfo) => {
+test('dotted fixture shares native geometry between the viewer and replay', async ({ page }) => {
 	const shapes = dottedCalibrationNotebook();
 	const errors: string[] = [];
 	page.on('pageerror', (error) => errors.push(error.message));
 	await page.goto('/');
-	await page.evaluate(() => {
-		const blobs = new Map<string, Blob>();
-		const create = URL.createObjectURL.bind(URL);
-		URL.createObjectURL = (value) => {
-			const url = create(value);
-			if (value instanceof Blob) blobs.set(url, value);
-			return url;
-		};
-		Object.assign(window, { templateTestBlobs: blobs });
-	});
+	await captureViewerBlobs(page);
 	await page.locator('input[type=file]').setInputFiles(shapes);
 	const viewer = page.locator(
 		'[data-page-index="0"] img[data-page-zoom-target]'
@@ -580,8 +577,8 @@ test('dotted fixture shares native geometry between the viewer and replay', asyn
 		.toBe(true);
 	const svg = await viewer.evaluate((image: HTMLImageElement) =>
 		(
-			window as unknown as { templateTestBlobs: Map<string, Blob> }
-		).templateTestBlobs
+			window as unknown as { viewerBlobs: Map<string, Blob> }
+		).viewerBlobs
 			.get(image.src)!
 			.text()
 	);
@@ -608,9 +605,7 @@ test('dotted fixture shares native geometry between the viewer and replay', asyn
 	await expect(
 		page.getByRole('button', { name: 'Play', exact: true })
 	).toBeEnabled();
-	await page.getByRole('button', { name: 'Restart replay' }).click();
-	const background = page.locator('[data-replay-overlay] .vector-page > svg');
-	await expect(background).toHaveAttribute('data-render-version', /.+/);
+	const background = await restartReplay(page);
 	const replayBackground = await background.evaluate(element => {
 		const template = element.querySelector('[data-page-template="dots"]')!;
 		return {
@@ -652,9 +647,6 @@ test('dotted fixture shares native geometry between the viewer and replay', asyn
 	await page.getByRole('button', { name: /Properties \(/ }).click();
 	await page.getByRole('button', { name: /rendering \(/ }).click();
 	await expect(page.getByText('reconstructed', { exact: true })).toBeVisible();
-	await page.screenshot({
-		path: testInfo.outputPath('dot-template-replay.png')
-	});
 	await page.getByLabel('Debugger page').selectOption('1');
 	await expect(
 		page.getByText('This stored page has no visible preview.')

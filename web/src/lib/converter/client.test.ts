@@ -52,29 +52,6 @@ function workerHarness() {
 	return workers;
 }
 
-it('rejects requests after destruction without posting to a terminated worker', async () => {
-	const workers = workerHarness();
-	const client = new ConverterClient();
-	client.destroy();
-	const rejected = vi.fn();
-	void client.inspect().catch(rejected);
-	await vi.waitFor(() => expect(rejected).toHaveBeenCalledOnce(), { timeout: 100, interval: 5 });
-	expect(rejected.mock.calls[0][0]).toEqual(new Error('Converter closed.'));
-	expect(workers[0].postMessage).not.toHaveBeenCalled();
-});
-
-it('rejects future requests after a worker error instead of leaving them pending', async () => {
-	const workers = workerHarness();
-	const client = new ConverterClient();
-	workers[0].onerror?.({ message: 'worker failed' } as ErrorEvent);
-	const rejected = vi.fn();
-	void client.inspect().catch(rejected);
-	await vi.waitFor(() => expect(rejected).toHaveBeenCalledOnce(), { timeout: 100, interval: 5 });
-	expect(rejected.mock.calls[0][0]).toEqual(new Error('worker failed'));
-	expect(workers[0].postMessage).not.toHaveBeenCalled();
-	client.destroy();
-});
-
 it('forgets a request when postMessage throws synchronously', async () => {
 	const workers = workerHarness();
 	const client = new ConverterClient();
@@ -113,6 +90,14 @@ it('recovers a failed worker through cancellation and never resurrects a destroy
 	workers[0].onerror?.({ message: 'worker failed' } as ErrorEvent);
 	await rejected;
 	expect(workers[0].terminate).toHaveBeenCalledOnce();
+	const rejectedAfterFailure = vi.fn();
+	void client.inspect().catch(rejectedAfterFailure);
+	await vi.waitFor(
+		() => expect(rejectedAfterFailure).toHaveBeenCalledExactlyOnceWith(new Error('worker failed')),
+		{ timeout: 100, interval: 5 }
+	);
+	expect(workers[0].postMessage).toHaveBeenCalledOnce();
+
 	client.cancel();
 	expect(workers).toHaveLength(2);
 	const recovered = client.inspect();
@@ -124,4 +109,5 @@ it('recovers a failed worker through cancellation and never resurrects a destroy
 	expect(workers).toHaveLength(2);
 	expect(workers[1].terminate).toHaveBeenCalledOnce();
 	await expect(client.inspect()).rejects.toThrow('Converter closed.');
+	expect(workers[1].postMessage).toHaveBeenCalledOnce();
 });
