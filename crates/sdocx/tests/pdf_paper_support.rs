@@ -1003,8 +1003,13 @@ fn public_pdf_export_preserves_source_page_resources_and_native_physical_continu
         assert_eq!(page_box(&pdf, page_number), [0.0, 0.0, 600.0, 505.0]);
     }
     assert_eq!(output.pages.len(), pages.len());
-    assert!(output.pages.iter().all(|page| page.page_index == 0));
-    assert!(output.pages.iter().all(|page| page.source_page_index == 0));
+    for (index, report) in output.pages.iter().enumerate() {
+        assert_eq!((report.page_index, report.source_page_index), (0, 0));
+        assert_eq!(
+            report.paper_page,
+            Some(sdocx::PdfPaperPage { index, count: 11 })
+        );
+    }
 
     // The source's vector path and image invocation survive once on its imported
     // page; the repeated overlay strokes remain page-local vector content.

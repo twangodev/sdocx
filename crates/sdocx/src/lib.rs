@@ -62,7 +62,7 @@ pub use layout::{
 pub use model::*;
 #[cfg(feature = "pdf")]
 pub use pdf::{
-    PdfError, PdfOptions, PdfOutput, PdfPageDiagnostics, render_document_pdf,
+    PdfError, PdfOptions, PdfOutput, PdfPageDiagnostics, PdfPaperPage, render_document_pdf,
     render_layout_pages_pdf_detailed_with_cache,
     render_layout_pages_pdf_detailed_with_cache_and_progress,
     render_layout_pages_pdf_detailed_with_fonts, render_layout_pages_pdf_with_fonts,

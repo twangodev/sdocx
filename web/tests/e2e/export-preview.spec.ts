@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '../fixtures/browser';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { PDFDocument } from 'pdf-lib';
 import { pdfObjectText } from '../fixtures/pdf-objects';
 import { geometryNote, pdfNote } from '../fixtures/pdf-note';
@@ -101,6 +102,24 @@ test('actual geometry omissions reach viewer and download notices with object id
 	await download;
 	await dialog.locator('summary', { hasText: 'Download rendering (auto)' }).click();
 	await expect(dialog.getByText(/Unsupported Line Type · object geometry-line · source byte \d+/)).toHaveCount(2);
+});
+
+test('retained paper downloads eleven PDF pages from one visible page', async ({ page }) => {
+	const fixture = new URL('../../../crates/sdocx-cli/tests/fixtures/retained-paper.sdocx', import.meta.url);
+	await page.route('https://rybbit.twango.dev/api/script.js', route => route.fulfill({ body: '' }));
+	await page.goto('/');
+	await page.locator('input[type=file]').setInputFiles(fileURLToPath(fixture));
+	await expect(page.getByAltText('Rendered preview of page 1')).toBeAttached();
+	await page.getByRole('button', { name: 'Export document', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog).toHaveAccessibleDescription(/ · 1 page$/);
+	const started = page.waitForEvent('download');
+	await dialog.getByRole('button', { name: 'Download PDF', exact: true }).click();
+	const download = await started;
+	expect(download.suggestedFilename()).toBe('retained-paper.pdf');
+	const pdf = await PDFDocument.load(await readFile((await download.path())!));
+	expect(pdf.getPageCount()).toBe(11);
+	await expect(dialog.getByRole('status')).toHaveText('Download started');
 });
 
 test('rendering notices stay scoped to viewer, export preview, and download colors', async ({ page }) => {

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { PageRenderReport } from '$converter/protocol';
-	import { diagnosticLabel, diagnosticObjectLocation, renderNoticeCount } from '$converter/render-reports';
+	import { diagnosticLabel, diagnosticObjectLocation, renderNoticeCount, reportPageLabel } from '$converter/render-reports';
 
 	let { reports, label }: { reports: PageRenderReport[]; label: string } = $props();
 	let expanded = $state(false);
@@ -16,7 +16,7 @@
 				{#each reports as report}
 					{#if report.text_diagnostics.length || report.object_diagnostics.length || report.geometry_diagnostics.length || report.paint_diagnostics.length || report.background_diagnostics.length}
 						<li>
-							<strong>Page {report.page_index + 1}</strong>
+							<strong>{reportPageLabel(report)}</strong>
 							{#if report.source_page_index !== report.page_index}<span class="text-muted"> · source page {report.source_page_index + 1}</span>{/if}
 							<ul class="mt-1 list-none space-y-1 p-0 text-muted">
 								{#each report.text_diagnostics as issue}

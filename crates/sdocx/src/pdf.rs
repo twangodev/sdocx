@@ -124,7 +124,7 @@ impl Default for PdfOptions {
 #[non_exhaustive]
 pub struct PdfOutput {
     pub bytes: Vec<u8>,
-    /// Render diagnostics in exported page order, including repeated selections.
+    /// One report per physical PDF page, including repeated selections and paper continuations.
     pub pages: Vec<PdfPageDiagnostics>,
 }
 
@@ -135,6 +135,16 @@ impl PdfOutput {
     }
 }
 
+/// Position of one physical page in a retained-paper export of a continuous canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct PdfPaperPage {
+    /// Zero-based position, including both imported and continuation pages.
+    pub index: usize,
+    /// Total number of physical pages in the paper plan.
+    pub count: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -143,6 +153,9 @@ pub struct PdfPageDiagnostics {
     pub page_index: usize,
     /// Index of the backing page in the parsed document.
     pub source_page_index: usize,
+    /// Present when the selected canvas is exported with retained PDF paper.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub paper_page: Option<PdfPaperPage>,
     pub text_diagnostics: Vec<TextDiagnostic>,
     pub object_diagnostics: Vec<ObjectDiagnostic>,
     pub geometry_diagnostics: Vec<GeometryDiagnostic>,
@@ -156,6 +169,7 @@ impl PdfPageDiagnostics {
         Self {
             page_index,
             source_page_index,
+            paper_page: None,
             text_diagnostics: Vec::new(),
             object_diagnostics: Vec::new(),
             geometry_diagnostics: Vec::new(),
@@ -168,6 +182,7 @@ impl PdfPageDiagnostics {
         Self {
             page_index,
             source_page_index: page.source_page_index,
+            paper_page: None,
             text_diagnostics: page.text_diagnostics,
             object_diagnostics: page.object_diagnostics,
             geometry_diagnostics: page.geometry_diagnostics,

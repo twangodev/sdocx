@@ -54,16 +54,7 @@ impl Fixture {
     }
 
     fn with_page_bytes(pages: Vec<(String, Vec<u8>)>) -> Self {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
-        let directory = std::env::temp_dir().join(format!(
-            "sdocx-pdf-cli-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&directory).unwrap();
-        let file = std::fs::File::create(directory.join("note.sdocx")).unwrap();
-        let mut zip = zip::ZipWriter::new(file);
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for (id, bytes) in pages {
             zip.start_file(
                 format!("{id}.page"),
@@ -72,7 +63,19 @@ impl Fixture {
             .unwrap();
             zip.write_all(&bytes).unwrap();
         }
-        zip.finish().unwrap();
+        Self::from_archive(zip.finish().unwrap().get_ref())
+    }
+
+    fn from_archive(bytes: &[u8]) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "sdocx-pdf-cli-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(directory.join("note.sdocx"), bytes).unwrap();
         Self(directory)
     }
 
@@ -107,12 +110,7 @@ fn marker2_opt_in_accepts_pdf_and_rejects_png() {
 
 #[test]
 fn marker2_pdf_cli_propagates_scale_to_core() {
-    let fixture = Fixture::new();
-    std::fs::write(
-        fixture.0.join("note.sdocx"),
-        include_bytes!("fixtures/marker2-scale.sdocx"),
-    )
-    .unwrap();
+    let fixture = Fixture::from_archive(include_bytes!("fixtures/marker2-scale.sdocx"));
     let doc = sdocx::parse(fixture.0.join("note.sdocx")).unwrap();
     assert!(
         doc.pages
@@ -220,6 +218,32 @@ fn assert_pdf(path: &Path, sizes: &[[f32; 2]]) {
         assert_eq!(bounds[2].as_float().unwrap(), size[0]);
         assert_eq!(bounds[3].as_float().unwrap(), size[1]);
     }
+}
+
+#[test]
+fn pdf_load_width_preserves_the_imported_page_and_resizes_continuations() {
+    let fixture = Fixture::from_archive(include_bytes!("fixtures/retained-paper.sdocx"));
+    let imported_page = [726.204_3, 595.440_06];
+
+    let original = fixture.run(&["-o", "saved.pdf"]);
+    assert!(
+        original.status.success(),
+        "{}",
+        String::from_utf8_lossy(&original.stderr)
+    );
+    let mut saved = [[600.0, 505.0]; 11];
+    saved[0] = imported_page;
+    assert_pdf(&fixture.0.join("saved.pdf"), &saved);
+
+    let scaled = fixture.run(&["--pdf-load-width", "1080", "-o", "scaled.pdf"]);
+    assert!(
+        scaled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&scaled.stderr)
+    );
+    let mut resized = [[600.0, 848.0]; 7];
+    resized[0] = imported_page;
+    assert_pdf(&fixture.0.join("scaled.pdf"), &resized);
 }
 
 #[test]
