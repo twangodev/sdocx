@@ -1,27 +1,26 @@
 mod support;
 
 use sdocx::{PageElement, RichTextSpan, RichTextSpanType, SpanIntervalType};
+use support::binary_records::{frame_with_masks, sized};
 
-fn span(raw: u32, start: u32, end: u32) -> RichTextSpan {
+const NATIVE_INTERVALS: [(u32, SpanIntervalType); 7] = [
+    (0, SpanIntervalType::ClosedOpen),
+    (1, SpanIntervalType::ClosedClosed),
+    (2, SpanIntervalType::OpenOpen),
+    (3, SpanIntervalType::OpenClosed),
+    (4, SpanIntervalType::Other(4)),
+    (0x8000_0000, SpanIntervalType::Other(0x8000_0000)),
+    (u32::MAX, SpanIntervalType::Other(u32::MAX)),
+];
+
+fn span(interval_type: SpanIntervalType, start: u32, end: u32) -> RichTextSpan {
     RichTextSpan {
         kind: RichTextSpanType::FontSize,
         start_utf16: start,
         end_utf16: end,
-        interval_type: SpanIntervalType::from(raw),
+        interval_type,
         payload: 17.0_f32.to_le_bytes().to_vec(),
     }
-}
-
-fn frame(kind: i16, fields: &[u8], fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
-    let offset = 13 + fields.len() + fixed.len();
-    let mut bytes = ((offset + flexible.len()) as u32).to_le_bytes().to_vec();
-    bytes.extend(kind.to_le_bytes());
-    bytes.extend((offset as u32).to_le_bytes());
-    bytes.extend([1, u8::from(kind == 0) << 3, fields.len() as u8]);
-    bytes.extend(fields);
-    bytes.extend(fixed);
-    bytes.extend(flexible);
-    bytes
 }
 
 fn text_object(raw_intervals: &[u32]) -> Vec<u8> {
@@ -51,18 +50,16 @@ fn text_object(raw_intervals: &[u32]) -> Vec<u8> {
     common.push(0);
     common.extend(0_u16.to_le_bytes());
     common.extend([0; 8]);
-    let mut flexible = (common.len() as u32).to_le_bytes().to_vec();
-    flexible.extend(common);
-    let mut bytes = frame(0, &[], &base, &[]);
-    bytes.extend(frame(6, &[], &[], &[]));
-    bytes.extend(frame(7, &[1], &[], &flexible));
-    bytes.extend(frame(2, &[], &[], &[]));
+    let mut bytes = frame_with_masks(0, &[1 << 3], &[], &base, &[]);
+    bytes.extend(frame_with_masks(6, &[0], &[], &[], &[]));
+    bytes.extend(frame_with_masks(7, &[0], &[1], &[], &sized(&common)));
+    bytes.extend(frame_with_masks(2, &[0], &[], &[], &[]));
     bytes
 }
 
 #[test]
 fn parser_retains_all_native_interval_values_without_boolean_normalization() {
-    let raw = [0, 1, 2, 3, 4, 0x8000_0000, u32::MAX];
+    let raw = NATIVE_INTERVALS.map(|(raw, _)| raw);
     let page = support::page(&[vec![support::object(2, &text_object(&raw), &[])]], 0, &[]);
     let parsed = sdocx::parse_bytes_detailed(&support::archive(&page)).unwrap();
     let PageElement::TextBox(text) = parsed.document.pages[0].elements().next().unwrap() else {
@@ -70,9 +67,9 @@ fn parser_retains_all_native_interval_values_without_boolean_normalization() {
     };
     assert_eq!(text.text, "ABC");
     assert_eq!(text.spans.len(), raw.len());
-    for (decoded, raw) in text.spans.iter().zip(raw) {
+    for (decoded, (raw, policy)) in text.spans.iter().zip(NATIVE_INTERVALS) {
         assert_eq!(decoded.kind, RichTextSpanType::FontSize);
-        assert_eq!(decoded.interval_type, SpanIntervalType::from(raw));
+        assert_eq!(decoded.interval_type, policy);
         assert_eq!(decoded.interval_type.raw(), raw);
         assert_eq!(decoded.font_size_value(), Some(17.0));
         assert_eq!((decoded.start_utf16, decoded.end_utf16), (1, 2));
@@ -82,51 +79,44 @@ fn parser_retains_all_native_interval_values_without_boolean_normalization() {
 #[test]
 fn native_caret_endpoint_policies_include_the_zero_length_exceptions() {
     // Text GetFontSize 0x62104 distinguishes these four policies, with default = 3.
-    for (raw, expected, empty) in [
-        (0, [false, true, true, false, false], true),
-        (1, [false, true, true, true, false], true),
-        (2, [false, false, true, false, false], false),
-        (3, [false, false, true, true, false], true),
-        (4, [false, false, true, true, false], true),
-        (u32::MAX, [false, false, true, true, false], true),
+    for (raw, inclusive_start, inclusive_end, empty, reversed) in [
+        (0, true, false, true, [false, false, true]),
+        (1, true, true, true, [false, false, false]),
+        (2, false, false, false, [false, false, false]),
+        (3, false, true, true, [true, false, false]),
+        (u32::MAX, false, true, true, [true, false, false]),
     ] {
-        let interval = span(raw, 10, 12);
+        let contains = |start, end| {
+            let interval = span(SpanIntervalType::from(raw), start, end);
+            move |caret| interval.contains_caret(caret)
+        };
         assert_eq!(
-            [9, 10, 11, 12, 13].map(|i| interval.contains_caret(i)),
-            expected,
+            [9, 10, 11, 12, 13].map(contains(10, 12)),
+            [false, inclusive_start, true, inclusive_end, false],
             "raw {raw}"
         );
-        let interval = span(raw, 10, 10);
         assert_eq!(
-            [9, 10, 11].map(|i| interval.contains_caret(i)),
+            [9, 10, 11].map(contains(10, 10)),
             [false, empty, false],
             "empty raw {raw}"
         );
-        assert!(!span(raw, 12, 10).contains_caret(11));
-        assert_eq!(span(raw, 12, 10).contains_caret(12), raw == 0);
-        assert_eq!(
-            span(raw, 12, 10).contains_caret(10),
-            matches!(raw, 3 | 4 | u32::MAX)
-        );
-        assert_eq!(
-            span(raw, u32::MAX, u32::MAX).contains_caret(u32::MAX),
-            empty
-        );
+        assert_eq!([10, 11, 12].map(contains(12, 10)), reversed, "raw {raw}");
+        assert_eq!(contains(u32::MAX, u32::MAX)(u32::MAX), empty);
     }
 }
 
 #[cfg(feature = "serde")]
 #[test]
 fn json_preserves_raw_intervals_and_migrates_legacy_expand_without_a_second_field() {
-    for raw in [0, 1, 2, 3, 4, 0x8000_0000, u32::MAX] {
-        let span = span(raw, 1, 2);
+    for (raw, policy) in NATIVE_INTERVALS {
+        let span = span(policy, 1, 2);
         let value = serde_json::to_value(&span).unwrap();
         assert_eq!(value["interval_type"], raw);
         assert!(value.get("expand").is_none());
         assert_eq!(serde_json::from_value::<RichTextSpan>(value).unwrap(), span);
     }
     for expand in [false, true] {
-        let mut value = serde_json::to_value(span(0, 1, 2)).unwrap();
+        let mut value = serde_json::to_value(span(SpanIntervalType::ClosedOpen, 1, 2)).unwrap();
         value.as_object_mut().unwrap().remove("interval_type");
         value["expand"] = expand.into();
         let migrated: RichTextSpan = serde_json::from_value(value.clone()).unwrap();

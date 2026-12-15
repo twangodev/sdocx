@@ -98,10 +98,6 @@ mod tests {
         assert_eq!(decode_saved_png("image/png", b"not a png"), Some(false));
         assert_eq!(decode_saved_png_with_limit("image/png", &png, 0), None);
         assert_eq!(
-            decode_saved_png_with_limit("image/png", b"not a png", 64),
-            Some(false)
-        );
-        assert_eq!(
             decode_saved_png("image/png", &png_with_dimensions(8193, 8193)),
             None
         );

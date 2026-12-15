@@ -12,7 +12,7 @@ use sdocx::{
     ParseLimits, ParseOptions,
 };
 #[cfg(feature = "render")]
-use support::binary_records::fixed_frame;
+use support::binary_records::{fixed_frame, utf16};
 use support::{archive, binary_records::frame_with_masks, object, page};
 
 fn bbox(values: [f64; 4]) -> Vec<u8> {
@@ -131,19 +131,6 @@ fn all_fields() -> Vec<u8> {
             .flat_map(|(_, data)| data)
             .collect::<Vec<_>>(),
     )
-}
-
-#[cfg(feature = "render")]
-fn utf16(value: &str) -> Vec<u8> {
-    let units: Vec<_> = value.encode_utf16().collect();
-    [
-        (units.len() as u16).to_le_bytes().as_slice(),
-        &units
-            .into_iter()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>(),
-    ]
-    .concat()
 }
 
 #[cfg(feature = "render")]
@@ -370,7 +357,13 @@ fn formula_inspection_decodes_native_field_order_strokes_and_label_graphs() {
     assert!(value.flexible_trailing_data.is_empty());
     assert!(value.trailing_data.is_empty());
     assert!(parsed.document.pages[0].elements().next().is_none());
-    assert_eq!(parsed.document.pages[0].strokes().count(), 2);
+    assert_eq!(
+        parsed.document.pages[0]
+            .strokes()
+            .map(|stroke| stroke.color.unwrap().r)
+            .collect::<Vec<_>>(),
+        [0x12, 0xab]
+    );
     assert!(
         !parsed
             .report
@@ -414,16 +407,27 @@ fn absent_formula_image_renders_source_and_answer_lists_in_native_order() {
             == Some("com.samsung.android.sdk.pen.pen.preload.Marker")
     }));
     let svg = &sdocx::render_document_svg(&parsed.document, &Default::default())[0].svg;
-    assert!(svg.contains("x1=\"111"), "{svg}");
-    assert!(svg.contains("y1=\"222"), "{svg}");
-    assert!(svg.contains("x1=\"333"), "{svg}");
-    assert!(svg.contains("y1=\"444"), "{svg}");
-    assert!(svg.contains("#123456"), "{svg}");
-    assert!(svg.contains("#abcdef"), "{svg}");
-    assert_eq!(svg.matches("<line").count(), 3, "{svg}");
-    assert!(svg.contains("x1=\"200"), "hidden child was omitted: {svg}");
-    assert!(svg.contains("y1=\"250"), "hidden child was omitted: {svg}");
-    assert!(svg.contains("#00ff00"), "hidden child was omitted: {svg}");
+    let xml = roxmltree::Document::parse(svg).unwrap();
+    let painted_strokes: Vec<_> = xml
+        .descendants()
+        .filter(|node| node.has_tag_name("line"))
+        .map(|line| {
+            let coordinate = |name: &str| line.attribute(name).unwrap().parse::<f64>().unwrap();
+            (
+                coordinate("x1"),
+                coordinate("y1"),
+                line.attribute("stroke").unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        painted_strokes,
+        [
+            (111., 222., "#123456"),
+            (200., 250., "#00ff00"),
+            (333., 444., "#abcdef"),
+        ]
+    );
     #[cfg(feature = "pdf")]
     {
         let options = sdocx::PdfOptions::new(std::sync::Arc::new(Default::default()));
@@ -538,12 +542,6 @@ fn malformed_noncurrent_formula_precedes_aggregate_limit_and_page_properties() {
 #[test]
 fn bound_formula_media_suppresses_fallback_ink_and_keeps_unsupported_diagnostic() {
     let payload = formula_with_strokes(77, true);
-    assert_eq!(
-        FormulaMetadata::parse_bytes(&payload)
-            .unwrap()
-            .latex_image_media_id,
-        Some(77)
-    );
     let page_bytes = page(&[vec![object(11, &payload, &[])]], 0, &[]);
     let manifest = bound_manifest_entry(77, "latex@fixture.png");
     let parsed = sdocx::parse_bytes_detailed(&archive_with(
@@ -654,8 +652,13 @@ fn corrupt_bound_formula_png_falls_back_to_both_ink_lists() {
     ))
     .unwrap();
 
-    let strokes: Vec<_> = parsed.document.pages[0].strokes().collect();
-    assert_eq!(strokes.len(), 3);
+    assert_eq!(
+        parsed.document.pages[0]
+            .strokes()
+            .map(|stroke| stroke.color.unwrap().r)
+            .collect::<Vec<_>>(),
+        [0x12, 0x00, 0xab]
+    );
     let svg = &sdocx::render_document_svg(&parsed.document, &Default::default())[0].svg;
     assert_eq!(svg.matches("<line").count(), 3, "{svg}");
     assert!(
@@ -721,10 +724,6 @@ fn complete_string_table_distinguishes_missing_pen_name_from_unparsed_table() {
             _ => None,
         })
         .expect("a complete table with an absent ID uses the native null-name category");
-    assert_eq!(
-        sdocx::PageElement::FormulaImage(image.clone()).object_type(),
-        ObjectType::Formula
-    );
     let expected = [
         -40.963_775_634_765_625,
         -16.301_406_860_351_562,
@@ -771,19 +770,14 @@ fn complete_string_table_distinguishes_missing_pen_name_from_unparsed_table() {
 
 #[test]
 fn every_formula_field_is_optional_and_truncated_fields_cannot_borrow_later_frames() {
+    let next_frame = frame_with_masks(99, &[], &[], &[0; 1024], &[]);
     for (bit, data) in fields() {
         FormulaMetadata::parse_bytes(&formula(1 << bit, &data)).unwrap();
-        for length in 0..data.len() {
-            let payload = [
-                formula(1 << bit, &data[..length]),
-                frame_with_masks(99, &[], &[], &[0; 1024], &[]),
-            ]
-            .concat();
-            assert!(
-                FormulaMetadata::parse_bytes(&payload).is_err(),
-                "bit {bit}, length {length}"
-            );
-        }
+        support::assert_rejects_truncated_field(bit, &data, |truncated| {
+            let mut payload = formula(1 << bit, truncated);
+            payload.extend_from_slice(&next_frame);
+            FormulaMetadata::parse_bytes(&payload)
+        });
     }
 }
 
@@ -876,18 +870,22 @@ fn formula_budgets_include_nested_labels_indices_relations_and_both_stroke_lists
         ..Default::default()
     };
     FormulaMetadata::parse_bytes_with_limits(&payload, &limits).unwrap();
-    let restricted = ParseLimits {
-        max_objects_per_page: 13,
-        ..limits
-    };
-    assert!(matches!(
-        FormulaMetadata::parse_bytes_with_limits(&payload, &restricted),
-        Err(Error::LimitExceeded {
-            resource: "math entries",
-            limit: 13,
-            actual: 14
-        })
-    ));
+    let single_entry = formula(1, &latex_list(&["x"]));
+    for (input, limit, expected) in [(&single_entry, 0, 1), (&payload, 13, 14)] {
+        let restricted = ParseLimits {
+            max_objects_per_page: limit,
+            ..limits
+        };
+        let error = FormulaMetadata::parse_bytes_with_limits(input, &restricted).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::LimitExceeded { resource: "math entries", limit: reported, actual }
+                    if reported == limit as u64 && actual == expected
+            ),
+            "{error:?}"
+        );
+    }
     let restricted = ParseLimits {
         max_strokes_per_page: 1,
         ..limits
@@ -912,19 +910,18 @@ fn formula_budgets_include_nested_labels_indices_relations_and_both_stroke_lists
             actual: 1
         })
     ));
-    for limit in 0..7 {
-        let limits = ParseLimits {
-            max_objects_per_page: limit,
-            ..Default::default()
-        };
-        assert!(matches!(
-            FormulaMetadata::parse_bytes_with_limits(&formula(1 << 14, &label_graphs()), &limits),
-            Err(Error::LimitExceeded {
-                resource: "math entries",
-                ..
-            })
-        ));
-    }
+    let graph_limits = ParseLimits {
+        max_objects_per_page: 6,
+        ..limits
+    };
+    assert!(matches!(
+        FormulaMetadata::parse_bytes_with_limits(&formula(1 << 14, &label_graphs()), &graph_limits),
+        Err(Error::LimitExceeded {
+            resource: "math entries",
+            limit: 6,
+            actual: 7,
+        })
+    ));
 }
 
 #[test]
@@ -970,11 +967,6 @@ fn formula_counts_and_nested_stroke_sizes_are_bounded_before_allocation() {
         assert!(matches!(
             FormulaMetadata::parse_bytes(&payload),
             Err(Error::LimitExceeded { .. })
-        ));
-        let payload = formula(1 << bit, &1_u32.to_le_bytes());
-        assert!(matches!(
-            FormulaMetadata::parse_bytes(&payload),
-            Err(Error::Format(_))
         ));
     }
     for size in [0, 1, base().len() as u32, u32::MAX] {

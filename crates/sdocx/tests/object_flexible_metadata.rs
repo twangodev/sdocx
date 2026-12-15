@@ -5,21 +5,12 @@ use sdocx::{
     Error, ObjectBundleValue, ObjectFlexibleMetadata, ObjectLayoutType, ObjectMetadata,
     ParseLimits, Result, parse_stored_page_bytes,
 };
-use support::binary_records::frame_with_masks;
+use support::binary_records::{frame_with_masks, utf16};
 
 fn utf8(value: &str) -> Vec<u8> {
     [
         (value.len() as u16).to_le_bytes().to_vec(),
         value.as_bytes().to_vec(),
-    ]
-    .concat()
-}
-
-fn utf16(value: &str) -> Vec<u8> {
-    let units: Vec<_> = value.encode_utf16().collect();
-    [
-        (units.len() as u16).to_le_bytes().to_vec(),
-        units.into_iter().flat_map(u16::to_le_bytes).collect(),
     ]
     .concat()
 }

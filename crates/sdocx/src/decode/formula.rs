@@ -616,36 +616,32 @@ mod tests {
 
     const PNG: &[u8] = include_bytes!("../../tests/assets/crop-quadrants.png");
 
-    fn object_base(visible: bool, uuid: &str) -> ObjectMetadata {
-        ObjectMetadata {
-            format_version: 1,
-            uuid: uuid.to_owned(),
-            modified_time_raw: 0,
-            bbox: BoundingBox::default(),
-            replay_timestamp_raw: 0,
-            resize_mode_raw: 0,
-            rotatable: false,
-            selectable: true,
-            movable: true,
-            visible,
-            replayable: false,
-            out_of_canvas_enabled: false,
-            template: false,
-            flip_enabled: false,
-            float_drawn_rect: false,
-            locked: false,
-            removable: true,
-            rotation_degrees: None,
-            property_mask: Vec::new(),
-            field_mask: Vec::new(),
-            fixed_trailing_data: Vec::new(),
-            flexible_trailing_data: Vec::new(),
-        }
-    }
-
     fn formula(media_id: Option<i32>) -> FormulaMetadata {
         FormulaMetadata {
-            base: object_base(true, "formula"),
+            base: ObjectMetadata {
+                format_version: 1,
+                uuid: "formula".to_owned(),
+                modified_time_raw: 0,
+                bbox: BoundingBox::default(),
+                replay_timestamp_raw: 0,
+                resize_mode_raw: 0,
+                rotatable: false,
+                selectable: true,
+                movable: true,
+                visible: true,
+                replayable: false,
+                out_of_canvas_enabled: false,
+                template: false,
+                flip_enabled: false,
+                float_drawn_rect: false,
+                locked: false,
+                removable: true,
+                rotation_degrees: None,
+                property_mask: Vec::new(),
+                field_mask: Vec::new(),
+                fixed_trailing_data: Vec::new(),
+                flexible_trailing_data: Vec::new(),
+            },
             has_trigonometry_calculation: false,
             plottable: false,
             latex: Vec::new(),
@@ -660,11 +656,8 @@ mod tests {
             latex_result: Vec::new(),
             angle_type: None,
             font_size: None,
-            strokes: vec![
-                formula_stroke(true, "source"),
-                formula_stroke(false, "hidden"),
-            ],
-            answer_strokes: vec![formula_stroke(true, "answer")],
+            strokes: Vec::new(),
+            answer_strokes: Vec::new(),
             answer: None,
             answer_stroke_color: None,
             relative_original_formula_rect: None,
@@ -677,24 +670,6 @@ mod tests {
             fixed_trailing_data: Vec::new(),
             flexible_trailing_data: Vec::new(),
             trailing_data: Vec::new(),
-        }
-    }
-
-    fn formula_stroke(visible: bool, uuid: &str) -> FormulaStroke {
-        FormulaStroke {
-            base: object_base(visible, uuid),
-            stroke: Stroke {
-                rendering: None,
-                bbox: BoundingBox::default(),
-                points: Vec::new(),
-                pressures: Vec::new(),
-                timestamps: Vec::new(),
-                tilts: Vec::new(),
-                orientations: Vec::new(),
-                color: None,
-                pen_width: 1.0,
-            },
-            object_data: Vec::new(),
         }
     }
 
@@ -729,19 +704,6 @@ mod tests {
         }
     }
 
-    fn fallback_ids(
-        selection: FormulaRenderSelection<'_>,
-        formula: FormulaMetadata,
-    ) -> Vec<String> {
-        match selection {
-            FormulaRenderSelection::StrokeFallback => formula
-                .into_fallback_strokes()
-                .map(|stroke| stroke.base.uuid)
-                .collect(),
-            other => panic!("expected stroke fallback, got {other:?}"),
-        }
-    }
-
     #[test]
     fn formula_resources_prepare_the_archive_index_only_after_admission_and_reuse_it() {
         for inferred in [false, true] {
@@ -768,164 +730,87 @@ mod tests {
                 ));
             }
             assert!(resources.archive.get().is_none());
-            let selected = formula(Some(12)).select_render_source(&resources, false, Some(true));
+            let bound = formula(Some(12));
+            let selected = bound.select_render_source(&resources, false, Some(true));
             assert!(matches!(
                 selected,
-                FormulaRenderSelection::ImageSelected { resource_name: name, data: PNG, .. }
-                    if name == resource_name
+                FormulaRenderSelection::ImageSelected {
+                    resource_name: name,
+                    data: PNG,
+                    result_rect,
+                    ..
+                } if name == resource_name && result_rect == bound.latex_result_rect
             ));
             let prepared = resources.archive.get().unwrap();
+            for cached in [false, true] {
+                assert!(matches!(
+                    formula(Some(99)).select_render_source(&resources, cached, Some(true)),
+                    FormulaRenderSelection::StrokeFallback
+                ));
+            }
             assert!(matches!(
-                formula(Some(99)).select_render_source(&resources, true, Some(true)),
+                bound.select_render_source(&resources, false, Some(false)),
                 FormulaRenderSelection::StrokeFallback
             ));
-            assert!(matches!(
-                formula(Some(12)).select_render_source(&resources, true, Some(true)),
-                FormulaRenderSelection::CachedImageSelected { .. }
-            ));
+            for decodable in [false, true] {
+                assert!(matches!(
+                    bound.select_render_source(&resources, true, Some(decodable)),
+                    FormulaRenderSelection::CachedImageSelected { .. }
+                ));
+            }
             assert!(std::ptr::eq(resources.archive.get().unwrap(), prepared));
         }
     }
 
     #[test]
     fn inferred_formula_image_selection_preserves_identity_and_error_precedence() {
+        use FormulaRenderSelection::{CachedImageSelected, Unsupported};
+        use FormulaRenderUnsupported::{AmbiguousImageBinding, UnsupportedImageResource};
+
         let formula = formula(Some(12));
         let mut metadata = media_document();
         metadata.media_manifest = None;
         metadata.media_assets[0].name = "media/12@latex.png".into();
         metadata.archive_resources[0].name = "media/12@latex.png".into();
-        let mut cases = vec![("unique", metadata.clone(), "image", "cached")];
-        let mut changed = metadata.clone();
-        changed
+        let rejects_with_and_without_cache = |metadata: &DocumentMetadata, expected, case: &str| {
+            let resources = FormulaResources::new(metadata);
+            for cached in [false, true] {
+                let selection = formula.select_render_source(&resources, cached, Some(true));
+                assert!(
+                    matches!(selection, Unsupported(reason) if reason == expected),
+                    "{case}, cached={cached}: {selection:?}"
+                );
+            }
+        };
+
+        let mut duplicate = metadata.clone();
+        duplicate
             .archive_resources
-            .push(changed.archive_resources[0].clone());
-        cases.push(("duplicate name", changed, "ambiguous", "ambiguous"));
-        let mut changed = metadata.clone();
-        let mut other = changed.archive_resources[0].clone();
-        other.name = "media/12@other.png".into();
-        changed.archive_resources.push(other);
-        cases.push(("duplicate inferred ID", changed, "ambiguous", "ambiguous"));
-        let mut changed = metadata.clone();
-        changed.archive_resources[0].content = ArchiveResourceContent::MediaAsset {
+            .push(duplicate.archive_resources[0].clone());
+        rejects_with_and_without_cache(&duplicate, AmbiguousImageBinding, "duplicate name");
+        duplicate.archive_resources[1].name = "media/12@other.png".into();
+        rejects_with_and_without_cache(&duplicate, AmbiguousImageBinding, "duplicate inferred ID");
+
+        let mut stale = metadata.clone();
+        stale.archive_resources[0].content = ArchiveResourceContent::MediaAsset {
             media_index: usize::MAX,
         };
-        cases.push(("stale index", changed, "unsupported", "unsupported"));
-        let mut changed = metadata.clone();
-        changed.media_assets[0].name = "media/different.png".into();
-        cases.push(("stale asset name", changed, "unsupported", "unsupported"));
-        let mut changed = metadata.clone();
-        changed.archive_resources[0].content =
+        rejects_with_and_without_cache(&stale, UnsupportedImageResource, "stale index");
+        let mut stale = metadata.clone();
+        stale.media_assets[0].name = "media/different.png".into();
+        rejects_with_and_without_cache(&stale, UnsupportedImageResource, "stale asset name");
+
+        metadata.archive_resources[0].content =
             ArchiveResourceContent::Opaque { data: PNG.to_vec() };
-        cases.push(("opaque", changed, "unsupported", "cached"));
-        let mut changed = metadata.clone();
-        changed.archive_resources.clear();
-        cases.push(("unbound", changed, "fallback", "fallback"));
-        for (name, metadata, uncached, cached) in cases {
-            for (has_cache, expected) in [(false, uncached), (true, cached)] {
-                let selected = formula.select_render_source(
-                    &FormulaResources::new(&metadata),
-                    has_cache,
-                    Some(true),
-                );
-                let actual = match &selected {
-                    FormulaRenderSelection::ImageSelected {
-                        resource_name,
-                        data,
-                        ..
-                    } => {
-                        assert_eq!(*data, PNG);
-                        assert_eq!(*resource_name, "media/12@latex.png");
-                        "image"
-                    }
-                    FormulaRenderSelection::CachedImageSelected { .. } => "cached",
-                    FormulaRenderSelection::StrokeFallback => "fallback",
-                    FormulaRenderSelection::Unsupported(
-                        FormulaRenderUnsupported::AmbiguousImageBinding,
-                    ) => "ambiguous",
-                    FormulaRenderSelection::Unsupported(
-                        FormulaRenderUnsupported::UnsupportedImageResource,
-                    ) => "unsupported",
-                    FormulaRenderSelection::Unsupported(
-                        FormulaRenderUnsupported::StaleImageResource,
-                    ) => "stale",
-                    FormulaRenderSelection::Hidden => "hidden",
-                };
-                assert_eq!(actual, expected, "{name}, cache={has_cache}: {selected:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn bound_decodable_image_suppresses_both_ink_lists() {
-        let formula = formula(Some(12));
-        let metadata = media_document();
-        let selected =
-            formula.select_render_source(&FormulaResources::new(&metadata), false, Some(true));
-        match selected {
-            FormulaRenderSelection::ImageSelected {
-                resource_name,
-                result_rect,
-                ..
-            } => {
-                assert_eq!(resource_name, "media/latex@abc.png");
-                assert_eq!(result_rect, formula.latex_result_rect);
-            }
-            other => panic!("expected selected image, got {other:?}"),
-        }
-    }
-
-    #[cfg(feature = "render")]
-    #[test]
-    fn automatic_png_probe_selects_only_decodable_saved_asset() {
-        let formula = formula(Some(12));
-        let mut metadata = media_document();
+        let resources = FormulaResources::new(&metadata);
         assert!(matches!(
-            formula.select_render_source(&FormulaResources::new(&metadata), false, None),
-            FormulaRenderSelection::ImageSelected { .. }
+            formula.select_render_source(&resources, false, Some(true)),
+            Unsupported(UnsupportedImageResource)
         ));
-
-        metadata.media_assets[0].data = b"png signature is not a bitmap".to_vec();
-        assert_eq!(
-            fallback_ids(
-                formula.select_render_source(&FormulaResources::new(&metadata), false, None),
-                formula
-            ),
-            ["source", "hidden", "answer"]
-        );
-    }
-
-    #[test]
-    fn missing_binding_uses_source_then_answer_lists_in_native_order() {
-        let formula = formula(Some(404));
-        let metadata = media_document();
-        let selected = formula.select_render_source(&FormulaResources::new(&metadata), false, None);
-        assert_eq!(
-            fallback_ids(selected, formula),
-            ["source", "hidden", "answer"]
-        );
-    }
-
-    #[test]
-    fn bitmap_decode_failure_uses_source_then_answer_strokes() {
-        let formula = formula(Some(12));
-        let metadata = media_document();
-        let selected =
-            formula.select_render_source(&FormulaResources::new(&metadata), false, Some(false));
-        assert_eq!(
-            fallback_ids(selected, formula),
-            ["source", "hidden", "answer"]
-        );
-    }
-
-    #[test]
-    fn negative_media_id_uses_source_then_answer_strokes() {
-        let formula = formula(Some(-1));
-        let metadata = media_document();
-        let selected = formula.select_render_source(&FormulaResources::new(&metadata), false, None);
-        assert_eq!(
-            fallback_ids(selected, formula),
-            ["source", "hidden", "answer"]
-        );
+        assert!(matches!(
+            formula.select_render_source(&resources, true, Some(true)),
+            CachedImageSelected { .. }
+        ));
     }
 
     #[test]

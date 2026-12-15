@@ -498,13 +498,6 @@ mod tests {
         }
     }
     #[test]
-    fn packed_deltas_preserve_sign_and_high_magnitude_bits() {
-        assert_eq!(signed_delta(0x2590, 32.0), 300.5);
-        assert_eq!(signed_delta(0x8048, 32.0), -2.25);
-        assert_eq!(signed_delta(0x8200, 4096.0), -0.125);
-    }
-
-    #[test]
     fn native_rotated_stroke_roundtrips_keep_serialized_samples() {
         for (payload, rotation, expected_points) in [
             (

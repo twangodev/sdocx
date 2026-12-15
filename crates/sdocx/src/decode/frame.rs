@@ -135,19 +135,36 @@ mod tests {
 
     #[test]
     fn malformed_headers_cannot_borrow_from_the_next_frame() {
-        for size in 0_u32..14 {
-            let mut bytes = vec![0; 40];
+        let mut bytes = [0; 16];
+        bytes[10] = 2;
+        bytes[13] = 1;
+        for (size, expected) in [
+            (11_u32, "invalid frame size 11"),
+            (
+                12,
+                "frame header: truncated mask at offset 0x7 (need 2 bytes, have 1)",
+            ),
+            (
+                13,
+                "frame header: truncated mask byte count at offset 0x9 (need 1 bytes, have 0)",
+            ),
+            (
+                14,
+                "frame header: truncated mask at offset 0xa (need 1 bytes, have 0)",
+            ),
+        ] {
             bytes[..4].copy_from_slice(&size.to_le_bytes());
-            bytes[10] = 2; // property mask plus field count need 15 bytes
-            bytes[13] = 1;
-            assert!(Frame::read(&mut Reader::new(&bytes, "object")).is_err());
+            assert!(matches!(
+                Frame::read(&mut Reader::new(&bytes, "object")),
+                Err(Error::Format(message)) if message == expected
+            ));
         }
     }
 
     #[test]
     fn rejects_flexible_offsets_outside_the_frame_data() {
-        for offset in [0_u32, 1, 11, 14, u32::MAX] {
-            let mut bytes = vec![13, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 8];
+        let mut bytes = [13, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 8];
+        for offset in [0_u32, 12, 14, u32::MAX] {
             bytes[6..10].copy_from_slice(&offset.to_le_bytes());
             let expected =
                 format!("frame type 1: flexible-data offset {offset} is outside its data");

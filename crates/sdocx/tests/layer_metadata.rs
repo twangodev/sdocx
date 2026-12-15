@@ -2,13 +2,7 @@
 mod support;
 
 use sdocx::{Error, ParseLimits, parse_stored_page_bytes};
-
-fn string(value: &str) -> Vec<u8> {
-    let units: Vec<_> = value.encode_utf16().collect();
-    let mut bytes = (units.len() as u16).to_le_bytes().to_vec();
-    bytes.extend(units.iter().flat_map(|unit| unit.to_le_bytes()));
-    bytes
-}
+use support::binary_records::utf16;
 
 fn header(
     offset: usize,
@@ -52,8 +46,8 @@ fn page(count: usize, mut make_header: impl FnMut(usize, usize) -> Vec<u8>) -> V
 fn complete_fields() -> Vec<u8> {
     let mut fields = vec![129];
     fields.extend(0x81234567_u32.to_le_bytes());
-    fields.extend(string("Ink 🖊"));
-    fields.extend(string("layer-42"));
+    fields.extend(utf16("Ink 🖊"));
+    fields.extend(utf16("layer-42"));
     fields.extend((-123456789_i64).to_le_bytes());
     fields.extend(812_u32.to_le_bytes());
     fields.extend(20_u32.to_le_bytes());
@@ -93,7 +87,7 @@ fn decodes_native_layer_identity_flags_and_style_in_mask_order() {
 fn absolute_offsets_and_wide_masks_preserve_multiple_layer_boundaries() {
     let bytes = page(2, |offset, index| {
         let flexible = [
-            string(&format!("layer-{index}")),
+            utf16(&format!("layer-{index}")),
             (index as i64).to_le_bytes().to_vec(),
             vec![0x91, 0x92],
         ]
@@ -151,7 +145,7 @@ fn metadata_offsets_cannot_point_into_masks_objects_or_other_layers() {
             &[2],
             &[0x18],
             &[],
-            &[string("layer"), 123_i64.to_le_bytes().to_vec()].concat(),
+            &[utf16("layer"), 123_i64.to_le_bytes().to_vec()].concat(),
         )
     });
     let parsed = parse_stored_page_bytes(&bytes).unwrap();

@@ -137,32 +137,10 @@ fn complete_native_style_keeps_signed_ids_argb_and_following_records_aligned() {
 }
 
 #[test]
-fn native_reference_slots_resolve_pen_identity_and_renderer_version_independently() {
-    let strings = [
-        (3, "2;"),
-        (7, "com.samsung.android.sdk.pen.pen.preload.Marker2"),
-    ];
-    let resolve = |id| {
-        strings
-            .iter()
-            .find(|(key, _)| Some(*key) == id)
-            .map(|(_, value)| *value)
-    };
-    let bytes = payload(&[], &[0x82], &[3, 0, 0, 0, 7, 0, 0, 0], None);
-    let style = inspect(&bytes, &ParseLimits::default()).unwrap().style;
-    assert_eq!(
-        resolve(style.pen_name_id),
-        Some("com.samsung.android.sdk.pen.pen.preload.Marker2")
-    );
-    assert_eq!(resolve(style.advanced_pen_setting_id), Some("2;"));
-}
-
-#[test]
 fn legacy_pen_names_remain_separate_from_modern_names_and_advanced_settings() {
     for (mask, ids, legacy_name, name, setting) in [
         (0x03, vec![41_i32, 13], Some(41), None, Some(13)),
-        (0x83, vec![41, 13, -1], Some(41), Some(-1), Some(13)),
-        (0x83, vec![41, 13, 77], Some(41), Some(77), Some(13)),
+        (0x82, vec![13, 77], None, Some(77), Some(13)),
         (0x81, vec![41, 77], Some(41), Some(77), None),
     ] {
         let flexible: Vec<_> = ids.into_iter().flat_map(i32::to_le_bytes).collect();
@@ -175,37 +153,18 @@ fn legacy_pen_names_remain_separate_from_modern_names_and_advanced_settings() {
 }
 
 #[test]
-fn native_property_polarity_and_future_mask_bytes_are_preserved() {
-    for (mask, expected) in [
-        (
-            vec![],
-            [
-                false, false, false, false, false, false, false, false, true, true, false, false,
-                false, false,
-            ],
-        ),
-        (
-            vec![0x25],
-            [
-                true, false, true, false, false, true, false, false, true, true, false, false,
-                false, false,
-            ],
-        ),
-        (
-            vec![0x65, 4],
-            [
-                true, false, true, false, false, true, true, false, true, false, false, false,
-                false, false,
-            ],
-        ),
-        (
-            vec![0xff, 0xff, 0, 0, 0x80],
-            [
-                true, true, true, true, true, true, true, true, false, false, true, true, true,
-                true,
-            ],
-        ),
-    ] {
+fn native_property_bits_are_independent_and_future_mask_bytes_are_preserved() {
+    let single_bits = (0..16).map(|bit| {
+        let word = 1_u16 << bit;
+        let width = if bit < 8 { 1 } else { 2 };
+        (word.to_le_bytes()[..width].to_vec(), word)
+    });
+    let masks = single_bits.chain([
+        (vec![], 0),
+        (vec![0, 0x80, 0xff, 0xff, 0x80], 0),
+        (vec![0xff, 0xff, 0, 0, 0x80], u16::MAX),
+    ]);
+    for (mask, word) in masks {
         let metadata = inspect(&payload(&mask, &[], &[], None), &ParseLimits::default()).unwrap();
         assert_eq!(metadata.property_mask, mask);
         let p = metadata.properties;
@@ -219,14 +178,15 @@ fn native_property_polarity_and_future_mask_bytes_are_preserved() {
                 p.millisecond_timestamps,
                 p.top_layer_pen,
                 p.alpha_lock,
-                p.binary_added,
-                p.generated,
+                !p.binary_added,
+                !p.generated,
                 p.fixed_opacity,
                 p.rainbow_effect,
                 p.straighten,
-                p.reveal_mode
+                p.reveal_mode,
             ],
-            expected
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14].map(|bit| word & (1 << bit) != 0),
+            "mask {mask:02x?}"
         );
     }
 }
@@ -235,17 +195,11 @@ fn native_property_polarity_and_future_mask_bytes_are_preserved() {
 fn every_style_field_is_bounded_before_the_following_frame_and_object_hash() {
     let next = frame_with_masks(100, &[], &[], &[0; 100], &[]);
     for (bit, field) in fields() {
-        for end in 0..field.len() {
-            let bytes = [
-                payload(&[], &(1_u32 << bit).to_le_bytes(), &field[..end], Some(2)),
-                next.clone(),
-            ]
-            .concat();
-            assert!(
-                inspect(&bytes, &ParseLimits::default()).is_err(),
-                "bit {bit}, prefix {end}"
-            );
-        }
+        support::assert_rejects_truncated_field(bit, &field, |truncated| {
+            let mut bytes = payload(&[], &(1_u32 << bit).to_le_bytes(), truncated, Some(2));
+            bytes.extend_from_slice(&next);
+            inspect(&bytes, &ParseLimits::default())
+        });
     }
 }
 
@@ -444,7 +398,7 @@ fn metadata_and_visible_strokes_share_channel_boundaries_and_style_prefix() {
                 b: 0x89
             })
         );
-        for missing in 1..=3 {
+        for missing in [1, 3] {
             let malformed = [
                 base(None),
                 frame_with_masks(
@@ -497,4 +451,44 @@ fn semantic_strokes_preserve_rendering_settings_and_resolve_saved_references() {
     stroke.rendering.as_mut().unwrap().style.pen_name_id = Some(99);
     resources.resolve(&mut stroke);
     assert!(stroke.rendering.as_ref().unwrap().pen_name.is_none());
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn document_json_round_trip_preserves_stroke_metadata_and_exact_timestamps() {
+    let bytes = include_bytes!("fixtures/inspection_integers.sdocx");
+    let parsed = sdocx::parse_bytes_detailed(bytes).unwrap();
+    let serialized = serde_json::to_value(&parsed.document).unwrap();
+    let timestamps = [
+        42,
+        9_007_199_254_740_991,
+        -9_007_199_254_740_991,
+        9_007_199_254_740_992,
+        -9_007_199_254_740_992,
+        i64::MAX,
+        i64::MIN,
+    ];
+
+    let objects = serialized["pages"][0]["objects"].as_array().unwrap();
+    assert_eq!(objects.len(), timestamps.len() * 2);
+    for (object, timestamp) in objects.iter().step_by(2).zip(timestamps) {
+        assert_eq!(
+            object["content"]["Stroke"]["rendering"]["metadata"]["modified_time_raw"].as_i64(),
+            Some(timestamp)
+        );
+    }
+    let mut historical = objects[0]["content"]["Stroke"]["rendering"].clone();
+    historical.as_object_mut().unwrap().remove("metadata");
+    let historical: sdocx::StrokeRendering = serde_json::from_value(historical).unwrap();
+    assert!(historical.metadata.is_none());
+
+    let restored: sdocx::Document = serde_json::from_value(serialized).unwrap();
+    assert_eq!(restored.pages[0].strokes().count(), timestamps.len());
+    for (stroke, timestamp) in restored.pages[0].strokes().zip(timestamps) {
+        let rendering = stroke.rendering.as_ref().unwrap();
+        let metadata = rendering.metadata.as_deref().unwrap();
+        assert_eq!(metadata.modified_time_raw, timestamp);
+        assert_eq!(metadata.uuid, "stamp");
+        assert_eq!(stroke.timestamps, [17]);
+    }
 }

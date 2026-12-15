@@ -5,7 +5,7 @@ use std::io::{Cursor, Write};
 
 use sdocx::{DiagnosticCode, IntegrityCounts, IntegrityReport, ParseOptions, ParsedDocument};
 use sha2::{Digest, Sha256};
-use support::binary_records::fixed_frame;
+use support::binary_records::{fixed_frame, utf16};
 
 const PARENT_HASH: &str = "f2a0ede82b5b172b5fe082f344cf232da686bda1c8e73017009cdf979efd52ad";
 const CHILD_HASH: &str = "0cf4872c809bec249ebe3a2475702bafdca679a486ad5fe839ffc21bb7b4f26a";
@@ -17,12 +17,6 @@ const PAGE_HASH: &str = "5980e1f77d1ddef35b4af0412841360c178793fd1a09fb18265c0c0
 
 fn hash(hex: &str) -> [u8; 32] {
     std::array::from_fn(|index| u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap())
-}
-
-fn utf16(value: &str) -> Vec<u8> {
-    let mut bytes = (value.encode_utf16().count() as u16).to_le_bytes().to_vec();
-    bytes.extend(value.encode_utf16().flat_map(|unit| unit.to_le_bytes()));
-    bytes
 }
 
 fn base(uuid: &str, time: i64) -> Vec<u8> {
@@ -460,6 +454,12 @@ fn duplicate_manifest_ids_pair_with_physical_pages_in_the_existing_order() {
     let second_hash: [u8; 32] = digest.finalize().into();
     second[stored.integrity_offset..stored.integrity_offset + 32].copy_from_slice(&second_hash);
     let manifest = manifest(&note, &[("page", hash(PAGE_HASH)), ("page", second_hash)]);
+    let stored_manifest = sdocx::parse_page_manifest_bytes(&manifest).unwrap();
+    assert_eq!(stored_manifest.entries.len(), 2);
+    assert_eq!(stored_manifest.entries[0].page_id, "page");
+    assert_eq!(stored_manifest.entries[0].integrity_hash, hash(PAGE_HASH));
+    assert_eq!(stored_manifest.entries[1].integrity_hash, second_hash);
+    assert!(stored_manifest.trailing_data.is_empty());
     let parsed = verify_archive(&archive(&[
         ("z.page", &second),
         ("note.note", &note),
@@ -472,28 +472,40 @@ fn duplicate_manifest_ids_pair_with_physical_pages_in_the_existing_order() {
 }
 
 #[test]
-fn retained_page_sources_follow_manifest_order_and_duplicate_ids() {
-    let make_page =
-        |payload: &[u8]| support::page(&[vec![support::object(250, payload, &[])]], 0, &[]);
-    let first = make_page(b"first");
-    let second = make_page(b"second");
-    let mut other = make_page(b"other");
-    let encoded = utf16("page");
-    let offset = other
-        .windows(encoded.len())
-        .position(|bytes| bytes == encoded)
-        .unwrap();
-    other[offset..offset + encoded.len()].copy_from_slice(&utf16("next"));
+fn manifest_orders_semantic_pages_and_retained_sources_and_reports_unmatched_ids() {
+    let make_page = |id: &str, payload: &[u8]| {
+        let mut bytes = support::page(&[vec![support::object(250, payload, &[])]], 0, &[]);
+        let original = utf16("page");
+        let replacement = utf16(id);
+        let start = bytes
+            .windows(original.len())
+            .position(|field| field == original)
+            .unwrap();
+        bytes[start..start + original.len()].copy_from_slice(&replacement);
+        bytes
+    };
+    let first = make_page("page", b"first");
+    let second = make_page("page", b"second");
+    let other = make_page("next", b"other");
+    let unlisted = make_page("left", b"unlisted");
+    let last_unlisted = make_page("last", b"last unlisted");
     let note = note();
-    let manifest = manifest(
-        &note,
-        &[("next", [0; 32]), ("page", [0; 32]), ("page", [0; 32])],
-    );
+    let records = [
+        "missing-before",
+        "next",
+        "page",
+        "missing-between",
+        "page",
+        "page",
+    ];
+    let manifest = manifest(&note, &records.map(|id| (id, [0; 32])));
     let bytes = archive(&[
         ("z.page", &second),
+        ("d.page", &last_unlisted),
         ("note.note", &note),
         ("m.page", &other),
         ("a.page", &first),
+        ("b.page", &unlisted),
         ("pageIdInfo.dat", &manifest),
     ]);
     let parsed = sdocx::parse_bytes_detailed_with_options(
@@ -505,12 +517,24 @@ fn retained_page_sources_follow_manifest_order_and_duplicate_ids() {
     )
     .unwrap();
     drop(bytes);
-    assert_eq!(parsed.stored_pages.len(), 3);
-    for (stored, (name, id, payload)) in parsed.stored_pages.iter().zip([
+    let expected = [
         ("m.page", "next", b"other".as_slice()),
         ("a.page", "page", b"first".as_slice()),
         ("z.page", "page", b"second".as_slice()),
-    ]) {
+        ("b.page", "left", b"unlisted".as_slice()),
+        ("d.page", "last", b"last unlisted".as_slice()),
+    ];
+    assert_eq!(parsed.stored_pages.len(), expected.len());
+    assert_eq!(
+        parsed
+            .document
+            .pages
+            .iter()
+            .map(|page| page.uuid.as_str())
+            .collect::<Vec<_>>(),
+        expected.map(|(_, id, _)| id)
+    );
+    for (stored, (name, id, payload)) in parsed.stored_pages.iter().zip(expected) {
         assert_eq!(stored.archive_entry, name);
         assert_eq!(stored.page.header.uuid, id);
         assert_eq!(
@@ -524,6 +548,50 @@ fn retained_page_sources_follow_manifest_order_and_duplicate_ids() {
                 && diagnostic.archive_entry.as_deref() == Some(name)
         }));
     }
+    use DiagnosticCode::{MissingPageEntry, UnlistedPageEntry};
+    let ordering_diagnostics: Vec<_> = parsed
+        .report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| matches!(diagnostic.code, MissingPageEntry | UnlistedPageEntry))
+        .map(|diagnostic| {
+            (
+                diagnostic.code,
+                diagnostic.archive_entry.as_deref(),
+                diagnostic.message.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ordering_diagnostics,
+        [
+            (
+                MissingPageEntry,
+                Some("pageIdInfo.dat"),
+                "page manifest references missing page missing-before"
+            ),
+            (
+                MissingPageEntry,
+                Some("pageIdInfo.dat"),
+                "page manifest references missing page missing-between"
+            ),
+            (
+                MissingPageEntry,
+                Some("pageIdInfo.dat"),
+                "page manifest references missing page page"
+            ),
+            (
+                UnlistedPageEntry,
+                Some("b.page"),
+                "page left is not listed in pageIdInfo.dat"
+            ),
+            (
+                UnlistedPageEntry,
+                Some("d.page"),
+                "page last is not listed in pageIdInfo.dat"
+            ),
+        ]
+    );
 }
 
 #[test]

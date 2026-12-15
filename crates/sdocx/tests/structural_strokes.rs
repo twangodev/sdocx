@@ -1,26 +1,11 @@
 mod support;
 
-use support::{archive, object, page, page_with_current_layer};
+use support::{
+    archive, binary_records::frame_with_numeric_masks as frame, object, page,
+    page_with_current_layer,
+};
 
 use sdocx::{Color, Error, PageObjectContent, ParseLimits, ParseOptions, Point};
-
-// Small synthetic WDoc records built from the native serializer contract.
-// These intentionally contain short strokes, unusual masks, children and
-// multiple layers that the former fixed-offset walker could not traverse.
-fn frame(kind: i16, properties: u16, fields: u32, fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
-    let offset = 18 + fixed.len();
-    let mut data = Vec::new();
-    data.extend_from_slice(&((offset + flexible.len()) as u32).to_le_bytes());
-    data.extend_from_slice(&kind.to_le_bytes());
-    data.extend_from_slice(&(offset as u32).to_le_bytes());
-    data.push(2);
-    data.extend_from_slice(&properties.to_le_bytes());
-    data.push(4);
-    data.extend_from_slice(&fields.to_le_bytes());
-    data.extend_from_slice(fixed);
-    data.extend_from_slice(flexible);
-    data
-}
 
 fn base() -> Vec<u8> {
     base_with_extensions(None, &[], &[0; 16])
@@ -164,16 +149,6 @@ fn unknown_objects_do_not_infer_child_visibility_from_a_common_looking_payload()
 }
 
 #[test]
-fn unreadable_base_metadata_still_reaches_the_supported_object_decoder() {
-    for payload in [Vec::new(), vec![0; 32], frame(0, 0, 0, &[], &[])] {
-        assert!(matches!(
-            sdocx::parse_bytes(&single(&payload)),
-            Err(Error::Format(_))
-        ));
-    }
-}
-
-#[test]
 fn page_stroke_reuse_preserves_decoder_error_context_and_payload_offsets() {
     let valid = stroke(1, 3, &compressed(false), 0, &[]);
     let base_size = base().len();
@@ -183,11 +158,24 @@ fn page_stroke_reuse_preserves_decoder_error_context_and_payload_offsets() {
     truncated_second_extension.extend(frame(123, 0, 0, &[], &[]));
     let second_extension_offset = truncated_second_extension.len();
     truncated_second_extension.push(0);
-    for (payload, offset, remaining) in [
-        (Vec::new(), 0, 0),
-        (base(), base_size, 0),
-        (truncated_tail, valid.len(), 1),
-        (truncated_second_extension, second_extension_offset, 1),
+    let truncated = |offset, remaining| {
+        format!(
+            "stroke object: truncated frame size at offset 0x{offset:x} (need 4 bytes, have {remaining})"
+        )
+    };
+    for (payload, expected) in [
+        (Vec::new(), truncated(0, 0)),
+        (vec![0; 32], "invalid frame size 0".into()),
+        (
+            frame(0, 0, 0, &[], &[]),
+            "object base: truncated format version at offset 0x0 (need 4 bytes, have 0)".into(),
+        ),
+        (base(), truncated(base_size, 0)),
+        (truncated_tail, truncated(valid.len(), 1)),
+        (
+            truncated_second_extension,
+            truncated(second_extension_offset, 1),
+        ),
     ] {
         let raw = page(&[vec![object(1, &payload, &[])]], 0, &[]);
         let stored = sdocx::parse_stored_page_bytes(&raw).unwrap();
@@ -195,20 +183,21 @@ fn page_stroke_reuse_preserves_decoder_error_context_and_payload_offsets() {
         let direct = record
             .decode_stroke(&raw, &ParseLimits::default())
             .unwrap_err();
-        assert_eq!(
-            direct.to_string(),
-            format!(
-                "format error: stroke object: truncated frame size at offset 0x{offset:x} (need 4 bytes, have {remaining})",
-            )
+        assert!(
+            matches!(
+                direct,
+                Error::Format(ref message) if message == &expected
+            ),
+            "{direct}"
         );
         let parsed = sdocx::parse_bytes(&archive(&raw)).unwrap_err();
-        assert_eq!(
-            parsed.to_string(),
-            format!(
-                "format error: page page: stroke at 0x{:x}: {}",
-                record.payload_offset,
-                direct.to_string().strip_prefix("format error: ").unwrap(),
-            )
+        let expected = format!(
+            "page page: stroke at 0x{:x}: {expected}",
+            record.payload_offset
+        );
+        assert!(
+            matches!(parsed, Error::Format(ref message) if message == &expected),
+            "{parsed}"
         );
     }
 }
@@ -245,7 +234,9 @@ fn malformed_child_precedes_parent_stroke_render_layer_resolution() {
 
 #[test]
 fn short_strokes_use_the_declared_count_and_property_selected_channels() {
-    for properties in [0x25, 0x05, 0x65, 0x425] {
+    let compressed_stylus = 0x05;
+    let with_metadata_flags = compressed_stylus | 0x0460;
+    for properties in [compressed_stylus, with_metadata_flags] {
         let data = single(&stroke(properties, 3, &compressed(true), 0, &[]));
         let doc = sdocx::parse_bytes(&data).unwrap();
         let stroke = doc.pages[0].strokes().next().unwrap();
@@ -262,43 +253,6 @@ fn short_strokes_use_the_declared_count_and_property_selected_channels() {
         assert_eq!(stroke.tilts, [0.5, 0.75, 0.625]);
         assert_eq!(stroke.orientations, [-1.0, -1.125, -1.0625]);
     }
-}
-
-#[test]
-fn retains_every_layer_and_decodes_current_layer_children_without_scanning_unknown_payloads() {
-    let payload = stroke(1, 3, &compressed(false), 0, &[]);
-    let child = object(1, &payload, &[]);
-    let tree = object(4, b"container payload", std::slice::from_ref(&child));
-    // An unknown object's payload deliberately contains a valid-looking stroke.
-    let unknown = object(250, &payload, &[]);
-    let bytes = archive(&page(&[vec![unknown, tree], vec![child]], 0, &[]));
-    let parsed = sdocx::parse_bytes_detailed(&bytes).unwrap();
-    assert_eq!(parsed.stored_pages[0].page.layers.layers.len(), 2);
-    assert_eq!(parsed.document.pages[0].strokes().count(), 1);
-    assert_eq!(
-        parsed.document.pages[0]
-            .strokes()
-            .next()
-            .unwrap()
-            .points
-            .len(),
-        3
-    );
-    assert!(
-        parsed.document.pages[0]
-            .strokes()
-            .next()
-            .unwrap()
-            .tilts
-            .is_empty()
-    );
-    assert!(
-        parsed
-            .report
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == sdocx::DiagnosticCode::UnknownObjectType)
-    );
 }
 
 #[test]
@@ -354,20 +308,36 @@ fn an_empty_current_layer_does_not_fall_back_to_another_layer() {
 fn inactive_layer_payloads_are_retained_without_semantic_decoding() {
     let valid = stroke(1, 3, &compressed(false), 0, &[]);
     let layers = [
-        vec![object(1, &valid, &[])],
+        vec![
+            object(250, &valid, &[]), // A valid-looking stroke inside an unknown payload.
+            object(4, b"container payload", &[object(1, &valid, &[])]),
+        ],
         vec![object(4, &base(), &[object(1, b"invalid stroke", &[])])],
     ];
     let raw = page_with_current_layer(&layers, 0, 0, &[]);
     let parsed = sdocx::parse_bytes_detailed(&archive(&raw)).unwrap();
-    assert_eq!(parsed.document.pages[0].strokes().count(), 1);
-    assert!(
+    let strokes: Vec<_> = parsed.document.pages[0].strokes().collect();
+    assert_eq!(strokes.len(), 1);
+    assert_eq!(strokes[0].points.len(), 3);
+    assert!(strokes[0].tilts.is_empty());
+    assert_eq!(
         parsed
             .report
             .diagnostics
             .iter()
-            .all(|diagnostic| { diagnostic.code != sdocx::DiagnosticCode::UnsupportedObjectType })
+            .filter_map(|diagnostic| {
+                match diagnostic.code {
+                    sdocx::DiagnosticCode::UnknownObjectType
+                    | sdocx::DiagnosticCode::UnsupportedObjectType => Some(diagnostic.code),
+                    _ => None,
+                }
+            })
+            .collect::<Vec<_>>(),
+        [sdocx::DiagnosticCode::UnknownObjectType]
     );
-    let inactive = &parsed.stored_pages[0].page.layers.layers[1].objects[0].children[0];
+    let stored_layers = &parsed.stored_pages[0].page.layers.layers;
+    assert_eq!(stored_layers.len(), 2);
+    let inactive = &stored_layers[1].objects[0].children[0];
     assert_eq!(inactive.payload(&raw).unwrap(), b"invalid stroke");
     assert!(matches!(
         sdocx::parse_bytes(&archive(&page_with_current_layer(&layers, 1, 0, &[]))),

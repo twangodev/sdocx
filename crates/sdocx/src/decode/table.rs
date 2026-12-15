@@ -220,14 +220,20 @@ mod tests {
 
     #[test]
     fn border_lengths_and_offsets_cannot_borrow_the_following_field() {
-        let bytes = border();
-        for length in 0..bytes.len() {
-            assert!(decode(&bytes[..length]).is_err(), "length {length}");
+        let mut bytes = border();
+        for end in 0..bytes.len() {
+            assert!(
+                matches!(decode(&bytes[..end]), Err(Error::Format(_))),
+                "length {end}"
+            );
         }
-        for offset in (1..bytes.len()).chain([bytes.len() + 1, u32::MAX as usize]) {
-            let mut invalid = bytes.clone();
-            invalid[..4].copy_from_slice(&(offset as u32).to_le_bytes());
-            assert!(decode(&invalid).is_err(), "offset {offset}");
+        let size = bytes.len() as u32;
+        for offset in (1..size).chain([size + 1, u32::MAX]) {
+            bytes[..4].copy_from_slice(&offset.to_le_bytes());
+            assert!(
+                matches!(decode(&bytes), Err(Error::Format(_))),
+                "offset {offset}"
+            );
         }
         let mut bytes = border();
         bytes[7] = 1;

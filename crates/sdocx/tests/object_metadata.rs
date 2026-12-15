@@ -110,9 +110,13 @@ fn common_metadata_preserves_identity_raw_values_and_bounded_extensions() {
 
 #[test]
 fn native_property_bits_are_independent_and_removable_is_inverted() {
-    for bit in 0..40 {
+    let single_bits = (0..13).map(|bit| {
         let mut mask = [0; 5];
         mask[bit / 8] = 1 << (bit % 8);
+        (mask, Some(bit))
+    });
+    let unknown_bits = [0, 0xe0, 0xff, 0xff, 0xff];
+    for (mask, set_bit) in single_bits.chain([(unknown_bits, None)]) {
         let value = metadata(&base_frame(&mask, &[], &fixed(), &[])).unwrap();
         let properties = [
             value.rotatable,
@@ -127,8 +131,8 @@ fn native_property_bits_are_independent_and_removable_is_inverted() {
             value.locked,
             !value.removable,
         ];
-        let expected = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12].map(|property_bit| bit == property_bit);
-        assert_eq!(properties, expected, "property bit {bit}");
+        let expected = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12].map(|bit| set_bit == Some(bit));
+        assert_eq!(properties, expected, "mask {mask:02x?}");
     }
 }
 
