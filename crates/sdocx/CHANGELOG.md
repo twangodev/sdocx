@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.3.0](https://github.com/twangodev/sdocx/compare/sdocx-v1.2.1...sdocx-v1.3.0) (2026-12-15)
+
+
+### Features
+
+* **replay:** expose lazy stored-order replay geometry on Page ([d56a1de](https://github.com/twangodev/sdocx/commit/d56a1deda532430cabf45e80175cd0bcc689b891))
+
+
+### Bug Fixes
+
+* **pdf:** handle retained-paper downloads and consolidate regression tests ([a89528e](https://github.com/twangodev/sdocx/commit/a89528e1d5978c9eeffddc4f461ab1cf063a0e7c))
+* **pdf:** report each output page in retained-paper exports ([3ddfd90](https://github.com/twangodev/sdocx/commit/3ddfd90fb2ca68938197b9d52fab15a040facd3d))
+* **replay:** leave rejected Calligraphy groups to the fallback ([47da414](https://github.com/twangodev/sdocx/commit/47da41452f30ea66709ca92de4ebc707aa0a8747))
+* **replay:** match Fountain stamp cutoffs to rendered scale and fallback ([f99b521](https://github.com/twangodev/sdocx/commit/f99b5212aae00871e5880255ee405c373b1de622))
+* **replay:** retain timeline positions for strokes without paint ([f1d9960](https://github.com/twangodev/sdocx/commit/f1d99606121a79c9d0e39c98ed06681b4cfaadfd))
+* **zip:** preserve decoded page and media names with zip 9 ([1f9b326](https://github.com/twangodev/sdocx/commit/1f9b3263ba313f47d58e54ddb5bdd5c523c93182))
+
+
+### Performance Improvements
+
+* **ink:** allocate Fountain colors only for rainbow replay ([4063305](https://github.com/twangodev/sdocx/commit/4063305925fbe60df2da6f596e7597d70080a8e1))
+* **text:** reuse font positioning and bounded cluster shapes across runs ([308228e](https://github.com/twangodev/sdocx/commit/308228ea4eb13d0f5b9f22e92c34fc1a57ade923))
+
 ## [1.2.1](https://github.com/twangodev/sdocx/compare/sdocx-v1.2.0...sdocx-v1.2.1) (2026-12-13)
 
 
