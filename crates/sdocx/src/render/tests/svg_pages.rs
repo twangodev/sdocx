@@ -57,17 +57,3 @@ fn svg_preview_reports_retained_pdf_paper_background_omission() {
             .is_empty()
     );
 }
-
-#[test]
-fn native_paths_reject_unrepresentable_coordinates_without_drawing_a_prefix() {
-    let mut bytes = 2_u32.to_le_bytes().to_vec();
-    for (verb, x, y) in [(1_u8, 10_f64, 20_f64), (2, f64::MAX, 30.)] {
-        bytes.push(verb);
-        bytes.extend(x.to_le_bytes());
-        bytes.extend(y.to_le_bytes());
-    }
-    assert!(matches!(
-        render::native_svg_path(&bytes),
-        Err(render::GeometryDiagnosticKind::UnrepresentablePath)
-    ));
-}

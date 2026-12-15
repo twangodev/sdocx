@@ -486,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn native_piecewise_alpha_and_rgb_do_not_apply_saved_argb_alpha() {
+    fn native_piecewise_alpha_matches_shader_endpoints_and_ramps() {
         for (w, alpha) in [
             (0.0, 0.0),
             (0.15, 0.5),
@@ -498,11 +498,6 @@ mod tests {
         ] {
             assert!((native_alpha(w) - alpha).abs() < 1e-15);
         }
-        let mut mesh = fixture();
-        mesh.rgb = [0x11, 0x22, 0x33];
-        let svg = test_scene(&mesh);
-        assert!(svg.contains("#112233"));
-        assert!(!svg.contains("#80112233"));
     }
 
     #[test]

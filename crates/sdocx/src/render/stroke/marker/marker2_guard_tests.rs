@@ -78,28 +78,6 @@ fn svg(doc: &Document, scale: Option<u32>) -> String {
     crate::render_document_svg(doc, &opts(scale))[0].svg.clone()
 }
 
-#[cfg(feature = "serde")]
-#[test]
-fn marker2_scale_serialization_preserves_opt_in_and_legacy_defaults() {
-    assert_eq!(RenderOptions::default().marker2_output_scale, None);
-    let mut legacy = serde_json::to_value(RenderOptions::default()).unwrap();
-    legacy
-        .as_object_mut()
-        .unwrap()
-        .remove("marker2_output_scale");
-    assert_eq!(
-        serde_json::from_value::<RenderOptions>(legacy)
-            .unwrap()
-            .marker2_output_scale,
-        None
-    );
-    for scale in [None, Some(2), Some(3)] {
-        let serialized = serde_json::to_value(opts(scale)).unwrap();
-        assert_eq!(serialized["marker2_output_scale"], serde_json::json!(scale));
-        let decoded: RenderOptions = serde_json::from_value(serialized).unwrap();
-        assert_eq!(decoded.marker2_output_scale, scale);
-    }
-}
 #[test]
 fn marker2_guard_replay_slice_and_invalid() {
     let original = stroke();

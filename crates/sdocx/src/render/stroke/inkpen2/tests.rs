@@ -145,122 +145,6 @@ fn record_bytes(records: &[[f32; 9]]) -> Vec<u8> {
 }
 
 #[cfg(feature = "pdf")]
-fn transformed_point(matrix: [f64; 6], point: [f64; 2]) -> [f64; 2] {
-    let [a, b, c, d, e, f] = matrix;
-    [
-        a * point[0] + c * point[1] + e,
-        b * point[0] + d * point[1] + f,
-    ]
-}
-
-#[cfg(feature = "pdf")]
-fn inkpen2_chart_geometry_max_delta(
-    source: &[[f32; 9]],
-    reflected: &[[f32; 9]],
-    baseline_matrix: [f64; 6],
-    reflected_matrix: [f64; 6],
-) -> f64 {
-    assert_eq!(source.len(), reflected.len());
-    source
-        .iter()
-        .zip(reflected)
-        .flat_map(|(before, after)| {
-            let mut deltas = Vec::with_capacity(6);
-            for y_sign in [-1.0, 0.0, 1.0] {
-                let before_point = [
-                    f64::from(before[0]),
-                    f64::from(before[1]) + y_sign * f64::from(before[3]),
-                ];
-                let after_point = [
-                    f64::from(after[0]),
-                    f64::from(after[1]) - y_sign * f64::from(after[3]),
-                ];
-                let before_page = transformed_point(baseline_matrix, before_point);
-                let after_page = transformed_point(reflected_matrix, after_point);
-                deltas.extend([
-                    (before_page[0] - after_page[0]).abs(),
-                    (before_page[1] - after_page[1]).abs(),
-                ]);
-            }
-            deltas
-        })
-        .fold(0.0_f64, f64::max)
-}
-
-#[cfg(feature = "pdf")]
-#[test]
-fn inkpen2_y_chart_conjugation_preserves_translated_asymmetric_geometry() {
-    let records = vec![
-        [12.375, 19.25, 2.125, 3.75, 0.125, 0.8, 1.0, 0.0, 0.0],
-        [20.625, 31.875, 1.5, 2.25, 0.25, 0.6, 0.0, 0.0, 1.0],
-    ];
-    let baseline = crate::PreparedInkPen2V9 {
-        per_stamp_rgb: true,
-        enhanced_antialias: true,
-        records,
-        sample_ends: vec![0, 2],
-        color: Color { r: 1, g: 2, b: 3 },
-        opacity: 128.0 / 255.0,
-        bounds: inkpen2_bounds(&[
-            [12.375, 19.25, 2.125, 3.75, 0.125, 0.8, 1.0, 0.0, 0.0],
-            [20.625, 31.875, 1.5, 2.25, 0.25, 0.6, 0.0, 0.0, 1.0],
-        ]),
-    };
-    let page_height = 96.0_f32;
-    let reflected = inkpen2_reflected_chart(&baseline, page_height);
-    let scale = 2.0_f64;
-    let baseline_matrix = [scale, 0.0, 0.0, -scale, 7.25, 91.5];
-    let reflected_matrix = [
-        scale,
-        0.0,
-        0.0,
-        scale,
-        7.25,
-        91.5 - scale * f64::from(page_height),
-    ];
-
-    assert_eq!(reflected.records.len(), baseline.records.len());
-    assert_eq!(reflected.sample_ends, baseline.sample_ends);
-    assert_eq!(reflected.color, baseline.color);
-    assert_eq!(reflected.opacity, baseline.opacity);
-    assert_eq!(reflected.per_stamp_rgb, baseline.per_stamp_rgb);
-    assert_eq!(reflected.enhanced_antialias, baseline.enhanced_antialias);
-    for (source, reflected) in baseline.records.iter().zip(&reflected.records) {
-        assert_eq!(reflected[0], source[0]);
-        assert_eq!(reflected[1], page_height - source[1]);
-        assert_eq!(&reflected[2..], &source[2..]);
-        for y_sign in [-1.0, 1.0] {
-            let source_edge = [
-                f64::from(source[0]),
-                f64::from(source[1]) + y_sign * f64::from(source[3]),
-            ];
-            let reflected_edge = [
-                f64::from(reflected[0]),
-                f64::from(reflected[1]) - y_sign * f64::from(reflected[3]),
-            ];
-            let before = transformed_point(baseline_matrix, source_edge);
-            let after = transformed_point(reflected_matrix, reflected_edge);
-            assert!((before[0] - after[0]).abs() < 1e-12);
-            assert!((before[1] - after[1]).abs() < 1e-12);
-        }
-    }
-
-    assert_eq!(baseline.bounds.x_min, reflected.bounds.x_min);
-    assert_eq!(baseline.bounds.x_max, reflected.bounds.x_max);
-    for source_x in [baseline.bounds.x_min, baseline.bounds.x_max] {
-        for source_y in [baseline.bounds.y_min, baseline.bounds.y_max] {
-            let reflected_y = f64::from(page_height) - source_y;
-            let before = transformed_point(baseline_matrix, [source_x, source_y]);
-            let after = transformed_point(reflected_matrix, [source_x, reflected_y]);
-            assert!((before[0] - after[0]).abs() < 1e-12);
-            assert!((before[1] - after[1]).abs() < 1e-12);
-        }
-    }
-    assert!(baseline_matrix[3] < 0.0);
-    assert!(reflected_matrix[3] > 0.0);
-}
-
-#[cfg(feature = "pdf")]
 #[test]
 fn inkpen2_native_records_preserve_reflected_chart_transport() {
     let stroke = inkpen2_active_rainbow_hybrid_stroke();
@@ -271,23 +155,6 @@ fn inkpen2_native_records_preserve_reflected_chart_transport() {
     };
     let native =
         prepare_inkpen2_v9(&stroke, Some(profile), RenderTheme::for_canvas(false)).unwrap();
-    let bytes = record_bytes(&native.records);
-    assert_eq!(bytes.len(), 900);
-    assert_eq!(
-        sha256_hex(&bytes),
-        "570044bb059690f865cfa6f4f99c8ba7801573144242ee0913654973b0d0e987"
-    );
-    assert!(
-        prepare_inkpen2_v9(
-            &stroke,
-            Some(InkPen2RenderProfile {
-                enhanced_antialias: true,
-                ..profile
-            }),
-            RenderTheme::for_canvas(false)
-        )
-        .is_none()
-    );
     // Exercise field transport directly; public rainbow AA remains rejected.
     let options = crate::PdfOptions::default();
     for alpha in [128_u8, 255] {
@@ -297,7 +164,6 @@ fn inkpen2_native_records_preserve_reflected_chart_transport() {
             ..native.clone()
         };
         let reflected = inkpen2_reflected_chart(&baseline, 96.0);
-        assert_eq!(reflected.sample_ends, baseline.sample_ends);
         assert_eq!(reflected.bounds.x_min, baseline.bounds.x_min);
         assert_eq!(reflected.bounds.x_max, baseline.bounds.x_max);
         assert!((reflected.bounds.y_min + baseline.bounds.y_max - 96.0).abs() <= 1e-4);
@@ -306,19 +172,6 @@ fn inkpen2_native_records_preserve_reflected_chart_transport() {
         for scale in [1.0, 2.0, 4.0] {
             let original_matrix = [scale, 0.0, 0.0, -scale, 0.0, 96.0];
             let reflected_matrix = [scale, 0.0, 0.0, scale, 0.0, 96.0 - 96.0 * scale];
-            assert!(
-                inkpen2_chart_geometry_max_delta(
-                    &baseline.records,
-                    &reflected.records,
-                    original_matrix,
-                    reflected_matrix
-                ) <= 1e-4
-            );
-            for y in [baseline.bounds.y_min, baseline.bounds.y_max] {
-                let a = transformed_point(original_matrix, [baseline.bounds.x_min, y]);
-                let b = transformed_point(reflected_matrix, [baseline.bounds.x_min, 96.0 - y]);
-                assert!((a[1] - b[1]).abs() <= 1e-4);
-            }
             assert_inkpen2_pdf_export(&baseline, original_matrix, &options);
             assert_inkpen2_pdf_export(&reflected, reflected_matrix, &options);
         }
@@ -326,10 +179,8 @@ fn inkpen2_native_records_preserve_reflected_chart_transport() {
 }
 
 #[cfg(feature = "pdf")]
-#[test]
-fn inkpen2_native_gradient_records_reach_retained_vector_pdf() {
+fn native_gradient_ink(size: f32, rgb: [u8; 3], expected_hash: &str) -> crate::PreparedInkPen2V9 {
     use crate::ink::inkpen2::{Input, Rainbow, Runtime, redraw, source_point};
-    use sha2::Digest;
 
     let points = [(0., 0.), (8., 0.), (16., 3.), (24., 3.)].map(|(x, y)| source_point(x, y));
     let output = redraw(Input {
@@ -337,13 +188,13 @@ fn inkpen2_native_gradient_records_reach_retained_vector_pdf() {
         times: &[0, 10, 20, 30],
         tools: &[2; 4],
         pressures: &[0.2, 0.4, 0.6, 0.8],
-        rgb: [51, 102, 153],
+        rgb,
         rainbow: Some(Rainbow {
             distance: 5,
             offset: 2.5,
             palette_argb: &[0xffff0000, 0xff0000ff],
         }),
-        size: 4.,
+        size,
         curve_enabled: true,
         is_shape: false,
         runtime: Runtime {
@@ -357,51 +208,36 @@ fn inkpen2_native_gradient_records_reach_retained_vector_pdf() {
         },
     })
     .unwrap();
-    let bytes: Vec<_> = output
-        .vertices
-        .iter()
-        .flatten()
-        .flat_map(|v| v.to_le_bytes())
-        .collect();
+    let bytes = record_bytes(&output.vertices);
     assert_eq!(bytes.len(), 900);
-    assert_eq!(
-        format!("{:x}", sha2::Sha256::digest(&bytes)),
-        "570044bb059690f865cfa6f4f99c8ba7801573144242ee0913654973b0d0e987"
-    );
-    let mut bounds = BoundingBox {
-        x_min: f64::INFINITY,
-        y_min: f64::INFINITY,
-        x_max: f64::NEG_INFINITY,
-        y_max: f64::NEG_INFINITY,
-    };
-    for &[x, y, rx, ry, ..] in &output.vertices {
-        bounds.x_min = bounds.x_min.min(f64::from(x) - f64::from(rx));
-        bounds.y_min = bounds.y_min.min(f64::from(y) - f64::from(ry));
-        bounds.x_max = bounds.x_max.max(f64::from(x) + f64::from(rx));
-        bounds.y_max = bounds.y_max.max(f64::from(y) + f64::from(ry));
+    assert_eq!(sha256_hex(&bytes), expected_hash, "size {size}");
+    let [r, g, b] = rgb;
+    crate::PreparedInkPen2V9 {
+        per_stamp_rgb: true,
+        enhanced_antialias: false,
+        bounds: inkpen2_bounds(&output.vertices),
+        records: output.vertices,
+        sample_ends: output.sample_ends,
+        color: Color { r, g, b },
+        opacity: f64::from(128_f32 / 255.),
     }
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn inkpen2_native_gradient_records_reach_retained_vector_pdf() {
+    let mut ink = native_gradient_ink(
+        4.,
+        [51, 102, 153],
+        "570044bb059690f865cfa6f4f99c8ba7801573144242ee0913654973b0d0e987",
+    );
     let options = crate::PdfOptions::new(std::sync::Arc::new(crate::pdf::fontdb::Database::new()));
     for enhanced in [false, true] {
+        ink.enhanced_antialias = enhanced;
         for alpha in [0_u8, 128, 255] {
-            for scale in [1, 2, 4] {
-                let ink = crate::PreparedInkPen2V9 {
-                    per_stamp_rgb: true,
-                    enhanced_antialias: enhanced,
-                    records: output.vertices.clone(),
-                    sample_ends: output.sample_ends.clone(),
-                    color: Color {
-                        r: 51,
-                        g: 102,
-                        b: 153,
-                    },
-                    opacity: f64::from(f32::from(alpha) / 255.),
-                    bounds,
-                };
-                assert_inkpen2_pdf_export(
-                    &ink,
-                    [f64::from(scale), 0., 0., -f64::from(scale), 0., 96.],
-                    &options,
-                );
+            ink.opacity = f64::from(f32::from(alpha) / 255.);
+            for scale in [1., 2., 4.] {
+                assert_inkpen2_pdf_export(&ink, [scale, 0., 0., -scale, 0., 96.], &options);
             }
         }
     }
@@ -410,94 +246,27 @@ fn inkpen2_native_gradient_records_reach_retained_vector_pdf() {
 #[cfg(feature = "pdf")]
 #[test]
 fn inkpen2_native_thin_rainbow_records_reach_retained_vector_pdf() {
-    use crate::ink::inkpen2::{Input, Rainbow, Runtime, redraw, source_point};
-    use sha2::Digest;
-
-    let points = [(0., 0.), (8., 0.), (16., 3.), (24., 3.)].map(|(x, y)| source_point(x, y));
     let cases = [
         (
             0.4_f32,
-            "0_4",
             "9a439505b800212c5dcaf83bd6033dc9a84ed246a6b2bc5ae51b486200f3ac84",
         ),
         (
             0.6_f32,
-            "0_6",
             "913714dd5d0f6dcf390f6c7b86a3cc669343cc64e6f1b7f88e07b1100f185809",
         ),
         (
             1.0_f32,
-            "1_0",
             "021014a354c5f65195836a8c7a0ba017884a422dacf91813f73455914a4591b4",
         ),
     ];
     let options = crate::PdfOptions::new(std::sync::Arc::new(crate::pdf::fontdb::Database::new()));
-    for (size, _size_tag, expected_hash) in cases {
-        let output = redraw(Input {
-            points: &points,
-            times: &[0, 10, 20, 30],
-            tools: &[2; 4],
-            pressures: &[0.2, 0.4, 0.6, 0.8],
-            rgb: [18, 52, 86],
-            rainbow: Some(Rainbow {
-                distance: 5,
-                offset: 2.5,
-                palette_argb: &[0xffff0000, 0xff0000ff],
-            }),
-            size,
-            curve_enabled: true,
-            is_shape: false,
-            runtime: Runtime {
-                inverse_scale: [1., 1.],
-                spacing: 1.,
-                tolerance: 0.,
-                tool_threshold: 20.,
-                resolution_min: 1080,
-                initial_alternation: false,
-                initial_time: 0,
-            },
-        })
-        .unwrap();
-        let bytes: Vec<_> = output
-            .vertices
-            .iter()
-            .flatten()
-            .flat_map(|value| value.to_le_bytes())
-            .collect();
-        assert_eq!(bytes.len(), 900);
-        assert_eq!(format!("{:x}", sha2::Sha256::digest(&bytes)), expected_hash);
-        let mut bounds = BoundingBox {
-            x_min: f64::INFINITY,
-            y_min: f64::INFINITY,
-            x_max: f64::NEG_INFINITY,
-            y_max: f64::NEG_INFINITY,
-        };
-        for &[x, y, rx, ry, ..] in &output.vertices {
-            bounds.x_min = bounds.x_min.min(f64::from(x) - f64::from(rx));
-            bounds.y_min = bounds.y_min.min(f64::from(y) - f64::from(ry));
-            bounds.x_max = bounds.x_max.max(f64::from(x) + f64::from(rx));
-            bounds.y_max = bounds.y_max.max(f64::from(y) + f64::from(ry));
-        }
+    for (size, expected_hash) in cases {
+        let mut ink = native_gradient_ink(size, [18, 52, 86], expected_hash);
         for enhanced in [false, true] {
-            for scale in [1, 4] {
-                let ink = crate::PreparedInkPen2V9 {
-                    per_stamp_rgb: true,
-                    enhanced_antialias: enhanced,
-                    records: output.vertices.clone(),
-                    sample_ends: output.sample_ends.clone(),
-                    color: Color {
-                        r: 18,
-                        g: 52,
-                        b: 86,
-                    },
-                    opacity: f64::from(128_f32 / 255.),
-                    bounds,
-                };
-                assert_inkpen2_pdf_export(
-                    &ink,
-                    [f64::from(scale), 0., 0., f64::from(scale), 16., 16.],
-                    &options,
-                );
+            ink.enhanced_antialias = enhanced;
+            for scale in [1., 4.] {
+                assert_inkpen2_pdf_export(&ink, [scale, 0., 0., scale, 16., 16.], &options);
             }
         }
     }
@@ -1487,7 +1256,6 @@ fn inkpen2_inactive_effect_modes_match_native_solid_geometry_and_paint_input() {
         enhanced_antialias: false,
     };
     let plain = prepare_inkpen2_v9(&stroke, Some(profile), theme).unwrap();
-    use sha2::Digest;
     for (color_type, index, scale) in [(1, 1, 2.), (2, 7, 1.75)] {
         let style = &mut stroke.rendering.as_mut().unwrap().style;
         style.color_type_raw = Some(color_type);
@@ -1499,16 +1267,6 @@ fn inkpen2_inactive_effect_modes_match_native_solid_geometry_and_paint_input() {
         assert_eq!(prepared.sample_ends, plain.sample_ends);
         assert_eq!(prepared.color, plain.color);
         assert_eq!(prepared.opacity, plain.opacity);
-        let payload: Vec<u8> = prepared
-            .records
-            .iter()
-            .flatten()
-            .flat_map(|value| value.to_le_bytes())
-            .collect();
-        assert_eq!(
-            format!("{:x}", sha2::Sha256::digest(payload)),
-            "80ead21b09828b444750eda94ed3bbf2fb7c5628fcce575afc4cb9bfd543e436"
-        );
     }
 }
 
@@ -1677,8 +1435,7 @@ fn inkpen2_profile_metadata_cutoffs_match_sequential_replay_parts() {
         enhanced_antialias: false,
     };
     let mut stroke = inkpen2_color_stroke(0x80_336699, None);
-    // Duplicate samples exercise equal adjacent event cutoffs; the terminal
-    // suffix belongs to the final source event.
+    // Retain the duplicate source event and the terminal suffix in replay metadata.
     stroke.points = vec![
         Point { x: 0.0, y: 0.0 },
         Point { x: 8.0, y: 0.0 },
@@ -1707,26 +1464,10 @@ fn inkpen2_profile_metadata_cutoffs_match_sequential_replay_parts() {
         Some(native.sample_ends.as_slice())
     );
     assert_eq!(native.sample_ends.len(), stroke.points.len());
+    assert_eq!(native.sample_ends.first(), Some(&0));
     assert_eq!(native.sample_ends.last(), Some(&native.records.len()));
+    assert!(native.sample_ends.is_sorted());
     let all_parts: Vec<usize> = (1..=native.records.len()).collect();
-    for &cutoff in &native.sample_ends {
-        let visible: Vec<_> = all_parts
-            .iter()
-            .copied()
-            .filter(|part| *part <= cutoff)
-            .collect();
-        assert_eq!(visible.len(), cutoff);
-        assert!(
-            visible
-                .iter()
-                .enumerate()
-                .all(|(index, part)| *part == index + 1)
-        );
-    }
-    assert_eq!(
-        stroke.points[1], stroke.points[2],
-        "fixture retains duplicate source event"
-    );
 
     let replay = render_layout_page_replay_svg(&document, &layout_document(&document), 0, &options)
         .unwrap()

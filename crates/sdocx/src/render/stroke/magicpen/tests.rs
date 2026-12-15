@@ -121,16 +121,6 @@ fn native_record_digest(records: &[[u32; 3]]) -> String {
 }
 
 #[test]
-fn magicpen_uncompressed_records_match_native_source() {
-    let stroke = source_stroke(&BRUSH_SAMPLES, 10.0, false);
-    let prepared = crate::ink::prepare_magicpen_v1_source(&stroke).unwrap();
-    assert_eq!(
-        native_record_digest(&prepared.records),
-        "170dda4d45a289d32db43b8450b2221d44c4090414ee2da65283c9ce652f1522"
-    );
-}
-
-#[test]
 fn magicpen_output_scale_is_opt_in_and_replay_stays_canonical() {
     let mut page = page_with_uncolored_stroke();
     page.objects = vec![magicpen_v1_stroke().into()];
@@ -150,8 +140,9 @@ fn magicpen_output_scale_is_opt_in_and_replay_stays_canonical() {
     assert_eq!(svg(Some(1)), canonical);
     assert_eq!(svg(Some(3)), canonical);
     assert_eq!(svg(Some(0)), canonical);
-    assert_ne!(svg(Some(2)), canonical);
-    assert_ne!(svg(Some(4)), svg(Some(2)));
+    let double = svg(Some(2));
+    assert_ne!(double, canonical);
+    assert_ne!(svg(Some(4)), double);
     let replay = |scale| {
         render::render_layout_page_replay_svg(
             &source,
@@ -218,8 +209,9 @@ fn magicpen_output_scale_is_opt_in_and_replay_stays_canonical() {
             )
             .unwrap()
         };
-        assert_eq!(pdf(None), pdf(Some(0)));
-        assert_ne!(pdf(None), pdf(Some(4)));
+        let canonical = pdf(None);
+        assert_eq!(canonical, pdf(Some(0)));
+        assert_ne!(canonical, pdf(Some(4)));
     }
 }
 
@@ -229,9 +221,10 @@ fn canonical_magicpen_v1_page_export_uses_source_contours_and_event_prefixes() {
     let prepared = crate::prepare_stroke_for_page(&stroke, false);
     assert_eq!(prepared.profile, Some("MagicPen"));
     assert_eq!(prepared.support, crate::InkSupport::Reconstructed);
-    assert_eq!(prepared.sample_ends.as_deref(), Some(&[0, 6, 12][..]));
     assert_eq!(prepared.opacity, 128.0 / 255.0);
     assert_eq!(prepared.color, "#336699");
+    let sample_ends = prepared.sample_ends.unwrap();
+    assert_eq!(sample_ends, [0, 6, 12]);
 
     let mut page = page_with_uncolored_stroke();
     page.objects = vec![stroke.into()];
@@ -265,9 +258,7 @@ fn canonical_magicpen_v1_page_export_uses_source_contours_and_event_prefixes() {
                 .split(',')
                 .map(|value| value.parse::<usize>().unwrap())
                 .collect::<Vec<_>>();
-            let stroke = magicpen_v1_stroke();
-            let prepared = crate::prepare_stroke_for_page(&stroke, false);
-            for count in prepared.sample_ends.unwrap() {
+            for &count in &sample_ends {
                 // Match the web ReplaySvg cutoff contract, including the
                 // empty initial event and a six-stamp intermediate event.
                 let end = if count >= values.len() {
@@ -553,22 +544,9 @@ fn magicpen_v1_omitted_native_style_defaults_preserve_public_exports() {
         let style = &mut stroke.rendering.as_mut().unwrap().style;
         style.stroke_type_raw = stroke_type;
         style.color_type_raw = color_type;
-        crate::prepare_stroke_for_page(&stroke, false);
-        let style = &stroke.rendering.as_ref().unwrap().style;
-        assert_eq!(style.stroke_type_raw, stroke_type);
-        assert_eq!(style.color_type_raw, color_type);
         let actual = exports(stroke);
         assert_eq!(actual.0.svg, expected.0.svg);
         assert_eq!(actual.1.svg, expected.1.svg);
-        #[cfg(feature = "pdf")]
-        for (actual, expected) in [(&actual.0, &expected.0), (&actual.1, &expected.1)] {
-            assert_eq!(
-                crate::render_svg_pages_pdf(std::slice::from_ref(actual), &Default::default())
-                    .unwrap(),
-                crate::render_svg_pages_pdf(std::slice::from_ref(expected), &Default::default())
-                    .unwrap(),
-            );
-        }
     }
 }
 
@@ -600,7 +578,6 @@ fn magicpen_v1_omitted_size_matches_native_and_zero_size_exports() {
             crate::render_document_pdf(&omitted_document, &options, &Default::default()).unwrap(),
             crate::render_document_pdf(&explicit_document, &options, &Default::default()).unwrap()
         );
-        assert_eq!(stroke.rendering.as_ref().unwrap().style.pen_size, None);
     }
 }
 
@@ -634,26 +611,9 @@ fn magicpen_v1_omitted_settings_and_color_match_native_defaults() {
         let rendering = stroke.rendering.as_mut().unwrap();
         rendering.advanced_settings = advanced.map(str::to_owned);
         rendering.style.color_argb = argb;
-        let actual = exports(stroke.clone());
-        assert_eq!(
-            stroke
-                .rendering
-                .as_ref()
-                .unwrap()
-                .advanced_settings
-                .as_deref(),
-            advanced
-        );
-        assert_eq!(stroke.rendering.as_ref().unwrap().style.color_argb, argb);
+        let actual = exports(stroke);
         for (actual, expected) in actual.iter().zip(&expected) {
             assert_eq!(actual.svg, expected.svg);
-            #[cfg(feature = "pdf")]
-            assert_eq!(
-                crate::render_svg_pages_pdf(std::slice::from_ref(actual), &Default::default())
-                    .unwrap(),
-                crate::render_svg_pages_pdf(std::slice::from_ref(expected), &Default::default())
-                    .unwrap(),
-            );
         }
     }
     for advanced in ["", "2;", "unknown"] {

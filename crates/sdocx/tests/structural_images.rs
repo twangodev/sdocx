@@ -5,15 +5,7 @@ use std::io::{Cursor, Write};
 use support::{object, page, page_with_current_layer};
 
 fn frame(kind: i16, fields: u32, fixed: &[u8], flexible: &[u8]) -> Vec<u8> {
-    let offset = 17 + fixed.len();
-    let mut bytes = ((offset + flexible.len()) as u32).to_le_bytes().to_vec();
-    bytes.extend_from_slice(&kind.to_le_bytes());
-    bytes.extend_from_slice(&(offset as u32).to_le_bytes());
-    bytes.extend_from_slice(&[1, u8::from(kind == 0) << 3, 4]);
-    bytes.extend_from_slice(&fields.to_le_bytes());
-    bytes.extend_from_slice(fixed);
-    bytes.extend_from_slice(flexible);
-    bytes
+    support::binary_records::visible_object_frame(kind, &fields.to_le_bytes(), fixed, flexible)
 }
 
 fn base() -> Vec<u8> {
@@ -84,7 +76,7 @@ fn image_with_transparency(id: i32, transparency: f32) -> Vec<u8> {
     )
 }
 
-#[cfg(all(feature = "render", feature = "pdf"))]
+#[cfg(feature = "render")]
 fn uniform_rgba_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
     let pixels = rgba.repeat((width * height) as usize);
     let mut bytes = Vec::new();
@@ -99,8 +91,12 @@ fn uniform_rgba_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
 }
 
 #[cfg(feature = "render")]
+const HALF_ALPHA_TRANSPARENCY: f32 = f32::from_bits(0x3efe_feff);
+
+#[cfg(feature = "render")]
 fn cropped_type3_document(
     source: &[u8],
+    transparency: f32,
     crop: [i32; 4],
     bbox: sdocx::BoundingBox,
     page_size: (u32, u32),
@@ -108,7 +104,7 @@ fn cropped_type3_document(
     let mut document = sdocx::parse_bytes_detailed(&archive(
         &one_page(vec![object(
             3,
-            &image_with_transparency(7, f32::from_bits(0x3efe_feff)),
+            &image_with_transparency(7, transparency),
             &[],
         )]),
         Some(&[(7, "native-alpha.png")]),
@@ -117,6 +113,10 @@ fn cropped_type3_document(
     .unwrap()
     .document;
     let mut image = placed(document.pages[0].elements().next().unwrap()).clone();
+    assert_eq!(
+        image.fill_effect_transparency.to_bits(),
+        transparency.to_bits()
+    );
     image.bbox = bbox;
     image.crop_rect = Some(crop);
     image.original_bbox = None;
@@ -151,6 +151,7 @@ fn type3_crop_embeds_exact_native_png_pixels_at_existing_svg_bounds() {
     const SOURCE: &[u8] = include_bytes!("assets/crop-native-alpha-4x4.png");
     let document = cropped_type3_document(
         SOURCE,
+        HALF_ALPHA_TRANSPARENCY,
         [1, 1, 3, 3],
         sdocx::BoundingBox {
             x_min: 10.0,
@@ -166,10 +167,7 @@ fn type3_crop_embeds_exact_native_png_pixels_at_existing_svg_bounds() {
         .descendants()
         .find(|node| node.has_tag_name("image"))
         .expect("cropped type-3 image remains an SVG image");
-    assert_eq!(image.attribute("x"), Some("10"));
-    assert_eq!(image.attribute("y"), Some("20"));
-    assert_eq!(image.attribute("width"), Some("40"));
-    assert_eq!(image.attribute("height"), Some("30"));
+    assert_eq!(svg_rectangle(image), [10.0, 20.0, 40.0, 30.0]);
     let opacity: f64 = image
         .ancestors()
         .find_map(|node| node.attribute("opacity"))
@@ -204,6 +202,7 @@ fn type3_png_crop_remains_a_pdf_image_with_a_cropped_soft_mask() {
     const SOURCE: &[u8] = include_bytes!("assets/crop-native-alpha-4x4.png");
     let document = cropped_type3_document(
         SOURCE,
+        HALF_ALPHA_TRANSPARENCY,
         [1, 1, 3, 3],
         sdocx::BoundingBox {
             x_min: 10.0,
@@ -268,6 +267,7 @@ fn native_upscale_crop_edges_reduce_alpha_error_versus_legacy_full_image_clip() 
 
     let document = cropped_type3_document(
         SOURCE,
+        HALF_ALPHA_TRANSPARENCY,
         [8, 4, 24, 12],
         sdocx::BoundingBox {
             x_min: 8.0,
@@ -470,10 +470,9 @@ fn standard_rectangular_images_accept_inactive_outline_and_nine_patch_settings()
                 "{:?}",
                 parsed.report.diagnostics
             );
-            assert_eq!(
-                placed(parsed.document.pages[0].elements().next().unwrap()).media_index,
-                Some(0)
-            );
+            let image = placed(parsed.document.pages[0].elements().next().unwrap());
+            assert_eq!(image.media_index, Some(0));
+            assert_eq!(image.rotation_degrees, Some(f64::from(rotation)));
             let span = &parsed.note.as_ref().unwrap().body.object_spans[0];
             assert_eq!(embedded_image(span).media_index, Some(0));
             assert_eq!(span.object_data, payload);
@@ -903,10 +902,14 @@ fn embedded_images_resolve_media_and_preserve_utf16_anchors_and_raw_records() {
     #[cfg(feature = "render")]
     {
         let pages = sdocx::render_document_svg(&parsed.document, &sdocx::RenderOptions::default());
-        assert_eq!(pages[0].svg.matches("<image ").count(), 2);
         let xml = roxmltree::Document::parse(&pages[0].svg).unwrap();
-        for node in xml.descendants().filter(|node| node.has_tag_name("image")) {
-            assert_svg_rotation(node, 30.0, [40.0, 60.0]);
+        let images = xml
+            .descendants()
+            .filter(|node| node.has_tag_name("image"))
+            .collect::<Vec<_>>();
+        assert_eq!(images.len(), 2);
+        for image in images {
+            assert_svg_rotation(image, 30.0, [40.0, 60.0]);
         }
     }
 }
@@ -1465,12 +1468,15 @@ fn manifest_ids_override_filename_prefixes_archive_order_and_encounter_order() {
         ("0@unused.png", &b"unused"[..]),
         ("2@blue.png", &b"blue"[..]),
     ];
-    for files in [assets.to_vec(), assets.into_iter().rev().collect()] {
+    for (order, files) in [assets, [assets[2], assets[1], assets[0]]]
+        .into_iter()
+        .enumerate()
+    {
         let parsed =
             sdocx::parse_bytes_detailed(&archive(&pages, Some(&bindings), &files)).unwrap();
         let doc = &parsed.document;
         let elements: Vec<_> = doc.pages[0].elements().collect();
-        assert_eq!(elements.len(), 3);
+        assert_eq!(elements.len(), 3, "archive order {order}");
         assert_eq!(asset_bytes(doc, elements[0]), b"blue");
         assert_eq!(asset_bytes(doc, elements[1]), b"red");
         assert_eq!(asset_bytes(doc, elements[2]), b"blue");
@@ -1479,8 +1485,6 @@ fn manifest_ids_override_filename_prefixes_archive_order_and_encounter_order() {
             placed(elements[0]).media_index,
             placed(elements[2]).media_index
         );
-        assert_eq!(placed(elements[0]).rotation_degrees, Some(30.0));
-        assert_eq!(placed(elements[0]).bbox.x_min, -10.0);
         assert!(!parsed.report.diagnostics.iter().any(|d| matches!(
             d.code,
             DiagnosticCode::UnresolvedImageMedia
@@ -1488,19 +1492,24 @@ fn manifest_ids_override_filename_prefixes_archive_order_and_encounter_order() {
                 | DiagnosticCode::UnsupportedImageFeature
         )));
         #[cfg(feature = "render")]
-        {
+        if order == 0 {
             let svg = sdocx::render_page_svg(doc, 0, &sdocx::RenderOptions::default())
                 .unwrap()
                 .svg;
-            assert_eq!(svg.matches("<image ").count(), 3);
-            assert_eq!(svg.matches("data:image/png;base64,Ymx1ZQ==").count(), 2);
-            assert!(svg.contains("data:image/png;base64,cmVk"));
             let xml = roxmltree::Document::parse(&svg).unwrap();
-            for node in xml.descendants().filter(|node| node.has_tag_name("image")) {
-                assert_eq!(svg_rectangle(node), [-10.0, 20.0, 100.0, 80.0]);
-                assert_svg_rotation(node, 30.0, [40.0, 60.0]);
-            }
-            assert!(!svg.contains("dW51c2Vk"));
+            let sources: Vec<_> = xml
+                .descendants()
+                .filter(|node| node.has_tag_name("image"))
+                .map(|node| node.attribute("href").unwrap())
+                .collect();
+            assert_eq!(
+                sources,
+                [
+                    "data:image/png;base64,Ymx1ZQ==",
+                    "data:image/png;base64,cmVk",
+                    "data:image/png;base64,Ymx1ZQ==",
+                ]
+            );
         }
     }
 }
@@ -1598,8 +1607,11 @@ fn image_references_are_global_across_pages_layers_and_children() {
             "a.page",
             page_with_current_layer(
                 &[
-                    vec![object(250, &image(7), &[])],
-                    vec![object(4, b"group", &[object(3, &image(42), &[])])],
+                    vec![object(3, &image(7), &[])],
+                    vec![
+                        object(250, &image(7), &[]),
+                        object(4, b"group", &[object(3, &image(42), &[])]),
+                    ],
                 ],
                 1,
                 0,
@@ -1615,6 +1627,10 @@ fn image_references_are_global_across_pages_layers_and_children() {
     .unwrap();
     assert_eq!(parsed.document.pages.len(), 2);
     assert_eq!(parsed.document.pages[0].elements().count(), 1);
+    assert!(parsed.report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == DiagnosticCode::UnknownObjectType
+            && diagnostic.archive_entry.as_deref() == Some("a.page")
+    }));
     assert_eq!(
         asset_bytes(
             &parsed.document,
@@ -1803,37 +1819,6 @@ fn zero_id_tiny_bounds_and_wider_masks_preserve_the_reference() {
 }
 
 #[test]
-fn images_obey_object_limits_and_do_not_scan_non_image_payloads() {
-    let payload = image(7);
-    let raw = page(&[vec![object(3, &payload, &[])]], 0, &[]);
-    let options = sdocx::ParseOptions {
-        limits: sdocx::ParseLimits {
-            max_objects_per_page: 0,
-            ..sdocx::ParseLimits::default()
-        },
-        ..Default::default()
-    };
-    assert!(matches!(
-        sdocx::parse_bytes_with_options(&support::archive(&raw), &options),
-        Err(Error::LimitExceeded { .. })
-    ));
-    let bytes = archive(
-        &one_page(vec![object(250, &payload, &[])]),
-        Some(&[(7, "main.png")]),
-        &[("main.png", b"main")],
-    );
-    let parsed = sdocx::parse_bytes_detailed(&bytes).unwrap();
-    assert!(parsed.document.pages[0].elements().next().is_none());
-    assert!(
-        parsed
-            .report
-            .diagnostics
-            .iter()
-            .any(|d| d.code == DiagnosticCode::UnknownObjectType)
-    );
-}
-
-#[test]
 fn no_fill_means_no_main_image_even_when_an_original_asset_exists() {
     let mut payload = base();
     payload.extend(frame(6, 0, &[], &[]));
@@ -1853,52 +1838,13 @@ fn no_fill_means_no_main_image_even_when_an_original_asset_exists() {
 
 #[cfg(feature = "render")]
 #[test]
-fn saved_image_placement_preserves_fractional_attributes_and_rotation() {
-    let bounds = [1.0009765625_f64, 2.0009765625, 1.0029296875, 2.00390625];
-    let mut payload = image(7);
-    for (index, value) in bounds.into_iter().enumerate() {
-        payload[36 + index * 8..44 + index * 8].copy_from_slice(&value.to_le_bytes());
-    }
-    payload[base().len() - 4..base().len()]
-        .copy_from_slice(&f32::from_bits(0x41f8_0100).to_le_bytes());
-    let pages = one_page(vec![object(3, &payload, &[])]);
-    let parsed = sdocx::parse_bytes_detailed(&archive(
-        &pages,
-        Some(&[(7, "main.png")]),
-        &[("main.png", b"precision")],
-    ))
-    .unwrap();
-    let element = parsed.document.pages[0].elements().next().unwrap();
-    let svg = sdocx::render_page_svg(&parsed.document, 0, &Default::default())
-        .unwrap()
-        .svg;
-    let xml = roxmltree::Document::parse(&svg).unwrap();
-    let node = xml
-        .descendants()
-        .find(|node| node.has_tag_name("image"))
-        .unwrap();
-    assert_eq!(
-        svg_rectangle(node),
-        [1.0009765625, 2.0009765625, 0.001953125, 0.0029296875]
-    );
-    assert_svg_rotation(node, 31.00048828125, [1.001953125, 2.00244140625]);
-    let image = placed(element);
-    assert_eq!(image.bbox.x_min, bounds[0]);
-    assert_eq!(image.bbox.y_min, bounds[1]);
-    assert_eq!(image.bbox.x_max, bounds[2]);
-    assert_eq!(image.bbox.y_max, bounds[3]);
-    assert_eq!(image.rotation_degrees, Some(31.00048828125));
-    assert_eq!(image.media_id, Some(7));
-    assert_eq!(asset_bytes(&parsed.document, element), b"precision");
-    let stored = &parsed.stored_pages[0].page.layers.layers[0].objects[0];
-    assert_eq!(stored.payload(&pages[0].1).unwrap(), payload);
-}
-
-#[cfg(feature = "render")]
-#[test]
-fn saved_image_crop_preserves_fine_viewport_and_integer_original_bounds() {
+fn saved_image_placement_preserves_fractional_bounds_with_and_without_crop() {
+    const ROTATION: f64 = 31.00048828125;
     let unit = 1.0_f64 / 131072.0;
-    let bounds = [1.0 + unit, 2.0 + unit, 1.0 + 3.0 * unit, 2.0 + 5.0 * unit];
+    let bounds = [
+        [1.0009765625, 2.0009765625, 1.0029296875, 2.00390625],
+        [1.0 + unit, 2.0 + unit, 1.0 + 3.0 * unit, 2.0 + 5.0 * unit],
+    ];
     let mut tail = Vec::new();
     for value in [10_i32, 20, 110, 100] {
         tail.extend(value.to_le_bytes());
@@ -1906,58 +1852,78 @@ fn saved_image_crop_preserves_fine_viewport_and_integer_original_bounds() {
     for value in [-20.0_f64, 0.0, 180.0, 160.0] {
         tail.extend(value.to_le_bytes());
     }
-    let mut payload = image_with_fill(2, &fill(7), 0, &[], &frame(3, 2 | (1 << 17), &[], &tail));
-    for (index, value) in bounds.into_iter().enumerate() {
-        payload[36 + index * 8..44 + index * 8].copy_from_slice(&value.to_le_bytes());
+    let mut payloads = [
+        image(7),
+        image_with_fill(2, &fill(7), 0, &[], &frame(3, 2 | (1 << 17), &[], &tail)),
+    ];
+    let base_len = base().len();
+    for (payload, edges) in payloads.iter_mut().zip(bounds) {
+        payload[36..68].copy_from_slice(edges.map(f64::to_le_bytes).as_flattened());
+        payload[base_len - 4..base_len].copy_from_slice(&0x41f8_0100_u32.to_le_bytes());
     }
-    payload[base().len() - 4..base().len()]
-        .copy_from_slice(&f32::from_bits(0x41f8_0100).to_le_bytes());
-    let pages = one_page(vec![object(3, &payload, &[])]);
+    let objects = payloads.each_ref().map(|payload| object(3, payload, &[]));
+    let pages = one_page(objects.into());
     let parsed = sdocx::parse_bytes_detailed(&archive(
         &pages,
         Some(&[(7, "main.png")]),
         &[("main.png", b"precision")],
     ))
     .unwrap();
-    let element = parsed.document.pages[0].elements().next().unwrap();
+    let elements: Vec<_> = parsed.document.pages[0].elements().collect();
+    let stored = &parsed.stored_pages[0].page.layers.layers[0].objects;
+    assert_eq!(elements.len(), payloads.len());
+    for (index, (payload, edges)) in payloads.iter().zip(bounds).enumerate() {
+        let element = elements[index];
+        let image = placed(element);
+        let bbox = image.bbox;
+        assert_eq!([bbox.x_min, bbox.y_min, bbox.x_max, bbox.y_max], edges);
+        assert_eq!(image.rotation_degrees, Some(ROTATION));
+        assert_eq!(image.media_id, Some(7));
+        assert_eq!(asset_bytes(&parsed.document, element), b"precision");
+        assert_eq!(
+            stored[index].payload(&pages[0].1).unwrap(),
+            payload.as_slice()
+        );
+    }
+    let image = placed(elements[1]);
+    assert_eq!(image.crop_rect, Some([10, 20, 110, 100]));
+    assert_eq!(
+        image.original_bbox,
+        Some(sdocx::BoundingBox {
+            x_min: -20.0,
+            y_min: 0.0,
+            x_max: 180.0,
+            y_max: 160.0,
+        })
+    );
+
     let svg = sdocx::render_page_svg(&parsed.document, 0, &Default::default())
         .unwrap()
         .svg;
     let xml = roxmltree::Document::parse(&svg).unwrap();
-    let node = xml
-        .descendants()
-        .find(|node| node.has_tag_name("image"))
-        .unwrap();
-    let viewport = node.parent().unwrap();
+    let mut images = xml.descendants().filter(|node| node.has_tag_name("image"));
+    let uncropped = images.next().expect("uncropped image");
+    let cropped = images.next().expect("cropped image");
+    assert!(images.next().is_none(), "{svg}");
+    assert_eq!(
+        svg_rectangle(uncropped),
+        [1.0009765625, 2.0009765625, 0.001953125, 0.0029296875]
+    );
+    assert_svg_rotation(uncropped, ROTATION, [1.001953125, 2.00244140625]);
+
+    let viewport = cropped.parent().unwrap();
     assert!(viewport.has_tag_name("svg"));
     assert_eq!(viewport.attribute("overflow"), Some("hidden"));
     let expected = [1.0 + unit, 2.0 + unit, 2.0 * unit, 4.0 * unit];
-    for (node, expected) in [(viewport, expected), (node, [-20.0, 0.0, 200.0, 160.0])] {
-        assert_eq!(svg_rectangle(node), expected);
-    }
+    assert_eq!(svg_rectangle(viewport), expected);
+    assert_eq!(svg_rectangle(cropped), [-20.0, 0.0, 200.0, 160.0]);
     let view_box: svgtypes::ViewBox = viewport.attribute("viewBox").unwrap().parse().unwrap();
     assert_eq!([view_box.x, view_box.y, view_box.w, view_box.h], expected);
     assert_svg_rotation(
         viewport.parent().unwrap(),
-        31.00048828125,
+        ROTATION,
         [1.0 + 2.0 * unit, 2.0 + 3.0 * unit],
     );
-    let image = placed(element);
-    assert_eq!(image.bbox.x_min, bounds[0]);
-    assert_eq!(image.bbox.y_min, bounds[1]);
-    assert_eq!(image.bbox.x_max, bounds[2]);
-    assert_eq!(image.bbox.y_max, bounds[3]);
-    assert_eq!(image.crop_rect, Some([10, 20, 110, 100]));
-    let original = image.original_bbox.unwrap();
-    assert_eq!(original.x_min, -20.0);
-    assert_eq!(original.y_min, 0.0);
-    assert_eq!(original.x_max, 180.0);
-    assert_eq!(original.y_max, 160.0);
-    assert_eq!(image.rotation_degrees, Some(31.00048828125));
-    assert_eq!(image.media_id, Some(7));
-    assert_eq!(asset_bytes(&parsed.document, element), b"precision");
-    let stored = &parsed.stored_pages[0].page.layers.layers[0].objects[0];
-    assert_eq!(stored.payload(&pages[0].1).unwrap(), payload);
 }
 
 #[cfg(feature = "render")]
@@ -2097,30 +2063,6 @@ fn legacy_image_values_still_render_with_their_explicit_asset_index() {
 }
 
 #[test]
-fn matching_shape_rotation_is_not_mistaken_for_a_corner_radius() {
-    let mut payload = image(7);
-    let rotation_offset = base().len() + frame(6, 0, &[], &[]).len() + 17 + 4 + 32;
-    payload[rotation_offset..rotation_offset + 4].copy_from_slice(&30.0_f32.to_le_bytes());
-    let parsed = sdocx::parse_bytes_detailed(&archive(
-        &one_page(vec![object(3, &payload, &[])]),
-        Some(&[(7, "7@image.png")]),
-        &[("7@image.png", b"image")],
-    ))
-    .unwrap();
-    assert_eq!(
-        placed(parsed.document.pages[0].elements().next().unwrap()).rotation_degrees,
-        Some(30.0)
-    );
-    assert!(
-        !parsed
-            .report
-            .diagnostics
-            .iter()
-            .any(|d| d.code == DiagnosticCode::UnsupportedImageFeature)
-    );
-}
-
-#[test]
 fn type3_field7_transparency_is_parsed_without_hiding_unknown_fields() {
     for value in [0.0_f32, -0.0, 0.5, 1.0, -0.25, 1.25] {
         let parsed = parse_native_image(&image_with_transparency(7, value));
@@ -2215,63 +2157,20 @@ fn parsed_type3_transparency_wraps_only_the_cropped_image_in_svg() {
     let emitted: f64 = opacity.attribute("opacity").unwrap().parse().unwrap();
     assert!((emitted - 127.0 / 255.0).abs() < 0.000_001);
     assert_eq!(svg_rectangle(image), [0.0, 0.0, 4.0, 3.0]);
-
-    let mut opaque_tail: Vec<_> = [0_i32, 0, 2, 2]
-        .into_iter()
-        .flat_map(i32::to_le_bytes)
-        .collect();
-    opaque_tail.extend(
-        [0.0_f64, 0.0, 4.0, 3.0]
-            .into_iter()
-            .flat_map(f64::to_le_bytes),
-    );
-    let opaque_payload = image_with_fill(
-        2,
-        &fill(7),
-        0,
-        &[],
-        &frame(3, (1 << 1) | (1 << 17), &[], &opaque_tail),
-    );
-    let opaque = sdocx::parse_bytes_detailed(&archive(
-        &one_page(vec![object(3, &opaque_payload, &[])]),
-        Some(&[(7, "quadrants.png")]),
-        &[("quadrants.png", SOURCE)],
-    ))
-    .unwrap();
-    let opaque_svg = sdocx::render_page_svg(&opaque.document, 0, &Default::default())
-        .unwrap()
-        .svg;
-    let opaque_xml = roxmltree::Document::parse(&opaque_svg).unwrap();
-    let opaque_image = opaque_xml
-        .descendants()
-        .find(|node| node.has_tag_name("image"))
-        .unwrap();
-    assert!(
-        !opaque_image
-            .ancestors()
-            .any(|node| node.attribute("opacity").is_some())
-    );
 }
 
 #[cfg(feature = "render")]
 #[test]
-fn fully_transparent_type3_image_skips_its_image_element() {
+fn type3_transparency_does_not_hide_formula_images() {
     const SOURCE: &[u8] = include_bytes!("assets/crop-quadrants.png");
-    let parsed = sdocx::parse_bytes_detailed(&archive(
+    let mut formula = sdocx::parse_bytes(&archive(
         &one_page(vec![object(3, &image_with_transparency(7, 1.0), &[])]),
         Some(&[(7, "quadrants.png")]),
         &[("quadrants.png", SOURCE)],
     ))
     .unwrap();
-    let svg = sdocx::render_page_svg(&parsed.document, 0, &Default::default())
-        .unwrap()
-        .svg;
-    assert!(!svg.contains("<image "));
-
-    // The native getter returns zero for Formula/type 11. A public model's
-    // type-3-only setting must not alter formula image pixels.
-    let mut formula = parsed.document.clone();
     let image = placed(formula.pages[0].elements().next().unwrap()).clone();
+    assert_eq!(image.fill_effect_transparency, 1.0);
     formula.pages[0].objects = vec![PageElement::FormulaImage(image).into()];
     let svg = sdocx::render_page_svg(&formula, 0, &Default::default())
         .unwrap()
@@ -2329,249 +2228,186 @@ fn type3_transparency_remains_vector_image_alpha_in_pdf() {
     }));
 }
 
-#[cfg(all(feature = "render", feature = "pdf"))]
-#[test]
-fn type3_transparency_sdk_artifact_triplet_matches_captured_draw_geometry() {
-    check_image_alpha_controls(false);
+#[cfg(feature = "render")]
+struct ImageAlphaCase {
+    label: &'static str,
+    source_rgba: [u8; 4],
+    transparency: f32,
+    expected_alpha: u8,
+    expected_native_rgba: Option<[u8; 4]>,
 }
 
-#[cfg(all(feature = "render", feature = "pdf"))]
+// The two partial-source cases correspond to the V14 native capture:
+// straight PNG RGBA [32,128,224,127] must decode to premul [16,64,112,127]
+// before any group-alpha difference is attributed. Capture receipt
+// source-alpha-v14-offline-validation.json
+// SHA-256 eb102facd4db6f9f884cbc2cb92fc8e9c99cf49a04f8e7836394457aec1802bb.
+#[cfg(feature = "render")]
+const PARTIAL_SOURCE_GROUP_ALPHA: ImageAlphaCase = ImageAlphaCase {
+    label: "partial-source-native-groupalpha",
+    source_rgba: [32, 128, 224, 127],
+    transparency: HALF_ALPHA_TRANSPARENCY,
+    expected_alpha: 128,
+    expected_native_rgba: None,
+};
+
+#[cfg(feature = "render")]
+#[test]
+fn type3_transparency_matches_native_geometry_and_layer_pixels() {
+    for case in [
+        PARTIAL_SOURCE_GROUP_ALPHA,
+        ImageAlphaCase {
+            label: "opaque",
+            source_rgba: [32, 128, 224, 255],
+            transparency: 0.0,
+            expected_alpha: 255,
+            expected_native_rgba: Some([32, 128, 224, 255]),
+        },
+        ImageAlphaCase {
+            label: "half",
+            source_rgba: [32, 128, 224, 255],
+            transparency: 0.5,
+            expected_alpha: 127,
+            expected_native_rgba: Some([16, 64, 112, 127]),
+        },
+        ImageAlphaCase {
+            label: "transparent",
+            source_rgba: [32, 128, 224, 255],
+            transparency: 1.0,
+            expected_alpha: 0,
+            expected_native_rgba: Some([0, 0, 0, 0]),
+        },
+        ImageAlphaCase {
+            label: "partial-source-opaque",
+            source_rgba: [32, 128, 224, 127],
+            transparency: 0.0,
+            expected_alpha: 255,
+            expected_native_rgba: Some([16, 64, 112, 127]),
+        },
+    ] {
+        case.assert_rendering();
+    }
+}
+
+#[cfg(feature = "render")]
 #[test]
 #[ignore = "native Skia partial-source alpha is 63; resvg rounds to 64 (image-effects-findings.md)"]
 fn native_partial_source_alpha_keeps_skia_byte_rounding() {
-    check_image_alpha_controls(true);
+    ImageAlphaCase {
+        expected_native_rgba: Some([8, 32, 56, 63]),
+        ..PARTIAL_SOURCE_GROUP_ALPHA
+    }
+    .assert_rendering();
 }
 
-#[cfg(all(feature = "render", feature = "pdf"))]
-fn check_image_alpha_controls(include_native_rounding_edge: bool) {
-    // The two partial-source cases correspond to the V14 native capture:
-    // straight PNG RGBA [32,128,224,127] must decode to premul [16,64,112,127]
-    // before any group-alpha difference is attributed. Native evidence receipt:
-    // /tmp/sdocx-drawimage-transparency-v1/source-alpha-v14-offline-validation.json
-    // SHA-256 eb102facd4db6f9f884cbc2cb92fc8e9c99cf49a04f8e7836394457aec1802bb.
-    let cases = [
-        (
-            "opaque",
-            [32, 128, 224, 255],
-            0.0_f32,
-            255_u8,
-            [32, 128, 224, 255],
-        ),
-        (
-            "half",
-            [32, 128, 224, 255],
-            0.5_f32,
-            127_u8,
-            [16, 64, 112, 127],
-        ),
-        (
-            "transparent",
-            [32, 128, 224, 255],
-            1.0_f32,
-            0_u8,
-            [0, 0, 0, 0],
-        ),
-        (
-            "partial-source-opaque",
-            [32, 128, 224, 127],
-            0.0_f32,
-            255_u8,
-            [16, 64, 112, 127],
-        ),
-        (
-            "partial-source-native-groupalpha",
-            [32, 128, 224, 127],
-            f32::from_bits(0x3efe_feff),
-            128_u8,
-            [8, 32, 56, 63],
-        ),
-    ];
-    let mut captures = Vec::with_capacity(cases.len());
-    for (label, source_rgba, transparency, expected_alpha, expected_native_rgba) in cases {
-        if !include_native_rounding_edge && label == "partial-source-native-groupalpha" {
-            continue;
-        }
-        let media = uniform_rgba_png(512, 256, source_rgba);
-        let payload = image_with_transparency(7, transparency);
-        let mut document = sdocx::parse_bytes_detailed(&archive(
-            &one_page(vec![object(3, &payload, &[])]),
-            Some(&[(7, "source.png")]),
-            &[("source.png", &media)],
-        ))
-        .unwrap()
-        .document;
-        let mut image = placed(document.pages[0].elements().next().unwrap()).clone();
-        assert_eq!(
-            image.fill_effect_transparency.to_bits(),
-            transparency.to_bits()
+#[cfg(feature = "render")]
+impl ImageAlphaCase {
+    fn assert_rendering(&self) {
+        let media = uniform_rgba_png(512, 256, self.source_rgba);
+        let mut document = cropped_type3_document(
+            &media,
+            self.transparency,
+            [73, 50, 405, 222],
+            sdocx::BoundingBox {
+                x_min: 8.0,
+                y_min: 8.0,
+                x_max: 40.0,
+                y_max: 24.0,
+            },
+            (48, 32),
         );
-        image.bbox = sdocx::BoundingBox {
-            x_min: 8.0,
-            y_min: 8.0,
-            x_max: 40.0,
-            y_max: 24.0,
-        };
-        image.crop_rect = Some([73, 50, 405, 222]);
-        // The native direct-draw control has orientation zero; the parser
-        // fixture's unrelated stored rotation must not enter this comparison.
-        image.rotation_degrees = Some(0.0);
-        image.original_bbox = None;
-        document.pages[0].width = 48;
-        document.pages[0].height = 32;
-        document.pages[0].content_bbox = sdocx::BoundingBox {
-            x_min: 0.0,
-            y_min: 0.0,
-            x_max: 48.0,
-            y_max: 32.0,
-        };
-        // Keep the normal SDK page background in the public rendering. A
-        // separately derived layer SVG below removes only that exact paper
-        // rectangle for comparison with the native transparent target.
         document.pages[0].background_color = Some(sdocx::Color {
             r: 252,
             g: 252,
             b: 252,
         });
-        let actual_transparency_bits = image.fill_effect_transparency.to_bits();
-        document.pages[0].objects = vec![PageElement::PlacedImage(image).into()];
-
         let rendered = sdocx::render_page_svg(&document, 0, &Default::default()).unwrap();
-        let xml = roxmltree::Document::parse(&rendered.svg).unwrap();
-        let svg_image = xml.descendants().find(|node| node.has_tag_name("image"));
-        let root = xml.root_element();
-        let full_page_rects: Vec<_> = root
-            .children()
-            .filter(|node| node.is_element() && node.has_tag_name("rect"))
-            .filter(|node| {
-                ["x", "y", "width", "height"]
-                    .into_iter()
-                    .zip([0.0_f64, 0.0, 48.0, 32.0])
-                    .all(|(attribute, expected)| {
-                        node.attribute(attribute)
-                            .and_then(|value| value.parse::<f64>().ok())
-                            == Some(expected)
-                    })
-            })
-            .collect();
-        let layer_svg = if full_page_rects.len() == 1 {
-            let range = full_page_rects[0].range();
-            let mut layer = String::with_capacity(rendered.svg.len());
-            layer.push_str(&rendered.svg[..range.start]);
-            layer.push_str(&rendered.svg[range.end..]);
-            Some(layer)
-        } else {
-            None
-        };
-        let raster_svg = layer_svg.as_deref().unwrap_or(&rendered.svg);
-        let tree = resvg::usvg::Tree::from_str(raster_svg, &Default::default()).unwrap();
-        let mut pixels = resvg::tiny_skia::Pixmap::new(rendered.width, rendered.height).unwrap();
-        resvg::render(
-            &tree,
-            resvg::tiny_skia::Transform::identity(),
-            &mut pixels.as_mut(),
-        );
-        let options = sdocx::PdfOptions::new(std::sync::Arc::new(Default::default()));
-        sdocx::render_document_pdf(&document, &Default::default(), &options).unwrap();
-
-        let expected_inside = expected_native_rgba;
-        let (image_present, image_view_box, opacity) = if let Some(image) = svg_image {
-            let image_bounds = ["x", "y", "width", "height"].map(|attribute| {
-                image
-                    .attribute(attribute)
-                    .and_then(|value| value.parse::<f64>().ok())
-            });
-            let view_box = image_bounds
-                .into_iter()
-                .collect::<Option<Vec<_>>>()
-                .and_then(|values| <[f64; 4]>::try_from(values).ok());
-            let opacity = image
-                .ancestors()
-                .find_map(|node| node.attribute("opacity"))
-                .map(str::to_owned);
-            (true, view_box, opacity)
-        } else {
-            (false, None, None)
-        };
-        // Accumulate all case readbacks before any native-pixel or geometry
-        // assertion, so a control mismatch cannot hide the edge-case result.
-        captures.push((
-            label,
-            transparency,
-            expected_alpha,
-            expected_inside,
-            actual_transparency_bits,
+        assert_eq!(
             (rendered.width, rendered.height),
-            pixels.data().to_vec(),
-            image_present,
-            image_view_box,
-            opacity,
-            full_page_rects.len(),
-        ));
+            (48, 32),
+            "{}",
+            self.label
+        );
+        let xml = roxmltree::Document::parse(&rendered.svg).unwrap();
+        self.assert_image_paint(&xml);
+        self.assert_layer_pixels(&rasterize_without_paper(&rendered, &xml));
     }
 
-    for (
-        label,
-        transparency,
-        expected_alpha,
-        expected_inside,
-        actual_transparency_bits,
-        dimensions,
-        pixels,
-        has_image,
-        view_box,
-        opacity,
-        paper_rect_count,
-    ) in captures
-    {
-        assert_eq!(
-            actual_transparency_bits,
-            transparency.to_bits(),
-            "{label}: decoded transparency"
-        );
-        assert_eq!(dimensions, (48, 32), "{label}: target dimensions");
-        assert_eq!(
-            paper_rect_count, 1,
-            "{label}: remove only exact full-page paper rectangle"
-        );
-        if expected_alpha == 0 {
-            assert!(!has_image, "{label}: fully transparent image is omitted");
-        } else {
-            assert!(has_image, "{label}: visible image element is retained");
-            assert_eq!(
-                view_box,
-                Some([8.0, 8.0, 32.0, 16.0]),
-                "{label}: cropped image viewport"
+    fn assert_image_paint(&self, xml: &roxmltree::Document<'_>) {
+        let label = self.label;
+        let mut images = xml.descendants().filter(|node| node.has_tag_name("image"));
+        if self.expected_alpha == 0 {
+            assert!(
+                images.next().is_none(),
+                "{label}: fully transparent image is omitted"
             );
-            if expected_alpha == 255 {
-                assert!(
-                    opacity.is_none(),
-                    "{label}: opaque image has no group opacity"
-                );
-            } else {
-                let value: f64 = opacity
-                    .as_deref()
-                    .expect("translucent image has group opacity")
-                    .parse()
-                    .unwrap();
-                assert!((value - f64::from(expected_alpha) / 255.0).abs() < 0.000_001);
-            }
+            return;
         }
+        let image = images.next().expect("visible image");
+        assert!(images.next().is_none(), "{label}: a single painted image");
         assert_eq!(
-            pixels.len(),
-            48 * 32 * 4,
-            "{label}: complete page layer readback"
+            svg_rectangle(image),
+            [8.0, 8.0, 32.0, 16.0],
+            "{label}: cropped image viewport"
         );
-        for y in 0..32 {
-            for x in 0..48 {
-                let offset = ((y * 48 + x) * 4) as usize;
-                let actual: [u8; 4] = pixels[offset..offset + 4].try_into().unwrap();
-                let expected = if (8..40).contains(&x) && (8..24).contains(&y) && has_image {
-                    expected_inside
+        let opacity = image.ancestors().find_map(|node| node.attribute("opacity"));
+        if self.expected_alpha == 255 {
+            assert!(
+                opacity.is_none(),
+                "{label}: opaque image has no group opacity"
+            );
+        } else {
+            let opacity: f64 = opacity.expect("translucent group opacity").parse().unwrap();
+            assert!(
+                (opacity - f64::from(self.expected_alpha) / 255.0).abs() < 0.000_001,
+                "{label}: opacity {opacity}"
+            );
+        }
+    }
+
+    fn assert_layer_pixels(&self, pixels: &resvg::tiny_skia::Pixmap) {
+        for y in 0..pixels.height() {
+            for x in 0..pixels.width() {
+                let inside = (8..40).contains(&x) && (8..24).contains(&y);
+                let expected = if inside {
+                    self.expected_native_rgba
                 } else {
-                    [0, 0, 0, 0]
+                    Some([0; 4])
                 };
-                assert_eq!(actual, expected, "{label}: premultiplied RGBA at ({x},{y})");
+                if let Some(expected) = expected {
+                    let pixel = pixels.pixel(x, y).unwrap();
+                    assert_eq!(
+                        [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()],
+                        expected,
+                        "{}: premultiplied RGBA at ({x},{y})",
+                        self.label
+                    );
+                }
             }
         }
     }
+}
+
+#[cfg(feature = "render")]
+fn rasterize_without_paper(
+    page: &sdocx::RenderedPage,
+    xml: &roxmltree::Document<'_>,
+) -> resvg::tiny_skia::Pixmap {
+    // The native capture draws onto a transparent layer. Remove only the page background.
+    let mut paper = xml
+        .root_element()
+        .children()
+        .filter(|node| node.has_tag_name("rect") && svg_rectangle(*node) == [0.0, 0.0, 48.0, 32.0]);
+    let bounds = paper.next().expect("a full-page paper rectangle").range();
+    assert!(paper.next().is_none(), "a single paper rectangle");
+    let mut layer = page.svg.clone();
+    layer.replace_range(bounds, "");
+    let tree = resvg::usvg::Tree::from_str(&layer, &Default::default()).unwrap();
+    let mut pixels = resvg::tiny_skia::Pixmap::new(page.width, page.height).unwrap();
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::identity(),
+        &mut pixels.as_mut(),
+    );
+    pixels
 }

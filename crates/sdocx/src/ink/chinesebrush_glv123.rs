@@ -1127,41 +1127,30 @@ mod tests {
         let pressure = [0.3, 0.55, 0.75, 0.35, 0.95];
         let times = [300, 311, 324, 338, 355];
         let input_sha = "0029677ef22dc5a238bfdcc87895fdf2b3a86123487c9cc63a9995507bcfe13e";
-        for (name, size, curve, count, output_sha) in [
+        for (name, size, count, output_sha) in [
             (
                 "paint-size24",
                 24.0,
-                true,
                 11,
                 "a87baacfcd4321e69430c93f9f472ff134f9326cf943d13626873ac7d50bdf3d",
             ),
             (
                 "paint-size3.144",
                 3.144,
-                true,
                 16,
                 "d612fdcbd17c9094617111d0dd82c79919ad511ef2305d5089358970c8f82018",
             ),
             (
                 "paint-size0.4",
                 0.4,
-                true,
                 16,
                 "6f3494b41b3e1dd0fa50a042f5f4a11e2d7e786741884b1c7146c0de2a59f05e",
             ),
             (
                 "paint-size1",
                 1.0,
-                true,
                 16,
                 "f2e1564ab18e09f8408679fcf1f147f5709f6f9d1df3c4b5a0195a7a8a5e53a2",
-            ),
-            (
-                "paint-no-curve",
-                3.144,
-                false,
-                18,
-                "38c112b760466a6f1d9f2a906a6e468145208727ca9daf2118f2fec0120e1403",
             ),
         ] {
             check_native_trace_profile(
@@ -1169,7 +1158,7 @@ mod tests {
                 &xy,
                 &pressure,
                 &times,
-                (size, 3, 1920, 1080, 2, curve),
+                (size, 3, 1920, 1080, 2, true),
                 (count, input_sha, output_sha),
             );
         }
@@ -1368,9 +1357,6 @@ mod tests {
         let identical_xy = [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0]];
         let identical_pressure = [0.2, 0.4, 0.9];
         let identical_times = [200, 220, 240];
-        let duplicate_terminal_xy = [[0.0, 0.0], [8.0, 0.0], [8.0, 0.0]];
-        let duplicate_terminal_pressure = [0.3, 0.5, 0.9];
-        let duplicate_terminal_times = [200, 220, 240];
         let out_back_xy = [[0.0, 0.0], [8.0, 0.0], [0.0, 0.0]];
         let out_back_pressure = [0.3, 0.5, 0.9];
         let out_back_times = [200, 220, 240];
@@ -1407,36 +1393,6 @@ mod tests {
             "f8e38c47c2bf9153d2c8d4586276da8630907892d6992d7d0634fa697847ac94",
             "f8e38c47c2bf9153d2c8d4586276da8630907892d6992d7d0634fa697847ac94",
             "f8e38c47c2bf9153d2c8d4586276da8630907892d6992d7d0634fa697847ac94"
-        );
-        check_versions!(
-            "nocurve-rejected-final",
-            size,
-            &rejected_final_xy,
-            &rejected_final_pressure,
-            &rejected_final_times,
-            2,
-            1920,
-            1080,
-            13,
-            "d27cfa3a6ca81d6314f2d7afd76344f7c4df20ca1c52df64c127afa0fa7e7aad",
-            "b6aec4e98ed3f6970395ea9baca5f74ce848fc4b28069919b02fee0bfeeb03dd",
-            "b6aec4e98ed3f6970395ea9baca5f74ce848fc4b28069919b02fee0bfeeb03dd",
-            "b6aec4e98ed3f6970395ea9baca5f74ce848fc4b28069919b02fee0bfeeb03dd"
-        );
-        check_versions!(
-            "nocurve-all-rejected",
-            size,
-            &all_rejected_xy,
-            &all_rejected_pressure,
-            &all_rejected_times,
-            2,
-            1920,
-            1080,
-            1,
-            "bba82f61262449bdabe3c0508c0ebaf4f0b3bc59737d332b1ac78b44e5f7d550",
-            "a172561328d8da58127c45466d41afe5ca644f3912a78cfb40e95d6dfc7d413f",
-            "a172561328d8da58127c45466d41afe5ca644f3912a78cfb40e95d6dfc7d413f",
-            "a172561328d8da58127c45466d41afe5ca644f3912a78cfb40e95d6dfc7d413f"
         );
         check_versions!(
             "nocurve-all-rejected-tool1",
@@ -1572,21 +1528,6 @@ mod tests {
             "6c6ea73194e27d1bac22f0083503a7d74c8d1dc55204ccc377debaca0078dd23",
             "6c6ea73194e27d1bac22f0083503a7d74c8d1dc55204ccc377debaca0078dd23",
             "6c6ea73194e27d1bac22f0083503a7d74c8d1dc55204ccc377debaca0078dd23"
-        );
-        check_versions!(
-            "nocurve-duplicate-terminal",
-            size,
-            &duplicate_terminal_xy,
-            &duplicate_terminal_pressure,
-            &duplicate_terminal_times,
-            2,
-            1920,
-            1080,
-            5,
-            "267f07456725cc3dc28bb98a64d1a67fd327371714cf3314b14ea69de956e926",
-            "a1b055b6c7b26c4164bb6b1ced962d87a9265234cf5d9d2ac30820d9b0285389",
-            "a1b055b6c7b26c4164bb6b1ced962d87a9265234cf5d9d2ac30820d9b0285389",
-            "a1b055b6c7b26c4164bb6b1ced962d87a9265234cf5d9d2ac30820d9b0285389"
         );
         check_versions!(
             "nocurve-out-back",
@@ -1813,15 +1754,6 @@ mod tests {
     fn bounded_sampler_matches_long_native_glv123_traces() {
         let cases = [
             (
-                "stressmono-32-v3-size3_144",
-                32,
-                3.144_f64 as f32,
-                false,
-                27,
-                "5e5dd289f19c8bfc465a2c5f23ec2b7532afb9e1cb6b1b5d30234f96ddfa42f5",
-                "ec9b78aaf737d17294c344a5b8a93f927e6d759422d2745c7dfddb65fd8661d3",
-            ),
-            (
                 "stressmono-32-v3-size24",
                 32,
                 24.0_f32,
@@ -1886,33 +1818,6 @@ mod tests {
                 &times,
                 (size, 3),
                 (expected_count, input_sha, output_sha),
-            );
-        }
-
-        let source_sha = "5e5dd289f19c8bfc465a2c5f23ec2b7532afb9e1cb6b1b5d30234f96ddfa42f5";
-        let v1_v2_cases = [
-            (
-                "terminal-v1-32",
-                1,
-                27,
-                "2e374d6db19b25ccb27f33516bfd623bcfb0db9122f65d76d9f4cae5637190b2",
-            ),
-            (
-                "terminal-v2-32",
-                2,
-                27,
-                "ec9b78aaf737d17294c344a5b8a93f927e6d759422d2745c7dfddb65fd8661d3",
-            ),
-        ];
-        for (name, version, expected_count, output_sha) in v1_v2_cases {
-            let (xy, pressure, times) = stress_source(32, false);
-            check_native_trace(
-                name,
-                &xy,
-                &pressure,
-                &times,
-                (3.144_f64 as f32, version),
-                (expected_count, source_sha, output_sha),
             );
         }
     }

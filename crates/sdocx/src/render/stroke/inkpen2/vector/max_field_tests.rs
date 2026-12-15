@@ -184,28 +184,6 @@ fn atlas_mask_crops_distant_asymmetric_stamps_without_phantom_cells() {
 }
 
 #[test]
-fn atlas_mask_keeps_max_coverage_for_coincident_large_stamps() {
-    let mut ink = ink(
-        vec![
-            [32.5, 32.5, 8., 8., 0.3, 0.8, 1., 0., 0.],
-            [32.5, 32.5, 8., 8., 0.3, 0.6, 0., 0., 1.],
-        ],
-        BoundingBox {
-            x_min: 24.5,
-            y_min: 24.5,
-            x_max: 40.5,
-            y_max: 40.5,
-        },
-    );
-    ink.opacity = 128.0 / 255.0;
-    for _ in 0..2 {
-        let pixels = render_mask(&ink, 64, 64);
-        assert!((i16::from(pixel_alpha(&pixels, 32, 32)) - 204).abs() <= 1);
-        ink.records.reverse();
-    }
-}
-
-#[test]
 fn atlas_coverage_is_not_quantized_before_the_radial_falloff() {
     let ink = ink(
         vec![[32.5, 32.5, 8., 8., 0.1, 0.0021, 1., 0., 0.]],

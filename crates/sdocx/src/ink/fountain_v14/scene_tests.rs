@@ -6,6 +6,9 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 
+const MUTATION_FIRST_FRAME: &str =
+    "081e9d90e1f78b1fbbb104de498a9043d6d7de75c4a57116d69149697afd6265";
+
 fn context() -> InkRasterContext {
     InkRasterContext {
         width: 128,
@@ -15,6 +18,7 @@ fn context() -> InkRasterContext {
     }
 }
 
+#[track_caller]
 fn assert_native_frame(canvas: &InkRasterCanvas, expected: &str) {
     assert_eq!(
         format!("{:x}", Sha256::digest(canvas.pixels().as_flattened())),
@@ -79,66 +83,61 @@ fn saved_scene_paints_at_both_origins_and_scales() {
 }
 
 #[test]
-fn scene_cache_reuses_invalidates_and_resets_snapshots() {
+fn failed_revision_preserves_cached_snapshot_and_direction() {
     let stroke = SavedFountainStroke::SceneMutation.load();
+    let single = SavedFountainStroke::SingleStamp.load();
     let context = context();
     let mut scene = FountainV14Scene::default();
-    let first = scene.prepare(29, 0, &stroke, context).unwrap() as *const _;
-    assert_eq!(
-        first,
-        scene.prepare(29, 0, &stroke, context).unwrap() as *const _
-    );
-    let mut invalid = stroke.clone();
-    invalid.points.clear();
-    assert!(scene.prepare(29, 1, &invalid, context).is_err());
-    assert_eq!(
-        first,
-        scene.prepare(29, 0, &stroke, context).unwrap() as *const _
-    );
-    assert!(scene.prepare(29, 1, &stroke, context).is_ok());
-    scene.reset();
-    let fresh = scene
+    let direction = scene
         .prepare(29, 0, &stroke, context)
         .unwrap()
         .outgoing_direction();
-    let independent = FountainV14Prepared::new(&stroke, context, Point { x: 0., y: 1. }).unwrap();
-    assert_eq!(fresh, independent.outgoing_direction());
+    let mut invalid = stroke;
+    invalid.points.clear();
+    assert!(scene.prepare(29, 1, &invalid, context).is_err());
+
+    assert_eq!(
+        scene
+            .prepare(30, 0, &single, context)
+            .unwrap()
+            .outgoing_direction(),
+        direction,
+    );
+    // Rebuilding the cached revision from this invalid source would fail.
+    assert_eq!(
+        scene
+            .prepare(29, 0, &invalid, context)
+            .unwrap()
+            .outgoing_direction(),
+        direction,
+    );
 }
 
 #[test]
-fn scene_cache_capacity_and_failed_generation_preserve_direction() {
+fn full_scene_can_replace_a_revision_and_reset() {
     let stroke = SavedFountainStroke::SceneMutation.load();
-    let short = SavedFountainStroke::SingleStamp.load();
+    let single = SavedFountainStroke::SingleStamp.load();
     let context = context();
     let mut scene = FountainV14Scene::default();
-    let mut control = FountainV14Scene::default();
-    scene.prepare(29, 0, &stroke, context).unwrap();
-    control.prepare(29, 0, &stroke, context).unwrap();
-    let mut invalid = stroke.clone();
-    invalid.points.clear();
-    assert!(scene.prepare(29, 1, &invalid, context).is_err());
-    assert_eq!(
-        scene
-            .prepare(30, 0, &short, context)
-            .unwrap()
-            .outgoing_direction(),
-        control
-            .prepare(30, 0, &short, context)
-            .unwrap()
-            .outgoing_direction(),
-    );
-
-    let mut full = FountainV14Scene::default();
-    for id in 0..256 {
-        full.prepare(id, 0, &stroke, context).unwrap();
+    scene.prepare(0, 0, &stroke, context).unwrap();
+    for id in 1..256 {
+        scene.prepare(id, 0, &single, context).unwrap();
     }
     assert!(matches!(
-        full.prepare(256, 0, &stroke, context),
+        scene.prepare(256, 0, &single, context),
         Err(crate::InkRasterError::WorkLimit)
     ));
-    assert!(full.prepare(0, 1, &stroke, context).is_ok());
-    full.reset();
-    assert!(full.prepare(256, 0, &stroke, context).is_ok());
+    let before_reset = scene
+        .prepare(0, 1, &single, context)
+        .unwrap()
+        .outgoing_direction();
+    scene.reset();
+    let after_reset = scene
+        .prepare(256, 0, &single, context)
+        .unwrap()
+        .outgoing_direction();
+    assert_ne!(before_reset, after_reset);
+    assert_eq!(after_reset, Point { x: 0., y: 1. });
 }
 
 #[test]
@@ -285,41 +284,63 @@ fn saved_output_scale_controls_sampling_and_public_preparation() {
 }
 
 #[test]
-fn changing_color_and_reusing_its_revision_matches_native_frames() {
+fn fresh_and_cached_revisions_match_native_frames_with_and_without_recoloring() {
+    const BLACK: u32 = 0xff000000;
+    const RED: u32 = 0xffd42818;
     let stroke = SavedFountainStroke::SceneMutation.load();
-    let mut canvas = InkRasterCanvas::new(context(), [0; 4]).unwrap();
-    let mut scene = FountainV14Scene::default();
-    for (revision, color, expected) in [
-        (
-            0,
-            0xff000000,
-            "081e9d90e1f78b1fbbb104de498a9043d6d7de75c4a57116d69149697afd6265",
-        ),
+    let context = context();
+    let mut recolored = InkRasterCanvas::new(context, [0; 4]).unwrap();
+    let mut recolored_scene = FountainV14Scene::default();
+    recolored
+        .paint_fountain_v14_stroke(&mut recolored_scene, &stroke, 29, 0, [80, 72], BLACK)
+        .unwrap();
+    assert_native_frame(&recolored, MUTATION_FIRST_FRAME);
+
+    let mut monochrome =
+        InkRasterCanvas::from_pixels(context, recolored.pixels().to_vec()).unwrap();
+    let mut monochrome_scene = FountainV14Scene::default();
+    monochrome_scene.prepare(29, 0, &stroke, context).unwrap();
+    for (revision, color, recolored_frame, monochrome_frame) in [
         (
             1,
-            0xffd42818,
+            RED,
             "76960d99211407345cad0e45c74d5e79aac2ed1093bf5871683b6da3ac65b3b1",
+            "8adb0478b395402ce7c8e5545456d659f4249706dea54b11b0181fb7b8e91575",
         ),
         (
             1,
-            0xffd42818,
+            RED,
             "864f5698fc8a69273adb3cd3a7585be2ae5b9a49d739f6914e7df69ead27e650",
+            "bf1550c6677b86db987c04c4758f0f2eb7b35885829b62462473c01ddec386bf",
         ),
         (
             2,
-            0xff000000,
+            BLACK,
             "3c9b4315a140fe07e4a3d35aba6df6977381abd33472f555db95acef11b90282",
+            "ddcbc9012632adddb03fdef35d722102e3d6f3c5f019ee43ca2da86baa6d5f72",
         ),
         (
             2,
-            0xff000000,
+            BLACK,
             "5c9120843cea6e463503ecb2b1c9f9bda81749af989a4db6edb16ee1ad882f13",
+            "22fb5aa894f4dfa1eb0d58519ed82f895765fe9f49262076050f26e1780ee7fc",
         ),
     ] {
-        canvas
-            .paint_fountain_v14_stroke(&mut scene, &stroke, 29, revision, [80, 72], color)
+        recolored
+            .paint_fountain_v14_stroke(&mut recolored_scene, &stroke, 29, revision, [80, 72], color)
             .unwrap();
-        assert_native_frame(&canvas, expected);
+        assert_native_frame(&recolored, recolored_frame);
+        monochrome
+            .paint_fountain_v14_stroke(
+                &mut monochrome_scene,
+                &stroke,
+                29,
+                revision,
+                [80, 72],
+                BLACK,
+            )
+            .unwrap();
+        assert_native_frame(&monochrome, monochrome_frame);
     }
 }
 
@@ -330,12 +351,7 @@ fn resizing_and_translating_a_saved_stroke_matches_native_frames() {
     let mut canvas = InkRasterCanvas::new(context(), [0; 4]).unwrap();
     let mut scene = FountainV14Scene::default();
     for (revision, size, crop, expected) in [
-        (
-            0,
-            original_size,
-            [80, 72],
-            "081e9d90e1f78b1fbbb104de498a9043d6d7de75c4a57116d69149697afd6265",
-        ),
+        (0, original_size, [80, 72], MUTATION_FIRST_FRAME),
         (
             1,
             8.,
@@ -371,51 +387,12 @@ fn resizing_and_translating_a_saved_stroke_matches_native_frames() {
 }
 
 #[test]
-fn fresh_and_cached_snapshots_accumulate_native_coverage() {
-    let stroke = SavedFountainStroke::SceneMutation.load();
-    let mut canvas = InkRasterCanvas::new(context(), [0; 4]).unwrap();
-    let mut scene = FountainV14Scene::default();
-    for (revision, expected) in [
-        (
-            0,
-            "081e9d90e1f78b1fbbb104de498a9043d6d7de75c4a57116d69149697afd6265",
-        ),
-        (
-            1,
-            "8adb0478b395402ce7c8e5545456d659f4249706dea54b11b0181fb7b8e91575",
-        ),
-        (
-            1,
-            "bf1550c6677b86db987c04c4758f0f2eb7b35885829b62462473c01ddec386bf",
-        ),
-        (
-            2,
-            "ddcbc9012632adddb03fdef35d722102e3d6f3c5f019ee43ca2da86baa6d5f72",
-        ),
-        (
-            2,
-            "22fb5aa894f4dfa1eb0d58519ed82f895765fe9f49262076050f26e1780ee7fc",
-        ),
-    ] {
-        canvas
-            .paint_fountain_v14_stroke(&mut scene, &stroke, 29, revision, [80, 72], 0xff000000)
-            .unwrap();
-        assert_native_frame(&canvas, expected);
-    }
-}
-
-#[test]
 fn changing_scale_preserves_prior_ink_and_matches_native_frames() {
     let stroke = SavedFountainStroke::SceneMutation.load();
     let mut canvas = InkRasterCanvas::new(context(), [0; 4]).unwrap();
     let mut scene = FountainV14Scene::default();
     for (revision, scale, crop, expected) in [
-        (
-            0,
-            1,
-            [80, 72],
-            "081e9d90e1f78b1fbbb104de498a9043d6d7de75c4a57116d69149697afd6265",
-        ),
+        (0, 1, [80, 72], MUTATION_FIRST_FRAME),
         (
             1,
             2,

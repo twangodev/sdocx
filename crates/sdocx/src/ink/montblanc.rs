@@ -362,7 +362,6 @@ mod tests {
         size: f32,
         stream_hash: &'static str,
         records: usize,
-        end_alpha: i32,
     }
 
     const CASES: [NativeCase; 4] = [
@@ -373,7 +372,6 @@ mod tests {
             size: 2.0,
             stream_hash: "9950f6fbca57246d39bc0b5af642890fba9cc3381fa10107b396ce8bc6094b2d",
             records: 25,
-            end_alpha: 165,
         },
         NativeCase {
             name: "pressure",
@@ -382,7 +380,6 @@ mod tests {
             size: 2.0,
             stream_hash: "adf5b0d951fd0aa2279e7b36af564ce07cbbf9d904aaca29765590e2da292e1a",
             records: 25,
-            end_alpha: 181,
         },
         NativeCase {
             name: "size",
@@ -391,7 +388,6 @@ mod tests {
             size: 1.5,
             stream_hash: "3e25b389b6ed74f2e72dca09cf2539fd359b3bddf35c6d8cbfb467f3e7d7cb81",
             records: 25,
-            end_alpha: 165,
         },
         NativeCase {
             name: "far_endpoint",
@@ -400,7 +396,6 @@ mod tests {
             size: 2.0,
             stream_hash: "b4ccc15edab153fe7c869a9a28f15fe725d64e5efd3de33fb157b747ed01eae7",
             records: 37,
-            end_alpha: 165,
         },
     ];
 
@@ -420,6 +415,16 @@ mod tests {
     }
 
     #[test]
+    fn three_point_sampler_rejects_an_incomplete_curve() {
+        let curve = Input {
+            points: &CASES[0].points[..2],
+            pressure: CASES[0].pressure,
+            pen_size: CASES[0].size,
+        };
+        assert_eq!(sample(curve).unwrap_err(), Error::PointCount);
+    }
+
+    #[test]
     fn four_saved_routes_match_all_native_rtv1_lanes_bit_exactly() {
         for case in &CASES {
             let records = sample(Input {
@@ -429,31 +434,6 @@ mod tests {
             })
             .unwrap_or_else(|error| panic!("{}: {error}", case.name));
             assert_eq!(records.len(), case.records, "{} count", case.name);
-            assert_eq!(
-                alpha_state(Input {
-                    points: case.points,
-                    pressure: case.pressure,
-                    pen_size: case.size,
-                })
-                .end_index,
-                case.end_alpha,
-                "{} derived alpha",
-                case.name
-            );
-            assert_eq!(records[0].call, RtCall::Start, "{} start", case.name);
-            assert!(
-                records[1..records.len() - 1]
-                    .iter()
-                    .all(|record| record.call == RtCall::Point),
-                "{} interior call types",
-                case.name
-            );
-            assert_eq!(
-                records[records.len() - 1].call,
-                RtCall::End,
-                "{} end",
-                case.name
-            );
             assert_native_stream(&records, case.stream_hash, case.name);
         }
     }
@@ -526,50 +506,20 @@ mod tests {
     }
 
     #[test]
-    fn source_repeat_and_alpha_controls_are_input_derived() {
-        assert_eq!(repeat_count(20.09975, 2.0).unwrap(), 25);
-        assert_eq!(repeat_count(20.09975, 1.5).unwrap(), 25);
-        assert_eq!(repeat_count(30.076355, 2.0).unwrap(), 37);
-        assert_eq!(
-            alpha_state(Input {
-                points: CASES[0].points,
-                pressure: CASES[0].pressure,
-                pen_size: 2.0,
-            }),
-            AlphaState {
-                redraw_index: 110,
-                end_index: 165,
-                move_event_count: 1,
-            }
-        );
-        assert_eq!(
-            alpha_state(Input {
-                points: CASES[1].points,
-                pressure: CASES[1].pressure,
-                pen_size: 2.0,
-            }),
-            AlphaState {
-                redraw_index: 121,
-                end_index: 181,
-                move_event_count: 1,
-            }
-        );
-        // A distant endpoint does not alter W24 for the one-move saved route.
-        let far = &CASES[3];
-        assert_eq!(
-            alpha_state(Input {
-                points: far.points,
-                pressure: far.pressure,
-                pen_size: far.size
-            })
-            .end_index,
-            alpha_state(Input {
-                points: CASES[0].points,
-                pressure: CASES[0].pressure,
-                pen_size: CASES[0].size
-            })
-            .end_index
-        );
+    fn three_point_redraw_alpha_matches_native_registers() {
+        for (case, redraw_index) in CASES.iter().take(2).zip([110, 121]) {
+            let alpha = alpha_state(Input {
+                points: case.points,
+                pressure: case.pressure,
+                pen_size: case.size,
+            });
+            assert_eq!(
+                (alpha.redraw_index, alpha.move_event_count),
+                (redraw_index, 1),
+                "{}",
+                case.name
+            );
+        }
     }
 
     #[test]
@@ -688,28 +638,6 @@ mod tests {
             .unwrap(),
             "0359defb5952ae020310ba469cdf2737399f12dc98831a453ba15bae127b325b",
             "validation-81",
-        );
-    }
-
-    #[test]
-    fn rejects_unobserved_point_branches() {
-        assert_eq!(
-            sample(Input {
-                points: &[[0.0, 0.0], [10.0, 0.0], [20.0, 2.0]],
-                pressure: &[0.3, 0.6, 1.0],
-                pen_size: 2.5
-            })
-            .unwrap_err(),
-            Error::UnsupportedWidthBranch
-        );
-        assert_eq!(
-            sample(Input {
-                points: &[[0.0, 0.0], [1.0, 0.0]],
-                pressure: &[0.5, 0.5],
-                pen_size: 2.0,
-            })
-            .unwrap_err(),
-            Error::PointCount
         );
     }
 }

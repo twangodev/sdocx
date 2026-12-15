@@ -12,10 +12,12 @@ use sdocx::{
 fn grain_offsets_are_per_submission_and_atomic() {
     let source = stroke("channel_baseline", 0x80336699);
     for origin in [InkRasterOrigin::BottomLeft, InkRasterOrigin::TopLeft] {
-        let make = || InkRasterCanvas::new(context(origin, 1), [0; 4]).unwrap();
-        let mut old = make();
+        let context = context(origin, 1);
+        let make = || InkRasterCanvas::new(context, [0; 4]).unwrap();
+        let mut reference = make();
         let mut zero = make();
-        old.paint_pencil2_translated(&source, InkRasterInverseScale::One, [6., 9.])
+        reference
+            .paint_pencil2_translated(&source, InkRasterInverseScale::One, [6., 9.])
             .unwrap();
         zero.paint_pencil2_with_grain_offset(
             &source,
@@ -24,7 +26,7 @@ fn grain_offsets_are_per_submission_and_atomic() {
             [0., 0.],
         )
         .unwrap();
-        assert_eq!(old.pixels(), zero.pixels());
+        assert_eq!(reference.pixels(), zero.pixels());
         for offset in [[6., 9.], [-7.25, 4.5], [0.125, -9.75]] {
             let mut candidate = make();
             candidate
@@ -36,15 +38,9 @@ fn grain_offsets_are_per_submission_and_atomic() {
                 )
                 .unwrap();
             assert_ne!(candidate.pixels(), zero.pixels(), "{origin:?} {offset:?}");
-            let mut repeated = make();
-            repeated
-                .paint_pencil2_with_grain_offset(
-                    &source,
-                    InkRasterInverseScale::One,
-                    [6., 9.],
-                    offset,
-                )
-                .unwrap();
+            // Seed the reference with the first paint, with no prior grain offset on the canvas.
+            let mut repeated =
+                InkRasterCanvas::from_pixels(context, candidate.pixels().to_vec()).unwrap();
             repeated
                 .paint_pencil2_translated(&source, InkRasterInverseScale::One, [6., 9.])
                 .unwrap();
@@ -88,10 +84,6 @@ fn grain_offsets_are_per_submission_and_atomic() {
             Err(InkRasterError::WorkLimit)
         ));
         assert_eq!(zero.pixels(), before);
-        let mut reference = make();
-        reference
-            .paint_pencil2_translated(&source, InkRasterInverseScale::One, [6., 9.])
-            .unwrap();
         reference
             .paint_pencil2_with_grain_offset(
                 &source,

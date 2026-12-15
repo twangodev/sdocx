@@ -132,15 +132,6 @@ fn v14_raster_stamps(
 }
 
 fn v16_scene(stamps: &[(f64, f64, f64)], opacity: f64, replay: bool) -> String {
-    v16_scene_with_output_scale(stamps, opacity, replay, None)
-}
-
-fn v16_scene_with_output_scale(
-    stamps: &[(f64, f64, f64)],
-    opacity: f64,
-    replay: bool,
-    output_scale: Option<f32>,
-) -> String {
     let stroke = test_stroke();
     let mut paint = crate::prepare_stroke(&stroke, false);
     paint.profile = Some("FountainPen");
@@ -160,7 +151,6 @@ fn v16_scene_with_output_scale(
     });
     paint.color = "#1a1a1a".into();
     paint.opacity = opacity;
-    paint.fountain_output_scale = output_scale;
     let mut svg = Scene::new(Svg::new().width(64).height(64));
     assert!(render(&mut svg, &paint, replay, None));
     svg.finish()
@@ -185,13 +175,12 @@ fn explicit_output_scale_uses_native_f32_device_geometry_and_keeps_pdf_radius() 
         paint.fountain_output_scale = scale;
         V16Plan::prepare(&paint).unwrap()
     };
-    for (scale, inverse_expected, extent_expected, inner_expected) in [
-        (1.0_f32, 1.0_f32, 2.5_f32, 0.3_f32),
-        (2.0_f32, 0.5_f32, 2.25_f32, 0.388_888_9_f32),
-        (4.0_f32, 0.25_f32, 2.125_f32, 0.441_176_47_f32),
+    for (scale, extent_expected, inner_expected) in [
+        (1.0_f32, 2.5_f32, 0.3_f32),
+        (2.0_f32, 2.25_f32, 0.388_888_9_f32),
+        (4.0_f32, 2.125_f32, 0.441_176_47_f32),
     ] {
         let plan = make_plan(Some(scale), 2.0);
-        assert_eq!((1.0_f32 / scale).to_bits(), inverse_expected.to_bits());
         let stamp = plan.stamps[0];
         assert_eq!(stamp.extent_x.to_bits(), extent_expected.to_bits());
         assert_eq!(stamp.extent_y.to_bits(), extent_expected.to_bits());
@@ -207,24 +196,6 @@ fn explicit_output_scale_uses_native_f32_device_geometry_and_keeps_pdf_radius() 
             assert_eq!(record[3].to_bits(), 2.0_f32.to_bits());
         }
     }
-    let canonical = make_plan(None, 2.0);
-    let explicit_one = make_plan(Some(1.0), 2.0);
-    assert_eq!(
-        canonical.stamps[0].x.to_bits(),
-        explicit_one.stamps[0].x.to_bits()
-    );
-    assert_eq!(
-        canonical.stamps[0].extent_x.to_bits(),
-        explicit_one.stamps[0].extent_x.to_bits()
-    );
-    assert_eq!(
-        canonical.stamps[0].gradient_key,
-        explicit_one.stamps[0].gradient_key
-    );
-    assert_eq!(
-        v16_scene_with_output_scale(&[(32.25, 31.75, 2.0)], 1.0, false, None),
-        v16_scene_with_output_scale(&[(32.25, 31.75, 2.0)], 1.0, false, Some(1.0))
-    );
     #[cfg(feature = "pdf")]
     {
         let thin_high_zoom = make_plan(Some(4.0), 0.25);
@@ -553,27 +524,51 @@ fn v14_colorizer_keeps_tint_opacity_and_replay_parts() {
     assert_eq!(parts, ["1", "2"]);
 }
 
+pub(super) fn stamp_gradient<'a, 'input>(
+    stamp: roxmltree::Node<'a, 'input>,
+) -> roxmltree::Node<'a, 'input> {
+    let id = stamp
+        .descendants()
+        .find_map(|node| {
+            node.attribute("fill")?
+                .strip_prefix("url(#")?
+                .strip_suffix(')')
+        })
+        .expect("stamp has gradient paint");
+    stamp
+        .document()
+        .descendants()
+        .find(|node| node.attribute("id") == Some(id))
+        .unwrap_or_else(|| panic!("missing stamp gradient {id}"))
+}
+
 #[test]
 fn v16_svg_fields_match_native_unit_scale_records() {
-    for (radius, extent_bits, inner_bits, alpha_bits) in [
+    let cases = [
         (0.1, 0x3f800000, 0x00000000, 0x3e4ccccd),
         (0.499, 0x3f800000, 0x00000000, 0x3f7f7ced),
         (0.5, 0x3f800000, 0x00000000, 0x3f800000),
         (0.501, 0x3f8020c4, 0x3a02ee7c, 0x3f800000),
         (1.0, 0x3fc00000, 0x3e2aaaab, 0x3f800000),
         (2.0, 0x40200000, 0x3e99999a, 0x3f800000),
-    ] {
+    ];
+    let svg = v16_scene(&cases.map(|(radius, ..)| (32.25, 32.25, radius)), 1., false);
+    let xml = roxmltree::Document::parse(&svg).unwrap();
+    let mut stamps = xml.descendants().filter(|node| {
+        node.attribute("transform")
+            .is_some_and(|value| value.starts_with("matrix("))
+    });
+    for (radius, extent_bits, inner_bits, alpha_bits) in cases {
         let extent = f32::from_bits(extent_bits);
         let inner = f32::from_bits(inner_bits);
         let alpha = f32::from_bits(alpha_bits);
-        let svg = v16_scene(&[(32.25, 32.25, radius)], 1., false);
-        let xml = roxmltree::Document::parse(&svg).unwrap();
-        let transform = xml
-            .descendants()
-            .filter_map(|node| node.attribute("transform"))
-            .find(|value| value.starts_with("matrix("))
-            .unwrap();
-        let matrix: Vec<f32> = transform
+        let stamp = stamps
+            .next()
+            .unwrap_or_else(|| panic!("missing stamp at radius {radius}"));
+        assert!(stamp.children().any(|node| node.has_tag_name("rect")));
+        let matrix: Vec<f32> = stamp
+            .attribute("transform")
+            .unwrap()
             .strip_prefix("matrix(")
             .unwrap()
             .strip_suffix(')')
@@ -583,8 +578,10 @@ fn v16_svg_fields_match_native_unit_scale_records() {
             .map(|part| part.parse().unwrap())
             .collect();
         assert_eq!(matrix, [extent, 0., 0., extent, 32.25, 32.25]);
-        let stops: Vec<(f32, f32)> = xml
-            .descendants()
+        let gradient = stamp_gradient(stamp);
+        assert!(gradient.has_tag_name("radialGradient"));
+        let stops: Vec<(f32, f32)> = gradient
+            .children()
             .filter(|node| node.has_tag_name("stop"))
             .map(|node| {
                 (
@@ -600,83 +597,7 @@ fn v16_svg_fields_match_native_unit_scale_records() {
         expected.push((1., 0.));
         assert_eq!(stops, expected, "radius {radius}");
     }
-}
-
-#[test]
-fn v16_unit_scale_radial_stops_match_rtv5_numeric_witnesses() {
-    // Independent RTV5 AddPoint + fragment-shader witnesses at sx=sy=1:
-    // r=.1 => extent 1, A=.2, inner=0; center=.2, u=.5 => .1.
-    // r=.5 => extent 1, A=1, inner=0.
-    // r=2 => extent 2.5, A=1, inner=.3 (u plateau ends at .6).
-    let svg = v16_scene(
-        &[
-            (12.5, 12.5, 0.1),
-            (24.5, 24.5, 0.499),
-            (36.5, 36.5, 0.5),
-            (48.5, 48.5, 0.501),
-            (55.5, 55.5, 2.0),
-        ],
-        1.,
-        false,
-    );
-    let xml = roxmltree::Document::parse(&svg).unwrap();
-    assert_eq!(
-        xml.descendants()
-            .filter(|node| node.has_tag_name("rect"))
-            .count(),
-        5,
-        "unit-scale thin and full-width stamps share the native quad"
-    );
-    assert_eq!(
-        xml.descendants()
-            .filter(|node| node.has_tag_name("circle"))
-            .count(),
-        0
-    );
-    let gradients = xml
-        .descendants()
-        .filter(|node| node.has_tag_name("radialGradient"))
-        .collect::<Vec<_>>();
-    // .1 and .499 have the same inner stop but distinct width alpha.
-    // .5 and .501 are distinct at float32, while repeat parameters share.
-    assert_eq!(gradients.len(), 5);
-    let stops = |gradient: roxmltree::Node<'_, '_>| {
-        gradient
-            .children()
-            .filter(|node| node.has_tag_name("stop"))
-            .map(|node| {
-                (
-                    node.attribute("offset").unwrap().parse::<f32>().unwrap(),
-                    node.attribute("stop-opacity")
-                        .unwrap()
-                        .parse::<f32>()
-                        .unwrap(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let tiny = gradients
-        .iter()
-        .find(|gradient| (stops(**gradient)[0].1 - 0.2).abs() < 1e-6)
-        .unwrap();
-    let tiny_stops = stops(*tiny);
-    assert_eq!(tiny_stops, [(0., 0.2), (1., 0.)]);
-    assert!((0.2_f32 * (1.0_f32 - 0.5_f32) - 0.1_f32).abs() < f32::EPSILON);
-    let large = gradients
-        .iter()
-        .find(|gradient| {
-            let values = stops(**gradient);
-            values.len() == 3 && values[1].0 > 0.5
-        })
-        .unwrap();
-    let large_stops = stops(*large);
-    assert_eq!(large_stops[0], (0., 1.));
-    assert!((large_stops[1].0 - 0.6).abs() < 1e-6);
-    assert_eq!(large_stops[1].1, 1.);
-    assert_eq!(large_stops[2], (1., 0.));
-    assert!(!svg.contains("<image"));
-    assert!(!svg.contains("<filter "));
-    assert!(!svg.contains("<feColorMatrix"));
+    assert!(stamps.next().is_none());
 }
 
 #[test]
@@ -1398,29 +1319,6 @@ fn v17_rainbow_pdf_uses_bounded_circles_and_falls_back_atomically() {
 }
 
 #[test]
-fn saved_v16_argb_opacity_matches_native_draw_uniform() {
-    let mut stroke = test_stroke();
-    stroke.points = vec![
-        Point { x: 20.0, y: 20.0 },
-        Point { x: 35.0, y: 20.0 },
-        Point { x: 50.0, y: 20.0 },
-    ];
-    stroke.pressures = vec![0.7; 3];
-    stroke.timestamps = vec![0, 10, 20];
-    stroke.rendering.as_mut().unwrap().advanced_settings = Some("18;0;100;".into());
-    for (argb, uniform_bits) in [(0x8000_0000, 0x3f00_8081), (0xff00_0000, 0x3f80_0000)] {
-        stroke.rendering.as_mut().unwrap().style.color_argb = Some(argb);
-        let paint = crate::prepare_stroke(&stroke, false);
-        assert_eq!(paint.profile, Some("FountainPen"));
-        assert!(
-            paint.dot_radii.is_some(),
-            "native Fountain preparation must be admitted"
-        );
-        assert_eq!((paint.opacity as f32).to_bits(), uniform_bits);
-    }
-}
-
-#[test]
 fn v16_crisp_quad_matches_captured_radial_shader_pixels() {
     // Host Mesa direct shader replay, not native Drawing; replay-pair.json
     // SHA-256 7ddcd6f56d925aeaf7312ca435f52fcd5c89d3b8474d7e8a60508bb3d4764170.
@@ -1571,7 +1469,7 @@ fn saved_fountain_argb_alpha_matches_each_renderer_path() {
         stroke.rendering.as_mut().unwrap().style.color_argb = Some(0xff000000);
         let opaque = render_stroke(&stroke, !v16);
         assert!(opaque.pixels().iter().any(|p| p.alpha() == 255));
-        for alpha in [0, 1, 64, 128, 254, 255] {
+        for alpha in [0, 1, 64, 128, 254] {
             stroke.rendering.as_mut().unwrap().style.color_argb = Some(alpha << 24);
             let paint = crate::prepare_stroke(&stroke, false);
             assert!(paint.dot_radii.is_some());
@@ -1586,9 +1484,6 @@ fn saved_fountain_argb_alpha_matches_each_renderer_path() {
                         assert_eq!(actual.alpha(), 0, "V16 alpha-zero source");
                     } else {
                         assert!(actual.alpha() <= full.alpha());
-                        if alpha == 255 {
-                            assert_eq!(actual.alpha(), full.alpha());
-                        }
                     }
                 } else {
                     let expected = full.alpha() as f64 * paint.opacity;

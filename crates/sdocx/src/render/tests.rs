@@ -1,6 +1,8 @@
 mod highlighter_composition;
 mod images;
 mod line_gradients;
+#[cfg(feature = "serde")]
+mod options;
 mod radial_line_gradients;
 mod stroke_fixtures;
 mod svg_pages;

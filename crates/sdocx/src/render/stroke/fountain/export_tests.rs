@@ -7,6 +7,7 @@ use crate::render::{
     render_document_svg,
 };
 use crate::{Color, layout_document};
+use std::collections::BTreeSet;
 
 #[test]
 fn public_fountain_v14_scale_profile_keeps_svg_and_pdf_vector_output() {
@@ -240,18 +241,27 @@ fn public_fountain_missing_color_uses_native_default_without_changing_other_fall
     assert!(svg.contains(r##"stroke="#1a1a1a""##));
 }
 
-fn replay_stamp_count(source: &crate::Document, options: &RenderOptions) -> usize {
+fn replay_stamp_count(source: &crate::Document, options: &RenderOptions, gradient: &str) -> usize {
     let layout = layout_document(source);
     let replay = render::render_layout_page_replay_svg(source, &layout, 0, options).unwrap();
     let tree = roxmltree::Document::parse(&replay.svg).unwrap();
+    assert!(
+        tree.descendants()
+            .any(|node| node.attribute("data-replay-stroke") == Some("0"))
+    );
     let mut count = 0;
-    for part in tree
+    for stamp in tree
         .descendants()
-        .filter_map(|node| node.attribute("data-replay-part"))
+        .filter(|node| node.has_attribute("data-replay-part"))
     {
         count += 1;
+        let part = stamp.attribute("data-replay-part").unwrap();
         assert_eq!(part.parse::<usize>().unwrap(), count);
+        if count == 1 {
+            assert!(super::tests::stamp_gradient(stamp).has_tag_name(gradient));
+        }
     }
+    assert!(count > 0, "replay includes FountainPen stamps");
     count
 }
 
@@ -274,7 +284,12 @@ fn scaled_fountain_replay_uses_the_same_stamp_cutoffs_as_page_paint() {
         page.objects = vec![stroke.into()];
         let source = document(page);
         let stroke = source.pages[0].strokes().next().unwrap();
-        let count = replay_stamp_count(&source, &options);
+        let gradient = if settings == "14;" {
+            "linearGradient"
+        } else {
+            "radialGradient"
+        };
+        let count = replay_stamp_count(&source, &options, gradient);
         let prepared = render::prepare_stroke_for_page_with_theme(stroke, theme, &options);
         let viewport =
             render::prepare_stroke_for_viewport_with_theme(stroke, theme, &options, [100, 100]);
@@ -315,7 +330,10 @@ fn explicit_fountain_replay_retains_only_the_required_palette() {
         &options,
     );
     let colors = paint.fountain_v17_rgb.as_ref().unwrap();
-    assert_eq!(colors.len(), replay_stamp_count(&source, &options));
+    assert_eq!(
+        colors.len(),
+        replay_stamp_count(&source, &options, "radialGradient")
+    );
     assert!(
         colors.capacity() < 32_000,
         "a short stroke retained the entire stamp budget"
@@ -331,7 +349,7 @@ fn flagged_fountain_replay_cutoffs_follow_the_rendered_stamps() {
     let source = document(page);
     let entry = source.pages[0].replay_strokes(false).next().unwrap();
     let options = RenderOptions::default();
-    let count = replay_stamp_count(&source, &options);
+    let count = replay_stamp_count(&source, &options, "radialGradient");
     assert!(count > entry.stroke.points.len());
     let ends = entry
         .geometry
@@ -349,31 +367,88 @@ fn flagged_fountain_replay_cutoffs_follow_the_rendered_stamps() {
     assert_eq!(entry.geometry.dot_radii, control.dot_radii);
 }
 
-#[test]
-fn fountain_v17_rainbow_is_explicit_and_invalid_profiles_fall_back_atomically() {
-    let mut stroke = fountain_color_stroke("18;0;100;");
-    stroke.rendering.as_mut().unwrap().properties.rainbow_effect = true;
+fn single_stroke_document(stroke: crate::Stroke) -> crate::Document {
     let mut page = page_with_uncolored_stroke();
     page.objects = vec![stroke.into()];
-    let fountain_document = document(page);
+    document(page)
+}
 
-    let plain_glv16 = render_document_svg(&fountain_document, &RenderOptions::default())
-        .remove(0)
-        .svg;
-    assert!(plain_glv16.contains("radialGradient"));
-    let mut unsupported_fallback_stroke = fountain_color_stroke("17;0;100;");
-    unsupported_fallback_stroke
-        .rendering
-        .as_mut()
-        .unwrap()
-        .properties
-        .rainbow_effect = true;
-    let mut unsupported_page = page_with_uncolored_stroke();
-    unsupported_page.objects = vec![unsupported_fallback_stroke.into()];
-    let generic_fallback =
-        render_document_svg(&document(unsupported_page), &RenderOptions::default())
-            .remove(0)
-            .svg;
+fn rainbow_flagged_fountain_stroke(advanced_settings: &str) -> crate::Stroke {
+    let mut stroke = fountain_color_stroke(advanced_settings);
+    stroke.rendering.as_mut().unwrap().properties.rainbow_effect = true;
+    stroke
+}
+
+fn rainbow_flagged_glv16_document() -> crate::Document {
+    single_stroke_document(rainbow_flagged_fountain_stroke("18;0;100;"))
+}
+
+fn fountain_v17_rainbow_options(initial_offset: f32) -> RenderOptions {
+    RenderOptions {
+        fountain_v17_rainbow_profile: Some(FountainV17RainbowRenderProfile {
+            palette_argb: vec![0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
+            period: 3,
+            initial_offset,
+        }),
+        ..RenderOptions::default()
+    }
+}
+
+fn fountain_svg(source: &crate::Document, options: &RenderOptions) -> String {
+    render_document_svg(source, options).remove(0).svg
+}
+
+fn svg_stop_colors<'a>(xml: &'a roxmltree::Document<'_>) -> BTreeSet<&'a str> {
+    xml.descendants()
+        .filter(|node| node.has_tag_name("stop"))
+        .filter_map(|node| node.attribute("stop-color"))
+        .collect()
+}
+
+#[test]
+fn fountain_v17_svg_preserves_glv16_defaults_without_an_explicit_rainbow_profile() {
+    let flagged = rainbow_flagged_glv16_document();
+    let ordinary = single_stroke_document(fountain_color_stroke("18;0;100;"));
+    let ordinary_svg = fountain_svg(&ordinary, &RenderOptions::default());
+    let flagged_svg = fountain_svg(&flagged, &RenderOptions::default());
+    assert!(flagged_svg.contains("radialGradient"));
+    assert_eq!(flagged_svg, ordinary_svg);
+
+    for (mode, expected) in [
+        (RenderColorMode::Light, "#000000"),
+        (RenderColorMode::Dark, "#ffffff"),
+    ] {
+        let options = RenderOptions {
+            color_mode: mode,
+            ..RenderOptions::default()
+        };
+        let ordinary_svg = fountain_svg(&ordinary, &options);
+        let flagged_svg = fountain_svg(&flagged, &options);
+        let ordinary_xml = roxmltree::Document::parse(&ordinary_svg).unwrap();
+        let flagged_xml = roxmltree::Document::parse(&flagged_svg).unwrap();
+        let flagged_colors = svg_stop_colors(&flagged_xml);
+        assert_eq!(
+            flagged_colors,
+            svg_stop_colors(&ordinary_xml),
+            "rainbow-flag GLV16 theme {mode:?}"
+        );
+        assert_eq!(flagged_colors, BTreeSet::from([expected]));
+    }
+
+    let scaled = RenderOptions {
+        fountain_v17_output_scale_profile: Some(FountainV17OutputScaleProfile {
+            pixels_per_page_unit: 4.0,
+        }),
+        ..RenderOptions::default()
+    };
+    assert_eq!(fountain_svg(&ordinary, &scaled), ordinary_svg);
+}
+
+#[test]
+fn fountain_v17_invalid_offset_and_scale_fall_back_for_the_whole_stroke() {
+    let source = rainbow_flagged_glv16_document();
+    let unsupported = single_stroke_document(rainbow_flagged_fountain_stroke("17;0;100;"));
+    let generic_fallback = fountain_svg(&unsupported, &RenderOptions::default());
     assert!(
         roxmltree::Document::parse(&generic_fallback)
             .unwrap()
@@ -382,332 +457,33 @@ fn fountain_v17_rainbow_is_explicit_and_invalid_profiles_fall_back_atomically() 
     );
     assert!(!generic_fallback.contains("radialGradient"));
 
-    let invalid = render_document_svg(
-        &fountain_document,
-        &RenderOptions {
-            fountain_v17_rainbow_profile: Some(FountainV17RainbowRenderProfile {
-                palette_argb: vec![0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
-                period: 3,
-                initial_offset: f32::NAN,
-            }),
-            ..RenderOptions::default()
-        },
-    )
-    .remove(0)
-    .svg;
+    let invalid_offset = fountain_svg(&source, &fountain_v17_rainbow_options(f32::NAN));
     assert_eq!(
-        invalid, generic_fallback,
+        invalid_offset, generic_fallback,
         "invalid explicit values use whole-stroke fallback"
     );
-    assert_ne!(invalid, plain_glv16);
-
-    let output_scale_one = render_document_svg(
-        &fountain_document,
-        &RenderOptions {
-            fountain_v17_rainbow_profile: Some(FountainV17RainbowRenderProfile {
-                palette_argb: vec![0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
-                period: 3,
-                initial_offset: 0.125,
-            }),
-            fountain_v17_output_scale_profile: Some(FountainV17OutputScaleProfile {
-                pixels_per_page_unit: 1.0,
-            }),
-            ..RenderOptions::default()
-        },
-    )
-    .remove(0)
-    .svg;
-    let unscaled_explicit = render_document_svg(
-        &fountain_document,
-        &RenderOptions {
-            fountain_v17_rainbow_profile: Some(FountainV17RainbowRenderProfile {
-                palette_argb: vec![0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
-                period: 3,
-                initial_offset: 0.125,
-            }),
-            ..RenderOptions::default()
-        },
-    )
-    .remove(0)
-    .svg;
-    assert_eq!(output_scale_one, unscaled_explicit);
-    let v17_scale_with_v16_profile = render_document_svg(
-        &fountain_document,
-        &RenderOptions {
-            fountain_v17_rainbow_profile: Some(FountainV17RainbowRenderProfile {
-                palette_argb: vec![0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
-                period: 3,
-                initial_offset: 0.125,
-            }),
-            fountain_v17_output_scale_profile: Some(FountainV17OutputScaleProfile {
-                pixels_per_page_unit: 2.0,
-            }),
-            fountain_v16_output_scale_profile: Some(FountainV16OutputScaleProfile {
-                pixels_per_page_unit: 0.5,
-            }),
-            ..RenderOptions::default()
-        },
-    )
-    .remove(0)
-    .svg;
-    let v17_scale_only = render_document_svg(
-        &fountain_document,
-        &RenderOptions {
-            fountain_v17_rainbow_profile: Some(FountainV17RainbowRenderProfile {
-                palette_argb: vec![0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
-                period: 3,
-                initial_offset: 0.125,
-            }),
-            fountain_v17_output_scale_profile: Some(FountainV17OutputScaleProfile {
-                pixels_per_page_unit: 2.0,
-            }),
-            ..RenderOptions::default()
-        },
-    )
-    .remove(0)
-    .svg;
-    assert_eq!(v17_scale_with_v16_profile, v17_scale_only);
-
-    let invalid_output_scale = render_document_svg(
-        &fountain_document,
-        &RenderOptions {
-            fountain_v17_rainbow_profile: Some(FountainV17RainbowRenderProfile {
-                palette_argb: vec![0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
-                period: 3,
-                initial_offset: 0.125,
-            }),
-            fountain_v17_output_scale_profile: Some(FountainV17OutputScaleProfile {
-                pixels_per_page_unit: f32::NAN,
-            }),
-            ..RenderOptions::default()
-        },
-    )
-    .remove(0)
-    .svg;
-    assert_eq!(invalid_output_scale, generic_fallback);
-    let mut wide_stroke = fountain_color_stroke("18;0;100;");
-    wide_stroke.pen_width = 20.0;
-    wide_stroke.rendering.as_mut().unwrap().style.pen_size = Some(20.0);
-    wide_stroke
-        .rendering
-        .as_mut()
-        .unwrap()
-        .properties
-        .rainbow_effect = true;
-    let wide_prepared = crate::ink::prepare_stroke_for_context_with_fountain_v17_rainbow(
-        &wide_stroke,
-        crate::ink::InkRenderContext::CanonicalPage,
-        &[0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
-        3,
-        0.125,
-        None,
+    assert_ne!(
+        invalid_offset,
+        fountain_svg(&source, &RenderOptions::default())
     );
-    assert!(
-        wide_prepared
-            .dot_radii
-            .as_ref()
-            .unwrap()
-            .iter()
-            .any(|radius| *radius > 1.0)
-    );
-    let mut wide_page = page_with_uncolored_stroke();
-    wide_page.objects = vec![wide_stroke.into()];
-    let wide_document = document(wide_page);
-    let wide_generic = render_document_svg(
-        &wide_document,
-        &RenderOptions {
-            fountain_v17_rainbow_profile: Some(FountainV17RainbowRenderProfile {
-                palette_argb: vec![0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
-                period: 3,
-                initial_offset: f32::NAN,
-            }),
-            ..RenderOptions::default()
-        },
-    )
-    .remove(0)
-    .svg;
-    let overflowing = RenderOptions {
-        fountain_v17_rainbow_profile: Some(FountainV17RainbowRenderProfile {
-            palette_argb: vec![0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
-            period: 3,
-            initial_offset: 0.125,
-        }),
+
+    let invalid_scale = RenderOptions {
         fountain_v17_output_scale_profile: Some(FountainV17OutputScaleProfile {
-            pixels_per_page_unit: f32::MAX,
+            pixels_per_page_unit: f32::NAN,
         }),
-        ..RenderOptions::default()
+        ..fountain_v17_rainbow_options(0.125)
     };
-    let overflowing_derived_scale = render_document_svg(&wide_document, &overflowing)
-        .remove(0)
-        .svg;
-    let wide = wide_document.pages[0].strokes().next().unwrap();
-    let replay = render::prepare_stroke_for_page_with_theme(
-        wide,
-        render::RenderTheme::for_canvas(false),
-        &overflowing,
-    );
-    assert!(replay.fountain_v17_rgb.is_none());
-    assert!(replay.dot_radii.is_none());
-    assert_eq!(replay.points.as_ref(), wide.points);
-    assert_eq!(overflowing_derived_scale, wide_generic);
+    assert_eq!(fountain_svg(&source, &invalid_scale), generic_fallback);
+}
 
-    let mut ordinary = fountain_color_stroke("18;0;100;");
-    ordinary
-        .rendering
-        .as_mut()
-        .unwrap()
-        .properties
-        .rainbow_effect = false;
-    let mut ordinary_page = page_with_uncolored_stroke();
-    ordinary_page.objects = vec![ordinary.clone().into()];
-    let ordinary_document = document(ordinary_page);
-    let ordinary_default = render_document_svg(&ordinary_document, &RenderOptions::default())
-        .remove(0)
-        .svg;
-    let mut rainbow_flag_control = ordinary.clone();
-    rainbow_flag_control
-        .rendering
-        .as_mut()
-        .unwrap()
-        .properties
-        .rainbow_effect = true;
-    let mut rainbow_flag_page = page_with_uncolored_stroke();
-    rainbow_flag_page.objects = vec![rainbow_flag_control.into()];
-    let rainbow_flag_default =
-        render_document_svg(&document(rainbow_flag_page), &RenderOptions::default())
-            .remove(0)
-            .svg;
-    assert_eq!(rainbow_flag_default, ordinary_default);
-    let stop_colors = |svg: &str| {
-        roxmltree::Document::parse(svg)
-            .unwrap()
-            .descendants()
-            .filter(|node| node.has_tag_name("stop"))
-            .filter_map(|node| node.attribute("stop-color").map(str::to_owned))
-            .collect::<std::collections::BTreeSet<_>>()
-    };
-    for (mode, expected) in [
-        (RenderColorMode::Light, "#000000"),
-        (RenderColorMode::Dark, "#ffffff"),
-    ] {
-        let themed = render_document_svg(
-            &document({
-                let mut page = page_with_uncolored_stroke();
-                page.objects = vec![ordinary.clone().into()];
-                page
-            }),
-            &RenderOptions {
-                color_mode: mode,
-                ..RenderOptions::default()
-            },
-        )
-        .remove(0)
-        .svg;
-        let mut themed_rainbow = ordinary.clone();
-        themed_rainbow
-            .rendering
-            .as_mut()
-            .unwrap()
-            .properties
-            .rainbow_effect = true;
-        let mut themed_page = page_with_uncolored_stroke();
-        themed_page.objects = vec![themed_rainbow.into()];
-        let rainbow_svg = render_document_svg(
-            &document(themed_page),
-            &RenderOptions {
-                color_mode: mode,
-                ..RenderOptions::default()
-            },
-        )
-        .remove(0)
-        .svg;
-        assert_eq!(
-            stop_colors(&rainbow_svg),
-            stop_colors(&themed),
-            "rainbow-flag GLV16 theme {mode:?}"
-        );
-        assert_eq!(
-            stop_colors(&rainbow_svg),
-            [expected.to_owned()]
-                .into_iter()
-                .collect::<std::collections::BTreeSet<_>>()
-        );
-    }
-
-    let replay_layout = layout_document(&fountain_document);
-    let replay = render::render_layout_page_replay_svg(
-        &fountain_document,
-        &replay_layout,
-        0,
-        &RenderOptions::default(),
-    )
-    .unwrap()
-    .svg;
-    let replay_xml = roxmltree::Document::parse(&replay).unwrap();
+#[test]
+fn fountain_v17_rainbow_svg_keeps_fractional_colors_at_unit_scale() {
+    let source = rainbow_flagged_glv16_document();
+    let options = fountain_v17_rainbow_options(0.125);
+    let unscaled = fountain_svg(&source, &options);
+    let xml = roxmltree::Document::parse(&unscaled).unwrap();
     assert!(
-        replay_xml
-            .descendants()
-            .any(|node| node.attribute("data-replay-stroke") == Some("0"))
-    );
-    assert!(
-        replay_xml
-            .descendants()
-            .any(|node| node.attribute("data-replay-part").is_some())
-    );
-    assert!(replay.contains("radialGradient"));
-
-    #[cfg(feature = "pdf")]
-    {
-        let request =
-            [render::PageSceneRequest::sliced(&replay_layout.pages[0], 80, 10, false).unwrap()];
-        let mut cache = render::DocumentTextCache::default();
-        let mut progress = |_: crate::Progress| {};
-        let sliced = cache
-            .render_layout_page_scene_requests(
-                &fountain_document,
-                &request,
-                &RenderOptions::default(),
-                &crate::render::fonts::FontBook::default(),
-                &mut progress,
-            )
-            .remove(0)
-            .page
-            .svg;
-        assert!(!sliced.contains("radialGradient"));
-        assert!(!sliced.contains("<polyline"));
-    }
-    let ordinary_scaled = render_document_svg(
-        &ordinary_document,
-        &RenderOptions {
-            fountain_v17_output_scale_profile: Some(FountainV17OutputScaleProfile {
-                pixels_per_page_unit: 4.0,
-            }),
-            ..RenderOptions::default()
-        },
-    )
-    .remove(0)
-    .svg;
-    assert_eq!(ordinary_scaled, ordinary_default);
-
-    let options = RenderOptions {
-        fountain_v17_rainbow_profile: Some(FountainV17RainbowRenderProfile {
-            palette_argb: vec![0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
-            period: 3,
-            initial_offset: 0.125,
-        }),
-        ..RenderOptions::default()
-    };
-    let actual = render_document_svg(&fountain_document, &options)
-        .remove(0)
-        .svg;
-    let xml = roxmltree::Document::parse(&actual).unwrap();
-    let colors = xml
-        .descendants()
-        .filter(|node| node.has_tag_name("stop"))
-        .filter_map(|node| node.attribute("stop-color"))
-        .collect::<std::collections::BTreeSet<_>>();
-    assert!(
-        colors.len() > 3,
+        svg_stop_colors(&xml).len() > 3,
         "per-stamp RGB retains fractional channels"
     );
     assert!(
@@ -715,113 +491,141 @@ fn fountain_v17_rainbow_is_explicit_and_invalid_profiles_fall_back_atomically() 
             .any(|node| node.has_tag_name("radialGradient"))
     );
 
-    let layout = layout_document(&fountain_document);
-    let replay = render::render_layout_page_replay_svg(&fountain_document, &layout, 0, &options)
-        .unwrap()
-        .svg;
-    let replay_xml = roxmltree::Document::parse(&replay).unwrap();
-    let parts = replay_xml
-        .descendants()
-        .filter_map(|node| node.attribute("data-replay-part"))
-        .collect::<Vec<_>>();
-    assert!(!parts.is_empty());
-    assert!(parts.iter().all(|part| part.parse::<usize>().unwrap() > 0));
-
-    #[cfg(feature = "pdf")]
-    {
-        let bytes =
-            crate::render_document_pdf(&fountain_document, &options, &crate::PdfOptions::default())
-                .unwrap();
-        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        assert_eq!(pdf.get_pages().len(), 1);
-        let dictionaries = pdf.objects.values().filter_map(pdf_object_dictionary);
-        let mut radial_shadings = 0;
-        let mut initial_palette_color = false;
-        for dictionary in dictionaries {
-            // The first native V17 color is fractional RGB. The PDF SVG
-            // parser rounds it to bytes, so check the actual transported
-            // color as well as the presence of vector shading.
-            for key in [b"C0", b"C1"] {
-                if let Ok(channels) = dictionary.get(key).and_then(lopdf::Object::as_array)
-                    && channels.len() == 3
-                {
-                    initial_palette_color |=
-                        channels
-                            .iter()
-                            .zip([198., 32., 42.])
-                            .all(|(channel, byte)| {
-                                channel
-                                    .as_float()
-                                    .is_ok_and(|value| (value - byte / 255.).abs() < 0.00002)
-                            });
-                }
-            }
-            assert_ne!(
-                dictionary
-                    .get(b"Subtype")
-                    .and_then(lopdf::Object::as_name)
-                    .ok(),
-                Some(b"Image".as_slice()),
-                "the explicit rainbow profile must retain vector paint"
-            );
-            radial_shadings += usize::from(
-                dictionary
-                    .get(b"ShadingType")
-                    .and_then(lopdf::Object::as_i64)
-                    .ok()
-                    == Some(3),
-            );
-        }
-        assert!(
-            radial_shadings > 0,
-            "stamp coverage must remain vector shading"
-        );
-        assert!(
-            initial_palette_color,
-            "PDF must retain the initial palette color"
-        );
-    }
+    let unit_scale = RenderOptions {
+        fountain_v17_output_scale_profile: Some(FountainV17OutputScaleProfile {
+            pixels_per_page_unit: 1.0,
+        }),
+        ..options
+    };
+    assert_eq!(fountain_svg(&source, &unit_scale), unscaled);
 }
 
 #[test]
-fn fountain_v17_profile_serde_preserves_legacy_default_and_explicit_controls() {
-    let mut legacy = serde_json::to_value(RenderOptions::default()).unwrap();
-    legacy
-        .as_object_mut()
-        .unwrap()
-        .remove("fountain_v17_rainbow_profile");
-    legacy
-        .as_object_mut()
-        .unwrap()
-        .remove("fountain_v17_output_scale_profile");
-    legacy
-        .as_object_mut()
-        .unwrap()
-        .remove("fountain_v16_output_scale_profile");
-    let restored: RenderOptions = serde_json::from_value(legacy).unwrap();
-    assert!(restored.fountain_v17_rainbow_profile.is_none());
-    assert!(restored.fountain_v17_output_scale_profile.is_none());
-    assert!(restored.fountain_v16_output_scale_profile.is_none());
-    let profile = FountainV17RainbowRenderProfile {
-        palette_argb: vec![0x40e0_2010, 0x8010_20e0, 0x7f40_f010],
-        period: 3,
-        initial_offset: 0.125,
+fn fountain_v17_rainbow_svg_ignores_the_v16_scale_profile() {
+    let source = rainbow_flagged_glv16_document();
+    let v17_scale = RenderOptions {
+        fountain_v17_output_scale_profile: Some(FountainV17OutputScaleProfile {
+            pixels_per_page_unit: 2.0,
+        }),
+        ..fountain_v17_rainbow_options(0.125)
     };
-    let restored: FountainV17RainbowRenderProfile =
-        serde_json::from_value(serde_json::to_value(&profile).unwrap()).unwrap();
-    assert_eq!(restored, profile);
-    let output_scale = FountainV17OutputScaleProfile {
-        pixels_per_page_unit: 2.0,
+    let scaled = fountain_svg(&source, &v17_scale);
+    let both_scales = RenderOptions {
+        fountain_v16_output_scale_profile: Some(FountainV16OutputScaleProfile {
+            pixels_per_page_unit: 0.5,
+        }),
+        ..v17_scale
     };
-    let restored: FountainV17OutputScaleProfile =
-        serde_json::from_value(serde_json::to_value(output_scale).unwrap()).unwrap();
-    assert_eq!(restored, output_scale);
-    let output_scale = FountainV16OutputScaleProfile {
-        pixels_per_page_unit: 0.5,
+    assert_eq!(fountain_svg(&source, &both_scales), scaled);
+}
+
+#[test]
+fn fountain_v17_overflowing_scale_falls_back_in_svg_and_replay_geometry() {
+    let mut wide = rainbow_flagged_fountain_stroke("18;0;100;");
+    wide.pen_width = 20.0;
+    wide.rendering.as_mut().unwrap().style.pen_size = Some(20.0);
+    let source = single_stroke_document(wide);
+    let wide = source.pages[0].strokes().next().unwrap();
+    let theme = render::RenderTheme::for_canvas(false);
+    let options = fountain_v17_rainbow_options(0.125);
+    let unscaled = render::prepare_stroke_for_page_with_theme(wide, theme, &options);
+    assert!(
+        unscaled
+            .dot_radii
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|radius| *radius > 1.0)
+    );
+
+    let overflowing = RenderOptions {
+        fountain_v17_output_scale_profile: Some(FountainV17OutputScaleProfile {
+            pixels_per_page_unit: f32::MAX,
+        }),
+        ..options
     };
-    let restored: FountainV16OutputScaleProfile =
-        serde_json::from_value(serde_json::to_value(output_scale).unwrap()).unwrap();
-    assert_eq!(restored, output_scale);
+    let replay = render::prepare_stroke_for_page_with_theme(wide, theme, &overflowing);
+    assert!(replay.fountain_v17_rgb.is_none());
+    assert!(replay.dot_radii.is_none());
+    assert_eq!(replay.points.as_ref(), wide.points);
+    let generic_fallback = fountain_svg(&source, &fountain_v17_rainbow_options(f32::NAN));
+    assert_eq!(fountain_svg(&source, &overflowing), generic_fallback);
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn fountain_rainbow_flagged_glv16_paint_is_culled_outside_the_page_slice() {
+    let source = rainbow_flagged_glv16_document();
+    let layout = layout_document(&source);
+    let request = [render::PageSceneRequest::sliced(&layout.pages[0], 80, 10, false).unwrap()];
+    let mut cache = render::DocumentTextCache::default();
+    let mut progress = |_: crate::Progress| {};
+    let sliced = cache
+        .render_layout_page_scene_requests(
+            &source,
+            &request,
+            &RenderOptions::default(),
+            &crate::render::fonts::FontBook::default(),
+            &mut progress,
+        )
+        .remove(0)
+        .page
+        .svg;
+    assert!(!sliced.contains("radialGradient"));
+    assert!(!sliced.contains("<polyline"));
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn fountain_v17_rainbow_pdf_keeps_vector_shading_and_the_initial_palette_color() {
+    let source = rainbow_flagged_glv16_document();
+    let options = fountain_v17_rainbow_options(0.125);
+    let bytes =
+        crate::render_document_pdf(&source, &options, &crate::PdfOptions::default()).unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), 1);
+    let dictionaries = pdf.objects.values().filter_map(pdf_object_dictionary);
+    assert!(
+        dictionaries.clone().all(|dictionary| {
+            dictionary
+                .get(b"Subtype")
+                .and_then(lopdf::Object::as_name)
+                .ok()
+                != Some(b"Image".as_slice())
+        }),
+        "the explicit rainbow profile must retain vector paint"
+    );
+    assert!(
+        dictionaries.clone().any(|dictionary| {
+            dictionary
+                .get(b"ShadingType")
+                .and_then(lopdf::Object::as_i64)
+                .ok()
+                == Some(3)
+        }),
+        "stamp coverage must remain vector shading"
+    );
+
+    // The first native V17 color is fractional RGB. The PDF SVG parser rounds
+    // it to bytes, so check the actual transported color.
+    let initial_palette_color = dictionaries
+        .flat_map(|dictionary| [b"C0", b"C1"].map(|key| dictionary.get(key)))
+        .filter_map(|entry| entry.and_then(lopdf::Object::as_array).ok())
+        .any(|channels| {
+            channels.len() == 3
+                && channels
+                    .iter()
+                    .zip([198., 32., 42.])
+                    .all(|(channel, byte)| {
+                        channel
+                            .as_float()
+                            .is_ok_and(|value| (value - byte / 255.).abs() < 0.00002)
+                    })
+        });
+    assert!(
+        initial_palette_color,
+        "PDF must retain the initial palette color"
+    );
 }
 
 #[test]

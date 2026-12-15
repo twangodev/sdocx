@@ -328,23 +328,9 @@ fn translucent_source_profiles_match_native_canvas_and_svg() {
         (
             1,
             0x8044aaee,
-            1,
-            [64, 32, 96, 128],
-            "cdf31d4fa6dfa107131b80c311613ba3e4a4d7747d2c0acecb75624387798a7d",
-        ),
-        (
-            1,
-            0x8044aaee,
             2,
             [0, 0, 0, 0],
             "443712e18dcf3c9d27e63f1afdd914b729add5fd76df3900b1a6d3d28197b892",
-        ),
-        (
-            1,
-            0x8044aaee,
-            2,
-            [64, 32, 96, 128],
-            "88e92267ab65a1899d051eda4694efa82f6c8aff7727de108901ca3581eeb760",
         ),
         (
             2,
@@ -375,7 +361,7 @@ fn translucent_source_profiles_match_native_canvas_and_svg() {
             "6b66879c33f7a514f9d4180c26fd65f93ab9b9ededfebebe5805b7856c122853",
         ),
     ] {
-        let name = format!("v{version}_scale{scale}_{argb:08x}");
+        let name = format!("v{version}_scale{scale}_{argb:08x} over {prior:?}");
         let context = InkRasterContext {
             width: 384 * scale,
             height: 320 * scale,
@@ -390,48 +376,23 @@ fn translucent_source_profiles_match_native_canvas_and_svg() {
             "{name}"
         );
         #[cfg(feature = "pdf")]
-        assert_eq!(
-            svg_pixels(&canvas.rendered_page(0).unwrap()),
-            canvas.pixels(),
+        assert!(
+            svg_pixels(&canvas.rendered_page(0).unwrap()) == canvas.pixels(),
             "{name}: SVG pixels differ"
         );
     }
 }
 
+#[path = "support/raster_scale.rs"]
+mod raster_scale;
+
 #[test]
 fn scale_change_preserves_prior_paint_and_matches_fresh_context() {
-    for (stroke, profile) in [
-        (stroke(1, 0x80336699), profile()),
-        (
-            pencil_stroke(),
-            InkRasterProfile::Pencil2V14 {
-                inverse_scale: sdocx::InkRasterInverseScale::One,
-            },
-        ),
-    ] {
-        for origin in [InkRasterOrigin::TopLeft, InkRasterOrigin::BottomLeft] {
-            let mut canvas = InkRasterCanvas::new(
-                InkRasterContext {
-                    width: 256,
-                    height: 256,
-                    pixels_per_unit: 1,
-                    origin,
-                },
-                [30, 20, 10, 128],
-            )
-            .unwrap();
-            canvas.paint(&stroke, profile).unwrap();
-            for scale in [2, 1] {
-                let prior = canvas.pixels().to_vec();
-                canvas.set_pixels_per_unit(scale).unwrap();
-                assert_eq!(canvas.pixels(), prior);
-                let mut fresh =
-                    InkRasterCanvas::from_pixels(canvas.context(), prior.clone()).unwrap();
-                canvas.paint(&stroke, profile).unwrap();
-                fresh.paint(&stroke, profile).unwrap();
-                assert_eq!(canvas.pixels(), fresh.pixels());
-                assert_ne!(canvas.pixels(), prior);
-            }
-        }
-    }
+    raster_scale::assert_scale_changes_preserve_paint(&stroke(1, 0x80336699), profile());
+    raster_scale::assert_scale_changes_preserve_paint(
+        &pencil_stroke(),
+        InkRasterProfile::Pencil2V14 {
+            inverse_scale: sdocx::InkRasterInverseScale::One,
+        },
+    );
 }

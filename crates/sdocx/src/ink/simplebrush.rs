@@ -481,7 +481,7 @@ pub(crate) fn prepare_native_stroke(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{NativeInput, Profile::HostV25, generate, prepare_native_stroke};
     use crate::ink::float_stream_sha256;
     use crate::{BoundingBox, Point, Stroke, StrokeProperties, StrokeRendering, StrokeStyle};
@@ -490,9 +490,47 @@ mod tests {
         float_stream_sha256(generate(input).unwrap().into_iter().flatten())
     }
 
+    #[track_caller]
+    pub(crate) fn assert_native_capture(
+        (points, pressures): (impl AsRef<[[f32; 2]]>, impl AsRef<[f32]>),
+        size: f32,
+        tool_type: i32,
+        expected: &str,
+    ) {
+        let points = points.as_ref();
+        let actual = geometry_digest(NativeInput {
+            points,
+            pressures: pressures.as_ref(),
+            size,
+            tool_type,
+            curve_enabled: true,
+            max_samples: 32_768,
+        });
+        assert_eq!(
+            actual,
+            expected,
+            "tool={tool_type} count={} size={size}",
+            points.len()
+        );
+    }
+
+    pub(crate) fn folded_capture(count: usize, reverse: bool) -> (Vec<[f32; 2]>, Vec<f32>) {
+        let indices = (0..count).map(|i| if reverse { count - 1 - i } else { i });
+        indices
+            .map(|i| {
+                (
+                    [
+                        25.0 + (i % 64) as f32,
+                        35.0 + (i / 64) as f32 * 18.0 + [0, 2, 5, 7, 8, 7, 5, 2][i % 8] as f32,
+                    ],
+                    [0.25, 0.5, 0.75, 1.0][i % 4],
+                )
+            })
+            .unzip()
+    }
+
     #[test]
     fn folded_long_strokes_match_complete_native_geometry() {
-        let heights = [0, 2, 5, 7, 8, 7, 5, 2];
         for (count, size, reverse, expected) in [
             (
                 129,
@@ -507,28 +545,7 @@ mod tests {
                 "3982e7ea072fec02f78999db3d4ef60388a4412006652f4493a767d446987848",
             ),
         ] {
-            let mut points: Vec<_> = (0..count)
-                .map(|i| {
-                    [
-                        25.0 + (i % 64) as f32,
-                        35.0 + (i / 64) as f32 * 18.0 + heights[i % 8] as f32,
-                    ]
-                })
-                .collect();
-            let mut pressures: Vec<_> = (0..count).map(|i| [0.25, 0.5, 0.75, 1.0][i % 4]).collect();
-            if reverse {
-                points.reverse();
-                pressures.reverse();
-            }
-            let actual = geometry_digest(NativeInput {
-                points: &points,
-                pressures: &pressures,
-                size,
-                tool_type: 2,
-                curve_enabled: true,
-                max_samples: 32_768,
-            });
-            assert_eq!(actual, expected, "{count}-point native geometry");
+            assert_native_capture(folded_capture(count, reverse), size, 2, expected);
         }
     }
 
@@ -657,44 +674,38 @@ mod tests {
 
     #[test]
     fn bounded_generator_rejects_exhausted_and_invalid_inputs() {
-        let points = [[0., 0.], [10., 0.], [20., 5.]];
-        let pressures = [0.5, 0.25, 0.75];
-        let input = |budget| NativeInput {
-            points: &points,
-            pressures: &pressures,
-            size: 8.,
+        let points = [[0., 0.], [10., 0.], [20., 5.], [21., 6.]];
+        let pressures = [0.5, 0.25, 0.75, 0.4];
+        let input = |count, size, max_samples| NativeInput {
+            points: &points[..count],
+            pressures: &pressures[..count],
+            size,
             tool_type: 2,
             curve_enabled: true,
-            max_samples: budget,
+            max_samples,
         };
-        assert!(generate(input(13)).is_err());
-        assert_eq!(generate(input(14)).unwrap().len(), 14);
-        let mut invalid = input(14);
-        invalid.size = f32::NAN;
-        assert!(generate(invalid).is_err());
-        let invalid_points = [[0., 0.], [f32::INFINITY, 0.], [20., 5.]];
-        let mut invalid = input(14);
-        invalid.points = &invalid_points;
-        assert!(generate(invalid).is_err());
-        let terminal_points = [[0., 0.], [10., 0.], [20., 5.], [21., 6.]];
-        let terminal_pressures = [0.5, 0.25, 0.75, 0.4];
-        let terminal = |budget| NativeInput {
-            points: &terminal_points,
-            pressures: &terminal_pressures,
-            size: 4.,
-            tool_type: 2,
-            curve_enabled: true,
-            max_samples: budget,
-        };
-        assert!(generate(terminal(17)).is_err());
-        assert_eq!(generate(terminal(18)).unwrap().len(), 18);
-        let huge_points = [[0., 0.], [f32::MAX, 0.], [20., 5.]];
-        let mut invalid = input(14);
-        invalid.points = &huge_points;
-        assert!(generate(invalid).is_err());
+        for (count, size, required) in [(3, 8., 14), (4, 4., 18)] {
+            assert!(generate(input(count, size, required - 1)).is_err());
+            assert_eq!(
+                generate(input(count, size, required)).unwrap().len(),
+                required
+            );
+        }
+        assert!(generate(input(3, f32::NAN, 14)).is_err());
+        for x in [f32::INFINITY, f32::MAX] {
+            let mut invalid_points = points;
+            invalid_points[1][0] = x;
+            assert!(
+                generate(NativeInput {
+                    points: &invalid_points[..3],
+                    ..input(3, 8., 14)
+                })
+                .is_err()
+            );
+        }
     }
 
-    fn saved_stroke() -> Stroke {
+    pub(crate) fn saved_stroke() -> Stroke {
         let size = 8.0;
         Stroke {
             rendering: Some(StrokeRendering {
@@ -737,6 +748,11 @@ mod tests {
         }
     }
 
+    pub(crate) fn set_pen_size(stroke: &mut Stroke, size: f32) {
+        stroke.pen_width = size;
+        stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
+    }
+
     #[test]
     fn single_point_native_controls_remain_outside_profile() {
         let mut stroke = saved_stroke();
@@ -769,15 +785,16 @@ mod tests {
             prepare_native_stroke(&stroke, HostV25, 1000).unwrap().color,
             stroke.color.unwrap()
         );
-        stroke.rendering.as_mut().unwrap().advanced_settings = Some(String::new());
-        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
-        stroke.rendering.as_mut().unwrap().advanced_settings = Some("1;".into());
-        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
-        stroke.rendering.as_mut().unwrap().advanced_settings = Some("2;".into());
-        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_err());
+        for (setting, accepted) in [("", true), ("1;", true), ("2;", false)] {
+            stroke.rendering.as_mut().unwrap().advanced_settings = Some(setting.into());
+            assert_eq!(
+                prepare_native_stroke(&stroke, HostV25, 1000).is_ok(),
+                accepted,
+                "setting={setting:?}"
+            );
+        }
         stroke.rendering.as_mut().unwrap().advanced_settings = None;
-        stroke.rendering.as_mut().unwrap().style.pen_size = Some(4.0);
-        stroke.pen_width = 4.0;
+        set_pen_size(&mut stroke, 4.0);
         assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
         stroke.points.push(crate::Point { x: 29.0, y: 11.0 });
         stroke.pressures.push(f64::from(0.4_f32));
@@ -798,9 +815,8 @@ mod tests {
             })
             .collect();
         stroke.pressures = vec![0.5; 16];
-        stroke.timestamps.clear();
         assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
-        stroke.points.push(crate::Point { x: 128., y: 0. });
+        stroke.points.push(Point { x: 128., y: 0. });
         stroke.pressures.push(0.5);
         assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
         stroke.points.truncate(3);
@@ -819,26 +835,18 @@ mod tests {
         stroke.points.truncate(3);
         stroke.pressures.truncate(3);
         stroke.points[2].x = 16.0;
-        stroke.rendering.as_mut().unwrap().style.pen_size = Some(20.0);
-        stroke.pen_width = 20.0;
-        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
-        stroke.rendering.as_mut().unwrap().style.pen_size = Some(32.0);
-        stroke.pen_width = 32.0;
-        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
-        stroke.rendering.as_mut().unwrap().style.pen_size = Some(33.0);
-        stroke.pen_width = 33.0;
-        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_err());
-        stroke.points.truncate(2);
-        stroke.pressures.truncate(2);
-        stroke.rendering.as_mut().unwrap().style.pen_size = Some(32.0);
-        stroke.pen_width = 32.0;
-        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
-        stroke.rendering.as_mut().unwrap().style.pen_size = Some(13.0);
-        stroke.pen_width = 13.0;
-        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_ok());
-        stroke.rendering.as_mut().unwrap().style.pen_size = Some(33.0);
-        stroke.pen_width = 33.0;
-        assert!(prepare_native_stroke(&stroke, HostV25, 1000).is_err());
+        for (count, interior_size) in [(3, 20.0), (2, 13.0)] {
+            stroke.points.truncate(count);
+            stroke.pressures.truncate(count);
+            for (size, accepted) in [(interior_size, true), (32.0, true), (33.0, false)] {
+                set_pen_size(&mut stroke, size);
+                assert_eq!(
+                    prepare_native_stroke(&stroke, HostV25, 1000).is_ok(),
+                    accepted,
+                    "{count} points at size {size}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -859,8 +867,7 @@ mod tests {
             (f32::NAN, false),
             (f32::INFINITY, false),
         ] {
-            stroke.rendering.as_mut().unwrap().style.pen_size = Some(size);
-            stroke.pen_width = size;
+            set_pen_size(&mut stroke, size);
             assert_eq!(
                 prepare_native_stroke(&stroke, HostV25, 1000).is_ok(),
                 accepted,

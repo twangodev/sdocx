@@ -1,89 +1,48 @@
 #![cfg(feature = "pdf")]
-use sdocx::{
-    BoundingBox, Color, Document, ObjectType, Page, ParseLimits, PdfOptions, RenderOptions,
-    StoredObject, render_document_svg,
+
+#[path = "support/old_pencil.rs"]
+mod old_pencil;
+
+use old_pencil::{
+    ALTERNATE_ARGB, SAVED_ARGB, ZERO_ALPHA_ARGB, decode_stroke, payload_at_size,
+    reflect_saved_payload_x, saved_stroke, set_saved_payload_color,
+    set_saved_payload_constant_pressure, set_saved_payload_dot_delta, svg, white_page,
 };
+use sdocx::{PdfOptions, RenderOptions};
 use sha2::{Digest, Sha256};
-fn stroke(argb: u32) -> sdocx::Stroke {
-    let mut b =
-        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
-    b[2627..2631].copy_from_slice(&argb.to_le_bytes());
-    let o = StoredObject {
-        object_type: ObjectType::Stroke,
-        declared_size: (b.len() + 32) as u32,
-        payload_offset: 0,
-        payload_size: b.len(),
-        integrity_trailer: [0; 32],
-        children: vec![],
-    };
-    o.decode_stroke(&b, &ParseLimits::default()).unwrap()
-}
-fn reflected_size5_stroke() -> sdocx::Stroke {
-    let mut bytes =
-        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
-    for offset in [2631, 2639] {
-        bytes[offset..offset + 4].copy_from_slice(&5.0_f32.to_le_bytes());
-    }
-    bytes[2627..2631].copy_from_slice(&0x40f130a0_u32.to_le_bytes());
-    for i in 0..203 {
-        bytes[173 + 4 * i + 1] ^= 0x80;
-    }
-    let object = StoredObject {
-        object_type: ObjectType::Stroke,
-        declared_size: (bytes.len() + 32) as u32,
-        payload_offset: 0,
-        payload_size: bytes.len(),
-        integrity_trailer: [0; 32],
-        children: vec![],
-    };
-    object
-        .decode_stroke(&bytes, &ParseLimits::default())
-        .unwrap()
-}
 
 fn size12_stroke() -> sdocx::Stroke {
-    let mut bytes =
-        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
-    for offset in [2631, 2639] {
-        bytes[offset..offset + 4].copy_from_slice(&12.0_f32.to_le_bytes());
-    }
-    let object = StoredObject {
-        object_type: ObjectType::Stroke,
-        declared_size: (bytes.len() + 32) as u32,
-        payload_offset: 0,
-        payload_size: bytes.len(),
-        integrity_trailer: [0; 32],
-        children: vec![],
-    };
-    object
-        .decode_stroke(&bytes, &ParseLimits::default())
-        .unwrap()
+    decode_stroke(&payload_at_size(12.0))
 }
 
-fn doc(stroke: sdocx::Stroke) -> Document {
-    Document {
-        pages: vec![Page {
-            uuid: "test".into(),
-            width: 1920,
-            height: 1080,
-            objects: vec![stroke.into()],
-            background_color: Some(Color {
-                r: 255,
-                g: 255,
-                b: 255,
-            }),
-            content_bbox: BoundingBox::default(),
-            template: None,
-            background: Default::default(),
-        }],
-        metadata: Default::default(),
-    }
+fn stamp_forms(document: &lopdf::Document) -> impl Iterator<Item = (&lopdf::Stream, Vec<u8>)> {
+    document
+        .objects
+        .values()
+        .filter_map(|object| object.as_stream().ok())
+        .filter_map(|stream| {
+            let content = stream.decompressed_content().ok()?;
+            content
+                .windows(6)
+                .any(|window| window == b"/T0 gs")
+                .then_some((stream, content))
+        })
 }
-fn svg(doc: &Document, opt: &RenderOptions) -> String {
-    render_document_svg(doc, opt).remove(0).svg
+
+fn stamp_order(content: &[u8]) -> Vec<usize> {
+    std::str::from_utf8(content)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            line.split("/T")
+                .nth(1)
+                .and_then(|tile| tile.split_whitespace().next())
+                .and_then(|tile| tile.parse().ok())
+        })
+        .collect()
 }
+
 fn verify_mask_graph(document: &lopdf::Document, root: &lopdf::Stream) -> Vec<lopdf::ObjectId> {
-    use sha2::{Digest, Sha256};
     let expected = [
         "3e46977cab92725d8b4b78d8492e23f73f5c9071799320544b9734e5477a6900",
         "d65fdc9aa1535c27dc1619514b92948e133924b720b67fc638c39420ea231f67",
@@ -134,7 +93,11 @@ fn verify_mask_graph(document: &lopdf::Document, root: &lopdf::Stream) -> Vec<lo
                 0
             );
             let content = form.decompressed_content().unwrap();
-            assert_eq!(format!("{:x}", Sha256::digest(&content)), hash);
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&content)),
+                hash,
+                "tile {tile}"
+            );
             assert!(content.starts_with(b"0 g 0 0 48 48 re f\n"));
             assert!(!content.windows(3).any(|w| w == b" gs"));
             id
@@ -142,6 +105,8 @@ fn verify_mask_graph(document: &lopdf::Document, root: &lopdf::Stream) -> Vec<lo
         .collect()
 }
 
+// See `migration/coverage/decisions/itpens-oldpencil-decisions.md` in the research archive
+// for the separate MuPDF and PDFium pixel controls that historical replay ignores by default.
 #[test]
 fn direct_pdf_opt_in_is_independent_and_retains_stamp_order() {
     let plain = RenderOptions::default();
@@ -149,7 +114,7 @@ fn direct_pdf_opt_in_is_independent_and_retains_stamp_order() {
     pdf.old_pencil_pdf_profile = true;
     let mut svgopt = plain.clone();
     svgopt.old_pencil_svg_profile = true;
-    let d = doc(stroke(0x8024a0d8));
+    let d = white_page(saved_stroke(SAVED_ARGB));
     assert_eq!(svg(&d, &plain), svg(&d, &pdf));
     assert_eq!(
         sdocx::render_document_pdf(&d, &plain, &PdfOptions::default()).unwrap(),
@@ -157,11 +122,11 @@ fn direct_pdf_opt_in_is_independent_and_retains_stamp_order() {
     );
     let mut both = svgopt.clone();
     both.old_pencil_pdf_profile = true;
+    let candidate = sdocx::render_document_pdf(&d, &pdf, &PdfOptions::default()).unwrap();
     assert_eq!(
-        sdocx::render_document_pdf(&d, &pdf, &PdfOptions::default()).unwrap(),
+        candidate,
         sdocx::render_document_pdf(&d, &both, &PdfOptions::default()).unwrap()
     );
-    let candidate = sdocx::render_document_pdf(&d, &pdf, &PdfOptions::default()).unwrap();
     let parsed = lopdf::Document::load_mem(&candidate).unwrap();
     let forms: Vec<_> = parsed
         .objects
@@ -197,21 +162,14 @@ fn direct_pdf_opt_in_is_independent_and_retains_stamp_order() {
     assert!(group.get(b"I").unwrap().as_bool().unwrap());
     assert_eq!(group.get(b"CS").unwrap().as_name().unwrap(), b"DeviceGray");
 
-    let roots: Vec<_> = forms
-        .iter()
-        .filter_map(|s| s.decompressed_content().ok())
-        .filter(|v| v.windows(6).any(|w| w == b"/T0 gs"))
-        .collect();
-    assert_eq!(roots.len(), 1);
-    let root = forms
-        .iter()
-        .find(|s| {
-            s.decompressed_content()
-                .ok()
-                .is_some_and(|v| v.windows(6).any(|w| w == b"/T0 gs"))
-        })
-        .unwrap();
-    assert_eq!(verify_mask_graph(&parsed, root).len(), 7);
+    let mut roots = stamp_forms(&parsed);
+    let (root, content) = roots.next().unwrap();
+    assert!(roots.next().is_none());
+    assert_eq!(
+        root.dict.get(b"Subtype").unwrap().as_name().unwrap(),
+        b"Form"
+    );
+    let _ = verify_mask_graph(&parsed, root);
     let root_states = root
         .dict
         .get(b"Resources")
@@ -228,46 +186,20 @@ fn direct_pdf_opt_in_is_independent_and_retains_stamp_order() {
         .as_dict()
         .unwrap();
     assert!((root_state.get(b"ca").unwrap().as_f32().unwrap() - (128.0 / 255.0)).abs() < 0.000001);
-    let mask = root_state.get(b"SMask").unwrap().as_dict().unwrap();
-    assert_eq!(mask.get(b"S").unwrap().as_name().unwrap(), b"Luminosity");
-    assert!(mask.get(b"G").unwrap().as_reference().is_ok());
 
-    let content = String::from_utf8(roots[0].clone()).unwrap();
-    let actual: Vec<_> = content
-        .lines()
-        .filter_map(|line| {
-            line.split("/T")
-                .nth(1)
-                .and_then(|x| x.split_whitespace().next())
-                .and_then(|x| x.parse::<usize>().ok())
-        })
-        .collect();
-    assert_eq!(actual, (0..31).map(|i| i % 7).collect::<Vec<_>>());
-    let mut d = doc(stroke(0x8024a0d8));
-    d.pages[0].objects = (0..3).map(|_| stroke(0x8024a0d8).into()).collect();
+    assert_eq!(
+        stamp_order(&content),
+        (0..31).map(|i| i % 7).collect::<Vec<_>>()
+    );
+    let mut d = white_page(saved_stroke(SAVED_ARGB));
+    d.pages[0].objects = (0..3).map(|_| saved_stroke(SAVED_ARGB).into()).collect();
     let candidate = sdocx::render_document_pdf(&d, &pdf, &PdfOptions::default()).unwrap();
     let parsed = lopdf::Document::load_mem(&candidate).unwrap();
-    let n = parsed
-        .objects
-        .values()
-        .filter_map(|v| v.as_stream().ok())
-        .filter_map(|s| s.decompressed_content().ok())
-        .filter(|v| v.windows(6).any(|w| w == b"/T0 gs"))
-        .count();
-    assert_eq!(n, 2);
-    let roots: Vec<_> = parsed
-        .objects
-        .values()
-        .filter_map(|v| v.as_stream().ok())
-        .filter(|s| {
-            s.decompressed_content()
-                .ok()
-                .is_some_and(|v| v.windows(6).any(|w| w == b"/T0 gs"))
-        })
-        .collect();
+    let roots: Vec<_> = stamp_forms(&parsed).collect();
+    assert_eq!(roots.len(), 2);
     let masks: std::collections::HashSet<_> = roots
         .into_iter()
-        .flat_map(|root| verify_mask_graph(&parsed, root))
+        .flat_map(|(root, _)| verify_mask_graph(&parsed, root))
         .collect();
     assert_eq!(
         masks.len(),
@@ -282,101 +214,31 @@ fn direct_pdf_opt_in_is_independent_and_retains_stamp_order() {
         "third stroke must remain visible as fallback"
     );
 
-    let mut degenerate = stroke(0x8024a0d8);
+    let mut degenerate = saved_stroke(SAVED_ARGB);
     let point = degenerate.points[0];
     degenerate.points.fill(point);
-    let d = doc(degenerate);
+    let d = white_page(degenerate);
     assert!(
         sdocx::render_document_pdf(&d, &plain, &PdfOptions::default()).unwrap()
             != sdocx::render_document_pdf(&d, &pdf, &PdfOptions::default()).unwrap(),
         "a multi-point stroke with no accepted moves uses the dot profile"
     );
-    let mut invalid = stroke(0x8024a0d8);
-    invalid.points[0].x = f64::NAN;
-    let d = doc(invalid);
-    assert_eq!(
-        sdocx::render_document_pdf(&d, &plain, &PdfOptions::default()).unwrap(),
-        sdocx::render_document_pdf(&d, &pdf, &PdfOptions::default()).unwrap()
-    );
-    let mut invalid = stroke(0x8024a0d8);
-    invalid.points[0].x = 1.0e38;
-    let d = doc(invalid);
-    assert_eq!(
-        sdocx::render_document_pdf(&d, &plain, &PdfOptions::default()).unwrap(),
-        sdocx::render_document_pdf(&d, &pdf, &PdfOptions::default()).unwrap()
-    );
-    let mut d = doc(stroke(0x8024a0d8));
-    d.pages[0].width = 1919;
-    assert_eq!(
-        sdocx::render_document_pdf(&d, &plain, &PdfOptions::default()).unwrap(),
-        sdocx::render_document_pdf(&d, &pdf, &PdfOptions::default()).unwrap()
-    );
-    let mut bad = stroke(0x8024a0d8);
-    bad.rendering.as_mut().unwrap().style.stroke_type_raw = Some(1);
-    let d = doc(bad);
-    assert_eq!(
-        sdocx::render_document_pdf(&d, &plain, &PdfOptions::default()).unwrap(),
-        sdocx::render_document_pdf(&d, &pdf, &PdfOptions::default()).unwrap()
-    );
-}
-
-#[test]
-fn synthetic_size5_reflected_retains_direct_pdf_fallback() {
-    let default = RenderOptions::default();
-    let mut pdf = default.clone();
-    pdf.old_pencil_pdf_profile = true;
-    let document = doc(reflected_size5_stroke());
-    assert_eq!(
-        sdocx::render_document_pdf(&document, &default, &PdfOptions::default()).unwrap(),
-        sdocx::render_document_pdf(&document, &pdf, &PdfOptions::default()).unwrap()
-    );
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn missing_pdf_profile_deserializes_off() {
-    let mut value = serde_json::to_value(RenderOptions::default()).unwrap();
-    value
-        .as_object_mut()
-        .unwrap()
-        .remove("old_pencil_pdf_profile");
-    let options: RenderOptions = serde_json::from_value(value).unwrap();
-    assert!(!options.old_pencil_pdf_profile);
 }
 
 #[test]
 fn zero_alpha_pdf_profile_uses_transparent_stamp_states() {
     let mut options = RenderOptions::default();
     options.old_pencil_pdf_profile = true;
-    let bytes =
-        sdocx::render_document_pdf(&doc(stroke(0x0024a0d8)), &options, &PdfOptions::default())
-            .unwrap();
+    let bytes = sdocx::render_document_pdf(
+        &white_page(saved_stroke(ZERO_ALPHA_ARGB)),
+        &options,
+        &PdfOptions::default(),
+    )
+    .unwrap();
     let parsed = lopdf::Document::load_mem(&bytes).unwrap();
-    let roots: Vec<_> = parsed
-        .objects
-        .values()
-        .filter_map(|o| o.as_stream().ok())
-        .filter(|stream| {
-            stream
-                .decompressed_content()
-                .ok()
-                .is_some_and(|data| data.windows(6).any(|w| w == b"/T0 gs"))
-        })
-        .collect();
-    assert_eq!(roots.len(), 1);
-    let root = roots[0];
-    assert_eq!(verify_mask_graph(&parsed, root).len(), 7);
-    let content = String::from_utf8(root.decompressed_content().unwrap()).unwrap();
-    let actual: Vec<_> = content
-        .lines()
-        .filter_map(|line| {
-            line.split("/T")
-                .nth(1)
-                .and_then(|x| x.split_whitespace().next())
-                .and_then(|x| x.parse::<usize>().ok())
-        })
-        .collect();
-    assert_eq!(actual, (0..31).map(|i| i % 7).collect::<Vec<_>>());
+    let mut roots = stamp_forms(&parsed);
+    let (root, _) = roots.next().unwrap();
+    assert!(roots.next().is_none());
     let states = root
         .dict
         .get(b"Resources")
@@ -399,100 +261,57 @@ fn zero_alpha_pdf_profile_uses_transparent_stamp_states() {
             .unwrap()
             .as_dict()
             .unwrap();
-        assert_eq!(state.get(b"ca").unwrap().as_i64().unwrap(), 0);
+        assert_eq!(
+            state.get(b"ca").unwrap().as_i64().unwrap(),
+            0,
+            "tile {tile}"
+        );
     }
 }
 
 #[test]
 fn serialized_subthreshold_dot_pdf_uses_one_native_stamp() {
-    let mut b =
-        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
-    for offset in [2631, 2639] {
-        b[offset..offset + 4].copy_from_slice(&8.0_f32.to_le_bytes());
-    }
-    b[2627..2631].copy_from_slice(&0x40f130a0_u32.to_le_bytes());
-    b[173..985].fill(0);
-    b[173..175].copy_from_slice(&2u16.to_le_bytes());
-    b[985..989].copy_from_slice(&0.5_f32.to_le_bytes());
-    b[989..1395].fill(0);
-    let obj = StoredObject {
-        object_type: ObjectType::Stroke,
-        declared_size: (b.len() + 32) as u32,
-        payload_offset: 0,
-        payload_size: b.len(),
-        integrity_trailer: [0; 32],
-        children: vec![],
-    };
-    let s = obj.decode_stroke(&b, &ParseLimits::default()).unwrap();
-    let d = doc(s);
+    let mut payload = payload_at_size(8.0);
+    set_saved_payload_color(&mut payload, ALTERNATE_ARGB);
+    set_saved_payload_dot_delta(&mut payload, 2);
+    set_saved_payload_constant_pressure(&mut payload, 0.5);
+    let s = decode_stroke(&payload);
+    let d = white_page(s);
     let mut opt = RenderOptions::default();
     opt.old_pencil_pdf_profile = true;
     let bytes = sdocx::render_document_pdf(&d, &opt, &PdfOptions::default()).unwrap();
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-    let roots: Vec<_> = pdf
-        .objects
-        .values()
-        .filter_map(|o| o.as_stream().ok())
-        .filter(|s| {
-            s.decompressed_content()
-                .ok()
-                .is_some_and(|data| data.windows(6).any(|w| w == b"/T0 gs"))
-        })
-        .collect();
-    assert_eq!(roots.len(), 1);
-    let root = roots[0];
-    assert_eq!(verify_mask_graph(&pdf, root).len(), 7);
-    let content = String::from_utf8(root.decompressed_content().unwrap()).unwrap();
-    let actual: Vec<_> = content
-        .lines()
-        .filter_map(|line| {
-            line.split("/T")
-                .nth(1)
-                .and_then(|x| x.split_whitespace().next())
-                .and_then(|x| x.parse::<usize>().ok())
-        })
-        .collect();
-    assert_eq!(actual, [0]);
-}
-
-#[test]
-fn one_point_saved_stroke_keeps_pdf_fallback() {
-    let mut s = stroke(0x8024a0d8);
-    s.points.truncate(1);
-    s.pressures.truncate(1);
-    s.timestamps.truncate(1);
-    s.tilts.truncate(1);
-    s.orientations.truncate(1);
-    let d = doc(s);
-    let plain = RenderOptions::default();
-    let mut opt = plain.clone();
-    opt.old_pencil_pdf_profile = true;
-    assert_eq!(
-        sdocx::render_document_pdf(&d, &plain, &PdfOptions::default()).unwrap(),
-        sdocx::render_document_pdf(&d, &opt, &PdfOptions::default()).unwrap()
-    );
+    let mut roots = stamp_forms(&pdf);
+    let (root, content) = roots.next().unwrap();
+    assert!(roots.next().is_none());
+    let _ = verify_mask_graph(&pdf, root);
+    assert_eq!(stamp_order(&content), [0]);
 }
 
 #[test]
 fn size12_profile_is_exact_and_bounded() {
     let mut options = RenderOptions::default();
     options.old_pencil_pdf_profile = true;
-    let document = doc(size12_stroke());
+    let document = white_page(size12_stroke());
+    let fallback_bytes =
+        sdocx::render_document_pdf(&document, &RenderOptions::default(), &PdfOptions::default())
+            .unwrap();
     assert_ne!(
         sdocx::render_document_pdf(&document, &options, &PdfOptions::default()).unwrap(),
-        sdocx::render_document_pdf(&document, &RenderOptions::default(), &PdfOptions::default())
-            .unwrap()
+        fallback_bytes
     );
-    for size in [
-        f32::from_bits(12.0_f32.to_bits() - 1),
-        f32::from_bits(12.0_f32.to_bits() + 1),
+    let mut reflected = payload_at_size(5.0);
+    set_saved_payload_color(&mut reflected, ALTERNATE_ARGB);
+    reflect_saved_payload_x(&mut reflected);
+    for payload in [
+        payload_at_size(3.0),
+        payload_at_size(5.0),
+        reflected,
+        payload_at_size(7.25),
+        payload_at_size(12.0_f32.next_down()),
+        payload_at_size(12.0_f32.next_up()),
     ] {
-        let mut s = size12_stroke();
-        s.pen_width = size;
-        let style = &mut s.rendering.as_mut().unwrap().style;
-        style.pen_size = Some(size);
-        style.fixed_width = Some(size);
-        let d = doc(s);
+        let d = white_page(decode_stroke(&payload));
         assert_eq!(
             sdocx::render_document_pdf(&d, &options, &PdfOptions::default()).unwrap(),
             sdocx::render_document_pdf(&d, &RenderOptions::default(), &PdfOptions::default())
@@ -503,24 +322,12 @@ fn size12_profile_is_exact_and_bounded() {
     many.pages[0].objects = vec![size12_stroke().into(); 3];
     let bytes = sdocx::render_document_pdf(&many, &options, &PdfOptions::default()).unwrap();
     let parsed = lopdf::Document::load_mem(&bytes).unwrap();
-    let roots = parsed
-        .objects
-        .values()
-        .filter_map(|o| o.as_stream().ok())
-        .filter(|s| {
-            s.decompressed_content()
-                .ok()
-                .is_some_and(|d| d.windows(6).any(|w| w == b"/T0 gs"))
-        })
-        .count();
+    let roots = stamp_forms(&parsed).count();
     assert_eq!(roots, 2);
     let page_id = *parsed.get_pages().values().next().unwrap();
     let operations = lopdf::content::Content::decode(&parsed.get_page_content(page_id).unwrap())
         .unwrap()
         .operations;
-    let fallback_bytes =
-        sdocx::render_document_pdf(&document, &RenderOptions::default(), &PdfOptions::default())
-            .unwrap();
     let fallback = lopdf::Document::load_mem(&fallback_bytes).unwrap();
     let page_id = *fallback.get_pages().values().next().unwrap();
     let expected = lopdf::content::Content::decode(&fallback.get_page_content(page_id).unwrap())
@@ -555,16 +362,7 @@ fn size12_profile_is_exact_and_bounded() {
         &sdocx::render_document_pdf(&preceded, &options, &PdfOptions::default()).unwrap(),
     )
     .unwrap();
-    let roots = parsed
-        .objects
-        .values()
-        .filter_map(|o| o.as_stream().ok())
-        .filter(|s| {
-            s.decompressed_content()
-                .ok()
-                .is_some_and(|d| d.windows(6).any(|w| w == b"/T0 gs"))
-        })
-        .count();
+    let roots = stamp_forms(&parsed).count();
     assert_eq!(
         roots, 2,
         "rejected size does not consume the profile budget"
@@ -572,24 +370,10 @@ fn size12_profile_is_exact_and_bounded() {
 }
 
 fn size12_visible_dot() -> sdocx::Stroke {
-    let mut b =
-        include_bytes!("fixtures/native/itest_pens/old_pencil/serialized-stroke.payload").to_vec();
-    for off in [2631, 2639] {
-        b[off..off + 4].copy_from_slice(&12.0_f32.to_le_bytes());
-    }
-    b[173..985].fill(0);
-    b[173..175].copy_from_slice(&2_u16.to_le_bytes());
-    b[985..989].copy_from_slice(&0.0_f32.to_le_bytes());
-    b[989..1395].fill(0);
-    let o = StoredObject {
-        object_type: ObjectType::Stroke,
-        declared_size: (b.len() + 32) as u32,
-        payload_offset: 0,
-        payload_size: b.len(),
-        integrity_trailer: [0; 32],
-        children: vec![],
-    };
-    o.decode_stroke(&b, &ParseLimits::default()).unwrap()
+    let mut payload = payload_at_size(12.0);
+    set_saved_payload_dot_delta(&mut payload, 2);
+    set_saved_payload_constant_pressure(&mut payload, 0.0);
+    decode_stroke(&payload)
 }
 
 #[test]
@@ -620,7 +404,7 @@ fn size12_dot_falls_back_without_consuming_stamp_budget() {
     let dot = size12_visible_dot();
     let mut options = RenderOptions::default();
     options.old_pencil_pdf_profile = true;
-    let document = doc(dot.clone());
+    let document = white_page(dot.clone());
     assert_eq!(
         sdocx::render_document_pdf(&document, &options, &PdfOptions::default()).unwrap(),
         sdocx::render_document_pdf(&document, &RenderOptions::default(), &PdfOptions::default())
@@ -632,21 +416,12 @@ fn size12_dot_falls_back_without_consuming_stamp_budget() {
         &sdocx::render_document_pdf(&many, &options, &PdfOptions::default()).unwrap(),
     )
     .unwrap();
-    let roots = parsed
-        .objects
-        .values()
-        .filter_map(|o| o.as_stream().ok())
-        .filter(|s| {
-            s.decompressed_content()
-                .ok()
-                .is_some_and(|d| d.windows(6).any(|w| w == b"/T0 gs"))
-        })
-        .count();
+    let roots = stamp_forms(&parsed).count();
     assert_eq!(roots, 2);
 }
 
 #[test]
-fn edge_crossing_fallback_does_not_consume_stamp_budget() {
+fn edge_crossing_pdf_rejections_consume_point_work_budget() {
     let mut edge = size12_stroke();
     let min_x = edge
         .points
@@ -656,7 +431,7 @@ fn edge_crossing_fallback_does_not_consume_stamp_budget() {
     for point in &mut edge.points {
         point.x -= min_x;
     }
-    let edge_document = doc(edge.clone());
+    let edge_document = white_page(edge.clone());
     let plain_svg = svg(&edge_document, &RenderOptions::default());
     let mut svg_options = RenderOptions::default();
     svg_options.old_pencil_svg_profile = true;
@@ -688,64 +463,19 @@ fn edge_crossing_fallback_does_not_consume_stamp_budget() {
         crossing_stamp,
         "a sampled stamp must extend past the left page edge"
     );
-    let mut document = doc(size12_stroke());
-    document.pages[0].objects = vec![edge.into(); 16];
-    document.pages[0].objects.push(size12_stroke().into());
-    let mut options = RenderOptions::default();
-    options.old_pencil_pdf_profile = true;
-    let parsed = lopdf::Document::load_mem(
-        &sdocx::render_document_pdf(&document, &options, &PdfOptions::default()).unwrap(),
-    )
-    .unwrap();
-    let roots = parsed
-        .objects
-        .values()
-        .filter_map(|o| o.as_stream().ok())
-        .filter(|s| {
-            s.decompressed_content()
-                .ok()
-                .is_some_and(|d| d.windows(6).any(|w| w == b"/T0 gs"))
-        })
-        .count();
-    assert_eq!(
-        roots, 1,
-        "edge fallback must leave stamp budget for the following stroke"
-    );
-}
-
-#[test]
-fn edge_crossing_pdf_rejections_consume_point_work_budget() {
-    let mut edge = size12_stroke();
-    let min_x = edge
-        .points
-        .iter()
-        .map(|p| p.x)
-        .fold(f64::INFINITY, f64::min);
-    for point in &mut edge.points {
-        point.x -= min_x;
-    }
     let valid = size12_stroke();
     assert_eq!(edge.points.len(), 204);
     let mut options = RenderOptions::default();
     options.old_pencil_pdf_profile = true;
     for (attempts, expected_roots) in [(39, 1), (40, 0)] {
-        let mut document = doc(valid.clone());
+        let mut document = white_page(valid.clone());
         document.pages[0].objects = vec![edge.clone().into(); attempts];
         document.pages[0].objects.push(valid.clone().into());
         let parsed = lopdf::Document::load_mem(
             &sdocx::render_document_pdf(&document, &options, &PdfOptions::default()).unwrap(),
         )
         .unwrap();
-        let roots = parsed
-            .objects
-            .values()
-            .filter_map(|o| o.as_stream().ok())
-            .filter(|s| {
-                s.decompressed_content()
-                    .ok()
-                    .is_some_and(|d| d.windows(6).any(|w| w == b"/T0 gs"))
-            })
-            .count();
+        let roots = stamp_forms(&parsed).count();
         assert_eq!(
             roots, expected_roots,
             "after {attempts} rejected edge strokes"

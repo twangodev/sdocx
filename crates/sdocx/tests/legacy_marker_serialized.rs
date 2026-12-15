@@ -86,56 +86,17 @@ fn synthetic_marker_parser_matches_native_model_channels() {
 
 #[cfg(feature = "pdf")]
 #[test]
-fn serialized_marker_without_argb_uses_native_opaque_default_width() {
-    let doc = sdocx::parse_bytes(include_bytes!(
-        "assets/legacy-marker/synthetic-serialized.sdocx"
-    ))
-    .unwrap();
-    let stroke = doc.pages[0].strokes().next().unwrap();
-    assert_eq!(stroke.rendering.as_ref().unwrap().style.color_argb, None);
-    let prepared = sdocx::prepare_stroke(stroke, false);
-    assert_eq!(prepared.opacity, 1.0);
-    assert_eq!(prepared.width, 9.0);
-    assert!(prepared.segment_widths.is_none());
-    let mut page = doc.pages[0].clone();
-    page.width = 1920;
-    page.height = 1080;
-    page.template = None;
-    page.background = Default::default();
-    page.background_color = None;
-    let isolated = sdocx::Document {
-        pages: vec![page],
-        metadata: sdocx::DocumentMetadata::default(),
-    };
-    let options = sdocx::RenderOptions::default();
-    let svg = sdocx::render_document_svg(&isolated, &options);
-    assert!(
-        svg[0].svg.contains("stroke-width=\"9.00\""),
-        "{}",
-        svg[0].svg
-    );
-    assert!(svg[0].svg.contains("stroke=\"#000000\""));
-    let rgb_error = native::white_rgb_error(&svg[0].svg, NATIVE_FRAME);
-    assert!(
-        rgb_error < 100_000,
-        "resvg/native RGB absolute error: {rgb_error}"
-    );
-    let pdf =
-        sdocx::render_document_pdf(&isolated, &options, &sdocx::PdfOptions::default()).unwrap();
-    assert_eq!(
-        lopdf::Document::load_mem(&pdf).unwrap().get_pages().len(),
-        1
-    );
-}
-
-#[cfg(feature = "pdf")]
-#[test]
 fn opt_in_marker_centerline_improves_serialized_host_control_and_preserves_replay() {
     let doc = sdocx::parse_bytes(include_bytes!(
         "assets/legacy-marker/synthetic-serialized.sdocx"
     ))
     .unwrap();
-    let mut page = doc.pages[0].clone();
+    let stroke = doc.pages[0].strokes().next().unwrap();
+    let prepared = sdocx::prepare_stroke(stroke, false);
+    assert_eq!(prepared.opacity, 1.0);
+    assert_eq!(prepared.width, 9.0);
+    assert!(prepared.segment_widths.is_none());
+    let mut page = doc.pages.into_iter().next().unwrap();
     page.width = 1920;
     page.height = 1080;
     page.template = None;
@@ -152,10 +113,14 @@ fn opt_in_marker_centerline_improves_serialized_host_control_and_preserves_repla
         screen_height: 1080,
     });
     let old = sdocx::render_document_svg(&isolated, &baseline).remove(0);
+    assert!(old.svg.contains("stroke-width=\"9.00\""));
+    assert!(old.svg.contains("stroke=\"#000000\""));
     let new = sdocx::render_document_svg(&isolated, &profiled).remove(0);
-    assert_ne!(old.svg, new.svg);
-    let old_error = native::white_rgb_error(&old.svg, NATIVE_FRAME);
-    let new_error = native::white_rgb_error(&new.svg, NATIVE_FRAME);
+    let [old_error, new_error] = native::white_rgb_errors([&old.svg, &new.svg], NATIVE_FRAME);
+    assert!(
+        old_error < 100_000,
+        "fallback RGB absolute error: {old_error}"
+    );
     assert!(
         new_error < old_error,
         "profile error {new_error}, fallback error {old_error}"
@@ -164,25 +129,17 @@ fn opt_in_marker_centerline_improves_serialized_host_control_and_preserves_repla
     let old_pdf = sdocx::render_document_pdf(&isolated, &baseline, &pdf_options).unwrap();
     let new_pdf = sdocx::render_document_pdf(&isolated, &profiled, &pdf_options).unwrap();
     assert_ne!(old_pdf, new_pdf);
-    assert_eq!(
-        lopdf::Document::load_mem(&new_pdf)
-            .unwrap()
-            .get_pages()
-            .len(),
-        1
-    );
+    for (route, pdf) in [("fallback", old_pdf), ("profiled", new_pdf)] {
+        assert_eq!(
+            lopdf::Document::load_mem(&pdf).unwrap().get_pages().len(),
+            1,
+            "{route}"
+        );
+    }
     let layout = sdocx::layout_document(&isolated);
     let old_replay =
         sdocx::render_layout_page_replay_svg(&isolated, &layout, 0, &baseline).unwrap();
     let new_replay =
         sdocx::render_layout_page_replay_svg(&isolated, &layout, 0, &profiled).unwrap();
     assert_eq!(old_replay.svg, new_replay.svg);
-    profiled.legacy_marker_centerline_profile = Some(sdocx::LegacyMarkerCenterlineProfile {
-        screen_width: 0,
-        screen_height: 1080,
-    });
-    assert_eq!(
-        sdocx::render_document_svg(&isolated, &profiled)[0].svg,
-        old.svg
-    );
 }

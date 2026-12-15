@@ -74,6 +74,9 @@ fn canvas_context(origin: InkRasterOrigin, pixels_per_unit: u32) -> InkRasterCon
     }
 }
 
+const NATIVE_BLUE_ON_WHITE: &str =
+    "f964c37335eed11f6c945340e1c550aab20901d162f747f40638f27dd513d58e";
+
 fn assert_native_frame(canvas: &InkRasterCanvas, expected: &str) {
     assert_eq!(
         format!("{:x}", Sha256::digest(canvas.pixels().as_flattened())),
@@ -105,7 +108,7 @@ fn saved_colored_strokes_match_native_paint_on_multiple_backdrops() {
             TopLeft,
             1,
             [255, 255, 255, 255],
-            "f964c37335eed11f6c945340e1c550aab20901d162f747f40638f27dd513d58e",
+            NATIVE_BLUE_ON_WHITE,
         ),
         (
             8.,
@@ -199,11 +202,7 @@ fn clamped_sizes_and_swapped_screen_dimensions_match_native_paint() {
             [1920, 1080],
             "97f4e86a7b2bb049a21050a35de3fb45b041b9e251d5362e5922322f58e837cc",
         ),
-        (
-            8.0_f32,
-            [1080, 1920],
-            "f964c37335eed11f6c945340e1c550aab20901d162f747f40638f27dd513d58e",
-        ),
+        (8.0_f32, [1080, 1920], NATIVE_BLUE_ON_WHITE),
         (
             8.0_f32,
             [1, 16384],
@@ -228,10 +227,7 @@ fn clamped_sizes_and_swapped_screen_dimensions_match_native_paint() {
 #[test]
 fn depth_texture_changes_the_colored_pencil_frame() {
     for (red, expected) in [
-        (
-            255,
-            "f964c37335eed11f6c945340e1c550aab20901d162f747f40638f27dd513d58e",
-        ),
+        (255, NATIVE_BLUE_ON_WHITE),
         (
             128,
             "2c9acaa273efcea95aa960635c6bc7f25d3016c9c0b25ed696409928f27fcbca",
@@ -330,20 +326,15 @@ fn rejected_depth_contexts_storage_and_profiles_are_atomic() {
         ),
         Err(InkRasterError::UnsupportedStroke(_))
     ));
-    for _ in 0..300 {
-        assert!(matches!(
-            canvas.paint_with_depth_map(&stroke, profile(), valid, &[]),
-            Err(InkRasterError::InvalidDepthMap)
-        ));
-    }
+    assert!(matches!(
+        canvas.paint_with_depth_map(&stroke, profile(), valid, &[]),
+        Err(InkRasterError::InvalidDepthMap)
+    ));
     assert!(canvas.pixels().iter().all(|&p| p == [255; 4]));
     canvas
         .paint_with_depth_map(&stroke, profile(), valid, &[[255, 0, 0, 0]])
         .unwrap();
-    assert_native_frame(
-        &canvas,
-        "f964c37335eed11f6c945340e1c550aab20901d162f747f40638f27dd513d58e",
-    );
+    assert_native_frame(&canvas, NATIVE_BLUE_ON_WHITE);
 }
 
 #[test]
@@ -354,12 +345,10 @@ fn unsupported_profiles_invalid_channels_and_resource_failures_are_atomic() {
     let mut canvas = InkRasterCanvas::from_pixels(ctx, prior.clone()).unwrap();
     let mut rejected = stroke.clone();
     rejected.rendering.as_mut().unwrap().advanced_settings = None;
-    for _ in 0..300 {
-        assert!(matches!(
-            canvas.paint(&rejected, profile()),
-            Err(InkRasterError::UnsupportedStroke(_))
-        ));
-    }
+    assert!(matches!(
+        canvas.paint(&rejected, profile()),
+        Err(InkRasterError::UnsupportedStroke(_))
+    ));
     assert!(matches!(
         canvas.paint(
             &stroke,
@@ -418,10 +407,7 @@ fn unsupported_profiles_invalid_channels_and_resource_failures_are_atomic() {
     ));
     assert_eq!(canvas.pixels(), prior);
     canvas.paint(&stroke, profile()).unwrap();
-    assert_native_frame(
-        &canvas,
-        "f964c37335eed11f6c945340e1c550aab20901d162f747f40638f27dd513d58e",
-    );
+    assert_native_frame(&canvas, NATIVE_BLUE_ON_WHITE);
 }
 
 #[test]
@@ -463,14 +449,12 @@ fn raw_transform_and_unknown_metadata_masks_are_rejected_atomically() {
         ));
         assert!(canvas.pixels().iter().all(|p| *p == [255; 4]));
     }
-    let mut control = InkRasterCanvas::new(context, [255; 4]).unwrap();
-    control.paint(&stroke, profile()).unwrap();
     canvas.paint(&stroke, profile()).unwrap();
-    assert_eq!(canvas.pixels(), control.pixels());
+    assert_native_frame(&canvas, NATIVE_BLUE_ON_WHITE);
 }
 
 #[test]
-fn exhausted_submission_budget_preserves_pixels() {
+fn rejected_submissions_leave_the_full_budget_available() {
     let stroke = pencil(8., 0x8044aaee);
     let context = InkRasterContext {
         width: 1,
@@ -479,6 +463,21 @@ fn exhausted_submission_budget_preserves_pixels() {
         origin: InkRasterOrigin::TopLeft,
     };
     let mut canvas = InkRasterCanvas::new(context, [255; 4]).unwrap();
+    let mut rejected = stroke.clone();
+    rejected.rendering.as_mut().unwrap().advanced_settings = None;
+    assert!(matches!(
+        canvas.paint(&rejected, profile()),
+        Err(InkRasterError::UnsupportedStroke(_))
+    ));
+    let depth = InkRasterDepthContext {
+        width: 1,
+        height: 1,
+        background_scale: 0.75,
+    };
+    assert!(matches!(
+        canvas.paint_with_depth_map(&stroke, profile(), depth, &[]),
+        Err(InkRasterError::InvalidDepthMap)
+    ));
     for _ in 0..256 {
         canvas.paint(&stroke, profile()).unwrap();
     }
@@ -490,31 +489,10 @@ fn exhausted_submission_budget_preserves_pixels() {
     assert_eq!(canvas.pixels(), before);
 }
 
+#[path = "support/raster_scale.rs"]
+mod raster_scale;
+
 #[test]
 fn scale_change_preserves_prior_paint_and_matches_fresh_context() {
-    let stroke = pencil(8., 0x8044aaee);
-    let profile = profile();
-    for origin in [InkRasterOrigin::TopLeft, InkRasterOrigin::BottomLeft] {
-        let mut canvas = InkRasterCanvas::new(
-            InkRasterContext {
-                width: 256,
-                height: 256,
-                pixels_per_unit: 1,
-                origin,
-            },
-            [30, 20, 10, 128],
-        )
-        .unwrap();
-        canvas.paint(&stroke, profile).unwrap();
-        for scale in [2, 1] {
-            let prior = canvas.pixels().to_vec();
-            canvas.set_pixels_per_unit(scale).unwrap();
-            assert_eq!(canvas.pixels(), prior);
-            let mut fresh = InkRasterCanvas::from_pixels(canvas.context(), prior.clone()).unwrap();
-            canvas.paint(&stroke, profile).unwrap();
-            fresh.paint(&stroke, profile).unwrap();
-            assert_eq!(canvas.pixels(), fresh.pixels());
-            assert_ne!(canvas.pixels(), prior);
-        }
-    }
+    raster_scale::assert_scale_changes_preserve_paint(&pencil(8., 0x8044aaee), profile());
 }

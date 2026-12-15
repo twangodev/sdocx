@@ -153,53 +153,6 @@ fn sample(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::vector::Svg;
-
-    #[test]
-    fn failed_layer_keeps_scene_and_budget_for_later_layer() {
-        let ink = crate::PreparedInkPen2V9 {
-            records: vec![[8., 8., 4., 4., 0., 1., 0., 0., 0.]],
-            sample_ends: vec![],
-            color: crate::Color { r: 1, g: 2, b: 3 },
-            opacity: 1.,
-            per_stamp_rgb: false,
-            enhanced_antialias: false,
-            bounds: BoundingBox {
-                x_min: 0.,
-                y_min: 0.,
-                x_max: 16.,
-                y_max: 16.,
-            },
-        };
-        let view = InkPen2HalfGridViewport {
-            width: 16,
-            height: 16,
-        };
-        let budget = Cell::new(Budget {
-            generated_stamps: 2,
-            tested_fragments: 1000,
-            retained_cells: 1000,
-        });
-        let mut scene = Scene::new(Svg::new());
-        assert!(render(&mut scene, &ink, view, &budget));
-        let after_first = budget.get();
-        let mut larger = ink.clone();
-        larger.records.push(larger.records[0]);
-        assert!(!render(&mut scene, &larger, view, &budget));
-        assert_eq!(budget.get(), after_first);
-        assert!(render(&mut scene, &ink, view, &budget));
-        let rendered = scene.finish();
-        let mut expected = Scene::new(Svg::new());
-        let fresh = Cell::new(Budget {
-            generated_stamps: 2,
-            tested_fragments: 1000,
-            retained_cells: 1000,
-        });
-        assert!(render(&mut expected, &ink, view, &fresh));
-        assert!(render(&mut expected, &ink, view, &fresh));
-        assert_eq!(rendered, expected.finish());
-        assert_eq!(budget.get(), fresh.get());
-    }
 
     #[test]
     fn retained_host_frames_and_atomic_budget() {

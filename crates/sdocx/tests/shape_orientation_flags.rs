@@ -1,27 +1,18 @@
 mod support;
 
 use sdocx::{DiagnosticCode, NativeShape, PageElement};
-use support::{archive, object, page};
+use support::{
+    archive,
+    binary_records::{coordinate_bytes, frame_with_masks},
+    object, page,
+};
 
 fn frame(kind: i16, properties: u8, fixed: &[u8]) -> Vec<u8> {
-    let size = u32::try_from(14 + fixed.len()).unwrap();
-    let mut bytes = size.to_le_bytes().to_vec();
-    bytes.extend(kind.to_le_bytes());
-    bytes.extend(size.to_le_bytes());
-    bytes.extend([1, properties, 1, 0]);
-    bytes.extend(fixed);
-    bytes
-}
-
-fn numbers(values: &[f64]) -> Vec<u8> {
-    values
-        .iter()
-        .flat_map(|value| value.to_le_bytes())
-        .collect()
+    frame_with_masks(kind, &[properties], &[0], fixed, &[])
 }
 
 fn shape_archive(properties: u8, flip_enabled: bool, path: &[u8]) -> Vec<u8> {
-    let bounds = numbers(&[10.0, 20.0, 210.0, 220.0]);
+    let bounds = coordinate_bytes(&[10.0, 20.0, 210.0, 220.0]);
     let mut base = 5500_u32.to_le_bytes().to_vec();
     base.extend(2_u16.to_le_bytes());
     base.extend(b"sh");
@@ -89,9 +80,9 @@ fn orientation_flags_are_independent_of_flip_capability_and_text_editability() {
 fn orientation_flags_retain_the_saved_path_coordinates() {
     let mut path = 3_u32.to_le_bytes().to_vec();
     path.push(1);
-    path.extend(numbers(&[10.0, 20.0]));
+    path.extend(coordinate_bytes(&[10.0, 20.0]));
     path.push(2);
-    path.extend(numbers(&[190.0, 180.0]));
+    path.extend(coordinate_bytes(&[190.0, 180.0]));
     path.push(6);
     for properties in 0..4 {
         let parsed = sdocx::parse_bytes_detailed(&shape_archive(properties, true, &path)).unwrap();
