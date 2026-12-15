@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.2.2](https://github.com/twangodev/sdocx/compare/sdocx-wasm-v1.2.1...sdocx-wasm-v1.2.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **pdf:** handle retained-paper downloads and consolidate regression tests ([a89528e](https://github.com/twangodev/sdocx/commit/a89528e1d5978c9eeffddc4f461ab1cf063a0e7c))
+* **pdf:** report each output page in retained-paper exports ([3ddfd90](https://github.com/twangodev/sdocx/commit/3ddfd90fb2ca68938197b9d52fab15a040facd3d))
+* **zip:** preserve decoded page and media names with zip 9 ([1f9b326](https://github.com/twangodev/sdocx/commit/1f9b3263ba313f47d58e54ddb5bdd5c523c93182))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * sdocx bumped from 1.2.1 to 1.3.0
+
 ## [1.2.1](https://github.com/twangodev/sdocx/compare/sdocx-wasm-v1.2.0...sdocx-wasm-v1.2.1) (2026-12-13)
 
 
