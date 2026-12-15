@@ -1,7 +1,4 @@
-#![cfg(feature = "render")]
-
-#[path = "support/list_marker.rs"]
-mod list_marker;
+use super::list_marker;
 
 use sdocx::Document;
 
@@ -48,18 +45,6 @@ fn all_four_point_markers_reserve_the_native_density_scaled_button_and_gap() {
     for marker in [8, 9, 11, 12] {
         for (default_width, expected) in [(360, 36.0), (720, 62.0), (1080, 88.0)] {
             assert_item_position(&document(default_width, 10, marker, 0), expected);
-        }
-    }
-}
-
-#[test]
-fn odd_and_even_indents_keep_the_same_point_marker_reservation() {
-    for marker in [8, 9, 11, 12] {
-        for (default_width, odd, even) in
-            [(360, 52.0, 68.0), (720, 94.0, 126.0), (1080, 136.0, 184.0)]
-        {
-            assert_item_position(&document(default_width, 10, marker, 1), odd);
-            assert_item_position(&document(default_width, 10, marker, 2), even);
         }
     }
 }

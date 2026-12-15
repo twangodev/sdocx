@@ -1,5 +1,3 @@
-#![cfg(feature = "pdf")]
-
 #[path = "support/mod.rs"]
 mod support;
 

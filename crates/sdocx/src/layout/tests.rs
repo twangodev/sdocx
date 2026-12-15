@@ -20,34 +20,38 @@ fn blank_page(index: usize) -> Page {
     }
 }
 
+fn body_with_sections(text: &str, sections: &[(i32, i32)]) -> RichTextBox {
+    RichTextBox {
+        text_area_type: None,
+        bbox: BoundingBox::default(),
+        rotation_degrees: None,
+        text: text.into(),
+        color: None,
+        highlight_color: None,
+        underline: false,
+        font_size: None,
+        runs: Vec::new(),
+        spans: Vec::new(),
+        paragraphs: Vec::new(),
+        object_spans: Vec::new(),
+        text_sections: sections
+            .iter()
+            .map(|&(start_utf16, length_utf16)| RichTextSection {
+                start_utf16,
+                length_utf16,
+            })
+            .collect(),
+        margins: None,
+        gravity: None,
+    }
+}
+
 fn capture_document(text: &str, sections: &[(i32, i32)]) -> Document {
     Document {
         pages: (0..sections.len().max(1)).map(blank_page).collect(),
         metadata: DocumentMetadata {
             page_mode: Some(0),
-            note_text: Some(RichTextBox {
-                text_area_type: None,
-                bbox: BoundingBox::default(),
-                rotation_degrees: None,
-                text: text.into(),
-                color: None,
-                highlight_color: None,
-                underline: false,
-                font_size: None,
-                runs: Vec::new(),
-                spans: Vec::new(),
-                paragraphs: Vec::new(),
-                object_spans: Vec::new(),
-                text_sections: sections
-                    .iter()
-                    .map(|&(start_utf16, length_utf16)| RichTextSection {
-                        start_utf16,
-                        length_utf16,
-                    })
-                    .collect(),
-                margins: None,
-                gravity: None,
-            }),
+            note_text: Some(body_with_sections(text, sections)),
             ..Default::default()
         },
     }
@@ -929,14 +933,6 @@ fn list_mode_keeps_a_final_page_with_decoded_content() {
 fn keeps_ambiguous_storage_pages_with_unsectioned_flow() {
     let text = "one\ntwo 😀\nthree\nfour\nfive\n";
     let body = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: text.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: None,
         runs: vec![RichTextRun {
             start: 4,
             end: 9,
@@ -950,11 +946,7 @@ fn keeps_ambiguous_storage_pages_with_unsectioned_flow() {
             interval_type: crate::SpanIntervalType::from(0),
             payload: 1_u16.to_le_bytes().to_vec(),
         }],
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..body_with_sections(text, &[])
     };
     let document = Document {
         pages: (0..6).map(blank_page).collect(),
@@ -988,36 +980,14 @@ fn uses_stored_text_sections_instead_of_balancing_content() {
     let second_end = "short\nthis page is intentionally much longer\n"
         .encode_utf16()
         .count() as i32;
-    let mut body = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: text.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: None,
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: vec![
-            RichTextSection {
-                start_utf16: 0,
-                length_utf16: first_end,
-            },
-            RichTextSection {
-                start_utf16: first_end,
-                length_utf16: second_end - first_end,
-            },
-            RichTextSection {
-                start_utf16: second_end,
-                length_utf16: text.encode_utf16().count() as i32 - second_end,
-            },
+    let mut body = body_with_sections(
+        text,
+        &[
+            (0, first_end),
+            (first_end, second_end - first_end),
+            (second_end, text.encode_utf16().count() as i32 - second_end),
         ],
-        margins: None,
-        gravity: None,
-    };
+    );
     body.spans.push(RichTextSpan {
         kind: RichTextSpanType::Bold,
         start_utf16: first_end as u32,
@@ -1061,32 +1031,17 @@ fn continuation_sections_preserve_native_text_margins() {
     let text = "first\n\nsecond\n";
     let first_end = "first\n".encode_utf16().count() as i32;
     let overlapping_start = first_end - 1;
-    let body = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: text.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: None,
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: vec![
-            RichTextSection {
-                start_utf16: 0,
-                length_utf16: first_end,
-            },
-            RichTextSection {
-                start_utf16: overlapping_start,
-                length_utf16: text.encode_utf16().count() as i32 - overlapping_start,
-            },
+    let mut body = body_with_sections(
+        text,
+        &[
+            (0, first_end),
+            (
+                overlapping_start,
+                text.encode_utf16().count() as i32 - overlapping_start,
+            ),
         ],
-        margins: Some([16.0, 10.0, 16.0, 10.0]),
-        gravity: None,
-    };
+    );
+    body.margins = Some([16.0, 10.0, 16.0, 10.0]);
     let document = Document {
         pages: (0..3).map(blank_page).collect(),
         metadata: DocumentMetadata {
@@ -1112,49 +1067,8 @@ fn continuation_sections_preserve_native_text_margins() {
     assert_eq!(second.margins, first.margins);
 }
 
-#[test]
-fn slices_paragraph_ordinals_and_text_sections() {
-    let body = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: "alpha\nbeta\ngamma".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: None,
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: vec![RichTextParagraph {
-            kind: RichTextParagraphType::Alignment,
-            start_paragraph: 1,
-            end_paragraph: 3,
-            payload: 2_u32.to_le_bytes().to_vec(),
-        }],
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    };
-
-    let slice = body.slice_chars(6..11).unwrap();
-
-    assert_eq!(slice.text, "beta\n");
-    assert_eq!(slice.paragraphs[0].start_paragraph, 0);
-    assert_eq!(slice.paragraphs[0].end_paragraph, 2);
-    assert_eq!(slice.text_sections[0].start_utf16, 0);
-    assert_eq!(slice.text_sections[0].length_utf16, 5);
-}
 fn crlf_body() -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: "one\r\n😀two\r\nlast".into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: None,
         runs: vec![RichTextRun {
             start: 5,
             end: 9,
@@ -1197,10 +1111,7 @@ fn crlf_body() -> RichTextBox {
                 payload: 2_u32.to_le_bytes().to_vec(),
             },
         ],
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..body_with_sections("one\r\n😀two\r\nlast", &[])
     }
 }
 

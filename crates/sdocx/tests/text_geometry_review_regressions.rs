@@ -1,5 +1,8 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+
 #[path = "support/text_fixture.rs"]
 mod text_fixture;
 
@@ -9,18 +12,11 @@ use sdocx::{
     RichTextObjectSpan, RichTextSection, RichTextSpan, RichTextSpanType, SpanIntervalType,
     TextDiagnostic, TextDiagnosticKind,
 };
-
-fn bounds(width: f64, height: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: 0.0,
-        y_min: 0.0,
-        x_max: width,
-        y_max: height,
-    }
-}
+use svg_geometry::svg_text;
+use text_fixture::bounds_at_origin;
 
 fn text(source: &str) -> RichTextBox {
-    text_fixture::plain_text(source, bounds(360.0, 800.0), 10.0)
+    text_fixture::plain_text(source, bounds_at_origin(360.0, 800.0), 10.0)
 }
 
 fn font_span(start: u32, end: u32, size: f32) -> RichTextSpan {
@@ -38,21 +34,12 @@ fn page(index: usize, height: u32) -> Page {
         uuid: format!("geometry-{index}"),
         width: 360,
         height,
-        content_bbox: bounds(360.0, f64::from(height)),
+        content_bbox: bounds_at_origin(360.0, f64::from(height)),
         background_color: None,
         template: None,
         background: Default::default(),
         objects: Vec::new(),
     }
-}
-
-fn visible_source(svg: &str) -> String {
-    roxmltree::Document::parse(svg)
-        .unwrap()
-        .descendants()
-        .filter(|node| node.has_tag_name("tspan"))
-        .filter_map(|node| node.text())
-        .collect()
 }
 
 #[test]
@@ -93,8 +80,8 @@ fn capture_reports_invalid_font_only_on_its_visible_page() {
         };
         let first = render(0);
         let second = render(1);
-        assert_eq!(visible_source(&first.svg), "First");
-        assert_eq!(visible_source(&second.svg), "Second");
+        assert_eq!(svg_text(&first.svg), "First");
+        assert_eq!(svg_text(&second.svg), "Second");
         assert_eq!(
             first.text_diagnostics,
             [
@@ -128,7 +115,7 @@ fn inline_object(source: &str, anchor: i32, font_size: f32) -> RichTextBox {
         object_data: Vec::new(),
         content: Some(RichTextObjectContent::Image(Box::new(
             serde_json::from_value::<PlacedImage>(serde_json::json!({
-                "bbox": bounds(20.0, 100.0),
+                "bbox": bounds_at_origin(20.0, 100.0),
             }))
             .unwrap(),
         ))),
@@ -168,10 +155,7 @@ fn inline_anchor_font_geometry_is_validated_where_its_leading_is_used() {
                     usize::from(font_size.is_nan()),
                     "{source:?}, replay={replay}"
                 );
-                assert_eq!(
-                    visible_source(&rendered.svg),
-                    if anchor == 0 { "" } else { "A" }
-                );
+                assert_eq!(svg_text(&rendered.svg), if anchor == 0 { "" } else { "A" });
             }
         }
     }

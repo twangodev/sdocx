@@ -316,25 +316,12 @@ fn dark_mode_makes_compatibility_text_visible() {
     page.clear_strokes();
     page.objects.push(
         PageElement::TextBox(RichTextBox {
-            text_area_type: None,
-            bbox: BoundingBox::default(),
-            rotation_degrees: None,
-            text: "visible body text".into(),
             color: Some(Color {
                 r: 0x25,
                 g: 0x25,
                 b: 0x25,
             }),
-            highlight_color: None,
-            underline: false,
-            font_size: None,
-            runs: Vec::new(),
-            spans: Vec::new(),
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..crate::render::tests::plain_text("visible body text")
         })
         .into(),
     );

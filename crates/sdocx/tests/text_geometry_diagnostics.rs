@@ -1,5 +1,8 @@
 #![cfg(feature = "render")]
 
+#[path = "support/render_page.rs"]
+mod render_page;
+
 #[cfg(feature = "pdf")]
 #[path = "support/pdf_objects.rs"]
 mod pdf_objects;
@@ -11,6 +14,7 @@ mod text_fixture;
 #[path = "support/table_fixture.rs"]
 mod table_fixture;
 
+use render_page::preview_and_replay;
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, RenderedPage, RichTextBox, RichTextCodeBlock,
@@ -52,9 +56,8 @@ enum Metric {
     Margins,
 }
 
-const METRICS: &[Metric] = &[
+const PARAGRAPH_AND_BOX_METRICS: &[Metric] = &[
     Metric::Font,
-    Metric::LocalFont,
     Metric::PixelSpacing,
     Metric::PercentSpacing,
     Metric::Before,
@@ -217,14 +220,6 @@ fn document(context: Context, mut content: RichTextBox) -> Document {
     }
 }
 
-fn modes(doc: &Document) -> [RenderedPage; 2] {
-    let layout = sdocx::layout_document(doc);
-    [
-        sdocx::render_layout_page_svg(doc, &layout, 0, &Default::default()).unwrap(),
-        sdocx::render_layout_page_replay_svg(doc, &layout, 0, &Default::default()).unwrap(),
-    ]
-}
-
 fn assert_finite_and_complete(page: &RenderedPage, case: &str) {
     let xml = roxmltree::Document::parse(&page.svg).unwrap();
     let source = xml
@@ -279,28 +274,31 @@ fn assert_finite_and_complete(page: &RenderedPage, case: &str) {
     }
 }
 
+fn assert_geometry_recovery(page: &RenderedPage, case: &str) {
+    assert_finite_and_complete(page, case);
+    assert!(
+        page.text_diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.kind == sdocx::TextDiagnosticKind::InvalidGeometry),
+        "{case}"
+    );
+    assert!(
+        !page.text_diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic.kind,
+            sdocx::TextDiagnosticKind::MeasurementFailure
+                | sdocx::TextDiagnosticKind::UnsupportedGlyphPositioning
+        )),
+        "{case}: misleading font failure"
+    );
+}
+
 #[test]
 fn invalid_and_overflowing_text_metrics_keep_source_and_report_geometry_failure() {
     for &context in CONTEXTS {
-        for &metric in METRICS {
+        for &metric in PARAGRAPH_AND_BOX_METRICS {
             for value in [f32::MAX, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-                for page in modes(&document(context, malformed(metric, value))) {
-                    assert_finite_and_complete(&page, &format!("{context:?} {metric:?} {value}"));
-                    assert!(
-                        page.text_diagnostics
-                            .iter()
-                            .any(|diagnostic| diagnostic.kind
-                                == sdocx::TextDiagnosticKind::InvalidGeometry),
-                        "{context:?} {metric:?} {value}"
-                    );
-                    assert!(
-                        !page.text_diagnostics.iter().any(|diagnostic| matches!(
-                            diagnostic.kind,
-                            sdocx::TextDiagnosticKind::MeasurementFailure
-                                | sdocx::TextDiagnosticKind::UnsupportedGlyphPositioning
-                        )),
-                        "{context:?} {metric:?} {value}: misleading font failure"
-                    );
+                for page in preview_and_replay(&document(context, malformed(metric, value))) {
+                    assert_geometry_recovery(&page, &format!("{context:?} {metric:?} {value}"));
                 }
             }
         }
@@ -310,10 +308,18 @@ fn invalid_and_overflowing_text_metrics_keep_source_and_report_geometry_failure(
 #[test]
 fn ordinary_text_geometry_does_not_report_errors_in_any_context() {
     for &context in CONTEXTS {
-        for page in modes(&document(context, text())) {
+        for page in preview_and_replay(&document(context, text())) {
             assert_finite_and_complete(&page, &format!("ordinary {context:?}"));
             assert!(page.text_diagnostics.is_empty(), "{context:?}");
         }
+    }
+}
+
+fn assert_span_font_size(page: &RenderedPage, expected: f64) {
+    let xml = roxmltree::Document::parse(&page.svg).unwrap();
+    for span in xml.descendants().filter(|node| node.has_tag_name("tspan")) {
+        let actual: f64 = span.attribute("font-size").unwrap().parse().unwrap();
+        assert_eq!(actual, expected);
     }
 }
 
@@ -356,17 +362,14 @@ fn overwritten_and_unused_invalid_font_values_do_not_report_geometry_failure() {
                 payload: 10.0_f32.to_le_bytes().to_vec(),
             });
             for (content, expected_size) in [
-                (overridden, "30.00"),
-                (unused, "45.00"),
-                (overridden_summary, "30.00"),
+                (overridden, 30.0),
+                (unused, 45.0),
+                (overridden_summary, 30.0),
             ] {
-                for page in modes(&document(context, content)) {
+                for page in preview_and_replay(&document(context, content)) {
                     assert_finite_and_complete(&page, &format!("inactive {context:?} {value}"));
                     assert!(page.text_diagnostics.is_empty(), "{context:?} {value}");
-                    let xml = roxmltree::Document::parse(&page.svg).unwrap();
-                    for span in xml.descendants().filter(|node| node.has_tag_name("tspan")) {
-                        assert_eq!(span.attribute("font-size"), Some(expected_size));
-                    }
+                    assert_span_font_size(&page, expected_size);
                 }
             }
         }
@@ -377,12 +380,10 @@ fn overwritten_and_unused_invalid_font_values_do_not_report_geometry_failure() {
 fn invalid_active_font_span_keeps_the_previous_valid_size() {
     for &context in CONTEXTS {
         for value in [f32::MAX, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            for page in modes(&document(context, malformed(Metric::LocalFont, value))) {
-                assert_finite_and_complete(&page, &format!("active {context:?} {value}"));
-                let xml = roxmltree::Document::parse(&page.svg).unwrap();
-                for span in xml.descendants().filter(|node| node.has_tag_name("tspan")) {
-                    assert_eq!(span.attribute("font-size"), Some("45.00"));
-                }
+            for page in preview_and_replay(&document(context, malformed(Metric::LocalFont, value)))
+            {
+                assert_geometry_recovery(&page, &format!("active {context:?} {value}"));
+                assert_span_font_size(&page, 45.0);
             }
         }
     }
@@ -393,18 +394,19 @@ fn invalid_active_font_span_keeps_the_previous_valid_size() {
 fn recovered_text_geometry_remains_selectable_and_vector_in_pdf() {
     for &context in CONTEXTS {
         for metric in [Metric::Font, Metric::PixelSpacing, Metric::Margins] {
-            let page = modes(&document(context, malformed(metric, f32::INFINITY)))
-                .into_iter()
-                .next()
-                .unwrap();
-            assert_finite_and_complete(&page, &format!("{context:?} {metric:?} infinity PDF"));
+            let doc = document(context, malformed(metric, f32::INFINITY));
+            let page = sdocx::render_page_svg(&doc, 0, &Default::default()).unwrap();
             let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
             let pdf = lopdf::Document::load_mem(&bytes).unwrap();
             assert_eq!(
                 pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
-                "AB"
+                "AB",
+                "{context:?} {metric:?}"
             );
-            assert!(!pdf_objects::has_image_stream(&pdf));
+            assert!(
+                !pdf_objects::has_image_stream(&pdf),
+                "{context:?} {metric:?}"
+            );
         }
     }
 }

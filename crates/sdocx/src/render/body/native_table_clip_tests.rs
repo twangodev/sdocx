@@ -6,12 +6,10 @@ use sha2::{Digest, Sha256};
 
 #[test]
 fn parsed_consecutive_newlines_preserve_certified_cell_positions() {
-    let bytes = include_bytes!("../../../tests/fixtures/native_cell_consecutive.sdocx");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
-        "6fd7a46b894e5640c321af751f1d63e52cb7964fd6f23e6ff3c33a0cd12d1e8d"
+    let document = parse_captured_document(
+        include_bytes!("../../../tests/fixtures/native_cell_consecutive.sdocx"),
+        "6fd7a46b894e5640c321af751f1d63e52cb7964fd6f23e6ff3c33a0cd12d1e8d",
     );
-    let document = crate::parse_bytes(bytes).unwrap();
     let original = document.metadata.note_text.clone();
     let source = document.metadata.note_text.as_ref().unwrap();
     assert_eq!(
@@ -175,30 +173,24 @@ fn uncertified_fit_and_target_controls_keep_conservative_selectable_cell_text() 
     };
     let fonts = FontBook::default();
     let theme = RenderTheme::for_canvas(false);
-    for control in [
-        "horizontal-fit",
-        "width-cap",
-        "height-cap",
-        "translated-target",
-    ] {
+    type FitControl = fn(&mut crate::RichTextTable, &mut BoundingBox);
+    let controls: [(&str, FitControl); 4] = [
+        ("horizontal fit", |table, _| {
+            table.style.auto_fit = Some(crate::TableAutoFit::Horizontal);
+        }),
+        ("width cap", |table, _| table.style.max_width = Some(200.0)),
+        ("height cap", |table, _| {
+            table.style.max_height = Some(200.0)
+        }),
+        ("translated target", |_, target| {
+            target.x_min += 1.0;
+            target.x_max += 1.0;
+        }),
+    ];
+    for (control, change) in controls {
         let mut source = table.clone();
-        let [x_min, y_min, x_max, y_max] = entry.text_bound().map(f64::from);
-        let mut target = BoundingBox {
-            x_min,
-            y_min,
-            x_max,
-            y_max,
-        };
-        match control {
-            "horizontal-fit" => source.style.auto_fit = Some(crate::TableAutoFit::Horizontal),
-            "width-cap" => source.style.max_width = Some(200.0),
-            "height-cap" => source.style.max_height = Some(200.0),
-            "translated-target" => {
-                target.x_min += 1.0;
-                target.x_max += 1.0;
-            }
-            _ => unreachable!(),
-        }
+        let mut target = BoundingBox::from_f32_edges(entry.text_bound());
+        change(&mut source, &mut target);
         let before = source.clone();
         let renderer = TextRenderer::new(TextSettings::resolved(), &fonts);
         let drawing = table::prepare_table_clone_drawing(
@@ -234,42 +226,8 @@ fn uncertified_fit_and_target_controls_keep_conservative_selectable_cell_text() 
             &renderer,
             None,
         );
-        let svg = scene.finish();
-        let xml = roxmltree::Document::parse(&svg).unwrap();
-        let groups = xml
-            .descendants()
-            .filter(|node| node.has_tag_name("text"))
-            .collect::<Vec<_>>();
-        assert!(!groups.is_empty());
-        let clip_ids = groups
-            .iter()
-            .map(|group| {
-                let clips = group
-                    .ancestors()
-                    .filter_map(|node| node.attribute("clip-path"))
-                    .collect::<Vec<_>>();
-                assert_eq!(clips.len(), 1, "{control}");
-                clips[0]
-            })
-            .collect::<Vec<_>>();
-        assert!(clip_ids.iter().all(|id| *id == clip_ids[0]), "{control}");
-        let text = groups
-            .iter()
-            .flat_map(|group| group.descendants())
-            .filter(|node| node.is_text())
-            .filter_map(|node| node.text())
-            .collect::<String>();
-        assert_eq!(text, "AVTolastToA\u{301}Blast", "{control}");
-        assert!(!svg.contains("<image"));
-        assert_eq!(
-            renderer.object_diagnostics(),
-            [ObjectDiagnostic {
-                anchor_utf16: 0,
-                kind: ObjectDiagnosticKind::UnsupportedCellClipping
-            }],
-            "{control}"
-        );
-        assert_eq!(source, before);
+        assert_conservative_cell_text(&scene.finish(), &renderer, control);
+        assert_eq!(source, before, "{control}");
     }
 }
 
@@ -310,37 +268,50 @@ fn later_page_context_withholds_local_parent_clip_provenance() {
             );
         },
     );
-    let svg = scene.finish();
-    let xml = roxmltree::Document::parse(&svg).unwrap();
+    assert_eq!(
+        assert_conservative_cell_text(&scene.finish(), &renderer, "later page"),
+        6
+    );
+}
+
+fn assert_conservative_cell_text(svg: &str, renderer: &TextRenderer<'_>, case: &str) -> usize {
+    let xml = roxmltree::Document::parse(svg).unwrap();
     let groups = xml
         .descendants()
         .filter(|node| node.has_tag_name("text"))
         .collect::<Vec<_>>();
-    assert_eq!(groups.len(), 6);
-    let clips = groups
+    let mut shared_clip = None;
+    for group in &groups {
+        let mut clips = group
+            .ancestors()
+            .filter_map(|node| node.attribute("clip-path"));
+        let clip = clips
+            .next()
+            .unwrap_or_else(|| panic!("missing clip for {case}"));
+        assert_eq!(clips.next(), None, "{case}");
+        assert_eq!(clip, *shared_clip.get_or_insert(clip), "{case}");
+    }
+    let text = groups
         .iter()
-        .map(|group| {
-            let clips = group
-                .ancestors()
-                .filter_map(|node| node.attribute("clip-path"))
-                .collect::<Vec<_>>();
-            assert_eq!(clips.len(), 1);
-            clips[0]
-        })
-        .collect::<Vec<_>>();
-    assert!(clips.iter().all(|id| *id == clips[0]));
+        .flat_map(|group| group.descendants())
+        .filter(|node| node.is_text())
+        .filter_map(|node| node.text())
+        .collect::<String>();
+    assert_eq!(text, "AVTolastToA\u{301}Blast", "{case}");
+    assert!(!svg.contains("<image"), "{case}");
     assert_eq!(
         renderer.object_diagnostics(),
         [ObjectDiagnostic {
             anchor_utf16: 0,
             kind: ObjectDiagnosticKind::UnsupportedCellClipping,
-        }]
+        }],
+        "{case}"
     );
-    assert!(!svg.contains("<image"));
+    groups.len()
 }
 
 #[test]
-fn public_document_render_activates_the_captured_parent_clips() {
+fn public_document_render_activates_the_captured_parent_clips_without_page_padding() {
     let source = text::native_object_capture_source();
     let width = source.bbox.x_max as u32;
     let height = source.bbox.y_max as u32;
@@ -362,17 +333,15 @@ fn public_document_render_activates_the_captured_parent_clips() {
             ..Default::default()
         },
     };
-    assert_public_parent_clips(&document, 0.0);
+    assert_public_parent_svg_clips(&document, 0.0);
 }
 
 #[test]
 fn parsed_document_exports_preserve_the_captured_parent_clips() {
-    let bytes = include_bytes!("../../../tests/fixtures/native_body_table.sdocx");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
-        "68d94a73f18d44e28ecc41de819171f01fbca2d497808680797a2ecc654e735a"
+    let document = parse_captured_document(
+        include_bytes!("../../../tests/fixtures/native_body_table.sdocx"),
+        "68d94a73f18d44e28ecc41de819171f01fbca2d497808680797a2ecc654e735a",
     );
-    let document = crate::parse_bytes(bytes).unwrap();
     let source = document.metadata.note_text.as_ref().unwrap();
     assert_eq!(source.text, "\u{fffc}");
     assert_eq!(source.font_size, None);
@@ -402,24 +371,39 @@ fn parsed_document_exports_preserve_the_captured_parent_clips() {
     );
     assert_eq!(document.pages[0].width, 240);
     assert_eq!(document.pages[0].height, 600);
-    assert_public_parent_clips(&document, 10.0);
+    assert_public_parent_svg_clips(&document, 10.0);
+    #[cfg(feature = "pdf")]
+    {
+        let original = document.metadata.note_text.clone();
+        let pdf = crate::render_document_pdf(&document, &Default::default(), &Default::default())
+            .unwrap();
+        let pdf = lopdf::Document::load_mem(&pdf).unwrap();
+        assert!(!pdf.objects.values().any(|object| {
+            object.as_stream().is_ok_and(|stream| {
+                stream
+                    .dict
+                    .get(b"Subtype")
+                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
+            })
+        }));
+        let page = pdf.get_pages().keys().copied().next().unwrap();
+        let source = pdf.extract_text(&[page]).unwrap();
+        for text in ["AV", "To", "last", "A\u{301}B"] {
+            assert!(source.contains(text), "{source:?}");
+        }
+        assert_eq!(document.metadata.note_text, original);
+    }
+    assert_explicit_parent_font_preserves_geometry_without_certifying_its_style(&document);
 }
 
-#[test]
-fn parsed_explicit_parent_font_preserves_geometry_without_certifying_its_style() {
-    let bytes = include_bytes!("../../../tests/fixtures/native_body_table_explicit_font.sdocx");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(bytes)),
-        "5db6e8396fdf313badce5770b387c37626d223dfeed52c59cc54d8b368b29345"
+fn assert_explicit_parent_font_preserves_geometry_without_certifying_its_style(default: &Document) {
+    let explicit = parse_captured_document(
+        include_bytes!("../../../tests/fixtures/native_body_table_explicit_font.sdocx"),
+        "5db6e8396fdf313badce5770b387c37626d223dfeed52c59cc54d8b368b29345",
     );
-    let explicit = crate::parse_bytes(bytes).unwrap();
-    let default = crate::parse_bytes(include_bytes!(
-        "../../../tests/fixtures/native_body_table.sdocx"
-    ))
-    .unwrap();
     let fonts = FontBook::default();
     let mut layouts = Vec::new();
-    for (document, certified) in [(&default, true), (&explicit, false)] {
+    for (document, certified) in [(default, true), (&explicit, false)] {
         let source = document.metadata.note_text.as_ref().unwrap();
         let original = source.clone();
         assert_eq!(source.font_size, (!certified).then_some(17.0));
@@ -454,7 +438,7 @@ fn parsed_explicit_parent_font_preserves_geometry_without_certifying_its_style()
     );
 }
 
-fn assert_public_parent_clips(document: &Document, page_padding: f64) {
+fn assert_public_parent_svg_clips(document: &Document, page_padding: f64) {
     let original = document.metadata.note_text.clone();
     let layout = crate::layout_document(document);
     let page = render_layout_page_svg(document, &layout, 0, &Default::default()).unwrap();
@@ -463,8 +447,7 @@ fn assert_public_parent_clips(document: &Document, page_padding: f64) {
     let cached = cache
         .render_layout_page_svg(document, &layout, 0, &Default::default(), &fonts)
         .unwrap();
-    assert_eq!(page.svg, cached.svg);
-    assert_eq!(page.object_diagnostics, cached.object_diagnostics);
+    assert_eq!(page, cached);
     assert_eq!(cache.plans.len(), 1);
     let parent = cache.plans[0]
         .1
@@ -616,24 +599,10 @@ fn assert_public_parent_clips(document: &Document, page_padding: f64) {
         }
     }
     assert!(!page.svg.contains("<image"));
-    #[cfg(feature = "pdf")]
-    {
-        let pdf =
-            crate::render_document_pdf(document, &Default::default(), &Default::default()).unwrap();
-        let pdf = lopdf::Document::load_mem(&pdf).unwrap();
-        assert!(!pdf.objects.values().any(|object| {
-            object.as_stream().is_ok_and(|stream| {
-                stream
-                    .dict
-                    .get(b"Subtype")
-                    .is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Image"))
-            })
-        }));
-        let page = pdf.get_pages().keys().copied().next().unwrap();
-        let source = pdf.extract_text(&[page]).unwrap();
-        for text in ["AV", "To", "last", "A\u{301}B"] {
-            assert!(source.contains(text), "{source:?}");
-        }
-    }
     assert_eq!(document.metadata.note_text, original);
+}
+
+fn parse_captured_document(bytes: &[u8], sha256: &str) -> Document {
+    assert_eq!(format!("{:x}", Sha256::digest(bytes)), sha256);
+    crate::parse_bytes(bytes).unwrap()
 }

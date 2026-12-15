@@ -1,5 +1,4 @@
 //! Exercise mixed scripts, paragraph settings, and text cache invalidation.
-#![cfg(feature = "render")]
 
 use proptest::collection::vec;
 use proptest::prelude::*;

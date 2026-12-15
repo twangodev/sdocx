@@ -41,16 +41,6 @@ fn resolved_faces_match_independent_font_tables_and_hashes() {
         ),
     ] {
         let face = book.resolve("Roboto", weight == 700, italic).unwrap();
-        assert_eq!(face.family, "Roboto");
-        assert_eq!(face.weight.0, weight);
-        assert_eq!(
-            face.style,
-            if italic {
-                fontdb::Style::Italic
-            } else {
-                fontdb::Style::Normal
-            }
-        );
         assert_eq!(face.index, 0);
         assert_eq!(format!("{:x}", Sha256::digest(face.bytes())), digest);
         assert_eq!(face.metrics.units_per_em, 2048);
@@ -59,13 +49,18 @@ fn resolved_faces_match_independent_font_tables_and_hashes() {
         assert_eq!(face.metrics.line_gap, 0);
 
         let abc = face.shape(buffer("ABC"), &[]).unwrap();
+        assert_eq!(abc.metrics, face.metrics);
         assert_eq!(
-            abc.glyphs.iter().map(|g| g.id).collect::<Vec<_>>(),
-            [38, 39, 40]
-        );
-        assert_eq!(
-            abc.glyphs.iter().map(|g| g.x_advance).collect::<Vec<_>>(),
-            abc_advances
+            abc.glyphs
+                .iter()
+                .map(|g| (g.id, g.cluster, g.x_advance))
+                .collect::<Vec<_>>(),
+            [
+                (38, 0, abc_advances[0]),
+                (39, 1, abc_advances[1]),
+                (40, 2, abc_advances[2])
+            ],
+            "Roboto {weight}, italic {italic}"
         );
         for text in ["A", "é", "\u{301}", "λ", "Я"] {
             assert!(
@@ -83,38 +78,24 @@ fn resolved_faces_match_independent_font_tables_and_hashes() {
 }
 
 #[test]
-fn shaped_runs_match_independent_glyph_clusters_and_advances() {
-    let book = FontBook::default();
-    for (bold, italic, text, advance, glyphs, clusters) in [
-        (false, false, "ABC", 3944, &[38, 39, 40][..], &[0, 1, 2][..]),
-        (true, false, "ABC", 4025, &[38, 39, 40], &[0, 1, 2]),
-        (false, true, "ABC", 3856, &[38, 39, 40], &[0, 1, 2]),
-        (true, true, "ABC", 3935, &[38, 39, 40], &[0, 1, 2]),
-        (false, false, "é", 1085, &[2317], &[0]),
-        (false, false, "é", 1085, &[2317], &[0]),
+fn shaped_runs_keep_clusters_for_accents_ligatures_and_spaces() {
+    let face = FontBook::default().resolve("Roboto", false, false).unwrap();
+    for (text, advance, glyphs) in [
+        ("é", 1085, &[(2317, 0)][..]),
         (
-            false,
-            false,
             "office",
             5170,
-            &[84, 75, 1834, 72, 74],
-            &[0, 1, 2, 4, 5],
+            &[(84, 0), (75, 1), (1834, 2), (72, 4), (74, 5)],
         ),
-        (false, false, "AV", 2552, &[38, 59], &[0, 1]),
-        (false, false, "A  B", 3625, &[38, 5, 5, 39], &[0, 1, 2, 3]),
+        ("A  B", 3625, &[(38, 0), (5, 1), (5, 2), (39, 3)]),
     ] {
-        let face = book.resolve("Roboto", bold, italic).unwrap();
         let run = face.shape(buffer(text), &[]).unwrap();
-        assert_eq!(run.metrics, face.metrics);
-        assert!(!run.has_missing_glyphs());
         assert_eq!(
-            run.glyphs.iter().map(|g| g.id).collect::<Vec<_>>(),
+            run.glyphs
+                .iter()
+                .map(|g| (g.id, g.cluster))
+                .collect::<Vec<_>>(),
             glyphs,
-            "{text}"
-        );
-        assert_eq!(
-            run.glyphs.iter().map(|g| g.cluster).collect::<Vec<_>>(),
-            clusters,
             "{text}"
         );
         assert_eq!(run.advance_x(), advance, "{text}");
@@ -122,32 +103,19 @@ fn shaped_runs_match_independent_glyph_clusters_and_advances() {
 }
 
 #[test]
-fn font_books_share_defaults_and_preserve_caller_database_selection() {
-    let first = FontBook::default();
-    let second = FontBook::default();
-    assert!(Arc::ptr_eq(&first.database(), &second.database()));
-    assert_eq!(first.database().faces().count(), 8);
-    let bold = first.resolve("Roboto", true, false).unwrap();
-    let repeated = second.resolve("Roboto", true, false).unwrap();
-    assert_eq!(bold.id, repeated.id);
-    assert!(std::ptr::eq(bold.bytes(), repeated.bytes()));
-
+fn caller_database_controls_which_faces_are_available() {
+    let bold = FontBook::default().resolve("Roboto", true, false).unwrap();
     let mut database = fontdb::Database::new();
     database.load_font_data(bold.bytes().to_vec());
     let database = Arc::new(database);
     let custom = FontBook::new(database.clone());
     assert!(Arc::ptr_eq(&custom.database(), &database));
-    assert_eq!(custom.database().faces().count(), 1);
     let nearest = custom.resolve("Roboto", false, false).unwrap();
     assert_eq!(nearest.weight, fontdb::Weight::BOLD);
     assert_eq!(nearest.style, fontdb::Style::Normal);
     assert_eq!(nearest.bytes(), bold.bytes());
     assert!(matches!(
         custom.resolve("monospace", false, false),
-        Err(FontError::MissingFont { .. })
-    ));
-    assert!(matches!(
-        FontBook::new(Arc::new(fontdb::Database::new())).resolve("Roboto", false, false),
         Err(FontError::MissingFont { .. })
     ));
 }

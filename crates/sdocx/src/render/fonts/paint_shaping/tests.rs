@@ -52,28 +52,31 @@ fn infos(source: &str) -> Vec<PaintSourceInfo> {
 
 #[test]
 fn scalar_and_vector_callback_rounding_are_distinct_and_cached() {
-    let mut measure_count = 0;
-    let mut measure = |_| {
-        measure_count += 1;
-        Ok(PaintGlyphMetrics {
-            advance: 1.0 + 1.0 / 512.0,
-            ink: PaintInkBounds::default(),
-        })
-    };
-    let mut cache = HashMap::new();
-    let mut callbacks = PaintCallbacks {
-        measure: &mut measure,
-        cache: &mut cache,
-        error: None,
-        advance_limit: u32::MAX,
-        domain: &domain(),
-    };
-    let glyph = GlyphId::new(36);
-    assert_eq!(callbacks.advance(glyph, true), 257);
-    assert_eq!(callbacks.advance(glyph, false), 256);
-    assert_eq!(callbacks.advance(glyph, true), 257);
-    assert!(callbacks.error.is_none());
-    assert_eq!(measure_count, 1);
+    let domain = domain();
+    for (advance, scalar, vector) in [(1.0 + 1.0 / 512.0, 257, 256), (-1.0, -255, -256)] {
+        let mut measure_count = 0;
+        let mut measure = |_| {
+            measure_count += 1;
+            Ok(PaintGlyphMetrics {
+                advance,
+                ink: PaintInkBounds::default(),
+            })
+        };
+        let mut cache = HashMap::new();
+        let mut callbacks = PaintCallbacks {
+            measure: &mut measure,
+            cache: &mut cache,
+            error: None,
+            advance_limit: u32::MAX,
+            domain: &domain,
+        };
+        let glyph = GlyphId::new(36);
+        assert_eq!(callbacks.advance(glyph, true), scalar, "{advance}");
+        assert_eq!(callbacks.advance(glyph, false), vector, "{advance}");
+        assert_eq!(callbacks.advance(glyph, true), scalar, "{advance}");
+        assert!(callbacks.error.is_none());
+        assert_eq!(measure_count, 1);
+    }
 }
 
 #[test]
@@ -289,27 +292,6 @@ fn glyph_expansion_budget_returns_a_typed_error_and_preserves_shaper_reuse() {
     assert_eq!(run.paint(), paint());
     assert_eq!(run.scale(), shaper.scale());
     assert_eq!(run.direction(), PaintShapeDirection::LeftToRight);
-}
-
-#[test]
-fn scalar_callback_keeps_native_negative_conversion_order() {
-    let mut cache = HashMap::new();
-    let mut measure = |_| {
-        Ok(PaintGlyphMetrics {
-            advance: -1.0,
-            ink: PaintInkBounds::default(),
-        })
-    };
-    let mut callbacks = PaintCallbacks {
-        measure: &mut measure,
-        cache: &mut cache,
-        error: None,
-        advance_limit: u32::MAX,
-        domain: &domain(),
-    };
-    let glyph = GlyphId::new(38);
-    assert_eq!(callbacks.advance(glyph, true), -255);
-    assert_eq!(callbacks.advance(glyph, false), -256);
 }
 
 #[test]

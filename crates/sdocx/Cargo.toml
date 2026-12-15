@@ -58,3 +58,24 @@ svgtypes = "0.16.1"
 resvg = "0.47.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
+
+[[test]]
+name = "list_markers"
+path = "tests/list_markers/main.rs"
+required-features = ["render"]
+
+[[test]]
+name = "pdf_paper_support"
+required-features = ["pdf"]
+
+[[test]]
+name = "pdf_review_regressions"
+required-features = ["pdf"]
+
+[[test]]
+name = "source_identity_review"
+required-features = ["serde"]
+
+[[test]]
+name = "text_properties"
+required-features = ["render"]

@@ -1,11 +1,13 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/render_page.rs"]
+mod render_page;
+
 #[path = "support/table_fixture.rs"]
 mod table_fixture;
 
 #[path = "support/svg_geometry.rs"]
 mod svg_geometry;
-use svg_geometry::inherited_position;
 
 #[path = "support/text_fixture.rs"]
 mod text_fixture;
@@ -14,6 +16,7 @@ mod text_fixture;
 mod svg_fonts;
 
 use base64::Engine;
+use render_page::preview_and_replay;
 use sdocx::fonts::FontBook;
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, MediaAsset, ObjectDiagnosticKind,
@@ -21,15 +24,8 @@ use sdocx::{
     RenderedPage, RichTextBox, RichTextCodeBlock, RichTextObjectContent, RichTextObjectSpan,
     RichTextParagraph, RichTextParagraphType,
 };
-
-fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: left,
-        y_min: top,
-        x_max: left + width,
-        y_max: top + height,
-    }
-}
+use svg_geometry::{inherited_position, tspan_text};
+use text_fixture::bounds_at;
 
 fn text(source: &str, density: u32) -> RichTextBox {
     RichTextBox {
@@ -73,7 +69,7 @@ fn code(anchor: i32, child: RichTextBox) -> RichTextObjectSpan {
     object(
         anchor,
         RichTextObjectContent::CodeBlock(Box::new(RichTextCodeBlock {
-            bbox: bounds(-31.0, -19.0, 600.0, 300.0),
+            bbox: bounds_at(-31.0, -19.0, 600.0, 300.0),
             rotation_degrees: None,
             title: None,
             body: Some(child),
@@ -82,7 +78,7 @@ fn code(anchor: i32, child: RichTextBox) -> RichTextObjectSpan {
 }
 
 fn table(anchor: i32, child: RichTextBox) -> RichTextObjectSpan {
-    let frame = bounds(-31.0, -19.0, 600.0, 180.0);
+    let frame = bounds_at(-31.0, -19.0, 600.0, 180.0);
     object(
         anchor,
         RichTextObjectContent::Table(Box::new(table_fixture::single_cell_table(
@@ -93,7 +89,7 @@ fn table(anchor: i32, child: RichTextBox) -> RichTextObjectSpan {
 
 fn document(mut content: RichTextBox, width: u32, density: u32, flow: bool) -> Document {
     if !flow {
-        content.bbox = bounds(10.0, 20.0, f64::from(width), 1200.0);
+        content.bbox = bounds_at(10.0, 20.0, f64::from(width), 1200.0);
     }
     Document {
         metadata: DocumentMetadata {
@@ -117,20 +113,14 @@ fn document(mut content: RichTextBox, width: u32, density: u32, flow: bool) -> D
     }
 }
 
-fn modes(document: &Document) -> [RenderedPage; 2] {
-    let layout = sdocx::layout_document(document);
-    [
-        sdocx::render_layout_page_svg(document, &layout, 0, &Default::default()).unwrap(),
-        sdocx::render_layout_page_replay_svg(document, &layout, 0, &Default::default()).unwrap(),
-    ]
-}
-
-fn source(svg: &str) -> String {
-    let xml = roxmltree::Document::parse(svg).unwrap();
-    xml.descendants()
-        .filter(|node| node.has_tag_name("tspan"))
-        .filter_map(|node| node.text())
-        .collect()
+fn assert_supported(page: &RenderedPage, xml: &roxmltree::Document<'_>, expected: &str) {
+    assert_eq!(tspan_text(xml), expected);
+    assert!(
+        page.object_diagnostics.is_empty() && page.text_diagnostics.is_empty(),
+        "object diagnostics {:?}, text diagnostics {:?}",
+        page.object_diagnostics,
+        page.text_diagnostics
+    );
 }
 
 #[derive(Debug)]
@@ -172,8 +162,8 @@ fn inline_images_follow_native_visual_order_and_context_specific_margins() {
                 let mut content = text("A\u{202e}B\u{fffc}C\u{202c}D", density);
                 content
                     .object_spans
-                    .push(image(3, bounds(left, top, 20.0, 12.0)));
-                for page in modes(&document(content, 900, density, flow)) {
+                    .push(image(3, bounds_at(left, top, 20.0, 12.0)));
+                for page in preview_and_replay(&document(content, 900, density, flow)) {
                     let xml = roxmltree::Document::parse(&page.svg).unwrap();
                     let image = xml
                         .descendants()
@@ -193,17 +183,11 @@ fn inline_images_follow_native_visual_order_and_context_specific_margins() {
                     );
                     close(glyph(&actual, "D").x, origin + 106.66015625 + 2.0 * margin);
                     close(inherited_position(image).1 + 12.0, glyph(&actual, "A").y);
-                    assert_eq!(source(&page.svg), "A\u{202e}BC\u{202c}D");
-                    assert!(
-                        page.object_diagnostics.is_empty(),
-                        "{:?}",
-                        page.object_diagnostics
-                    );
-                    assert!(
-                        page.text_diagnostics.is_empty(),
-                        "{:?}",
-                        page.text_diagnostics
-                    );
+                    assert_supported(&page, &xml, "A\u{202e}BC\u{202c}D");
+                    #[cfg(feature = "pdf")]
+                    if density == 1 && left < 0.0 {
+                        assert_pdf_image(&page, flow);
+                    }
                 }
             }
         }
@@ -216,10 +200,10 @@ fn multiple_images_reverse_visually_while_retaining_logical_child_order() {
         for flow in [false, true] {
             let mut content = text("A\u{202e}B\u{fffc}\u{fffc}C\u{202c}D", density);
             content.object_spans = vec![
-                image(3, bounds(13.0, 25.0, 20.0, 12.0)),
-                image(4, bounds(-31.0, -19.0, 30.0, 12.0)),
+                image(3, bounds_at(13.0, 25.0, 20.0, 12.0)),
+                image(4, bounds_at(-31.0, -19.0, 30.0, 12.0)),
             ];
-            for page in modes(&document(content, 900, density, flow)) {
+            for page in preview_and_replay(&document(content, 900, density, flow)) {
                 let xml = roxmltree::Document::parse(&page.svg).unwrap();
                 let images = xml
                     .descendants()
@@ -249,9 +233,7 @@ fn multiple_images_reverse_visually_while_retaining_logical_child_order() {
                     origin + 108.64501953125 + 4.0 * margin,
                 );
                 close(glyph(&actual, "D").x, origin + 136.66015625 + 4.0 * margin);
-                assert_eq!(source(&page.svg), "A\u{202e}BC\u{202c}D");
-                assert!(page.object_diagnostics.is_empty());
-                assert!(page.text_diagnostics.is_empty());
+                assert_supported(&page, &xml, "A\u{202e}BC\u{202c}D");
             }
         }
     }
@@ -262,8 +244,8 @@ fn wrapping_filters_objects_into_the_retained_paragraph_order() {
     let mut content = text("A\u{202e}B\u{fffc}C\u{202c}D", 1);
     content
         .object_spans
-        .push(image(3, bounds(-31.0, -19.0, 20.0, 12.0)));
-    for page in modes(&document(content, 85, 1, false)) {
+        .push(image(3, bounds_at(-31.0, -19.0, 20.0, 12.0)));
+    for page in preview_and_replay(&document(content, 85, 1, false)) {
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
         let image = xml
             .descendants()
@@ -276,9 +258,7 @@ fn wrapping_filters_objects_into_the_retained_paragraph_order() {
         close(glyph(&actual, "C").x, first.x);
         close(glyph(&actual, "D").x, first.x + 29.28955078125);
         close(glyph(&actual, "C").y - first.y, 60.75);
-        assert_eq!(source(&page.svg), "A\u{202e}BC\u{202c}D");
-        assert!(page.object_diagnostics.is_empty());
-        assert!(page.text_diagnostics.is_empty());
+        assert_supported(&page, &xml, "A\u{202e}BC\u{202c}D");
     }
 }
 
@@ -294,8 +274,8 @@ fn justification_expands_visual_spaces_without_expanding_object_margins() {
         });
         content
             .object_spans
-            .push(image(4, bounds(-31.0, -19.0, 20.0, 12.0)));
-        for page in modes(&document(content, 300, 1, flow)) {
+            .push(image(4, bounds_at(-31.0, -19.0, 20.0, 12.0)));
+        for page in preview_and_replay(&document(content, 300, 1, flow)) {
             let xml = roxmltree::Document::parse(&page.svg).unwrap();
             let image = xml
                 .descendants()
@@ -310,9 +290,7 @@ fn justification_expands_visual_spaces_without_expanding_object_margins() {
             );
             close(glyph(&actual, "B").x, origin + 242.4755859375);
             close(glyph(&actual, "D").x, origin + 270.49072265625);
-            assert_eq!(source(&page.svg), "A\u{202e}B C\u{202c}D");
-            assert!(page.object_diagnostics.is_empty());
-            assert!(page.text_diagnostics.is_empty());
+            assert_supported(&page, &xml, "A\u{202e}B C\u{202c}D");
         }
     }
 }
@@ -324,11 +302,11 @@ fn nested_code_and_table_frames_keep_zero_inline_margins() {
             let mut child = text("A\u{202e}B\u{fffc}C\u{202c}D", density);
             child
                 .object_spans
-                .push(image(3, bounds(-31.0, -19.0, 20.0, 12.0)));
+                .push(image(3, bounds_at(-31.0, -19.0, 20.0, 12.0)));
             let mut parent = text("\u{fffc}", density);
             parent.object_spans.push(container(0, child));
             for flow in [false, true] {
-                for page in modes(&document(parent.clone(), 900, density, flow)) {
+                for page in preview_and_replay(&document(parent.clone(), 900, density, flow)) {
                     let xml = roxmltree::Document::parse(&page.svg).unwrap();
                     let image = xml
                         .descendants()
@@ -339,13 +317,7 @@ fn nested_code_and_table_frames_keep_zero_inline_margins() {
                     close(inherited_position(image).0, origin + 58.64501953125);
                     close(glyph(&actual, "B").x, origin + 78.64501953125);
                     close(glyph(&actual, "C").x, origin + 29.35546875);
-                    assert_eq!(source(&page.svg), "A\u{202e}BC\u{202c}D");
-                    assert!(page.object_diagnostics.is_empty());
-                    assert!(
-                        page.text_diagnostics.is_empty(),
-                        "{:?}",
-                        page.text_diagnostics
-                    );
+                    assert_supported(&page, &xml, "A\u{202e}BC\u{202c}D");
                 }
             }
         }
@@ -366,30 +338,36 @@ fn valid_code_and_table_children_follow_parent_rtl_object_placement() {
         for flow in [false, true] {
             let mut parent = text("A\u{202e}B\u{fffc}C\u{202c}D", 1);
             parent.object_spans.push(container(3, text("K", 1)));
-            for page in modes(&document(parent, 900, 1, flow)) {
+            for page in preview_and_replay(&document(parent, 900, 1, flow)) {
                 let actual = glyphs(&page);
-                let a = glyph(&actual, "A");
-                let b = glyph(&actual, "B");
-                let c = glyph(&actual, "C");
-                let child = glyph(&actual, "K");
-                close(c.x, a.x + 29.35546875);
-                close(child.x, if flow { flow_child_x } else { placed_child_x });
-                close(
-                    b.x,
-                    a.x + 58.64501953125 + width + if flow { 8.0 } else { 0.0 },
-                );
-                close(glyph(&actual, "D").x, b.x + 28.01513671875);
-                assert_eq!(source(&page.svg), "A\u{202e}BC\u{202c}DK");
-                assert!(
-                    page.object_diagnostics.is_empty(),
-                    "{:?}",
-                    page.object_diagnostics
-                );
-                assert!(
-                    page.text_diagnostics.is_empty(),
-                    "{:?}",
-                    page.text_diagnostics
-                );
+                let margin = if flow { 4.0 } else { 0.0 };
+                let offsets = [
+                    ("A", 0.0),
+                    ("B", 58.64501953125 + width + 2.0 * margin),
+                    ("C", 29.35546875),
+                    ("D", 86.66015625 + width + 2.0 * margin),
+                ];
+                let svg_origin = glyph(&actual, "A").x;
+                for (character, x) in offsets {
+                    close(glyph(&actual, character).x, svg_origin + x);
+                }
+                let child_x = if flow { flow_child_x } else { placed_child_x };
+                close(glyph(&actual, "K").x, child_x);
+                let xml = roxmltree::Document::parse(&page.svg).unwrap();
+                let expected = "A\u{202e}BC\u{202c}DK";
+                assert_supported(&page, &xml, expected);
+                #[cfg(feature = "pdf")]
+                {
+                    let pdf = read_svg_pdf(&page);
+                    assert_pdf_source(&pdf, expected, "ABCDK");
+                    assert_eq!(pdf.image_resources, 0);
+                    assert!(pdf.images.is_empty());
+                    let origin = if flow { 48.0 } else { 10.0 };
+                    for (character, x) in offsets {
+                        close(pdf_glyph_position(&pdf, character).0, origin + x);
+                    }
+                    close(pdf_glyph_position(&pdf, "K").0, child_x);
+                }
             }
         }
     }
@@ -402,15 +380,15 @@ fn rejected_code_retains_its_replacement_and_typed_recovery_diagnostic() {
         let mut child = text("K", 1);
         child.margins = Some([0.0, -1000.0, 0.0, 0.0]);
         parent.object_spans.push(code(3, child));
-        for page in modes(&document(parent, 900, 1, flow)) {
-            assert_eq!(source(&page.svg), "A\u{202e}B\u{fffc}C\u{202c}D");
+        for page in preview_and_replay(&document(parent, 900, 1, flow)) {
+            let xml = roxmltree::Document::parse(&page.svg).unwrap();
+            assert_eq!(tspan_text(&xml), "A\u{202e}B\u{fffc}C\u{202c}D");
             assert!(
                 page.object_diagnostics
                     .iter()
                     .any(|issue| issue.anchor_utf16 == 3
                         && issue.kind == ObjectDiagnosticKind::InvalidBounds)
             );
-            let xml = roxmltree::Document::parse(&page.svg).unwrap();
             assert!(
                 !xml.descendants()
                     .any(|node| node.attribute("data-sdocx-object") == Some("code-block"))
@@ -424,99 +402,57 @@ fn rejected_code_retains_its_replacement_and_typed_recovery_diagnostic() {
 mod pdf_geometry;
 
 #[cfg(feature = "pdf")]
-#[test]
-fn pdf_preserves_mixed_image_geometry_and_control_source() {
-    for flow in [false, true] {
-        let mut content = text("A\u{202e}B\u{fffc}C\u{202c}D", 1);
-        content
-            .object_spans
-            .push(image(3, bounds(-31.0, -19.0, 20.0, 12.0)));
-        for page in modes(&document(content, 900, 1, flow)) {
-            let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
-            let pdf = pdf_geometry::read(&bytes, 96.0);
-            assert_eq!(pdf.source, "A\u{202e}BC\u{202c}D");
-            assert_eq!(
-                pdf.extracted_text
-                    .chars()
-                    .filter(|character| matches!(character, 'A'..='D'))
-                    .collect::<String>(),
-                "ABCD"
-            );
-            assert!(pdf.actual_text.iter().any(|text| text.contains('\u{202c}')));
-            assert_eq!(pdf.image_resources, 1);
-            assert_eq!(pdf.images.len(), 1);
-            let origin = if flow { 48.0 } else { 10.0 };
-            let margin = if flow { 4.0 } else { 0.0 };
-            let baseline = pdf.text.iter().find(|(text, _, _)| text == "A").unwrap().2;
-            for (character, x) in [
-                ("A", 0.0),
-                ("B", 78.64501953125 + 2.0 * margin),
-                ("C", 29.35546875),
-                ("D", 106.66015625 + 2.0 * margin),
-            ] {
-                let (_, actual_x, y) = pdf
-                    .text
-                    .iter()
-                    .find(|(text, _, _)| text == character)
-                    .unwrap();
-                close(*actual_x, origin + x);
-                close(*y, baseline);
-            }
-            let [left, top, right, bottom] = pdf.images[0];
-            close(left, origin + 58.64501953125 + margin);
-            close(right - left, 20.0);
-            close(bottom - top, 12.0);
-            close(bottom, baseline);
-        }
-    }
+fn read_svg_pdf(page: &RenderedPage) -> pdf_geometry::PdfGeometry {
+    let bytes =
+        sdocx::render_svg_pages_pdf(std::slice::from_ref(page), &Default::default()).unwrap();
+    pdf_geometry::read(&bytes, 96.0)
 }
 
 #[cfg(feature = "pdf")]
-#[test]
-fn pdf_keeps_code_and_table_children_vector_and_in_native_object_order() {
-    for (container, width, placed_child_x, flow_child_x) in [
-        (
-            code as fn(i32, RichTextBox) -> RichTextObjectSpan,
-            600.0,
-            84.64501953125,
-            126.64501953125,
-        ),
-        (table, 601.0, 68.0, 110.0),
+fn assert_pdf_source(pdf: &pdf_geometry::PdfGeometry, source: &str, visible: &str) {
+    assert_eq!(pdf.source, source);
+    assert_eq!(
+        pdf.extracted_text
+            .chars()
+            .filter(|character| visible.contains(*character))
+            .collect::<String>(),
+        visible
+    );
+    assert!(pdf.actual_text.iter().any(|text| text.contains('\u{202c}')));
+}
+
+#[cfg(feature = "pdf")]
+fn pdf_glyph_position(pdf: &pdf_geometry::PdfGeometry, character: &str) -> (f64, f64) {
+    let (_, x, y) = pdf
+        .text
+        .iter()
+        .find(|(text, _, _)| text == character)
+        .unwrap();
+    (*x, *y)
+}
+
+#[cfg(feature = "pdf")]
+fn assert_pdf_image(page: &RenderedPage, flow: bool) {
+    let pdf = read_svg_pdf(page);
+    assert_pdf_source(&pdf, "A\u{202e}BC\u{202c}D", "ABCD");
+    assert_eq!(pdf.image_resources, 1);
+    assert_eq!(pdf.images.len(), 1);
+    let origin = if flow { 48.0 } else { 10.0 };
+    let margin = if flow { 4.0 } else { 0.0 };
+    let baseline = pdf_glyph_position(&pdf, "A").1;
+    for (character, x) in [
+        ("A", 0.0),
+        ("B", 78.64501953125 + 2.0 * margin),
+        ("C", 29.35546875),
+        ("D", 106.66015625 + 2.0 * margin),
     ] {
-        for flow in [false, true] {
-            let mut parent = text("A\u{202e}B\u{fffc}C\u{202c}D", 1);
-            parent.object_spans.push(container(3, text("K", 1)));
-            for page in modes(&document(parent, 900, 1, flow)) {
-                let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
-                let pdf = pdf_geometry::read(&bytes, 96.0);
-                assert_eq!(pdf.source, "A\u{202e}BC\u{202c}DK");
-                assert_eq!(
-                    pdf.extracted_text
-                        .chars()
-                        .filter(|character| matches!(character, 'A'..='D' | 'K'))
-                        .collect::<String>(),
-                    "ABCDK"
-                );
-                assert!(pdf.actual_text.iter().any(|text| text.contains('\u{202c}')));
-                assert_eq!(pdf.image_resources, 0);
-                assert!(pdf.images.is_empty());
-                let origin = if flow { 48.0 } else { 10.0 };
-                let margin = if flow { 4.0 } else { 0.0 };
-                for (character, x) in [
-                    ("A", origin),
-                    ("B", origin + 58.64501953125 + width + 2.0 * margin),
-                    ("C", origin + 29.35546875),
-                    ("D", origin + 86.66015625 + width + 2.0 * margin),
-                    ("K", if flow { flow_child_x } else { placed_child_x }),
-                ] {
-                    let (_, actual_x, _) = pdf
-                        .text
-                        .iter()
-                        .find(|(text, _, _)| text == character)
-                        .unwrap();
-                    close(*actual_x, x);
-                }
-            }
-        }
+        let (actual_x, y) = pdf_glyph_position(&pdf, character);
+        close(actual_x, origin + x);
+        close(y, baseline);
     }
+    let [left, top, right, bottom] = pdf.images[0];
+    close(left, origin + 58.64501953125 + margin);
+    close(right - left, 20.0);
+    close(bottom - top, 12.0);
+    close(bottom, baseline);
 }

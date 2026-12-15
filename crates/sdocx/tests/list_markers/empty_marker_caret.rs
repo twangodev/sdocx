@@ -1,7 +1,5 @@
-#![cfg(feature = "render")]
-
-#[path = "support/svg_geometry.rs"]
-mod svg_geometry;
+use super::render_page::preview_and_replay;
+use super::svg_geometry;
 
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, Page, PageElement, RenderedPage, RichTextBox,
@@ -9,8 +7,7 @@ use sdocx::{
 };
 
 #[cfg(feature = "pdf")]
-#[path = "support/pdf_geometry.rs"]
-mod pdf_geometry;
+use super::pdf_geometry;
 
 fn document(source: &str, start: u32, end: u32, interval: u32, right_aligned: bool) -> Document {
     let ordinal = source
@@ -41,15 +38,6 @@ fn document(source: &str, start: u32, end: u32, interval: u32, right_aligned: bo
         y_max: 350.0,
     };
     let content = RichTextBox {
-        text_area_type: None,
-        bbox: bounds,
-        rotation_degrees: None,
-        text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(17.0),
-        runs: Vec::new(),
         spans: vec![RichTextSpan {
             kind: RichTextSpanType::FontSize,
             start_utf16: start,
@@ -58,10 +46,7 @@ fn document(source: &str, start: u32, end: u32, interval: u32, right_aligned: bo
             payload: 100.0_f32.to_le_bytes().to_vec(),
         }],
         paragraphs,
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..super::text_fixture::plain_text(source, bounds, 17.0)
     };
     Document {
         metadata: DocumentMetadata {
@@ -80,14 +65,6 @@ fn document(source: &str, start: u32, end: u32, interval: u32, right_aligned: bo
             objects: vec![PageElement::TextBox(content).into()],
         }],
     }
-}
-
-fn modes(document: &Document) -> [RenderedPage; 2] {
-    let layout = sdocx::layout_document(document);
-    [
-        sdocx::render_layout_page_svg(document, &layout, 0, &Default::default()).unwrap(),
-        sdocx::render_layout_page_replay_svg(document, &layout, 0, &Default::default()).unwrap(),
-    ]
 }
 
 fn marker(page: &RenderedPage) -> (f64, Vec<f64>, (f64, f64)) {
@@ -143,7 +120,7 @@ fn terminal_empty_numeric_markers_follow_caret_endpoint_policies() {
         (1, 2, 1, 100.0),
         (1, 2, 3, 100.0),
     ] {
-        for page in modes(&document("X\n", start, end, interval, false)) {
+        for page in preview_and_replay(&document("X\n", start, end, interval, false)) {
             let (size, xs, position) = marker(&page);
             assert_eq!(
                 size, expected_size,
@@ -170,7 +147,7 @@ fn empty_numeric_marker_reservation_uses_the_caret_font_advance_and_native_gap()
     for (source, caret) in [("X\n", 2), ("Ж\n", 2), ("X\r\n", 3)] {
         for interval in [0, 2] {
             let expected_size = if interval == 0 { 100.0 } else { 17.0 };
-            for page in modes(&document(source, caret, caret, interval, true)) {
+            for page in preview_and_replay(&document(source, caret, caret, interval, true)) {
                 let (size, _, position) = marker(&page);
                 assert_eq!(size, expected_size);
                 let reserved_width =
@@ -183,7 +160,7 @@ fn empty_numeric_marker_reservation_uses_the_caret_font_advance_and_native_gap()
 
 #[test]
 fn zero_length_caret_font_does_not_override_a_nonempty_numeric_paragraph() {
-    for page in modes(&document("X\nA", 2, 2, 0, false)) {
+    for page in preview_and_replay(&document("X\nA", 2, 2, 0, false)) {
         assert_eq!(marker(&page).0, 17.0);
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
         let body = xml
@@ -197,7 +174,7 @@ fn zero_length_caret_font_does_not_override_a_nonempty_numeric_paragraph() {
 #[cfg(feature = "pdf")]
 #[test]
 fn caret_sized_empty_numeric_markers_remain_selectable_vector_pdf_text() {
-    for page in modes(&document("X\n", 2, 2, 0, false)) {
+    for page in preview_and_replay(&document("X\n", 2, 2, 0, false)) {
         let (_, xs, expected) = marker(&page);
         let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
         let geometry = pdf_geometry::read(&bytes, 96.0);

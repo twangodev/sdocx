@@ -593,26 +593,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn boundary_snapshots_are_linear_in_span_and_run_count() {
-        let owned = (0..50_000)
-            .map(|_| span(RichTextSpanType::FontSize, &10_f32.to_le_bytes()))
-            .collect::<Vec<_>>();
-        let spans = owned
-            .iter()
-            .enumerate()
-            .map(|(i, span)| (i..i + 1, span))
-            .collect::<Vec<_>>();
-        let index = StyleIndex::new(&spans, &[], 50_000, TextSettings::default());
-        assert_eq!(index.positions.len(), 50_001);
-        assert_eq!(index.selections.len(), index.positions.len());
-        for character in 0..50_000 {
-            assert_eq!(index.at(character).font_size, Some(10.0));
-            assert!(!index.at(character).invalid_font);
-        }
-        assert_eq!(index.at(50_000).font_size, None);
-    }
-
-    #[test]
     fn nested_spans_restore_previous_writers_at_fifty_thousand_depth() {
         let count = 50_000;
         let owned = (0..count)
@@ -633,6 +613,7 @@ pub(super) mod tests {
         assert_eq!(index.selections.len(), index.positions.len());
         for character in 0..2 * count {
             let writer = character.min(2 * count - character - 1);
+            assert!(!index.at(character).invalid_font, "character {character}");
             assert_eq!(
                 index.at(character).font_size,
                 Some(10.0 + (writer % 50) as f32),

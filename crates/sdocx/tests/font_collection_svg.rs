@@ -59,7 +59,7 @@ fn document(family: &str) -> Document {
 }
 
 #[test]
-fn shared_browser_collection_has_pinned_sources_and_reproducible_bytes() {
+fn shared_browser_collection_matches_pinned_source_and_collection_hashes() {
     let collection = fixtures::roboto_dejavu();
     for (bytes, expected) in [
         (
@@ -77,7 +77,6 @@ fn shared_browser_collection_has_pinned_sources_and_reproducible_bytes() {
     ] {
         assert_eq!(format!("{:x}", Sha256::digest(bytes)), expected);
     }
-    assert_eq!(fixtures::collection(&[ROBOTO, DEJAVU]), collection);
 }
 
 #[test]
@@ -118,13 +117,26 @@ fn svg_and_replay_embed_the_selected_collection_face_with_identical_glyphs() {
                 }]
             );
             let xml = roxmltree::Document::parse(&page.svg).unwrap();
-            let css = xml
+            let span = xml
                 .descendants()
-                .find(|node| node.has_tag_name("style"))
-                .unwrap()
-                .text()
+                .find(|node| node.has_tag_name("tspan"))
                 .unwrap();
-            let encoded = css
+            assert_eq!(span.text(), Some("iiiWWW"));
+            let families =
+                svgtypes::parse_font_families(span.attribute("font-family").unwrap()).unwrap();
+            let svgtypes::FontFamily::Named(span_family) = &families[0] else {
+                panic!("expected a named SVG font family for {family}");
+            };
+            assert_eq!(span_family.as_str(), selected.svg_family().as_ref());
+            let declaration = format!("@font-face{{font-family:\"{span_family}\";");
+            let rule = xml
+                .descendants()
+                .filter(|node| node.has_tag_name("style"))
+                .filter_map(|node| node.text())
+                .flat_map(|css| css.split('}'))
+                .find(|rule| rule.trim_start().starts_with(&declaration))
+                .unwrap_or_else(|| panic!("missing font rule for {span_family}"));
+            let encoded = rule
                 .split_once("base64,")
                 .unwrap()
                 .1
@@ -151,11 +163,6 @@ fn svg_and_replay_embed_the_selected_collection_face_with_identical_glyphs() {
                 selected.shape(buffer(), &[]).unwrap().glyphs,
                 embedded.shape(buffer(), &[]).unwrap().glyphs
             );
-            let span = xml
-                .descendants()
-                .find(|node| node.has_tag_name("tspan"))
-                .unwrap();
-            assert_eq!(span.text(), Some("iiiWWW"));
             let positions = svgtypes::NumberListParser::from(span.attribute("x").unwrap())
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap();

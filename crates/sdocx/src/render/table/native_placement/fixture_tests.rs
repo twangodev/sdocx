@@ -73,145 +73,6 @@ fn table_rect_placement_reanchors_content_and_reports_native_dimension_rescaling
 }
 
 #[test]
-#[cfg(feature = "serde")]
-fn changed_stored_row_height_withdraws_cached_cell_clip_provenance() {
-    use crate::RichTextObjectContent;
-    use crate::fonts::FontBook;
-    use crate::render::embedded::PreparedObject;
-    use crate::render::table::{
-        NativeTableDocumentSource, prepare_table_clone_drawing, table_drawn_bounds,
-    };
-    use crate::render::text::{StyledText, TextContext, TextFrame, TextRenderer, layout_flow_text};
-
-    let mut source = crate::render::text::native_object_capture_source();
-    let Some(RichTextObjectContent::Table(table)) = &mut source.object_spans[0].content else {
-        panic!("expected source table")
-    };
-    table.bbox.y_max = f64::from(0.1_f32);
-    table.style.content_bbox = Some(table.bbox);
-    for (index, row) in table.rows.iter_mut().enumerate() {
-        row.height = 0.05;
-        for cell in &mut row.cells {
-            cell.bbox.y_min = f64::from(0.05_f32 * index as f32);
-            cell.bbox.y_max = f64::from(0.05_f32 * (index + 1) as f32);
-            cell.content.bbox = cell.bbox;
-        }
-    }
-    let original = source.clone();
-    let fonts = FontBook::default();
-    let renderer = TextRenderer::new(Default::default(), &fonts);
-    let theme = crate::render::RenderTheme::for_canvas(false);
-    let layout = layout_flow_text(
-        &StyledText::new(&source, TextContext::Flow, renderer.settings),
-        TextFrame {
-            bbox: source.bbox,
-            gravity: Some(0),
-            exclusions: &[],
-        },
-        theme,
-        &renderer,
-    );
-    let entry = layout.native_object_entry.unwrap();
-    let Some(RichTextObjectContent::Table(table)) = &source.object_spans[0].content else {
-        unreachable!()
-    };
-    let placement = NativeDocumentTablePlacement::from_entry(
-        entry,
-        [0.0; 2],
-        table.bbox,
-        table_drawn_bounds(table),
-    )
-    .unwrap();
-    let update = NativeTableModelState::new(
-        table.bbox.f32_edges(),
-        table.style.content_bbox.unwrap().f32_edges(),
-    )
-    .unwrap()
-    .set_rect(
-        placement.parent_rect().f32_edges(),
-        NativeTableContentFit::default(),
-    )
-    .unwrap();
-    assert!(table.rows.iter().any(|row| {
-        !update
-            .resize
-            .unwrap()
-            .preserves_row(row.height, row.max_height.unwrap_or(f32::MAX))
-    }));
-    let Some(Ok(PreparedObject::Table(prepared))) = &layout.lines[0].line.objects[0].prepared
-    else {
-        panic!("expected actual prepared table")
-    };
-    let drawing = prepare_table_clone_drawing(
-        table,
-        source.object_spans[0].layout_constraint,
-        BoundingBox::from_f32_edges(entry.text_bound()),
-        theme,
-        &renderer,
-        Some(NativeTableDocumentSource::from_entry(entry, prepared)),
-    )
-    .unwrap()
-    .unwrap();
-    assert!(
-        drawing
-            .rows
-            .iter()
-            .flat_map(|row| &row.cells)
-            .all(|cell| cell.native_text_placement().unwrap().transport().is_none())
-    );
-    let mut scene = crate::render::Scene::new(crate::render::Svg::new());
-    #[cfg(feature = "pdf")]
-    scene.retain_native_paint();
-    crate::render::table::render_table(
-        &mut scene,
-        table,
-        0,
-        Some((&drawing).into()),
-        0.0,
-        &[],
-        theme,
-        &renderer,
-        None,
-    );
-    #[cfg(feature = "pdf")]
-    assert_eq!(scene.native_text().iter().count(), 6);
-    let svg = scene.finish();
-    let xml = roxmltree::Document::parse(&svg).unwrap();
-    let groups = xml
-        .descendants()
-        .filter(|node| node.has_tag_name("text"))
-        .collect::<Vec<_>>();
-    assert_eq!(groups.len(), 6);
-    for group in &groups {
-        assert_eq!(
-            group
-                .ancestors()
-                .filter_map(|node| node.attribute("clip-path"))
-                .count(),
-            1
-        );
-    }
-    assert_eq!(
-        groups
-            .iter()
-            .flat_map(|group| group.descendants())
-            .filter(|node| node.is_text())
-            .filter_map(|node| node.text())
-            .collect::<String>(),
-        "AVTolastToA\u{301}Blast"
-    );
-    assert_eq!(
-        renderer.object_diagnostics(),
-        [crate::render::ObjectDiagnostic {
-            anchor_utf16: 0,
-            kind: crate::render::ObjectDiagnosticKind::UnsupportedCellClipping,
-        }]
-    );
-    assert!(!svg.contains("<image"));
-    assert_eq!(source, original);
-}
-
-#[test]
 fn table_rect_and_content_setters_apply_separate_inclusive_epsilon_gates() {
     let empty = NativeTableModelState::new([0.0; 4], [0.0; 4]).unwrap();
     let at_epsilon = empty
@@ -258,7 +119,7 @@ fn table_rect_and_content_setters_apply_separate_inclusive_epsilon_gates() {
 
 #[test]
 #[cfg(feature = "serde")]
-fn near_equal_document_bounds_withdraw_cell_feedback_provenance() {
+fn changed_row_heights_and_near_equal_bounds_withdraw_cell_clip_provenance() {
     use crate::fonts::FontBook;
     use crate::render::embedded::PreparedObject;
     use crate::render::table::{
@@ -267,88 +128,202 @@ fn near_equal_document_bounds_withdraw_cell_feedback_provenance() {
     use crate::render::text::{StyledText, TextContext, TextFrame, TextRenderer, layout_flow_text};
     use crate::{RichTextObjectContent, TableBorder, TableEdgeStyle};
 
-    let mut source = crate::render::text::native_object_capture_source();
-    let edge = TableEdgeStyle {
-        color: 0xff000000,
-        width: 0.0,
-        start_radius: 0.0,
-        end_radius: 0.0,
-    };
-    let border = TableBorder {
-        left: edge,
-        top: edge,
-        right: edge,
-        bottom: edge,
-        metadata: Default::default(),
-    };
-    let Some(RichTextObjectContent::Table(table)) = &mut source.object_spans[0].content else {
-        panic!("expected source table")
-    };
-    table.style.border = Some(border.clone());
-    table.style.default_cell_border = Some(border);
+    #[derive(Clone, Copy, Debug)]
+    enum Case {
+        ChangedStoredRowHeight,
+        NearEqualDocumentBounds,
+    }
+
     let fonts = FontBook::default();
-    let renderer = TextRenderer::new(Default::default(), &fonts);
     let theme = crate::render::RenderTheme::for_canvas(false);
-    let layout_source = |source: &crate::RichTextBox| {
-        layout_flow_text(
-            &StyledText::new(source, TextContext::Flow, renderer.settings),
-            TextFrame {
-                bbox: source.bbox,
-                gravity: Some(0),
-                exclusions: &[],
-            },
+    for case in [Case::ChangedStoredRowHeight, Case::NearEqualDocumentBounds] {
+        let renderer = TextRenderer::new(Default::default(), &fonts);
+        let layout_source = |source: &crate::RichTextBox| {
+            layout_flow_text(
+                &StyledText::new(source, TextContext::Flow, renderer.settings),
+                TextFrame {
+                    bbox: source.bbox,
+                    gravity: Some(0),
+                    exclusions: &[],
+                },
+                theme,
+                &renderer,
+            )
+        };
+        let mut source = crate::render::text::native_object_capture_source();
+        let Some(RichTextObjectContent::Table(table)) = &mut source.object_spans[0].content else {
+            panic!("expected source table");
+        };
+        let height = match case {
+            Case::ChangedStoredRowHeight => {
+                for (index, row) in table.rows.iter_mut().enumerate() {
+                    row.height = 0.05;
+                    for cell in &mut row.cells {
+                        cell.bbox.y_min = f64::from(0.05_f32 * index as f32);
+                        cell.bbox.y_max = f64::from(0.05_f32 * (index + 1) as f32);
+                        cell.content.bbox = cell.bbox;
+                    }
+                }
+                0.1
+            }
+            Case::NearEqualDocumentBounds => {
+                let edge = TableEdgeStyle {
+                    color: 0xff000000,
+                    width: 0.0,
+                    start_radius: 0.0,
+                    end_radius: 0.0,
+                };
+                let border = TableBorder {
+                    left: edge,
+                    top: edge,
+                    right: edge,
+                    bottom: edge,
+                    metadata: Default::default(),
+                };
+                table.style.border = Some(border.clone());
+                table.style.default_cell_border = Some(border);
+                layout_source(&source).native_object_entry.unwrap().height
+            }
+        };
+        let Some(RichTextObjectContent::Table(table)) = &mut source.object_spans[0].content else {
+            unreachable!()
+        };
+        table.bbox.y_max = f64::from(height);
+        table.style.content_bbox = Some(table.bbox);
+
+        let original = source.clone();
+        let layout = layout_source(&source);
+        let entry = layout.native_object_entry.unwrap();
+        let span = &source.object_spans[0];
+        let Some(RichTextObjectContent::Table(table)) = &span.content else {
+            unreachable!()
+        };
+        let placement = NativeDocumentTablePlacement::from_entry(
+            entry,
+            [0.0; 2],
+            table.bbox,
+            table_drawn_bounds(table),
+        )
+        .unwrap();
+        let saved_edges = table.bbox.f32_edges();
+        let parent_edges = placement.parent_rect().f32_edges();
+        let differences =
+            std::array::from_fn::<_, 4, _>(|axis| (parent_edges[axis] - saved_edges[axis]).abs());
+        match case {
+            Case::ChangedStoredRowHeight => {
+                assert!(differences.into_iter().any(|difference| difference > 0.001));
+                let resize = NativeTableModelState::new(
+                    saved_edges,
+                    table.style.content_bbox.unwrap().f32_edges(),
+                )
+                .unwrap()
+                .set_rect(parent_edges, NativeTableContentFit::default())
+                .unwrap()
+                .resize
+                .unwrap();
+                assert!(
+                    table
+                        .column_widths
+                        .iter()
+                        .all(|&width| resize.preserves_column(width))
+                );
+                assert!(table.rows.iter().any(|row| {
+                    !resize.preserves_row(row.height, row.max_height.unwrap_or(f32::MAX))
+                }));
+            }
+            Case::NearEqualDocumentBounds => {
+                assert!(
+                    differences
+                        .into_iter()
+                        .all(|difference| difference <= 0.001)
+                );
+                assert!(differences.into_iter().any(|difference| difference > 0.0));
+            }
+        }
+
+        let Some(Ok(PreparedObject::Table(prepared))) = &layout.lines[0].line.objects[0].prepared
+        else {
+            panic!("expected actual prepared table for {case:?}");
+        };
+        let drawing = prepare_table_clone_drawing(
+            table,
+            span.layout_constraint,
+            BoundingBox::from_f32_edges(entry.text_bound()),
             theme,
             &renderer,
+            Some(NativeTableDocumentSource::from_entry(entry, prepared)),
         )
-    };
-    let measured = layout_source(&source).native_object_entry.unwrap().height;
-    let Some(RichTextObjectContent::Table(table)) = &mut source.object_spans[0].content else {
-        unreachable!()
-    };
-    table.bbox.y_max = f64::from(measured);
-    table.style.content_bbox = Some(table.bbox);
-    let original = source.clone();
-    let layout = layout_source(&source);
-    let entry = layout.native_object_entry.unwrap();
-    let Some(RichTextObjectContent::Table(table)) = &source.object_spans[0].content else {
-        unreachable!()
-    };
-    let parent = NativeDocumentTablePlacement::from_entry(
-        entry,
-        [0.0; 2],
-        table.bbox,
-        table_drawn_bounds(table),
-    )
-    .unwrap();
-    let differences = std::array::from_fn::<_, 4, _>(|axis| {
-        (parent.parent_rect().f32_edges()[axis] - table.bbox.f32_edges()[axis]).abs()
-    });
-    assert!(
-        differences
-            .into_iter()
-            .all(|difference| difference <= 0.001_f32)
-    );
-    assert!(differences.into_iter().any(|difference| difference > 0.0));
-    let Some(Ok(PreparedObject::Table(prepared))) = &layout.lines[0].line.objects[0].prepared
-    else {
-        panic!("expected actual prepared table")
-    };
-    let drawing = prepare_table_clone_drawing(
+        .unwrap()
+        .unwrap();
+        let cells = drawing.rows.iter().flat_map(|row| &row.cells);
+        assert_eq!(cells.clone().count(), 4, "{case:?}");
+        for cell in cells {
+            assert!(
+                cell.native_text_placement().unwrap().transport().is_none(),
+                "{case:?}"
+            );
+        }
+        if matches!(case, Case::ChangedStoredRowHeight) {
+            assert_selectable_row_height_fallback(table, &drawing, theme, &renderer);
+        }
+        assert_eq!(source, original, "{case:?}");
+    }
+}
+
+#[cfg(feature = "serde")]
+fn assert_selectable_row_height_fallback(
+    table: &crate::RichTextTable,
+    drawing: &crate::render::table::PreparedTableDrawing,
+    theme: crate::render::RenderTheme,
+    renderer: &crate::render::text::TextRenderer<'_>,
+) {
+    let mut scene = crate::render::Scene::new(crate::render::Svg::new());
+    #[cfg(feature = "pdf")]
+    scene.retain_native_paint();
+    crate::render::table::render_table(
+        &mut scene,
         table,
-        source.object_spans[0].layout_constraint,
-        BoundingBox::from_f32_edges(entry.text_bound()),
+        0,
+        Some(drawing.into()),
+        0.0,
+        &[],
         theme,
-        &renderer,
-        Some(NativeTableDocumentSource::from_entry(entry, prepared)),
-    )
-    .unwrap()
-    .unwrap();
-    assert!(
-        drawing
-            .rows
-            .iter()
-            .flat_map(|row| &row.cells)
-            .all(|cell| cell.native_text_placement().unwrap().transport().is_none())
+        renderer,
+        None,
     );
-    assert_eq!(source, original);
+    #[cfg(feature = "pdf")]
+    assert_eq!(scene.native_text().iter().count(), 6);
+    let svg = scene.finish();
+    let xml = roxmltree::Document::parse(&svg).unwrap();
+    let groups = xml
+        .descendants()
+        .filter(|node| node.has_tag_name("text"))
+        .collect::<Vec<_>>();
+    assert_eq!(groups.len(), 6);
+    for group in &groups {
+        assert_eq!(
+            group
+                .ancestors()
+                .filter_map(|node| node.attribute("clip-path"))
+                .count(),
+            1
+        );
+    }
+    assert_eq!(
+        groups
+            .iter()
+            .flat_map(|group| group.descendants())
+            .filter(|node| node.is_text())
+            .filter_map(|node| node.text())
+            .collect::<String>(),
+        "AVTolastToA\u{301}Blast"
+    );
+    assert_eq!(
+        renderer.object_diagnostics(),
+        [crate::render::ObjectDiagnostic {
+            anchor_utf16: 0,
+            kind: crate::render::ObjectDiagnosticKind::UnsupportedCellClipping,
+        }]
+    );
+    assert!(!svg.contains("<image"));
 }

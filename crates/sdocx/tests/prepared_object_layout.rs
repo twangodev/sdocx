@@ -1,5 +1,8 @@
 #![cfg(feature = "render")]
 
+#[path = "support/render_page.rs"]
+mod render_page;
+
 #[cfg(feature = "pdf")]
 #[path = "support/pdf_objects.rs"]
 mod pdf_objects;
@@ -14,12 +17,14 @@ mod table_fixture;
 #[path = "support/svg_geometry.rs"]
 mod svg_geometry;
 
+use render_page::preview_and_replay;
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, RichTextBox, RichTextCodeBlock, RichTextObjectContent,
     RichTextObjectSpan,
 };
 use svg_geometry::svg_position;
+use text_fixture::bounds_at;
 
 #[derive(Clone, Copy, Debug)]
 enum Context {
@@ -30,15 +35,6 @@ enum Context {
     Shape,
     #[cfg(feature = "serde")]
     Table,
-}
-
-fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: left,
-        y_min: top,
-        x_max: left + width,
-        y_max: top + height,
-    }
 }
 
 fn text(value: &str) -> RichTextBox {
@@ -68,7 +64,7 @@ fn code_text(
     let mut content = text("\u{fffc}\nC");
     content.object_spans.push(object(
         RichTextObjectContent::CodeBlock(Box::new(RichTextCodeBlock {
-            bbox: bounds(0.0, saved_top, 340.0, saved_height),
+            bbox: bounds_at(0.0, saved_top, 340.0, saved_height),
             rotation_degrees: None,
             title: None,
             body: Some(text("A\nB")),
@@ -81,7 +77,7 @@ fn code_text(
 
 #[cfg(feature = "serde")]
 fn shape(mut content: RichTextBox) -> PageElement {
-    content.bbox = bounds(10.0, 0.0, 340.0, 700.0);
+    content.bbox = bounds_at(10.0, 0.0, 340.0, 700.0);
     PageElement::Shape(
         serde_json::from_value(serde_json::json!({
             "text_editable": true, "text_area_type": null, "shape_type": 0,
@@ -104,7 +100,7 @@ fn shape(mut content: RichTextBox) -> PageElement {
 
 #[cfg(feature = "serde")]
 fn table(content: RichTextBox) -> PageElement {
-    let frame = bounds(10.0, 0.0, 340.0, 700.0);
+    let frame = bounds_at(10.0, 0.0, 340.0, 700.0);
     let table = RichTextObjectContent::Table(Box::new(table_fixture::single_cell_table(
         frame, 340.0, 700.0, content,
     )));
@@ -129,12 +125,12 @@ fn document(
             PageElement::TextBox(content)
         }
         Context::Placed => {
-            content.bbox = bounds(10.0, 0.0, 340.0, 700.0);
+            content.bbox = bounds_at(10.0, 0.0, 340.0, 700.0);
             PageElement::TextBox(content)
         }
         Context::CodeBody => {
             let outer = RichTextObjectContent::CodeBlock(Box::new(RichTextCodeBlock {
-                bbox: bounds(0.0, 0.0, 380.0, 700.0),
+                bbox: bounds_at(0.0, 0.0, 380.0, 700.0),
                 rotation_degrees: None,
                 title: None,
                 body: Some(content),
@@ -157,7 +153,7 @@ fn document(
             uuid: "prepared-objects".into(),
             width: 360,
             height: page_height,
-            content_bbox: bounds(0.0, 0.0, 360.0, f64::from(page_height)),
+            content_bbox: bounds_at(0.0, 0.0, 360.0, f64::from(page_height)),
             background_color: None,
             template: None,
             background: Default::default(),
@@ -216,14 +212,6 @@ fn geometry(svg: &str) -> Geometry {
     }
 }
 
-fn modes(doc: &Document) -> [sdocx::RenderedPage; 2] {
-    let layout = sdocx::layout_document(doc);
-    [
-        sdocx::render_layout_page_svg(doc, &layout, 0, &Default::default()).unwrap(),
-        sdocx::render_layout_page_replay_svg(doc, &layout, 0, &Default::default()).unwrap(),
-    ]
-}
-
 fn assert_baselines(actual: [f64; 3], expected: [f64; 3]) {
     for (actual, expected) in actual.into_iter().zip(expected) {
         assert!(
@@ -268,7 +256,8 @@ fn cross_page_constraints_use_the_measured_child_height_in_every_text_context() 
             let mut previous = None;
             for saved_height in [50.0, 300.0] {
                 let doc = document(context, code_text(0.0, saved_height, constraint), 800, 0);
-                for page in modes(&doc) {
+                let [preview, replay] = preview_and_replay(&doc);
+                for page in [&preview, &replay] {
                     assert_eq!(
                         page.object_diagnostics,
                         match context {
@@ -291,6 +280,10 @@ fn cross_page_constraints_use_the_measured_child_height_in_every_text_context() 
                         assert_eq!(&actual, previous, "{context:?}");
                     }
                     previous = Some(actual);
+                }
+                #[cfg(feature = "pdf")]
+                if matches!(context, Context::Flow) && saved_height == 50.0 {
+                    assert_code_pdf(&preview);
                 }
             }
         }
@@ -320,7 +313,7 @@ fn placed_gravity_translates_the_retained_child_plan_with_its_parent_line() {
                 let mut content = code_text(200.0, saved_height, constraint);
                 content.gravity = Some(gravity);
                 let doc = document(Context::Placed, content, 800, 0);
-                for page in modes(&doc) {
+                for page in preview_and_replay(&doc) {
                     let actual = geometry(&page.svg);
                     assert_eq!(actual.panel_height, 118.0);
                     assert_baselines(actual.baselines, expected);
@@ -359,7 +352,7 @@ fn child_page_exclusions_use_the_actual_candidate_top_instead_of_saved_y() {
             [110.0, 137.0, 191.00101],
         ),
     ] {
-        let mut previous: Option<Geometry> = None;
+        let mut panel_left = None;
         for saved_y in [0.0, 200.0] {
             for saved_height in [50.0, 300.0] {
                 let doc = document(
@@ -368,7 +361,7 @@ fn child_page_exclusions_use_the_actual_candidate_top_instead_of_saved_y() {
                     80,
                     candidate_top,
                 );
-                for page in modes(&doc) {
+                for page in preview_and_replay(&doc) {
                     let actual = geometry(&page.svg);
                     assert_eq!(actual.panel_height, expected_height);
                     assert_eq!(actual.baselines, expected_baselines);
@@ -381,12 +374,10 @@ fn child_page_exclusions_use_the_actual_candidate_top_instead_of_saved_y() {
                         _ => unreachable!(),
                     };
                     assert_eq!(actual.panel_position.1, panel_top);
-                    if let Some(previous) = &previous {
-                        assert_eq!(actual.panel_position.0, previous.panel_position.0);
-                        assert_eq!(actual.panel_height, previous.panel_height);
-                        assert_eq!(actual.baselines[1..], previous.baselines[1..]);
-                    }
-                    previous = Some(actual);
+                    assert_eq!(
+                        actual.panel_position.0,
+                        *panel_left.get_or_insert(actual.panel_position.0)
+                    );
                 }
             }
         }
@@ -405,7 +396,7 @@ fn normal_constraint_retains_saved_reservation_while_painting_measured_code() {
             800,
             0,
         );
-        for page in modes(&doc) {
+        for page in preview_and_replay(&doc) {
             let actual = geometry(&page.svg);
             assert_eq!(actual.panel_height, 118.0);
             assert_eq!(actual.baselines, expected);
@@ -414,13 +405,17 @@ fn normal_constraint_retains_saved_reservation_while_painting_measured_code() {
 }
 
 #[test]
-fn invalid_derived_panels_preserve_the_anchor_and_neighbors_in_every_constraint() {
+fn invalid_derived_panels_preserve_anchor_and_neighbor_order() {
     for constraint in [
         ObjectSpanLayoutConstraint::Normal,
         ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
         ObjectSpanLayoutConstraint::OverPages,
     ] {
-        for oversized_font in [false, true] {
+        for (context, oversized_font) in [
+            (Context::Flow, false),
+            (Context::Flow, true),
+            (Context::Placed, false),
+        ] {
             let mut content = code_text(0.0, 50.0, constraint);
             content.text = "A\u{fffc}C".into();
             content.object_spans[0].text_index_utf16 = 1;
@@ -428,14 +423,17 @@ fn invalid_derived_panels_preserve_the_anchor_and_neighbors_in_every_constraint(
             else {
                 panic!()
             };
+            if matches!(context, Context::Placed) {
+                code.bbox.x_max = 100.0;
+            }
             let body = code.body.as_mut().unwrap();
             if oversized_font {
                 body.font_size = Some(f32::MAX);
             } else {
                 body.margins = Some([0.0, -1000.0, 0.0, 0.0]);
             }
-            let doc = document(Context::Flow, content, 800, 0);
-            for page in modes(&doc) {
+            let doc = document(context, content, 800, 0);
+            for page in preview_and_replay(&doc) {
                 assert_eq!(
                     page.object_diagnostics,
                     vec![sdocx::ObjectDiagnostic {
@@ -444,8 +442,17 @@ fn invalid_derived_panels_preserve_the_anchor_and_neighbors_in_every_constraint(
                     }]
                 );
                 let xml = roxmltree::Document::parse(&page.svg).unwrap();
+                let source = if matches!(context, Context::Placed) {
+                    let mut lines = xml.descendants().filter(|node| node.has_tag_name("text"));
+                    let line = lines.next().expect("placed line");
+                    assert!(lines.next().is_none());
+                    line
+                } else {
+                    xml.root()
+                };
                 assert_eq!(
-                    xml.descendants()
+                    source
+                        .descendants()
                         .filter(|node| node.has_tag_name("tspan"))
                         .filter_map(|node| node.text())
                         .collect::<String>(),
@@ -471,7 +478,7 @@ fn nested_child_height_feedback_reaches_the_following_outer_text() {
                 let mut content = text("\u{fffc}\nD");
                 content.object_spans.push(object(
                     RichTextObjectContent::CodeBlock(Box::new(RichTextCodeBlock {
-                        bbox: bounds(0.0, 200.0, 380.0, outer_height),
+                        bbox: bounds_at(0.0, 200.0, 380.0, outer_height),
                         rotation_degrees: None,
                         title: None,
                         body: Some(code_text(200.0, inner_height, constraint)),
@@ -479,7 +486,7 @@ fn nested_child_height_feedback_reaches_the_following_outer_text() {
                     ObjectType::CodeBlock,
                     constraint,
                 ));
-                for page in modes(&document(Context::Flow, content, 800, 0)) {
+                for page in preview_and_replay(&document(Context::Flow, content, 800, 0)) {
                     let xml = roxmltree::Document::parse(&page.svg).unwrap();
                     let spans: Vec<_> = xml
                         .descendants()
@@ -533,71 +540,14 @@ fn nested_child_height_feedback_reaches_the_following_outer_text() {
     }
 }
 
-#[test]
-fn rejected_inline_code_keeps_source_order_on_one_placed_line() {
-    for constraint in [
-        ObjectSpanLayoutConstraint::Normal,
-        ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
-        ObjectSpanLayoutConstraint::OverPages,
-    ] {
-        let mut content = code_text(0.0, 50.0, constraint);
-        content.text = "A\u{fffc}C".into();
-        content.object_spans[0].text_index_utf16 = 1;
-        let Some(RichTextObjectContent::CodeBlock(code)) = &mut content.object_spans[0].content
-        else {
-            panic!()
-        };
-        code.bbox.x_max = 100.0;
-        code.body.as_mut().unwrap().margins = Some([0.0, -1000.0, 0.0, 0.0]);
-        for page in modes(&document(Context::Placed, content, 800, 0)) {
-            let xml = roxmltree::Document::parse(&page.svg).unwrap();
-            let lines: Vec<_> = xml
-                .descendants()
-                .filter(|node| node.has_tag_name("text"))
-                .map(|line| {
-                    line.descendants()
-                        .filter(|node| node.has_tag_name("tspan"))
-                        .filter_map(|node| node.text())
-                        .collect::<String>()
-                })
-                .collect();
-            assert_eq!(lines, ["A\u{fffc}C"]);
-            assert_eq!(
-                page.object_diagnostics,
-                [sdocx::ObjectDiagnostic {
-                    anchor_utf16: 1,
-                    kind: sdocx::ObjectDiagnosticKind::InvalidBounds,
-                }]
-            );
-            assert!(
-                !xml.descendants()
-                    .any(|node| node.attribute("data-sdocx-object") == Some("code-block"))
-            );
-        }
-    }
-}
-
 #[cfg(feature = "pdf")]
-#[test]
-fn remeasured_code_and_following_text_stay_selectable_in_vector_pdf() {
-    for constraint in [
-        ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
-        ObjectSpanLayoutConstraint::OverPages,
-    ] {
-        let doc = document(Context::Flow, code_text(200.0, 50.0, constraint), 800, 0);
-        let page = modes(&doc).into_iter().next().unwrap();
-        let expected = match constraint {
-            ObjectSpanLayoutConstraint::OverPagesOverlapPadding => [64.0, 91.0, 145.00101],
-            ObjectSpanLayoutConstraint::OverPages => [54.0, 81.0, 135.00101],
-            _ => unreachable!(),
-        };
-        assert_eq!(geometry(&page.svg).baselines, expected);
-        let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
-        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        assert_eq!(
-            pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
-            "ABC"
-        );
-        assert!(!pdf_objects::has_image_stream(&pdf));
-    }
+fn assert_code_pdf(page: &sdocx::RenderedPage) {
+    let bytes =
+        sdocx::render_svg_pages_pdf(std::slice::from_ref(page), &Default::default()).unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(
+        pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
+        "ABC"
+    );
+    assert!(!pdf_objects::has_image_stream(&pdf));
 }

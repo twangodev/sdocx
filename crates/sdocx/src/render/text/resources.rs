@@ -977,9 +977,13 @@ mod tests {
             (0x4e00..0x4e00 + COUNT as u32).collect::<Vec<_>>()
         );
         let page = self::renderer(&fonts);
-        page.report_text_issues(scoped[COUNT - 2..].iter().cloned());
-        page.report_text_issues(scoped[COUNT - 2..].iter().cloned());
-        assert_eq!(page.scoped_diagnostics(), scoped[COUNT - 2..]);
+        let visible = &scoped[COUNT - 2..];
+        page.report_text_issues(visible.iter().cloned());
+        page.report_text_issues(visible.iter().cloned());
+        assert_eq!(page.scoped_diagnostics(), visible);
+        let last = 0x4e00 + COUNT as u32 - 1;
+        assert_eq!(page.diagnostics()[0].codepoints, [0x4e2d, last - 1, last]);
+        assert_eq!(renderer.scoped_diagnostics(), scoped);
     }
 
     #[test]
@@ -1075,41 +1079,12 @@ mod tests {
         assert!(generic.font_resources.embedded_faces.borrow().is_empty());
     }
 
-    #[test]
-    fn source_owned_issues_are_filtered_before_page_deduplication() {
-        let fonts = FontBook::default();
-        let planner = renderer(&fonts);
-        planner.for_source(0..4).missing_glyphs("Roboto", "中");
-        planner.for_source(8..12).missing_glyphs("Roboto", "😀");
-        assert_eq!(planner.diagnostics()[0].codepoints, [0x4e2d, 0x1f600]);
-        let owned = planner.scoped_diagnostics();
-        assert_eq!(owned.len(), 2);
-        assert_eq!(owned[0].owner, Some(SourceOwner::Text(0..4)));
-        assert_eq!(owned[1].owner, Some(SourceOwner::Text(8..12)));
-
-        let second_page = renderer(&fonts);
-        second_page.report_text_issues(owned[1..].iter().cloned());
-        second_page.report_text_issues(owned[1..].iter().cloned());
-        assert_eq!(second_page.diagnostics()[0].codepoints, [0x1f600]);
-        assert_eq!(second_page.scoped_diagnostics(), owned[1..]);
-        assert_eq!(planner.scoped_diagnostics(), owned);
-    }
-
     fn unsupported_span_text() -> crate::RichTextBox {
         use RichTextSpanType::{
             Bold, Composing, ComposingBackgroundColor, ComposingTag, ForegroundColor,
             SpellCorrection, Suggestion,
         };
         crate::RichTextBox {
-            text_area_type: None,
-            bbox: Default::default(),
-            rotation_degrees: None,
-            text: "A😀B\r\nC".into(),
-            color: None,
-            highlight_color: None,
-            underline: false,
-            font_size: None,
-            runs: Vec::new(),
             spans: [
                 (ComposingBackgroundColor, 0, 1),
                 (Composing, 1, 3),
@@ -1134,11 +1109,7 @@ mod tests {
                 payload: vec![1, 0, 0, 255],
             })
             .collect(),
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..crate::render::tests::plain_text("A😀B\r\nC")
         }
     }
 

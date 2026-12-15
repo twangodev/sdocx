@@ -97,32 +97,17 @@ fn close(actual: f64, expected: f64) {
 }
 
 #[test]
-fn the_final_paragraph_line_uses_the_full_width_without_changing_glyphs() {
-    for flow in [false, true] {
-        let page = render(text("A B", 200.0), 200, flow);
-        assert!(page.text_diagnostics.is_empty());
-        assert_eq!(source(&page), "A B");
-        let glyphs = glyphs(&page);
-        assert_eq!(
-            glyphs.iter().map(|glyph| glyph.id).collect::<Vec<_>>(),
-            [38, 5, 39]
-        );
-        let origin = if flow { 48.0 } else { 10.0 };
-        close(glyphs[0].x, origin);
-        close(glyphs[1].x, origin + 29.35546875);
-        close(glyphs[2].x, origin + 171.98486328125);
-    }
-}
-
-#[test]
-fn leading_and_trailing_spaces_each_receive_one_share() {
+fn leading_and_trailing_spaces_each_receive_one_share_without_changing_glyphs() {
     for flow in [false, true] {
         let page = render(text(" A B ", 200.0), 200, flow);
         assert_eq!(source(&page), " A B ");
         assert!(page.text_diagnostics.is_empty());
         let glyphs = glyphs(&page);
+        assert_eq!([glyphs[1].id, glyphs[2].id, glyphs[3].id], [38, 5, 39]);
         let origin = if flow { 48.0 } else { 10.0 };
+        close(glyphs[0].x, origin);
         close(glyphs[1].x, origin + 47.54313278198242);
+        close(glyphs[2].x - glyphs[1].x, 29.35546875);
         close(glyphs[3].x, origin + 124.44173431396484);
         close(glyphs[4].x, origin + 152.45687866210938);
     }
@@ -226,13 +211,11 @@ fn covered_greek_justifies_with_retained_glyph_positions() {
 #[cfg(feature = "pdf")]
 #[test]
 fn justified_text_remains_selectable_vector_text_in_pdf() {
-    for flow in [false, true] {
-        let page = render(text("A B", 200.0), 200, flow);
-        let fonts = FontBook::default();
-        let bytes = sdocx::render_svg_pages_pdf(&[page], &sdocx::PdfOptions::new(fonts.database()))
-            .unwrap();
-        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        assert_eq!(pdf.extract_text(&[1]).unwrap().replace('\n', ""), "A B");
-        assert!(!pdf_objects::has_image_stream(&pdf));
-    }
+    let page = render(text("A B", 200.0), 200, true);
+    let fonts = FontBook::default();
+    let bytes =
+        sdocx::render_svg_pages_pdf(&[page], &sdocx::PdfOptions::new(fonts.database())).unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(pdf.extract_text(&[1]).unwrap().replace('\n', ""), "A B");
+    assert!(!pdf_objects::has_image_stream(&pdf));
 }

@@ -1,5 +1,8 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/render_page.rs"]
+mod render_page;
+
 #[cfg(feature = "pdf")]
 #[path = "support/pdf_objects.rs"]
 mod pdf_objects;
@@ -10,21 +13,14 @@ mod text_fixture;
 #[path = "support/svg_geometry.rs"]
 mod svg_geometry;
 
+use render_page::preview_and_replay;
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, PageElement, RichTextBox, RichTextObjectContent, RichTextObjectSpan,
     RichTextTable, RichTextTableCell, RichTextTableRow, TableBorder, TableEdgeStyle,
 };
 use svg_geometry::svg_position;
-
-fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: left,
-        y_min: top,
-        x_max: left + width,
-        y_max: top + height,
-    }
-}
+use text_fixture::bounds_at;
 
 fn text(source: &str) -> RichTextBox {
     text_fixture::plain_text(source, BoundingBox::default(), 10.0)
@@ -45,7 +41,7 @@ fn document(left: f64, top: f64, constraint: ObjectSpanLayoutConstraint) -> Docu
         }"#,
         )
         .unwrap(),
-        bbox: bounds(5.25, 7.75, 100.0, 54.0),
+        bbox: bounds_at(5.25, 7.75, 100.0, 54.0),
         rotation_degrees: None,
         column_widths: vec![100.0],
         rows: vec![RichTextTableRow {
@@ -62,14 +58,14 @@ fn document(left: f64, top: f64, constraint: ObjectSpanLayoutConstraint) -> Docu
                 column_span: 1,
                 background_color: 0xffabcdef,
                 has_own_background_color: true,
-                bbox: bounds(700.0, 700.0, 100.0, 54.0),
+                bbox: bounds_at(700.0, 700.0, 100.0, 54.0),
                 editable: false,
                 content: text("A\nB"),
             }],
         }],
     };
     let mut parent = text("\u{fffc}\nEnd");
-    parent.bbox = bounds(left, top, 300.0, 200.0);
+    parent.bbox = bounds_at(left, top, 300.0, 200.0);
     parent.object_spans.push(RichTextObjectSpan {
         object_type: ObjectType::Table,
         object_data: Vec::new(),
@@ -83,7 +79,7 @@ fn document(left: f64, top: f64, constraint: ObjectSpanLayoutConstraint) -> Docu
             uuid: "table-drawing-origin".into(),
             width: 360,
             height: 300,
-            content_bbox: bounds(0.0, 0.0, 360.0, 300.0),
+            content_bbox: bounds_at(0.0, 0.0, 360.0, 300.0),
             background_color: None,
             template: None,
             background: Default::default(),
@@ -97,12 +93,31 @@ fn document(left: f64, top: f64, constraint: ObjectSpanLayoutConstraint) -> Docu
     }
 }
 
-fn render(doc: &Document, replay: bool) -> sdocx::RenderedPage {
-    let layout = sdocx::layout_document(doc);
-    if replay {
-        sdocx::render_layout_page_replay_svg(doc, &layout, 0, &Default::default()).unwrap()
-    } else {
-        sdocx::render_layout_page_svg(doc, &layout, 0, &Default::default()).unwrap()
+#[cfg(feature = "pdf")]
+fn checked_table_pdf(page: &sdocx::RenderedPage) -> lopdf::Document {
+    let bytes =
+        sdocx::render_svg_pages_pdf(std::slice::from_ref(page), &Default::default()).unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(
+        pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
+        "ABEnd"
+    );
+    assert!(!pdf_objects::has_image_stream(&pdf));
+    pdf
+}
+
+fn assert_finite_svg_coordinates(xml: &roxmltree::Document<'_>) {
+    for node in xml.descendants().filter(|node| node.is_element()) {
+        for name in ["x", "y", "width", "height", "x1", "y1", "x2", "y2"] {
+            if let Some(value) = node.attribute(name) {
+                assert!(
+                    value
+                        .split_whitespace()
+                        .all(|value| value.parse::<f64>().is_ok_and(f64::is_finite)),
+                    "{name}={value}"
+                );
+            }
+        }
     }
 }
 
@@ -213,8 +228,7 @@ fn fresh_table_drawing_rounds_world_bounds_without_changing_parent_reservation()
         ] {
             let doc = document(left, top, constraint);
             let source = serde_json::to_value(&doc).unwrap();
-            for replay in [false, true] {
-                let page = render(&doc, replay);
+            for page in preview_and_replay(&doc) {
                 // The independent native cell-drawing capture retains the saved
                 // rectangle's dimensions in Normal, regardless of text preparation.
                 let cell = if constraint == ObjectSpanLayoutConstraint::Normal {
@@ -223,7 +237,15 @@ fn fresh_table_drawing_rounds_world_bounds_without_changing_parent_reservation()
                     cell
                 };
                 assert_page(&page, &expected, table, cell);
-                assert_eq!(render(&doc, replay), page);
+                #[cfg(feature = "pdf")]
+                if left > 0.0 && constraint == ObjectSpanLayoutConstraint::OverPages {
+                    let pdf = checked_table_pdf(&page);
+                    assert!(pdf.objects.values().any(|object| {
+                        object
+                            .as_dict()
+                            .is_ok_and(|dict| dict.has(b"FontFile2") || dict.has(b"FontFile3"))
+                    }));
+                }
             }
             assert_eq!(serde_json::to_value(&doc).unwrap(), source);
         }
@@ -233,9 +255,12 @@ fn fresh_table_drawing_rounds_world_bounds_without_changing_parent_reservation()
 #[test]
 fn normal_artwork_retains_saved_rectangles_and_model_border_segments() {
     for (saved_cell, normal_background) in [
-        (bounds(10.5, 16.25, 80.0, 40.0), [5.75, 9.001, 80.0, 40.0]),
         (
-            bounds(700.0, 700.0, 80.0, 40.0),
+            bounds_at(10.5, 16.25, 80.0, 40.0),
+            [5.75, 9.001, 80.0, 40.0],
+        ),
+        (
+            bounds_at(700.0, 700.0, 80.0, 40.0),
             [695.25, 692.75098, 80.0, 40.0],
         ),
     ] {
@@ -262,71 +287,61 @@ fn normal_artwork_retains_saved_rectangles_and_model_border_segments() {
             table.style.default_cell_border = Some(border(cell_edge));
             table.rows[0].cells[0].bbox = saved_cell;
             let source = serde_json::to_value(&doc).unwrap();
-            for replay in [false, true] {
-                let page = render(&doc, replay);
-                assert!(page.text_diagnostics.is_empty());
-                assert!(page.object_diagnostics.is_empty());
-                let xml = roxmltree::Document::parse(&page.svg).unwrap();
-                let fill = xml
-                    .descendants()
-                    .find(|node| {
-                        node.has_tag_name("rect") && node.attribute("fill") == Some("#abcdef")
-                    })
-                    .unwrap();
-                let (x, y) = svg_position(fill);
-                let width: f64 = fill.attribute("width").unwrap().parse().unwrap();
-                let height: f64 = fill.attribute("height").unwrap().parse().unwrap();
-                let normal = constraint == ObjectSpanLayoutConstraint::Normal;
-                assert_eq!(
-                    [x, y, width, height],
-                    if normal {
-                        normal_background
-                    } else {
-                        [0.0, 0.0, 100.0, 27.0]
-                    }
-                );
-                let lines: Vec<_> = xml
-                    .descendants()
-                    .filter(|node| {
-                        node.has_tag_name("line") && node.attribute("stroke") == Some("#123456")
-                    })
-                    .map(|node| {
-                        ["x1", "y1", "x2", "y2"]
-                            .map(|name| node.attribute(name).unwrap().parse::<f64>().unwrap())
-                    })
-                    .collect();
-                let origin_y = (54.0_f32 + 0.001) - 54.0;
-                let offset_y = 7.25_f32 - origin_y;
-                let (top, bottom) = if normal {
-                    (
-                        f64::from(7.75_f32 - offset_y),
-                        f64::from(61.75_f32 - offset_y),
-                    )
+            let [page, replay] = preview_and_replay(&doc);
+            assert_eq!(page, replay);
+            assert!(page.text_diagnostics.is_empty());
+            assert!(page.object_diagnostics.is_empty());
+            let xml = roxmltree::Document::parse(&page.svg).unwrap();
+            let fill = xml
+                .descendants()
+                .find(|node| node.has_tag_name("rect") && node.attribute("fill") == Some("#abcdef"))
+                .unwrap();
+            let (x, y) = svg_position(fill);
+            let width: f64 = fill.attribute("width").unwrap().parse().unwrap();
+            let height: f64 = fill.attribute("height").unwrap().parse().unwrap();
+            let normal = constraint == ObjectSpanLayoutConstraint::Normal;
+            assert_eq!(
+                [x, y, width, height],
+                if normal {
+                    normal_background
                 } else {
-                    (0.0, 27.0)
-                };
-                let (left, right) = if normal { (0.5, 100.5) } else { (0.0, 100.0) };
-                assert_eq!(
-                    lines,
-                    [
-                        [left, top, left, bottom],
-                        [left, top, right, top],
-                        [right, top, right, bottom],
-                        [left, bottom, right, bottom]
-                    ]
-                );
-                assert!(!xml.descendants().any(|node| node.has_tag_name("image")));
-                assert_eq!(render(&doc, !replay), page);
-                #[cfg(feature = "pdf")]
-                {
-                    let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
-                    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-                    assert_eq!(
-                        pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
-                        "ABEnd"
-                    );
-                    assert!(!pdf_objects::has_image_stream(&pdf));
+                    [0.0, 0.0, 100.0, 27.0]
                 }
+            );
+            let lines: Vec<_> = xml
+                .descendants()
+                .filter(|node| {
+                    node.has_tag_name("line") && node.attribute("stroke") == Some("#123456")
+                })
+                .map(|node| {
+                    ["x1", "y1", "x2", "y2"]
+                        .map(|name| node.attribute(name).unwrap().parse::<f64>().unwrap())
+                })
+                .collect();
+            let origin_y = (54.0_f32 + 0.001) - 54.0;
+            let offset_y = 7.25_f32 - origin_y;
+            let (top, bottom) = if normal {
+                (
+                    f64::from(7.75_f32 - offset_y),
+                    f64::from(61.75_f32 - offset_y),
+                )
+            } else {
+                (0.0, 27.0)
+            };
+            let (left, right) = if normal { (0.5, 100.5) } else { (0.0, 100.0) };
+            assert_eq!(
+                lines,
+                [
+                    [left, top, left, bottom],
+                    [left, top, right, top],
+                    [right, top, right, bottom],
+                    [left, bottom, right, bottom]
+                ]
+            );
+            assert!(!xml.descendants().any(|node| node.has_tag_name("image")));
+            #[cfg(feature = "pdf")]
+            for rendered in [&page, &replay] {
+                checked_table_pdf(rendered);
             }
             assert_eq!(serde_json::to_value(&doc).unwrap(), source);
         }
@@ -344,41 +359,28 @@ fn malformed_saved_artwork_is_diagnosed_without_nonfinite_vector_coordinates() {
             let mut doc = document(0.0, 0.0, constraint);
             embedded_table(&mut doc).rows[0].cells[0].bbox.x_min = invalid;
             let source = serde_json::to_value(&doc).unwrap();
-            for replay in [false, true] {
-                let page = render(&doc, replay);
-                let normal = constraint == ObjectSpanLayoutConstraint::Normal;
-                assert_eq!(
-                    page.object_diagnostics,
-                    if normal {
-                        vec![sdocx::ObjectDiagnostic {
-                            anchor_utf16: 0,
-                            kind: sdocx::ObjectDiagnosticKind::InvalidBounds,
-                        }]
-                    } else {
-                        vec![]
-                    }
-                );
-                let xml = roxmltree::Document::parse(&page.svg).unwrap();
-                let visible_source = xml
-                    .descendants()
-                    .filter(|node| node.has_tag_name("tspan"))
-                    .filter_map(|node| node.text())
-                    .collect::<String>();
-                assert_eq!(visible_source, if normal { "End" } else { "ABEnd" });
-                for node in xml.descendants().filter(|node| node.is_element()) {
-                    for name in ["x", "y", "width", "height", "x1", "y1", "x2", "y2"] {
-                        if let Some(value) = node.attribute(name) {
-                            assert!(
-                                value
-                                    .split_whitespace()
-                                    .all(|value| value.parse::<f64>().is_ok_and(f64::is_finite)),
-                                "{name}={value}"
-                            );
-                        }
-                    }
+            let [page, replay] = preview_and_replay(&doc);
+            assert_eq!(page, replay);
+            let normal = constraint == ObjectSpanLayoutConstraint::Normal;
+            assert_eq!(
+                page.object_diagnostics,
+                if normal {
+                    vec![sdocx::ObjectDiagnostic {
+                        anchor_utf16: 0,
+                        kind: sdocx::ObjectDiagnosticKind::InvalidBounds,
+                    }]
+                } else {
+                    vec![]
                 }
-                assert_eq!(render(&doc, !replay), page);
-            }
+            );
+            let xml = roxmltree::Document::parse(&page.svg).unwrap();
+            let visible_source = xml
+                .descendants()
+                .filter(|node| node.has_tag_name("tspan"))
+                .filter_map(|node| node.text())
+                .collect::<String>();
+            assert_eq!(visible_source, if normal { "End" } else { "ABEnd" });
+            assert_finite_svg_coordinates(&xml);
             assert_eq!(serde_json::to_value(&doc).unwrap(), source);
         }
     }
@@ -397,8 +399,7 @@ fn hidden_covered_saved_rectangles_do_not_poison_normal_artwork() {
     covered.content.text = "hidden".into();
     table.rows[0].cells.push(covered);
     let source = serde_json::to_value(&doc).unwrap();
-    for replay in [false, true] {
-        let page = render(&doc, replay);
+    for page in preview_and_replay(&doc) {
         assert!(page.object_diagnostics.is_empty());
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
         let visible_source = xml
@@ -420,8 +421,7 @@ fn finite_saved_endpoints_with_overflowing_native_translation_are_diagnosed() {
     table.rows[0].cells[0].bbox.x_min = f64::from(f32::MAX);
     table.rows[0].cells[0].bbox.x_max = f64::from(f32::MAX);
     let source = serde_json::to_value(&doc).unwrap();
-    for replay in [false, true] {
-        let page = render(&doc, replay);
+    for page in preview_and_replay(&doc) {
         assert!(
             page.object_diagnostics
                 .iter()
@@ -429,18 +429,7 @@ fn finite_saved_endpoints_with_overflowing_native_translation_are_diagnosed() {
                     && issue.kind == sdocx::ObjectDiagnosticKind::InvalidBounds)
         );
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
-        for node in xml.descendants().filter(|node| node.is_element()) {
-            for name in ["x", "y", "width", "height", "x1", "y1", "x2", "y2"] {
-                if let Some(value) = node.attribute(name) {
-                    assert!(
-                        value
-                            .split_whitespace()
-                            .all(|value| value.parse::<f64>().is_ok_and(f64::is_finite)),
-                        "{name}={value}"
-                    );
-                }
-            }
-        }
+        assert_finite_svg_coordinates(&xml);
         assert!(
             xml.descendants()
                 .any(|node| node.has_tag_name("tspan") && node.text() == Some("End"))
@@ -471,8 +460,7 @@ fn export_artwork_crop_uses_page_body_margins_without_cropping_text_to_them() {
         body.margins = Some([77.0, 2.0, 88.0, 3.0]);
         doc.metadata.note_text = Some(body);
         let source = serde_json::to_value(&doc).unwrap();
-        for replay in [false, true] {
-            let page = render(&doc, replay);
+        for page in preview_and_replay(&doc) {
             assert!(
                 page.object_diagnostics.is_empty(),
                 "{:?}",
@@ -533,34 +521,5 @@ fn export_artwork_crop_uses_page_body_margins_without_cropping_text_to_them() {
             );
         }
         assert_eq!(serde_json::to_value(&doc).unwrap(), source);
-    }
-}
-
-#[cfg(feature = "pdf")]
-#[test]
-fn rounded_table_pdf_keeps_selectable_text_and_embedded_vector_fonts() {
-    for replay in [false, true] {
-        let page = render(
-            &document(20.25, 20.249, ObjectSpanLayoutConstraint::OverPages),
-            replay,
-        );
-        assert_page(
-            &page,
-            &[("A", 20.0, 30.0), ("B", 20.0, 43.5), ("End", 20.25, 88.75)],
-            [20.0, 20.0, 122.0, 49.0],
-            [20.0, 20.0, 121.0, 48.0],
-        );
-        let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
-        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-        assert_eq!(
-            pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
-            "ABEnd"
-        );
-        assert!(!pdf_objects::has_image_stream(&pdf));
-        assert!(pdf.objects.values().any(|object| {
-            object
-                .as_dict()
-                .is_ok_and(|dict| dict.has(b"FontFile2") || dict.has(b"FontFile3"))
-        }));
     }
 }

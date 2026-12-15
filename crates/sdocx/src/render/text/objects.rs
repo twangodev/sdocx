@@ -258,21 +258,8 @@ mod tests {
 
     fn text(value: &str, object_spans: Vec<RichTextObjectSpan>) -> RichTextBox {
         RichTextBox {
-            text_area_type: None,
-            bbox: BoundingBox::default(),
-            rotation_degrees: None,
-            text: value.into(),
-            color: None,
-            highlight_color: None,
-            underline: false,
-            font_size: None,
-            runs: Vec::new(),
-            spans: Vec::new(),
-            paragraphs: Vec::new(),
             object_spans,
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..crate::render::tests::plain_text(value)
         }
     }
 
@@ -379,98 +366,65 @@ mod tests {
     }
 
     #[test]
-    fn measured_objects_keep_source_identity_and_only_explicit_inline_flag() {
-        for (option, inline) in [
-            (ObjectSpanLayoutOption::Inline, true),
-            (ObjectSpanLayoutOption::Block, false),
-            (ObjectSpanLayoutOption::BlockWithSmallMargin, false),
-            (ObjectSpanLayoutOption::BlockWithMediumMargin, false),
-            (ObjectSpanLayoutOption::Other(99), false),
+    fn layout_options_reserve_density_scaled_margins_without_resizing_the_object() {
+        use ObjectSpanLayoutOption::*;
+        for (option, inline, margin) in [
+            (Inline, true, 0.0),
+            (Block, false, 0.0),
+            (BlockWithSmallMargin, false, 10.0),
+            (BlockWithMediumMargin, false, 20.0),
+            (Other(99), false, 0.0),
         ] {
             let mut span = image(3, 30.0);
             span.layout_option = option;
             let text = text("A😀\u{fffc}B", vec![span]);
             let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
-            let object = &index.in_range(0..4)[0];
-            let measured = object.measured(
+            let object = &index.in_range(2..3)[0];
+            for (scale, font_size_delta) in [(1.0, 0.0), (3.0, -100.0), (3.0, 0.0), (3.0, 500.0)] {
+                let settings = TextSettings {
+                    scale,
+                    font_size_delta,
+                    ..Default::default()
+                };
+                let frame = object.measured(settings, ObjectMeasurementContext::Frame);
+                assert_eq!(frame.source, 2..3);
+                assert_eq!(frame.span_index, 0);
+                assert_eq!(frame.inline, inline, "{option:?}");
+                assert_eq!(frame.bounds, object.bounds);
+                assert_eq!((frame.advance(), frame.height), (30.0, 60.0));
+                assert_eq!(frame.left_margin, 0.0);
+                let expected_margin = margin * f64::from(scale);
+                assert_eq!(
+                    (frame.top_margin, frame.bottom_margin),
+                    (expected_margin, expected_margin),
+                    "{option:?} at scale {scale}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_inline_body_objects_reserve_horizontal_space() {
+        use ObjectSpanLayoutOption::{Block, Inline};
+        for (layout_option, left, advance) in [(Inline, 12.0, 54.0), (Block, 0.0, 30.0)] {
+            let span = RichTextObjectSpan {
+                layout_option,
+                ..image(0, 30.0)
+            };
+            let text = text("\u{fffc}", vec![span]);
+            let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
+            let object = &index.in_range(0..1)[0];
+            let body = object.measured(
                 TextSettings {
-                    scale: 1.0,
-                    font_size_delta: 0.0,
+                    scale: 3.0,
+                    font_size_delta: 500.0,
                     ..Default::default()
                 },
-                ObjectMeasurementContext::Frame,
+                ObjectMeasurementContext::Body,
             );
-            assert_eq!(measured.source, 2..3);
-            assert_eq!(measured.span_index, 0);
-            assert_eq!(measured.bounds, object.bounds);
-            assert_eq!(measured.height, object.bounds.y_max - object.bounds.y_min);
-            assert_eq!(measured.inline, inline);
-        }
-    }
-
-    #[test]
-    fn object_margins_use_document_density_without_font_delta_or_rescaling_bounds() {
-        for (option, expected) in [
-            (ObjectSpanLayoutOption::Block, 0.0),
-            (ObjectSpanLayoutOption::Inline, 0.0),
-            (ObjectSpanLayoutOption::BlockWithSmallMargin, 30.0),
-            (ObjectSpanLayoutOption::BlockWithMediumMargin, 60.0),
-            (ObjectSpanLayoutOption::Other(99), 0.0),
-        ] {
-            let mut span = image(0, 30.0);
-            span.layout_option = option;
-            let text = text("\u{fffc}", vec![span]);
-            let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
-            let object = &index.in_range(0..1)[0];
-            for font_size_delta in [-100.0, 0.0, 500.0] {
-                let measured = object.measured(
-                    TextSettings {
-                        scale: 3.0,
-                        font_size_delta,
-                        ..Default::default()
-                    },
-                    ObjectMeasurementContext::Frame,
-                );
-                assert_eq!(measured.top_margin, expected);
-                assert_eq!(measured.bottom_margin, expected);
-                assert_eq!(measured.bounds, object.bounds);
-                assert_eq!(measured.bounds.x_max - measured.bounds.x_min, 30.0);
-                assert_eq!(measured.bounds.y_max - measured.bounds.y_min, 60.0);
-                assert_eq!(measured.height, 60.0);
-            }
-        }
-    }
-
-    #[test]
-    fn body_horizontal_margins_reserve_density_scaled_space_only_for_inline_objects() {
-        for option in [
-            ObjectSpanLayoutOption::Inline,
-            ObjectSpanLayoutOption::Block,
-        ] {
-            let mut span = image(0, 30.0);
-            span.layout_option = option;
-            let text = text("\u{fffc}", vec![span]);
-            let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
-            let object = &index.in_range(0..1)[0];
-            let settings = TextSettings {
-                scale: 3.0,
-                font_size_delta: 500.0,
-                ..Default::default()
-            };
-            let frame = object.measured(settings, ObjectMeasurementContext::Frame);
-            let body = object.measured(settings, ObjectMeasurementContext::Body);
-            assert_eq!(frame.advance(), 30.0);
-            assert_eq!(frame.left_margin, 0.0);
-            assert_eq!(body.bounds, object.bounds);
-            assert_eq!(body.height, 60.0);
-            assert_eq!(body.top_margin, 0.0);
-            assert_eq!(body.bottom_margin, 0.0);
-            if option == ObjectSpanLayoutOption::Inline {
-                assert_eq!(body.left_margin, 12.0);
-                assert_eq!(body.advance(), 54.0);
-            } else {
-                assert_eq!(body.advance(), 30.0);
-            }
+            assert_eq!((body.left_margin, body.advance()), (left, advance));
+            assert_eq!((body.top_margin, body.bottom_margin), (0.0, 0.0));
+            assert_eq!((body.bounds, body.height), (object.bounds, 60.0));
         }
     }
 
@@ -519,8 +473,84 @@ mod tests {
         assert!(((measured.bounds.y_min + measured.bounds.y_max) / 2.0 - 10.0).abs() < 1e-10);
     }
 
+    fn assert_invalid_bounds(mut span: RichTextObjectSpan) {
+        span.text_index_utf16 = 1;
+        let text = text("A\u{fffc}B", vec![span]);
+        let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
+        assert!(
+            index.in_range(0..3).is_empty(),
+            "unexpected bounds accepted for {:?}",
+            text.object_spans[0].content
+        );
+        assert_eq!(
+            index.issues(),
+            &[ObjectDiagnostic {
+                anchor_utf16: 1,
+                kind: ObjectDiagnosticKind::InvalidBounds,
+            }]
+        );
+    }
+
+    fn image_with_bounds(bounds: BoundingBox, rotation: Option<f64>) -> RichTextObjectSpan {
+        let mut span = image(0, 30.0);
+        let Some(RichTextObjectContent::Image(image)) = &mut span.content else {
+            unreachable!()
+        };
+        image.bbox = bounds;
+        image.rotation_degrees = rotation;
+        span
+    }
+
     #[test]
-    fn image_rotation_cannot_promote_invalid_stored_bounds_or_angles() {
+    fn image_bounds_require_positive_extents_representable_at_native_precision() {
+        let max = f64::from(f32::MAX);
+        for [x_min, y_min, x_max, y_max] in [
+            [0.0, 0.0, 0.0, 60.0],
+            [0.0, 0.0, -1.0, 60.0],
+            [0.0, 0.0, 30.0, 0.0],
+            [0.0, 0.0, 30.0, -1.0],
+            [f64::NAN, 0.0, 30.0, 60.0],
+            [0.0, f64::NEG_INFINITY, 30.0, 60.0],
+            [0.0, 0.0, f64::NAN, 60.0],
+            [0.0, 0.0, f64::INFINITY, 60.0],
+            [0.0, 0.0, 1e308, 60.0],
+            [0.0, 0.0, 30.0, 1e308],
+            [1e100, 0.0, 2e100, 60.0],
+            [-max, 0.0, max, 60.0],
+            [0.0, -max, 30.0, max],
+            [-f64::MAX, 0.0, f64::MAX, 60.0],
+            [0.0, -f64::MAX, 30.0, f64::MAX],
+        ] {
+            let bounds = BoundingBox {
+                x_min,
+                y_min,
+                x_max,
+                y_max,
+            };
+            assert_invalid_bounds(image_with_bounds(bounds, None));
+        }
+        let negative = BoundingBox {
+            x_min: -40.0,
+            y_min: -20.0,
+            x_max: -10.0,
+            y_max: -5.0,
+        };
+        let content = text("\u{fffc}", vec![image_with_bounds(negative, None)]);
+        let index = TextObjectIndex::new(&content, &TextIndex::new(&content.text));
+        assert_eq!(index.in_range(0..1)[0].bounds, negative);
+    }
+
+    #[test]
+    fn rotated_images_require_valid_source_and_drawn_bounds() {
+        let max = f64::from(f32::MAX);
+        let square = BoundingBox {
+            x_min: 0.0,
+            y_min: 0.0,
+            x_max: max,
+            y_max: max,
+        };
+        assert!(square.is_nonempty_in_f64_and_finite_in_f32());
+        assert_invalid_bounds(image_with_bounds(square, Some(45.0)));
         for (width, angle) in [
             (-20.0, 90.0),
             (0.0, 45.0),
@@ -528,103 +558,18 @@ mod tests {
             (20.0, f64::INFINITY),
             (20.0, f64::NEG_INFINITY),
         ] {
-            let mut span = image(0, width);
-            if let Some(RichTextObjectContent::Image(image)) = span.content.as_mut() {
-                image.rotation_degrees = Some(angle);
-            }
-            let text = text("\u{fffc}", vec![span]);
-            let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
-            assert!(index.in_range(0..1).is_empty());
-            assert_eq!(index.issues()[0].kind, ObjectDiagnosticKind::InvalidBounds);
-        }
-    }
-
-    #[test]
-    fn native_float_overflow_rejects_finite_coordinates_and_extents() {
-        let maximum = f64::from(f32::MAX);
-        for bounds in [
-            BoundingBox {
+            let bounds = BoundingBox {
                 x_min: 0.0,
                 y_min: 0.0,
-                x_max: 1e308,
+                x_max: width,
                 y_max: 60.0,
-            },
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: 30.0,
-                y_max: 1e308,
-            },
-            BoundingBox {
-                x_min: 1e100,
-                y_min: 0.0,
-                x_max: 2e100,
-                y_max: 60.0,
-            },
-            BoundingBox {
-                x_min: -maximum,
-                y_min: 0.0,
-                x_max: maximum,
-                y_max: 60.0,
-            },
-            BoundingBox {
-                x_min: 0.0,
-                y_min: -maximum,
-                x_max: 30.0,
-                y_max: maximum,
-            },
-        ] {
-            assert!(
-                [bounds.x_min, bounds.y_min, bounds.x_max, bounds.y_max]
-                    .into_iter()
-                    .all(f64::is_finite)
-            );
-            let mut span = image(0, 30.0);
-            if let Some(RichTextObjectContent::Image(image)) = span.content.as_mut() {
-                image.bbox = bounds;
-            }
-            let text = text(
-                "A\u{fffc}B",
-                vec![RichTextObjectSpan {
-                    text_index_utf16: 1,
-                    ..span
-                }],
-            );
-            let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
-            assert!(index.in_range(0..3).is_empty());
-            assert_eq!(
-                index.issues(),
-                &[ObjectDiagnostic {
-                    anchor_utf16: 1,
-                    kind: ObjectDiagnosticKind::InvalidBounds,
-                }]
-            );
-            assert_eq!(text.text, "A\u{fffc}B");
-        }
-    }
-
-    #[test]
-    fn rotated_float_overflow_is_rejected_after_validating_the_original_box() {
-        let maximum = f64::from(f32::MAX);
-        let mut span = image(0, 30.0);
-        if let Some(RichTextObjectContent::Image(image)) = span.content.as_mut() {
-            image.bbox = BoundingBox {
-                x_min: 0.0,
-                y_min: 0.0,
-                x_max: maximum,
-                y_max: maximum,
             };
-            assert!(image.bbox.is_nonempty_in_f64_and_finite_in_f32());
-            image.rotation_degrees = Some(45.0);
+            assert_invalid_bounds(image_with_bounds(bounds, Some(angle)));
         }
-        let text = text("\u{fffc}", vec![span]);
-        let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
-        assert!(index.in_range(0..1).is_empty());
-        assert_eq!(index.issues()[0].kind, ObjectDiagnosticKind::InvalidBounds);
     }
 
     #[test]
-    fn float_representability_validation_preserves_original_double_precision() {
+    fn empty_code_block_retains_double_precision_bounds() {
         let bounds = BoundingBox {
             x_min: 0.1234567890123456,
             y_min: 0.9876543210987654,
@@ -670,30 +615,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn code_dimensions_do_not_depend_on_nested_text_content() {
-        let bounds = BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 100.0,
-            y_max: 200.0,
-        };
-        let mut code = image(0, 20.0);
-        code.object_type = ObjectType::CodeBlock;
-        code.content = Some(RichTextObjectContent::CodeBlock(Box::new(
-            crate::RichTextCodeBlock {
-                bbox: bounds,
-                rotation_degrees: None,
-                title: None,
-                body: None,
-            },
-        )));
-        let text = text("\u{fffc}", vec![code]);
-        let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
-        assert_eq!(object_bounds(index.in_range(0..1)[0].span).unwrap(), bounds);
-        assert!(index.issues().is_empty());
-    }
-
     fn table_object(anchor: i32, bounds: BoundingBox) -> RichTextObjectSpan {
         let mut table = image(anchor, 20.0);
         table.object_type = ObjectType::Table;
@@ -727,78 +648,34 @@ mod tests {
     }
 
     #[test]
-    fn callback_cap_uses_native_endpoint_subtraction_before_width_scaling() {
-        let mut span = table_object(
-            0,
-            BoundingBox {
-                x_min: 16_777_216.0,
-                x_max: 16_777_219.0,
-                y_min: 0.0,
-                y_max: 20.0,
-            },
-        );
-        let Some(RichTextObjectContent::Table(table)) = span.content.as_mut() else {
-            panic!()
-        };
-        table.style.max_width = Some(40.0);
-        let text = text("\u{fffc}", vec![span]);
-        let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
-        let object = &index.in_range(0..1)[0];
-        let measured = object.measured(TextSettings::default(), ObjectMeasurementContext::Body);
-        assert_eq!(
-            measured.callback_width_limit(object.span, 260.0, ObjectPageOwnership::Unknown),
-            Ok(Some(40.0))
-        );
-    }
-
-    #[test]
-    fn positive_infinite_cap_remains_available_for_a_finite_child_minimum() {
-        let mut span = table_object(
-            0,
-            BoundingBox {
-                x_min: 0.0,
-                x_max: 1.0,
-                y_min: 0.0,
-                y_max: 20.0,
-            },
-        );
-        let Some(RichTextObjectContent::Table(table)) = span.content.as_mut() else {
-            panic!()
-        };
-        table.style.max_width = Some(f32::MAX);
-        let text = text("\u{fffc}", vec![span]);
-        let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
-        let object = &index.in_range(0..1)[0];
-        let measured = object.measured(TextSettings::default(), ObjectMeasurementContext::Body);
-        let cap = measured
-            .callback_width_limit(object.span, 260.0, ObjectPageOwnership::Unknown)
-            .unwrap()
-            .unwrap();
-        assert_eq!(cap, f64::INFINITY);
-        assert_eq!(4.0_f64.min(cap), 4.0);
-    }
-
-    #[test]
-    fn table_uses_object_bounds_instead_of_content_bounds() {
-        let bounds = BoundingBox {
-            x_min: 10.0,
-            y_min: 20.0,
-            x_max: 100.0,
-            y_max: 200.0,
-        };
-        let table = table_object(0, bounds);
-        let text = text("\u{fffc}", vec![table]);
-        let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
-        assert_eq!(
-            object_bounds(index.in_range(0..1)[0].span).unwrap(),
-            BoundingBox {
-                x_min: bounds.x_min - 0.5,
-                y_min: bounds.y_min - 0.5,
-                x_max: bounds.x_max + 0.5,
-                y_max: bounds.y_max + 0.5
-            }
-        );
-        assert!(index.issues().is_empty());
+    fn table_width_limits_use_native_endpoint_rounding_and_allow_infinite_caps() {
+        for (x_min, x_max, width, expected) in [
+            (16_777_216.0, 16_777_219.0, 40.0, 40.0),
+            (0.0, 1.0, f32::MAX, f64::INFINITY),
+        ] {
+            let mut span = table_object(
+                0,
+                BoundingBox {
+                    x_min,
+                    x_max,
+                    y_min: 0.0,
+                    y_max: 20.0,
+                },
+            );
+            let Some(RichTextObjectContent::Table(table)) = &mut span.content else {
+                unreachable!()
+            };
+            table.style.max_width = Some(width);
+            let text = text("\u{fffc}", vec![span]);
+            let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
+            let object = &index.in_range(0..1)[0];
+            let measured = object.measured(TextSettings::default(), ObjectMeasurementContext::Body);
+            assert_eq!(
+                measured.callback_width_limit(object.span, 260.0, ObjectPageOwnership::Unknown),
+                Ok(Some(expected)),
+                "{x_min}..{x_max}"
+            );
+        }
     }
 
     #[test]
@@ -812,13 +689,17 @@ mod tests {
         let content = text("\u{fffc}", vec![table_object(0, bounds)]);
         let index = TextObjectIndex::new(&content, &TextIndex::new(&content.text));
         let selected = &index.in_range(0..1)[0];
-        assert_eq!(selected.bounds.x_min, f64::from(bounds.x_min as f32 - 0.5));
-        assert_eq!(selected.bounds.y_max, f64::from(bounds.y_max as f32 + 0.5));
+        assert!(index.issues().is_empty());
         assert_eq!(
-            selected.bounds.x_min,
-            f64::from(selected.bounds.x_min as f32)
+            selected.bounds,
+            BoundingBox {
+                x_min: f64::from(bounds.x_min as f32 - 0.5),
+                y_min: f64::from(bounds.y_min as f32 - 0.5),
+                x_max: f64::from(bounds.x_max as f32 + 0.5),
+                y_max: f64::from(bounds.y_max as f32 + 0.5),
+            }
         );
-        assert_ne!(selected.bounds.x_min, bounds.x_min - 0.5);
+
         for invalid in [
             BoundingBox {
                 x_max: bounds.x_min,
@@ -829,10 +710,7 @@ mod tests {
                 ..bounds
             },
         ] {
-            let text = text("\u{fffc}", vec![table_object(0, invalid)]);
-            let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
-            assert!(index.in_range(0..1).is_empty());
-            assert_eq!(index.issues()[0].kind, ObjectDiagnosticKind::InvalidBounds);
+            assert_invalid_bounds(table_object(1, invalid));
         }
     }
 
@@ -861,76 +739,6 @@ mod tests {
             });
         }
         assert!(bounds.is_nonempty_in_f64_and_finite_in_f32());
-        let text = text("A\u{fffc}B", vec![span]);
-        let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
-        assert!(index.in_range(0..3).is_empty());
-        assert_eq!(
-            index.issues(),
-            &[ObjectDiagnostic {
-                anchor_utf16: 1,
-                kind: ObjectDiagnosticKind::InvalidBounds
-            }]
-        );
-    }
-
-    #[test]
-    fn dimensions_require_finite_positive_extents_but_accept_negative_origins() {
-        for width in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            let text = text("\u{fffc}", vec![image(0, width)]);
-            let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
-            assert!(index.in_range(0..1).is_empty());
-            assert_eq!(index.issues()[0].kind, ObjectDiagnosticKind::InvalidBounds);
-        }
-        let mut overflow = image(0, 1.0);
-        if let Some(RichTextObjectContent::Image(image)) = overflow.content.as_mut() {
-            image.bbox.x_min = -f64::MAX;
-            image.bbox.x_max = f64::MAX;
-        }
-        let text = text("\u{fffc}", vec![overflow]);
-        let index = TextObjectIndex::new(&text, &TextIndex::new(&text.text));
-        assert_eq!(index.issues()[0].kind, ObjectDiagnosticKind::InvalidBounds);
-        assert!(
-            BoundingBox {
-                x_min: -40.0,
-                y_min: -20.0,
-                x_max: -10.0,
-                y_max: -5.0
-            }
-            .is_nonempty_in_f64_and_finite_in_f32()
-        );
-        for bounds in [
-            BoundingBox {
-                x_min: f64::NAN,
-                y_min: 0.0,
-                x_max: 10.0,
-                y_max: 10.0,
-            },
-            BoundingBox {
-                x_min: 0.0,
-                y_min: f64::NEG_INFINITY,
-                x_max: 10.0,
-                y_max: 10.0,
-            },
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 10.0,
-                x_max: 10.0,
-                y_max: 10.0,
-            },
-            BoundingBox {
-                x_min: 0.0,
-                y_min: 11.0,
-                x_max: 10.0,
-                y_max: 10.0,
-            },
-            BoundingBox {
-                x_min: 0.0,
-                y_min: -f64::MAX,
-                x_max: 10.0,
-                y_max: f64::MAX,
-            },
-        ] {
-            assert!(!bounds.is_nonempty_in_f64_and_finite_in_f32());
-        }
+        assert_invalid_bounds(span);
     }
 }

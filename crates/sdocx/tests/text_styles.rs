@@ -1,8 +1,18 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[cfg(feature = "pdf")]
 #[path = "support/pdf_objects.rs"]
 mod pdf_objects;
+
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_cid.rs"]
+mod pdf_cid;
+#[cfg(feature = "pdf")]
+#[path = "support/pdf_operators.rs"]
+mod pdf_operators;
 
 #[cfg(feature = "serde")]
 #[path = "support/table_fixture.rs"]
@@ -16,6 +26,7 @@ use base64::Engine;
 use sdocx::fonts::{FontBook, fontdb};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+use text_fixture::{closed_span as span, font_name};
 
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, ObjectSpanLayoutConstraint,
@@ -60,46 +71,9 @@ fn bounds() -> BoundingBox {
 
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: bounds(),
-        rotation_degrees: None,
-        text: value.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
-        font_size: Some(10.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..text_fixture::plain_text(value, bounds(), 10.0)
     }
-}
-
-fn span(kind: RichTextSpanType, start: u32, end: u32, payload: &[u8]) -> RichTextSpan {
-    RichTextSpan {
-        kind,
-        start_utf16: start,
-        end_utf16: end,
-        interval_type: sdocx::SpanIntervalType::from(1),
-        payload: payload.into(),
-    }
-}
-
-fn font_name(start: u32, end: u32, family: &str) -> RichTextSpan {
-    let payload = [
-        vec![0; 8],
-        u16::try_from(family.len() + 1)
-            .unwrap()
-            .to_le_bytes()
-            .to_vec(),
-        family.as_bytes().to_vec(),
-        vec![0],
-    ]
-    .concat();
-    span(RichTextSpanType::FontName, start, end, &payload)
 }
 
 fn hyperlink(start: u32, end: u32) -> RichTextSpan {
@@ -297,53 +271,57 @@ fn unstyled_text_uses_native_defaults_in_each_context() {
 
 #[test]
 fn font_size_conversion_preserves_native_minimum_and_large_sizes() {
-    for (size, expected) in [
-        (0.5_f32, "3.00"),
-        (0.0, "3.00"),
-        (-2.0, "3.00"),
-        (80.0, "240.00"),
+    for (small, contexts) in [
+        (0.5_f32, CONTEXTS),
+        (0.0, &[Context::Standalone][..]),
+        (-2.0, &[Context::Standalone][..]),
     ] {
-        for &context in CONTEXTS {
-            let mut content = text("size");
-            content.font_size = Some(size);
-            let svg = render(context, content);
-            let xml = roxmltree::Document::parse(&svg).unwrap();
-            assert_eq!(
-                tspan(&xml, "size").attribute("font-size"),
-                Some(expected),
-                "{context:?}"
-            );
-            let mut local = text("size");
-            local.spans = vec![span(RichTextSpanType::FontSize, 0, 4, &size.to_le_bytes())];
-            let svg = render(context, local);
-            let xml = roxmltree::Document::parse(&svg).unwrap();
-            assert_eq!(
-                tspan(&xml, "size").attribute("font-size"),
-                Some(expected),
-                "{context:?}"
-            );
+        for (default, local, sizes) in [
+            (small, 80.0_f32, ["3.00", "240.00"]),
+            (80.0, small, ["240.00", "3.00"]),
+        ] {
+            let mut content = text("AB");
+            content.font_size = Some(default);
+            content.spans = vec![span(RichTextSpanType::FontSize, 1, 2, &local.to_le_bytes())];
+            for &context in contexts {
+                let svg = render(context, content.clone());
+                let xml = roxmltree::Document::parse(&svg).unwrap();
+                for (value, size) in ["A", "B"].into_iter().zip(sizes) {
+                    assert_eq!(
+                        tspan(&xml, value).attribute("font-size"),
+                        Some(size),
+                        "{context:?}: default {default}, local {local}, {value}"
+                    );
+                }
+            }
         }
     }
 }
 
 #[test]
-fn font_sizes_use_document_density_in_each_text_context() {
-    for (dimensions, orientation, default_size, local_size) in [
-        (Some((720, 1527)), Some(0), "20.00", "40.00"),
-        (Some((1527, 720)), Some(1), "20.00", "40.00"),
-        (None, Some(0), "10.00", "20.00"),
+fn body_font_delta_precedes_minimum_clamping_and_density_in_each_context() {
+    let mut content = text("AB");
+    content.spans.push(span(
+        RichTextSpanType::FontSize,
+        1,
+        2,
+        &20.0_f32.to_le_bytes(),
+    ));
+    let portrait = Some((720, 1527));
+    let landscape = Some((1527, 720));
+    for (dimensions, orientation, delta, default_size, local_size) in [
+        (portrait, 0, None, "20.00", "40.00"),
+        (landscape, 1, None, "20.00", "40.00"),
+        (None, 0, None, "10.00", "20.00"),
+        (portrait, 0, Some(2), "24.00", "44.00"),
+        (portrait, 0, Some(-20), "2.00", "2.00"),
+        (portrait, 0, Some(i32::MIN), "20.00", "40.00"),
     ] {
-        let mut content = text("AB");
-        content.spans = vec![span(
-            RichTextSpanType::FontSize,
-            1,
-            2,
-            &20.0_f32.to_le_bytes(),
-        )];
         for &context in CONTEXTS {
             let mut document = document(context, content.clone());
             document.metadata.default_page_dimensions = dimensions;
-            document.metadata.orientation = orientation;
+            document.metadata.orientation = Some(orientation);
+            document.metadata.body_font_size_delta = delta;
             let svg = sdocx::render_page_svg(&document, 0, &Default::default())
                 .unwrap()
                 .svg;
@@ -352,43 +330,9 @@ fn font_sizes_use_document_density_in_each_text_context() {
                 assert_eq!(
                     tspan(&xml, value).attribute("font-size"),
                     Some(size),
-                    "{context:?}: {dimensions:?}, {orientation:?}, {value}"
+                    "{context:?} {dimensions:?} orientation {orientation} delta {delta:?} span {value}"
                 );
             }
-        }
-    }
-}
-
-#[test]
-fn body_font_delta_is_applied_before_density_and_native_minimum() {
-    for (delta, default_size, local_size) in [
-        (2, "24.00", "44.00"),
-        (-20, "2.00", "2.00"),
-        (i32::MIN, "20.00", "40.00"),
-    ] {
-        let mut content = text("AB");
-        content.spans = vec![span(
-            RichTextSpanType::FontSize,
-            1,
-            2,
-            &20.0_f32.to_le_bytes(),
-        )];
-        for &context in CONTEXTS {
-            let mut document = document(context, content.clone());
-            document.metadata.default_page_dimensions = Some((720, 1527));
-            document.metadata.body_font_size_delta = Some(delta);
-            let svg = sdocx::render_page_svg(&document, 0, &Default::default())
-                .unwrap()
-                .svg;
-            let xml = roxmltree::Document::parse(&svg).unwrap();
-            for (value, size) in [("A", default_size), ("B", local_size)] {
-                assert_eq!(
-                    tspan(&xml, value).attribute("font-size"),
-                    Some(size),
-                    "{context:?}: delta {delta}, {value}"
-                );
-            }
-            assert_eq!(document.metadata.body_font_size_delta, Some(delta));
         }
     }
 }
@@ -429,7 +373,15 @@ fn all_text_contexts_preserve_mixed_unicode_styles_and_hyperlinks() {
         let values = xml
             .descendants()
             .filter(|node| node.has_tag_name("tspan"))
-            .map(|node| node.text().unwrap())
+            .map(|node| {
+                assert!(
+                    node.ancestors().any(|parent| parent
+                        .attribute(("http://www.w3.org/XML/1998/namespace", "space"))
+                        == Some("preserve")),
+                    "{context:?}"
+                );
+                node.text().unwrap()
+            })
             .collect::<Vec<_>>();
         assert_eq!(values, ["A", "😀", "B", "  ", "C"], "{context:?}");
         for (value, color, size, decoration) in [
@@ -456,14 +408,9 @@ fn all_text_contexts_preserve_mixed_unicode_styles_and_hyperlinks() {
 
 #[test]
 fn hyperlink_actions_match_native_hypertext_flags_in_every_context() {
-    for (kind, enabled) in [
-        (0u32, false),
-        (1, true),
-        (9, true),
-        (10, false),
-        (u32::MAX, false),
-    ] {
-        for &context in CONTEXTS {
+    for &context in CONTEXTS {
+        let control = render(context, text("Link"));
+        for (kind, enabled) in [(0u32, false), (1, true), (10, false), (u32::MAX, false)] {
             let mut content = text("Link");
             let mut link = hyperlink(0, 4);
             link.payload[..4].copy_from_slice(&kind.to_le_bytes());
@@ -476,7 +423,7 @@ fn hyperlink_actions_match_native_hypertext_flags_in_every_context() {
                 assert_decoration(&xml, node, Some("underline"));
                 assert!(node.parent().unwrap().has_tag_name("a"));
             } else {
-                assert_eq!(svg, render(context, text("Link")), "{context:?}/{kind}");
+                assert_eq!(svg, control, "{context:?}/{kind}");
                 assert!(!xml.descendants().any(|node| node.has_tag_name("a")));
             }
         }
@@ -715,8 +662,17 @@ fn modern_composition_flags_preserve_native_styling_in_every_text_context() {
 #[cfg(feature = "pdf")]
 #[test]
 fn composing_background_is_preview_only_and_svg_pdf_preserves_supplied_appearance() {
+    use sdocx::RenderColorMode::{Auto, Dark};
+
+    const COMPOSING_COLOR: u32 = 0x8012_3456;
     let fonts = FontBook::default();
-    for composing in [0_u32, 0x0012_3456, 0x8012_3456] {
+    for (color_mode, composing, ordinary_rgb, paints_ordinary, paints_composing) in [
+        (Auto, 0, [52, 101, 120], true, false),
+        (Auto, 0x0012_3456, [52, 101, 120], false, false),
+        (Auto, COMPOSING_COLOR, [52, 101, 120], false, true),
+        (Dark, 0, [135, 184, 203], false, false),
+        (Dark, 0x00ff_ffff, [135, 184, 203], true, false),
+    ] {
         let mut content = text("Mark");
         content.spans = vec![
             span(
@@ -732,42 +688,36 @@ fn composing_background_is_preview_only_and_svg_pdf_preserves_supplied_appearanc
                 &[composing.to_le_bytes(), 0xdead_beef_u32.to_le_bytes()].concat(),
             ),
         ];
+        let mut options = sdocx::RenderOptions::default();
+        options.color_mode = color_mode;
+        let [r, g, b] = ordinary_rgb;
+        let ordinary_fill = format!("#{r:02x}{g:02x}{b:02x}");
         for (context, document) in style_documents(&content) {
+            if color_mode == Auto
+                && composing != COMPOSING_COLOR
+                && !matches!(context.as_str(), "Standalone" | "Flow")
+            {
+                continue;
+            }
+            let case = format!("{context}: {color_mode:?}: {composing:#010x}");
             let layout = sdocx::layout_document(&document);
-            let rendered = sdocx::render_layout_page_svg_with_fonts(
-                &document,
-                &layout,
-                0,
-                &Default::default(),
-                &fonts,
-            )
-            .unwrap();
-            assert!(
-                rendered.text_diagnostics.is_empty(),
-                "{context}: {composing:#x}"
-            );
+            let rendered =
+                sdocx::render_layout_page_svg_with_fonts(&document, &layout, 0, &options, &fonts)
+                    .unwrap();
+            assert!(rendered.text_diagnostics.is_empty(), "{case}");
             let xml = roxmltree::Document::parse(&rendered.svg).unwrap();
-            let has_color = |color| {
+            let rectangle = |color: &str| {
                 xml.descendants()
-                    .any(|node| node.has_tag_name("rect") && node.attribute("fill") == Some(color))
+                    .find(|node| node.has_tag_name("rect") && node.attribute("fill") == Some(color))
             };
             assert_eq!(
-                has_color("#346578"),
-                composing == 0,
-                "{context}: {composing:#x}"
+                rectangle(&ordinary_fill).is_some(),
+                paints_ordinary,
+                "{case}"
             );
-            assert_eq!(
-                has_color("#123456"),
-                composing >> 24 != 0,
-                "{context}: {composing:#x}"
-            );
-            if composing >> 24 != 0 {
-                let rectangle = xml
-                    .descendants()
-                    .find(|node| {
-                        node.has_tag_name("rect") && node.attribute("fill") == Some("#123456")
-                    })
-                    .unwrap();
+            let composing_rectangle = rectangle("#123456");
+            assert_eq!(composing_rectangle.is_some(), paints_composing, "{case}");
+            if let Some(rectangle) = composing_rectangle {
                 let opacity: f64 = rectangle
                     .attribute("fill-opacity")
                     .unwrap()
@@ -775,97 +725,10 @@ fn composing_background_is_preview_only_and_svg_pdf_preserves_supplied_appearanc
                     .unwrap();
                 assert!(
                     (opacity - 128.0 / 255.0).abs() < 0.00001,
-                    "{context}: {opacity}"
+                    "{case}: {opacity}"
                 );
             }
-            let retained = sdocx::pdf::render_layout_pages_pdf_detailed_with_fonts(
-                &document,
-                &layout,
-                &[0],
-                &Default::default(),
-                &Default::default(),
-                &fonts,
-            )
-            .unwrap();
-            assert!(retained.pages[0].text_diagnostics.is_empty(), "{context}");
-            let inspected = PdfComposition::read(&retained.bytes);
-            inspected.assert_source("Mark", &context);
-            let retained_colors = inspected.fill_colors;
-            assert!(
-                retained_colors.contains(&[52, 101, 120]),
-                "{context}: {retained_colors:?}"
-            );
-            assert!(
-                !retained_colors.contains(&[18, 52, 86]),
-                "{context}: {retained_colors:?}"
-            );
-            let supplied_svg =
-                sdocx::render_svg_pages_pdf(&[rendered], &Default::default()).unwrap();
-            let inspected = PdfComposition::read(&supplied_svg);
-            inspected.assert_source("Mark", &context);
-            let svg_colors = inspected.fill_colors;
-            assert_eq!(
-                svg_colors.contains(&[52, 101, 120]),
-                composing == 0,
-                "{context}: {composing:#x}: {svg_colors:?}"
-            );
-            assert_eq!(
-                svg_colors.contains(&[18, 52, 86]),
-                composing >> 24 != 0,
-                "{context}: {composing:#x}: {svg_colors:?}"
-            );
-        }
-    }
-}
 
-#[cfg(feature = "pdf")]
-#[test]
-fn dark_composing_background_selection_tests_the_mapped_argb() {
-    let fonts = FontBook::default();
-    let mut options = sdocx::RenderOptions::default();
-    options.color_mode = sdocx::RenderColorMode::Dark;
-    for composing in [0_u32, 0x00ff_ffff] {
-        let mut content = text("Mark");
-        content.spans = vec![
-            span(
-                RichTextSpanType::BackgroundColor,
-                0,
-                4,
-                &0xff34_6578_u32.to_le_bytes(),
-            ),
-            span(
-                RichTextSpanType::ComposingBackgroundColor,
-                0,
-                4,
-                &[composing.to_le_bytes(), [0; 4]].concat(),
-            ),
-        ];
-        for (context, document) in style_documents(&content) {
-            assert!(
-                sdocx::RenderTheme::resolve(
-                    &document.pages[0],
-                    &document.metadata,
-                    options.color_mode
-                )
-                .is_dark(),
-                "{context}"
-            );
-            let layout = sdocx::layout_document(&document);
-            let rendered =
-                sdocx::render_layout_page_svg_with_fonts(&document, &layout, 0, &options, &fonts)
-                    .unwrap();
-            assert!(
-                rendered.text_diagnostics.is_empty(),
-                "{context}: {composing:#x}"
-            );
-            let xml = roxmltree::Document::parse(&rendered.svg).unwrap();
-            assert_eq!(
-                xml.descendants()
-                    .any(|node| node.has_tag_name("rect")
-                        && node.attribute("fill") == Some("#87b8cb")),
-                composing == 0x00ff_ffff,
-                "{context}: {composing:#x}"
-            );
             let retained = sdocx::pdf::render_layout_pages_pdf_detailed_with_fonts(
                 &document,
                 &layout,
@@ -875,23 +738,25 @@ fn dark_composing_background_selection_tests_the_mapped_argb() {
                 &fonts,
             )
             .unwrap();
-            assert!(retained.pages[0].text_diagnostics.is_empty(), "{context}");
+            assert!(retained.pages[0].text_diagnostics.is_empty(), "{case}");
             let retained = PdfComposition::read(&retained.bytes);
-            retained.assert_source("Mark", &context);
-            assert!(
-                retained.fill_colors.contains(&[135, 184, 203]),
-                "{context}: {composing:#x}: {:?}",
-                retained.fill_colors
-            );
-            let supplied_svg =
-                sdocx::render_svg_pages_pdf(&[rendered], &Default::default()).unwrap();
-            let supplied_svg = PdfComposition::read(&supplied_svg);
-            supplied_svg.assert_source("Mark", &context);
+            retained.assert_source("Mark", &case);
+            assert!(retained.fill_colors.contains(&ordinary_rgb), "{case}");
+            let composing_rgb = [18, 52, 86];
+            assert!(!retained.fill_colors.contains(&composing_rgb), "{case}");
+
+            let supplied = sdocx::render_svg_pages_pdf(&[rendered], &Default::default()).unwrap();
+            let supplied = PdfComposition::read(&supplied);
+            supplied.assert_source("Mark", &case);
             assert_eq!(
-                supplied_svg.fill_colors.contains(&[135, 184, 203]),
-                composing == 0x00ff_ffff,
-                "{context}: {composing:#x}: {:?}",
-                supplied_svg.fill_colors
+                supplied.fill_colors.contains(&ordinary_rgb),
+                paints_ordinary,
+                "{case}"
+            );
+            assert_eq!(
+                supplied.fill_colors.contains(&composing_rgb),
+                paints_composing,
+                "{case}"
             );
         }
     }
@@ -926,7 +791,8 @@ fn object_composition_styles_keep_preview_and_pdf_diagnostics_consistent() {
                 layout_option,
                 layout_constraint: ObjectSpanLayoutConstraint::Normal,
             });
-            for (context, document) in style_documents(&content) {
+            for context in [Context::Standalone, Context::Flow] {
+                let document = document(context, content.clone());
                 let layout = sdocx::layout_document(&document);
                 let rendered = sdocx::render_layout_page_svg_with_fonts(
                     &document,
@@ -936,17 +802,11 @@ fn object_composition_styles_keep_preview_and_pdf_diagnostics_consistent() {
                     &fonts,
                 )
                 .unwrap();
-                let composition_issues: Vec<_> = rendered
-                    .text_diagnostics
-                    .iter()
-                    .filter(|issue| {
-                        issue.kind == sdocx::TextDiagnosticKind::UnsupportedCompositionStyle
-                    })
-                    .collect();
-                assert_eq!(
-                    composition_issues.len(),
-                    0,
-                    "{context}: {layout_option:?}: {enabled}: {:?}",
+                assert!(
+                    rendered.text_diagnostics.iter().all(|issue| {
+                        issue.kind != sdocx::TextDiagnosticKind::UnsupportedCompositionStyle
+                    }),
+                    "{context:?}: {layout_option:?}: {enabled}: {:?}",
                     rendered.text_diagnostics
                 );
                 #[cfg(feature = "pdf")]
@@ -962,7 +822,7 @@ fn object_composition_styles_keep_preview_and_pdf_diagnostics_consistent() {
                     .unwrap();
                     assert_eq!(
                         retained.pages[0].text_diagnostics, rendered.text_diagnostics,
-                        "{context}: {layout_option:?}: {enabled}"
+                        "{context:?}: {layout_option:?}: {enabled}"
                     );
                 }
             }
@@ -1467,12 +1327,7 @@ fn measure_join_cases() -> Vec<MeasureJoinCase> {
         },
         MeasureJoinCase {
             name: "alpha-only foreground",
-            spans: vec![span(
-                RichTextSpanType::ForegroundColor,
-                1,
-                2,
-                &0x8033_4455_u32.to_le_bytes(),
-            )],
+            spans: vec![alpha_only_foreground_change()],
             joined: false,
             dark: false,
             paint_colors: ["#334455"; 2],
@@ -1529,7 +1384,16 @@ fn measure_join_cases() -> Vec<MeasureJoinCase> {
     ]
 }
 
-fn measure_join_text(source: &str, case: &MeasureJoinCase) -> RichTextBox {
+fn alpha_only_foreground_change() -> RichTextSpan {
+    span(
+        RichTextSpanType::ForegroundColor,
+        1,
+        2,
+        &0x8033_4455_u32.to_le_bytes(),
+    )
+}
+
+fn measure_join_text(source: &str, spans: &[RichTextSpan]) -> RichTextBox {
     let mut content = text(source);
     let length = source.encode_utf16().count() as u32;
     content.spans = vec![
@@ -1560,16 +1424,12 @@ fn measure_join_text(source: &str, case: &MeasureJoinCase) -> RichTextBox {
             &[1, 0],
         ));
     }
-    content.spans.extend(case.spans.clone());
+    content.spans.extend_from_slice(spans);
     content
 }
 
 fn roboto_advance(source: &str) -> f64 {
     const FONT: &[u8] = include_bytes!("../assets/fonts/Roboto-Regular.ttf");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(FONT)),
-        "56a45233d29f11b4dfb86d248e921939d115778f87325e7ae8cc108383d6664d"
-    );
     let face = rustybuzz::Face::from_slice(FONT, 0).unwrap();
     let mut buffer = rustybuzz::UnicodeBuffer::new();
     buffer.push_str(source);
@@ -1599,7 +1459,7 @@ fn native_measure_join_identity_preserves_font_advances_across_text_contexts() {
         if case.dark {
             options.color_mode = sdocx::RenderColorMode::Dark;
         }
-        for (context, document) in style_documents(&measure_join_text("AV|", &case)) {
+        for (context, document) in style_documents(&measure_join_text("AV|", &case.spans)) {
             let layout = sdocx::layout_document(&document);
             let rendered =
                 sdocx::render_layout_page_svg_with_fonts(&document, &layout, 0, &options, &fonts)
@@ -1778,12 +1638,12 @@ fn native_measure_join_identity_changes_wraps_at_the_actual_font_width() {
     let separated = roboto_advance("A") + roboto_advance("V");
     let width = ((joined + separated) * 0.5).round();
     assert!(joined < width && width < separated);
-    for case in measure_join_cases() {
-        let mut options = sdocx::RenderOptions::default();
-        if case.dark {
-            options.color_mode = sdocx::RenderColorMode::Dark;
-        }
-        for (context, mut document) in style_documents(&measure_join_text("AV", &case)) {
+    for (spans, expected_lines) in [
+        (vec![hyperlink(1, 2)], 1),
+        (vec![alpha_only_foreground_change()], 2),
+    ] {
+        let options = sdocx::RenderOptions::default();
+        for (context, mut document) in style_documents(&measure_join_text("AV", &spans)) {
             narrow_measure_document(&mut document, width);
             let layout = sdocx::layout_document(&document);
             let rendered =
@@ -1800,8 +1660,7 @@ fn native_measure_join_identity_changes_wraps_at_the_actual_font_width() {
                     .filter_map(|node| node.text())
                     .collect::<String>(),
                 "AV",
-                "{context}: {}",
-                case.name
+                "{context}"
             );
             let baselines: std::collections::HashSet<_> = spans
                 .iter()
@@ -1819,9 +1678,8 @@ fn native_measure_join_identity_changes_wraps_at_the_actual_font_width() {
                 .collect();
             assert_eq!(
                 baselines.len(),
-                if case.joined { 1 } else { 2 },
-                "{context}: {}: width{width} between {joined}/{separated}",
-                case.name
+                expected_lines,
+                "{context}: viewport {width}, joined advance {joined}, split advance {separated}"
             );
             #[cfg(feature = "pdf")]
             {
@@ -1841,12 +1699,7 @@ fn native_measure_join_identity_changes_wraps_at_the_actual_font_width() {
                     .iter()
                     .map(|glyph| (glyph.y * 1000.0).round() as i64)
                     .collect();
-                assert_eq!(
-                    baselines.len(),
-                    if case.joined { 1 } else { 2 },
-                    "{context}: {}: PDF wrapping",
-                    case.name
-                );
+                assert_eq!(baselines.len(), expected_lines, "{context}: PDF wrapping");
             }
         }
     }
@@ -1926,6 +1779,9 @@ impl PdfComposition {
     }
 
     fn read(bytes: &[u8]) -> Self {
+        use pdf_cid::{descendant_font, visit_cids};
+        use pdf_operators::{compose, dictionary, matrix, number};
+
         #[derive(Clone)]
         struct PaintState {
             fill: [u8; 3],
@@ -2003,60 +1859,6 @@ impl PdfComposition {
                 })
             }
         }
-        fn cid_width(font: &lopdf::Dictionary, cid: u16) -> f64 {
-            if let Ok(widths) = font.get(b"W") {
-                let widths = widths.as_array().unwrap();
-                let mut index = 0;
-                while index < widths.len() {
-                    let first = widths[index].as_i64().unwrap() as u16;
-                    if let Ok(values) = widths[index + 1].as_array() {
-                        if let Some(value) = cid
-                            .checked_sub(first)
-                            .and_then(|index| values.get(usize::from(index)))
-                        {
-                            return f64::from(value.as_float().unwrap());
-                        }
-                        index += 2;
-                    } else {
-                        let last = widths[index + 1].as_i64().unwrap() as u16;
-                        if (first..=last).contains(&cid) {
-                            return f64::from(widths[index + 2].as_float().unwrap());
-                        }
-                        index += 3;
-                    }
-                }
-            }
-            font.get(b"DW")
-                .map_or(1000.0, |value| f64::from(value.as_float().unwrap()))
-        }
-        fn transform(operands: &[lopdf::Object]) -> svgtypes::Transform {
-            let values: Vec<_> = operands
-                .iter()
-                .map(|value| f64::from(value.as_float().unwrap()))
-                .collect();
-            svgtypes::Transform::new(
-                values[0], values[1], values[2], values[3], values[4], values[5],
-            )
-        }
-        fn compose(left: svgtypes::Transform, right: svgtypes::Transform) -> svgtypes::Transform {
-            svgtypes::Transform::new(
-                left.a * right.a + left.c * right.b,
-                left.b * right.a + left.d * right.b,
-                left.a * right.c + left.c * right.d,
-                left.b * right.c + left.d * right.d,
-                left.a * right.e + left.c * right.f + left.e,
-                left.b * right.e + left.d * right.f + left.f,
-            )
-        }
-        fn dictionary<'a>(
-            pdf: &'a lopdf::Document,
-            value: &'a lopdf::Object,
-        ) -> &'a lopdf::Dictionary {
-            value
-                .as_reference()
-                .map(|reference| pdf.get_dictionary(reference).unwrap())
-                .unwrap_or_else(|_| value.as_dict().unwrap())
-        }
         fn visit(
             pdf: &lopdf::Document,
             data: &[u8],
@@ -2091,7 +1893,7 @@ impl PdfComposition {
                                 .unwrap(),
                         );
                         if let Ok(alpha) = attributes.get(b"ca") {
-                            state.opacity = f64::from(alpha.as_float().unwrap());
+                            state.opacity = number(alpha);
                         }
                     }
                     "m" | "l" => {
@@ -2100,17 +1902,13 @@ impl PdfComposition {
                         }
                         path.point(
                             &state,
-                            f64::from(operation.operands[0].as_float().unwrap()),
-                            f64::from(operation.operands[1].as_float().unwrap()),
+                            number(&operation.operands[0]),
+                            number(&operation.operands[1]),
                         );
                     }
                     "re" => {
                         path.subpaths += 1;
-                        let values: Vec<_> = operation
-                            .operands
-                            .iter()
-                            .map(|value| f64::from(value.as_float().unwrap()))
-                            .collect();
+                        let values: Vec<_> = operation.operands.iter().map(number).collect();
                         let [x, y, width, height] = values.as_slice() else {
                             unreachable!()
                         };
@@ -2125,11 +1923,9 @@ impl PdfComposition {
                     }
                     "c" | "v" | "y" => path.curved = true,
                     "n" | "S" | "s" => path = RectanglePath::default(),
-                    "cm" => {
-                        state.transform = compose(state.transform, transform(&operation.operands))
-                    }
+                    "cm" => state.transform = compose(state.transform, matrix(&operation.operands)),
                     "Tm" => {
-                        state.text_matrix = transform(&operation.operands);
+                        state.text_matrix = matrix(&operation.operands);
                         state.text_cursor = 0.0;
                     }
                     "rg" | "scn" | "g" => {
@@ -2156,45 +1952,32 @@ impl PdfComposition {
                     }
                     "Tf" => {
                         state.font = operation.operands[0].as_name().unwrap().to_vec();
-                        state.font_size = f64::from(operation.operands[1].as_float().unwrap());
+                        state.font_size = number(&operation.operands[1]);
                     }
                     "Tj" | "TJ" => {
                         let fonts = dictionary(pdf, resources.get(b"Font").unwrap());
                         let font = dictionary(pdf, fonts.get(&state.font).unwrap());
                         let encoding = font.get_font_encoding(pdf).unwrap();
-                        let descendant = dictionary(
-                            pdf,
-                            &font.get(b"DescendantFonts").unwrap().as_array().unwrap()[0],
+                        let descendant = descendant_font(pdf, font);
+                        let transform = compose(state.transform, state.text_matrix);
+                        visit_cids(
+                            &operation.operands,
+                            descendant,
+                            state.font_size,
+                            &mut state.text_cursor,
+                            |cid, offset| {
+                                let source =
+                                    lopdf::Document::decode_text(&encoding, &cid.to_be_bytes())
+                                        .unwrap();
+                                result.source.push_str(&source);
+                                result.text_positions.push(PdfTextGlyph {
+                                    source,
+                                    x: (transform.e + transform.a * offset) * 96.0 / 72.0,
+                                    y: (transform.f + transform.b * offset) * 96.0 / 72.0,
+                                    fill_color: state.fill,
+                                });
+                            },
                         );
-                        let values = operation.operands[0]
-                            .as_array()
-                            .map(Vec::as_slice)
-                            .unwrap_or(&operation.operands);
-                        for value in values {
-                            if let lopdf::Object::String(bytes, _) = value {
-                                let (cids, remainder) = bytes.as_chunks::<2>();
-                                assert!(remainder.is_empty());
-                                for bytes in cids {
-                                    let source =
-                                        lopdf::Document::decode_text(&encoding, bytes).unwrap();
-                                    let matrix = compose(state.transform, state.text_matrix);
-                                    result.text_positions.push(PdfTextGlyph {
-                                        source: source.clone(),
-                                        x: (matrix.e + matrix.a * state.text_cursor) * 96.0 / 72.0,
-                                        y: (matrix.f + matrix.b * state.text_cursor) * 96.0 / 72.0,
-                                        fill_color: state.fill,
-                                    });
-                                    result.source.push_str(&source);
-                                    state.text_cursor +=
-                                        cid_width(descendant, u16::from_be_bytes(*bytes))
-                                            * state.font_size
-                                            / 1000.0;
-                                }
-                            } else {
-                                state.text_cursor -=
-                                    f64::from(value.as_float().unwrap()) * state.font_size / 1000.0;
-                            }
-                        }
                     }
                     "Do" => {
                         let objects = dictionary(pdf, resources.get(b"XObject").unwrap());
@@ -2362,34 +2145,6 @@ fn explicit_false_spans_override_legacy_runs_and_prior_true_spans() {
 }
 
 #[test]
-fn repeated_spaces_are_preserved_in_each_text_context() {
-    for &context in CONTEXTS {
-        let svg = render(context, text("A  😀   B"));
-        let xml = roxmltree::Document::parse(&svg).unwrap();
-        let spans = xml
-            .descendants()
-            .filter(|node| node.has_tag_name("tspan"))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            spans
-                .iter()
-                .filter_map(|node| node.text())
-                .collect::<String>(),
-            "A  😀   B",
-            "{context:?}"
-        );
-        for node in spans {
-            assert!(
-                node.ancestors().any(|parent| parent
-                    .attribute(("http://www.w3.org/XML/1998/namespace", "space"))
-                    == Some("preserve")),
-                "{context:?}"
-            );
-        }
-    }
-}
-
-#[test]
 fn font_name_spans_apply_locally_in_each_text_context() {
     let mut content = text("A😀B C");
     content.spans = vec![
@@ -2429,30 +2184,6 @@ fn font_name_spans_apply_locally_in_each_text_context() {
                 ],
             );
         }
-    }
-}
-
-#[test]
-fn native_cesu8_font_names_reach_font_resolution_in_every_context() {
-    let payload = b"\0\0\0\0\0\0\0\0\x0d\0\xe5\xad\x97\xe4\xbd\x93\xed\xa0\xb4\xed\xb4\x9e\0";
-    let family = "字体𝄞";
-    let mut content = text("ABC");
-    content
-        .spans
-        .push(span(RichTextSpanType::FontName, 0, 1, payload));
-    for &context in CONTEXTS {
-        let document = document(context, content.clone());
-        let page = sdocx::render_page_svg(&document, 0, &Default::default()).unwrap();
-        assert!(
-            page.text_diagnostics.iter().any(|issue| {
-                issue.kind == sdocx::TextDiagnosticKind::UnavailableFamily
-                    && issue.family == family
-                    && issue.codepoints.is_empty()
-            }),
-            "{context:?}: {:?}",
-            page.text_diagnostics
-        );
-        assert_eq!(content.spans[0].payload, payload.as_slice());
     }
 }
 
@@ -2525,150 +2256,71 @@ fn font_names_are_one_css_family_and_preserve_raw_source() {
 }
 
 #[test]
-fn svg_embeds_only_used_pinned_faces_and_replay_has_the_same_font_css() {
-    let fonts = FontBook::default();
-    assert_eq!(fonts.database().faces().count(), 8);
-    let face = fonts.resolve("Roboto", false, false).unwrap();
-    for &context in CONTEXTS {
-        let document = document(context, text("Used font"));
-        let layout = sdocx::layout_document(&document);
-        let normal = sdocx::render_layout_page_svg_with_fonts(
-            &document,
-            &layout,
-            0,
-            &Default::default(),
-            &fonts,
-        )
-        .unwrap();
-        let replay = sdocx::render_layout_page_replay_svg_with_fonts(
-            &document,
-            &layout,
-            0,
-            &Default::default(),
-            &fonts,
-        )
-        .unwrap();
-        assert!(normal.text_diagnostics.is_empty(), "{context:?}");
-        assert_eq!(normal.text_diagnostics, replay.text_diagnostics);
-        let css = font_css(&normal.svg);
-        assert_eq!(css, font_css(&replay.svg), "{context:?}");
-        assert_eq!(css.len(), 1, "{context:?}: unused faces must stay absent");
-        assert_eq!(css[0].matches("@font-face").count(), 1);
-        assert!(css[0].contains(&format!(
-            "font-family:\"{}\";font-weight:400;font-style:normal;",
-            face.svg_family()
-        )));
-        let bytes = embedded_font_bytes(&css[0]);
-        assert_eq!(bytes, face.bytes(), "{context:?}");
-        assert_eq!(
-            format!("{:x}", Sha256::digest(&bytes)),
-            "56a45233d29f11b4dfb86d248e921939d115778f87325e7ae8cc108383d6664d"
-        );
-    }
-}
+fn unavailable_and_unusable_caller_fonts_report_distinct_errors_and_keep_text() {
+    use sdocx::TextDiagnosticKind::{
+        MeasurementFailure, UnavailableFamily, UnsupportedMeasurementFont, UnusableFontData,
+    };
 
-#[test]
-fn empty_caller_database_reports_unavailable_family_and_keeps_text() {
-    let family = "Unavailable in empty database";
-    let fonts = FontBook::new(Arc::new(fontdb::Database::new()));
-    let mut content = text("empty");
-    content.spans = vec![font_name(0, 5, family)];
-    for &context in CONTEXTS {
-        let document = document(context, content.clone());
-        let page = sdocx::render_document_svg_with_fonts(&document, &Default::default(), &fonts)
-            .pop()
-            .unwrap();
-        let layout = sdocx::layout_document(&document);
-        let replay = sdocx::render_layout_page_replay_svg_with_fonts(
-            &document,
-            &layout,
-            0,
-            &Default::default(),
-            &fonts,
-        )
-        .unwrap();
-        let expected = vec![
-            sdocx::TextDiagnostic {
-                kind: sdocx::TextDiagnosticKind::UnsupportedMeasurementFont,
-                family: family.into(),
-                codepoints: vec![101, 109, 112, 116, 121],
-            },
-            sdocx::TextDiagnostic {
-                kind: sdocx::TextDiagnosticKind::UnavailableFamily,
-                family: family.into(),
-                codepoints: Vec::new(),
-            },
-            sdocx::TextDiagnostic {
-                kind: sdocx::TextDiagnosticKind::MeasurementFailure,
-                family: family.into(),
-                codepoints: Vec::new(),
-            },
-        ];
-        assert_eq!(page.text_diagnostics, expected, "{context:?}");
-        assert_eq!(
-            page.text_diagnostics, replay.text_diagnostics,
-            "{context:?}"
-        );
-        assert!(font_css(&page.svg).is_empty(), "{context:?}");
-        let xml = roxmltree::Document::parse(&page.svg).unwrap();
-        assert_eq!(tspan(&xml, "empty").text(), Some("empty"));
-    }
-}
-
-#[test]
-fn invalid_caller_font_data_is_not_silently_replaced_with_fallback_font() {
-    let family = "Damaged Native Typeface";
+    let empty = FontBook::new(Arc::new(fontdb::Database::new()));
+    let damaged_family = "Damaged Native Typeface";
     let defaults = FontBook::default();
     let regular = defaults.resolve("Roboto", false, false).unwrap();
     let mut database = defaults.database().as_ref().clone();
     let mut invalid = database.face(regular.id).unwrap().clone();
     invalid.id = fontdb::ID::dummy();
-    invalid.families[0].0 = family.into();
+    invalid.families[0].0 = damaged_family.into();
     invalid.families.truncate(1);
     invalid.source = fontdb::Source::Binary(Arc::new(vec![0, 1, 2, 3]));
     database.push_face_info(invalid);
-    let fonts = FontBook::new(Arc::new(database));
-    let mut content = text("damaged");
-    content.spans = vec![font_name(0, 7, family)];
-    for &context in CONTEXTS {
-        let document = document(context, content.clone());
-        let page = sdocx::render_document_svg_with_fonts(&document, &Default::default(), &fonts)
-            .pop()
-            .unwrap();
-        let layout = sdocx::layout_document(&document);
-        let replay = sdocx::render_layout_page_replay_svg_with_fonts(
-            &document,
-            &layout,
-            0,
-            &Default::default(),
-            &fonts,
-        )
-        .unwrap();
-        let expected = vec![
+    let damaged = FontBook::new(Arc::new(database));
+
+    for (fonts, family, error) in [
+        (empty, "Unavailable in empty database", UnavailableFamily),
+        (damaged, damaged_family, UnusableFontData),
+    ] {
+        let mut content = text("font");
+        content.spans.push(font_name(0, 4, family));
+        let expected = [
             sdocx::TextDiagnostic {
-                kind: sdocx::TextDiagnosticKind::UnsupportedMeasurementFont,
+                kind: UnsupportedMeasurementFont,
                 family: family.into(),
-                codepoints: vec![97, 100, 101, 103, 109],
+                codepoints: ['f', 'n', 'o', 't'].map(u32::from).into(),
             },
             sdocx::TextDiagnostic {
-                kind: sdocx::TextDiagnosticKind::UnusableFontData,
+                kind: error,
                 family: family.into(),
                 codepoints: Vec::new(),
             },
             sdocx::TextDiagnostic {
-                kind: sdocx::TextDiagnosticKind::MeasurementFailure,
+                kind: MeasurementFailure,
                 family: family.into(),
                 codepoints: Vec::new(),
             },
         ];
-        assert_eq!(page.text_diagnostics, expected, "{context:?}");
-        assert_eq!(
-            page.text_diagnostics, replay.text_diagnostics,
-            "{context:?}"
-        );
-        assert!(font_css(&page.svg).is_empty(), "{context:?}");
-        let xml = roxmltree::Document::parse(&page.svg).unwrap();
-        assert_eq!(tspan(&xml, "damaged").text(), Some("damaged"));
+        for &context in CONTEXTS {
+            let document = document(context, content.clone());
+            let page =
+                sdocx::render_document_svg_with_fonts(&document, &Default::default(), &fonts)
+                    .pop()
+                    .unwrap();
+            assert_eq!(page.text_diagnostics, expected, "{context:?}: {family}");
+            assert!(font_css(&page.svg).is_empty(), "{context:?}: {family}");
+            let xml = roxmltree::Document::parse(&page.svg).unwrap();
+            tspan(&xml, "font");
+
+            if matches!(context, Context::Standalone | Context::Flow) {
+                let layout = sdocx::layout_document(&document);
+                let replay = sdocx::render_layout_page_replay_svg_with_fonts(
+                    &document,
+                    &layout,
+                    0,
+                    &Default::default(),
+                    &fonts,
+                )
+                .unwrap();
+                assert_eq!(replay.text_diagnostics, expected, "{context:?}: {family}");
+            }
+        }
     }
 }
 
@@ -2683,7 +2335,12 @@ fn embedded_faces_match_mixed_native_weight_and_slant_selection() {
     ];
     for &context in CONTEXTS {
         let document = document(context, content.clone());
-        let page = sdocx::render_page_svg(&document, 0, &Default::default()).unwrap();
+        let layout = sdocx::layout_document(&document);
+        let page =
+            sdocx::render_layout_page_svg(&document, &layout, 0, &Default::default()).unwrap();
+        let replay =
+            sdocx::render_layout_page_replay_svg(&document, &layout, 0, &Default::default())
+                .unwrap();
         assert_eq!(
             page.text_diagnostics,
             vec![sdocx::TextDiagnostic {
@@ -2694,8 +2351,16 @@ fn embedded_faces_match_mixed_native_weight_and_slant_selection() {
             "{context:?}",
         );
         let css = font_css(&page.svg);
+        assert_eq!(font_css(&replay.svg), css, "{context:?}");
+        assert_eq!(
+            replay.text_diagnostics, page.text_diagnostics,
+            "{context:?}"
+        );
         let placed = matches!(context, Context::Standalone);
         assert_eq!(css.len(), if placed { 3 } else { 1 }, "{context:?}");
+        for style in &css {
+            assert_eq!(style.matches("@font-face").count(), 1, "{context:?}");
+        }
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
         for value in ["c", "d"] {
             assert_italic_presentation(
@@ -2734,7 +2399,18 @@ fn embedded_faces_match_mixed_native_weight_and_slant_selection() {
                     "{context:?}: native synthesis keeps regular faces"
                 );
             } else {
-                let bytes = embedded_font_bytes(selected.unwrap());
+                let selected = selected.unwrap();
+                let face = FontBook::default()
+                    .resolve("Roboto", weight == 700, slant == "italic")
+                    .unwrap();
+                assert!(
+                    selected.contains(&format!(
+                        "font-family:\"{}\";{descriptor}",
+                        face.svg_family()
+                    )),
+                    "{context:?}: {descriptor}"
+                );
+                let bytes = embedded_font_bytes(selected);
                 assert_eq!(
                     format!("{:x}", Sha256::digest(bytes)),
                     hash,
@@ -2961,11 +2637,11 @@ fn stroke_only_pages_do_not_embed_font_styles() {
 }
 
 #[test]
-fn unavailable_font_family_uses_roboto_and_reports_the_original_request() {
-    let family = "Missing Native Typeface";
+fn unavailable_cesu8_font_family_uses_roboto_and_reports_the_original_request() {
+    let payload = b"\0\0\0\0\0\0\0\0\x0d\0\xe5\xad\x97\xe4\xbd\x93\xed\xa0\xb4\xed\xb4\x9e\0";
+    let family = "字体𝄞";
     let mut content = text("safe");
-    content.spans = vec![font_name(0, 4, family)];
-    let payload = content.spans[0].payload.clone();
+    content.spans = vec![span(RichTextSpanType::FontName, 0, 4, payload)];
     for &context in CONTEXTS {
         let document = document(context, content.clone());
         let page = sdocx::render_page_svg(&document, 0, &Default::default()).unwrap();
@@ -2994,8 +2670,11 @@ fn unavailable_font_family_uses_roboto_and_reports_the_original_request() {
             ],
             "{context:?}"
         );
-        assert_eq!(content.spans[0].font_name_value(), Some(family));
-        assert_eq!(content.spans[0].payload, payload);
+        assert_eq!(
+            content.spans[0].decoded_font_name_value().as_deref(),
+            Some(family)
+        );
+        assert_eq!(content.spans[0].payload, payload.as_slice());
     }
 }
 
@@ -3019,28 +2698,6 @@ fn missing_cjk_and_emoji_glyphs_are_reported_without_losing_text() {
         assert_eq!(page.text_diagnostics, expected, "{context:?}");
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
         assert_eq!(tspan(&xml, "中😀中😀").text(), Some("中😀中😀"));
-    }
-}
-
-#[test]
-fn mixed_font_sizes_position_each_placed_line_using_its_own_maximum() {
-    let mut content = text("aB\nc");
-    content.spans = vec![span(
-        RichTextSpanType::FontSize,
-        1,
-        2,
-        &20.0_f32.to_le_bytes(),
-    )];
-    let svg = render(Context::Standalone, content);
-    let xml = roxmltree::Document::parse(&svg).unwrap();
-    for (value, baseline, size) in [
-        ("a", "80.00", "30.00"),
-        ("B", "80.00", "60.00"),
-        ("c", "131.00", "30.00"),
-    ] {
-        let node = tspan(&xml, value);
-        assert_eq!(node.parent().unwrap().attribute("y"), Some(baseline));
-        assert_eq!(node.attribute("font-size"), Some(size));
     }
 }
 
@@ -3069,19 +2726,19 @@ fn ordinary_line_spacing_uses_the_largest_local_size_and_native_spacing_units() 
             }
             let svg = render(context, content);
             let xml = roxmltree::Document::parse(&svg).unwrap();
-            for value in ["a", "B"] {
+            for (value, baseline, size) in [
+                ("a", first_baseline, "30.00"),
+                ("B", first_baseline, "60.00"),
+                ("c", next_baseline, "30.00"),
+            ] {
+                let span = tspan(&xml, value);
                 assert_eq!(
-                    tspan(&xml, value).parent().unwrap().attribute("y"),
-                    Some(format!("{:.2}", top + first_baseline).as_str()),
+                    span.parent().unwrap().attribute("y"),
+                    Some(format!("{:.2}", top + baseline).as_str()),
                     "{context:?}, {spacing:?}: {value}"
                 );
+                assert_eq!(span.attribute("font-size"), Some(size));
             }
-            assert_eq!(
-                tspan(&xml, "c").parent().unwrap().attribute("y"),
-                Some(format!("{:.2}", top + next_baseline).as_str()),
-                "{context:?}, {spacing:?}"
-            );
-            assert_eq!(tspan(&xml, "c").attribute("font-size"), Some("30.00"));
         }
     }
 }

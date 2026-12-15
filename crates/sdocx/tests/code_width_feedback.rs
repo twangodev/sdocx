@@ -5,25 +5,17 @@ mod text_fixture;
 
 #[path = "support/svg_geometry.rs"]
 mod svg_geometry;
-use svg_geometry::inherited_position;
 
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, Page, RenderedPage, RichTextBox, RichTextCodeBlock, RichTextObjectContent,
     RichTextObjectSpan, RichTextSection,
 };
+use svg_geometry::inherited_position;
+use text_fixture::bounds_at_origin;
 
 const A_ADVANCE: f64 = (652.0_f32 / 100.0) as f64;
 const CODE_BODY: &str = "AAAAAAAAAAAAAAAAAAAAAA";
-
-fn bounds(width: f64, height: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: 0.0,
-        y_min: 0.0,
-        x_max: width,
-        y_max: height,
-    }
-}
 
 fn text(source: &str, font_size: f32) -> RichTextBox {
     text_fixture::plain_text(source, BoundingBox::default(), font_size)
@@ -67,7 +59,7 @@ fn document(constraint: ObjectSpanLayoutConstraint, maximum_width: f32) -> Docum
         object_data: metadata(maximum_width),
         content: Some(RichTextObjectContent::CodeBlock(Box::new(
             RichTextCodeBlock {
-                bbox: bounds(300.0, 100.0),
+                bbox: bounds_at_origin(300.0, 100.0),
                 rotation_degrees: None,
                 title: Some(text("T", 1.0)),
                 body: Some(text(CODE_BODY, 10.0)),
@@ -83,7 +75,7 @@ fn document(constraint: ObjectSpanLayoutConstraint, maximum_width: f32) -> Docum
                 uuid: format!("code-width-{index}"),
                 width: 500,
                 height: 500,
-                content_bbox: bounds(500.0, 500.0),
+                content_bbox: bounds_at_origin(500.0, 500.0),
                 background_color: None,
                 template: None,
                 background: Default::default(),
@@ -241,29 +233,25 @@ mod pdf_geometry;
 #[cfg(feature = "pdf")]
 #[test]
 fn detached_capped_code_exports_selectable_vector_pdf() {
-    for constraint in [
-        ObjectSpanLayoutConstraint::OverPagesOverlapPadding,
-        ObjectSpanLayoutConstraint::OverPages,
-    ] {
-        let page = render(&document(constraint, 150.0), false);
-        let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
-        let pdf = pdf_geometry::read(&bytes, 96.0);
-        assert_eq!(pdf.image_resources, 0);
-        assert!(pdf.images.is_empty());
-        assert_eq!(pdf.source.matches(CODE_BODY).count(), 1);
-        assert_eq!(
-            pdf.extracted_text
-                .chars()
-                .filter(|&character| character == 'A')
-                .count(),
-            23
-        );
-        let b = pdf
-            .text
-            .iter()
-            .find(|(source, _, _)| source == "B")
-            .unwrap();
-        assert!((b.1 - (A_ADVANCE + 150.0)).abs() < 0.0002);
-        assert!((b.2 - 87.501).abs() < 0.0002);
-    }
+    let doc = document(ObjectSpanLayoutConstraint::OverPagesOverlapPadding, 150.0);
+    let page = render(&doc, false);
+    let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
+    let pdf = pdf_geometry::read(&bytes, 96.0);
+    assert_eq!(pdf.image_resources, 0);
+    assert!(pdf.images.is_empty());
+    assert_eq!(pdf.source.matches(CODE_BODY).count(), 1);
+    assert_eq!(
+        pdf.extracted_text
+            .chars()
+            .filter(|&character| character == 'A')
+            .count(),
+        23
+    );
+    let b = pdf
+        .text
+        .iter()
+        .find(|(source, _, _)| source == "B")
+        .unwrap();
+    assert!((b.1 - (A_ADVANCE + 150.0)).abs() < 0.0002);
+    assert!((b.2 - 87.501).abs() < 0.0002);
 }

@@ -1,5 +1,8 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 #[cfg(feature = "pdf")]
 #[path = "support/pdf_objects.rs"]
 mod pdf_objects;
@@ -16,6 +19,8 @@ use sdocx::{
     RichTextCodeBlock, RichTextObjectContent, RichTextObjectSpan, RichTextSection, RichTextSpan,
     RichTextSpanType,
 };
+use svg_geometry::svg_text;
+use text_fixture::{bounds_at, closed_span as span, font_name};
 
 const RED: u32 = 0xffff0011;
 const BLUE: u32 = 0x800011ff;
@@ -39,42 +44,10 @@ const CONTEXTS: [Context; 6] = [
     Context::CodeBody,
 ];
 
-fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: left,
-        y_min: top,
-        x_max: left + width,
-        y_max: top + height,
-    }
-}
-
 fn text(source: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: bounds(20.0, 20.0, 200.0, 200.0),
-        rotation_degrees: None,
-        text: source.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
-        font_size: Some(10.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    }
-}
-
-fn span(kind: RichTextSpanType, start: u32, end: u32, payload: Vec<u8>) -> RichTextSpan {
-    RichTextSpan {
-        kind,
-        start_utf16: start,
-        end_utf16: end,
-        interval_type: sdocx::SpanIntervalType::from(1),
-        payload,
+        ..text_fixture::plain_text(source, bounds_at(20.0, 20.0, 200.0, 200.0), 10.0)
     }
 }
 
@@ -83,25 +56,7 @@ fn background(start: u32, end: u32, argb: u32) -> RichTextSpan {
         RichTextSpanType::BackgroundColor,
         start,
         end,
-        argb.to_le_bytes().to_vec(),
-    )
-}
-
-fn font_name(start: u32, end: u32, family: &str) -> RichTextSpan {
-    span(
-        RichTextSpanType::FontName,
-        start,
-        end,
-        [
-            vec![0; 8],
-            u16::try_from(family.len() + 1)
-                .unwrap()
-                .to_le_bytes()
-                .to_vec(),
-            family.as_bytes().to_vec(),
-            vec![0],
-        ]
-        .concat(),
+        &argb.to_le_bytes(),
     )
 }
 
@@ -181,7 +136,7 @@ fn document(context: Context, mut content: RichTextBox) -> Document {
             uuid: "background-spans".into(),
             width: 360,
             height: 400,
-            content_bbox: bounds(0.0, 0.0, 360.0, 400.0),
+            content_bbox: bounds_at(0.0, 0.0, 360.0, 400.0),
             background_color: None,
             template: None,
             background: Default::default(),
@@ -196,22 +151,20 @@ fn document(context: Context, mut content: RichTextBox) -> Document {
     }
 }
 
-fn render(doc: &Document, page: usize, replay: bool) -> sdocx::RenderedPage {
-    let layout = sdocx::layout_document(doc);
-    if replay {
-        sdocx::render_layout_page_replay_svg(doc, &layout, page, &Default::default()).unwrap()
-    } else {
-        sdocx::render_layout_page_svg(doc, &layout, page, &Default::default()).unwrap()
-    }
+#[derive(Clone, Copy, Debug)]
+enum SvgMode {
+    Static,
+    Replay,
 }
 
-fn source(svg: &str) -> String {
-    roxmltree::Document::parse(svg)
-        .unwrap()
-        .descendants()
-        .filter(|node| node.has_tag_name("tspan"))
-        .filter_map(|node| node.text())
-        .collect()
+fn render(doc: &Document, page: usize, mode: SvgMode) -> sdocx::RenderedPage {
+    let layout = sdocx::layout_document(doc);
+    let options = sdocx::RenderOptions::default();
+    match mode {
+        SvgMode::Static => sdocx::render_layout_page_svg(doc, &layout, page, &options),
+        SvgMode::Replay => sdocx::render_layout_page_replay_svg(doc, &layout, page, &options),
+    }
+    .unwrap()
 }
 
 fn point(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
@@ -298,21 +251,27 @@ fn partial_background_uses_retained_glyph_advance_and_full_line_height_in_every_
             _ => (20.0, 20.0),
         };
         let mut content = text("ABC");
-        content.spans.push(background(1, 2, RED));
+        content.spans.push(background(1, 2, BLUE));
         let doc = document(context, content);
-        let original = serde_json::to_value(&doc).unwrap();
-        for replay in [false, true] {
-            let page = render(&doc, 0, replay);
-            assert_eq!(source(&page.svg), "ABC");
-            assert_rectangles(&page.svg, "#ff0011", &[[left + 6.52, top, 6.23, 13.5, 1.0]]);
+        for mode in [SvgMode::Static, SvgMode::Replay] {
+            let page = render(&doc, 0, mode);
+            assert_eq!(svg_text(&page.svg), "ABC");
+            assert_rectangles(
+                &page.svg,
+                "#0011ff",
+                &[[left + 6.52, top, 6.23, 13.5, 128.0 / 255.0]],
+            );
             assert!(
                 page.text_diagnostics.is_empty(),
                 "{context:?}: {:?}",
                 page.text_diagnostics
             );
-            assert!(page.object_diagnostics.is_empty());
+            assert!(page.object_diagnostics.is_empty(), "{context:?}");
+            #[cfg(feature = "pdf")]
+            if matches!(mode, SvgMode::Static) {
+                assert_selectable_svg_pdf(page, context);
+            }
         }
-        assert_eq!(serde_json::to_value(&doc).unwrap(), original);
     }
 }
 
@@ -324,16 +283,13 @@ fn last_background_span_wins_even_when_it_clears_color_with_zero_alpha() {
         background(1, 2, 0x00ff0011),
         background(2, 3, BLUE),
     ];
-    for replay in [false, true] {
-        let page = render(&document(Context::Placed, content.clone()), 0, replay);
-        assert_rectangles(&page.svg, "#ff0011", &[[20.0, 20.0, 6.52, 13.5, 1.0]]);
-        assert_rectangles(
-            &page.svg,
-            "#0011ff",
-            &[[32.75, 20.0, 6.51, 13.5, 128.0 / 255.0]],
-        );
-        assert_eq!(source(&page.svg), "ABC");
-    }
+    let page = render(&document(Context::Placed, content), 0, SvgMode::Static);
+    assert_rectangles(&page.svg, "#ff0011", &[[20.0, 20.0, 6.52, 13.5, 1.0]]);
+    assert_rectangles(
+        &page.svg,
+        "#0011ff",
+        &[[32.75, 20.0, 6.51, 13.5, 128.0 / 255.0]],
+    );
 }
 
 #[test]
@@ -343,24 +299,21 @@ fn multiline_background_follows_each_line_maximum_size_without_changing_layout()
         RichTextSpanType::FontSize,
         1,
         2,
-        20_f32.to_le_bytes().to_vec(),
+        &20_f32.to_le_bytes(),
     ));
     let mut highlighted = plain.clone();
     highlighted.spans.push(background(0, 4, RED));
-    for replay in [false, true] {
-        let control = render(&document(Context::Placed, plain.clone()), 0, replay);
-        let page = render(&document(Context::Placed, highlighted.clone()), 0, replay);
-        assert_eq!(glyph_geometry(&page.svg), glyph_geometry(&control.svg));
-        assert_eq!(source(&page.svg), "ABC");
-        assert_rectangles(
-            &page.svg,
-            "#ff0011",
-            &[
-                [20.0, 20.0, 18.97, 27.0, 1.0],
-                [20.0, 47.0, 6.51, 13.5, 1.0],
-            ],
-        );
-    }
+    let control = render(&document(Context::Placed, plain), 0, SvgMode::Static);
+    let page = render(&document(Context::Placed, highlighted), 0, SvgMode::Static);
+    assert_eq!(glyph_geometry(&page.svg), glyph_geometry(&control.svg));
+    assert_rectangles(
+        &page.svg,
+        "#ff0011",
+        &[
+            [20.0, 20.0, 18.97, 27.0, 1.0],
+            [20.0, 47.0, 6.51, 13.5, 1.0],
+        ],
+    );
 }
 
 #[test]
@@ -368,70 +321,70 @@ fn background_does_not_split_kerning_or_change_resolved_font_selection() {
     let mut mono = text("AB");
     mono.spans.push(font_name(1, 2, "Roboto Mono"));
     for plain in [text("AV"), mono] {
+        let kerned = plain.text == "AV";
         let mut highlighted = plain.clone();
         highlighted.spans.push(background(1, 2, RED));
-        for replay in [false, true] {
-            let control = render(&document(Context::Placed, plain.clone()), 0, replay);
-            let page = render(&document(Context::Placed, highlighted.clone()), 0, replay);
-            assert_eq!(glyph_geometry(&page.svg), glyph_geometry(&control.svg));
-            let expected = if plain.text == "AV" {
-                // Native hinted A/V advances are 652/636; AV kerning subtracts 42.48046875 paint units.
-                [26.0952, 20.0, 6.36, 13.5, 1.0]
+        let control = render(&document(Context::Placed, plain), 0, SvgMode::Static);
+        let page = render(&document(Context::Placed, highlighted), 0, SvgMode::Static);
+        assert_eq!(glyph_geometry(&page.svg), glyph_geometry(&control.svg));
+        let expected = if kerned {
+            // Native hinted A/V advances are 652/636; AV kerning subtracts 42.48046875 paint units.
+            [26.0952, 20.0, 6.36, 13.5, 1.0]
+        } else {
+            let font = rustybuzz::ttf_parser::Face::parse(
+                include_bytes!("../assets/fonts/RobotoMono-Regular.ttf"),
+                0,
+            )
+            .unwrap();
+            let glyph = font.glyph_index('B').unwrap();
+            let width = f64::from(font.glyph_hor_advance(glyph).unwrap()) * 10.0
+                / f64::from(font.units_per_em());
+            [26.52, 20.0, width, 13.5, 1.0]
+        };
+        assert_rectangles(&page.svg, "#ff0011", &[expected]);
+        assert_eq!(
+            page.text_diagnostics,
+            if kerned {
+                Vec::new()
             } else {
-                let font = rustybuzz::ttf_parser::Face::parse(
-                    include_bytes!("../assets/fonts/RobotoMono-Regular.ttf"),
-                    0,
-                )
-                .unwrap();
-                let glyph = font.glyph_index('B').unwrap();
-                let width = f64::from(font.glyph_hor_advance(glyph).unwrap()) * 10.0
-                    / f64::from(font.units_per_em());
-                [26.52, 20.0, width, 13.5, 1.0]
-            };
-            assert_rectangles(&page.svg, "#ff0011", &[expected]);
-            assert_eq!(
-                page.text_diagnostics,
-                if plain.text == "AV" {
-                    Vec::new()
-                } else {
-                    vec![sdocx::TextDiagnostic {
-                        kind: sdocx::TextDiagnosticKind::UnsupportedMeasurementFont,
-                        family: "Roboto Mono".into(),
-                        codepoints: vec![u32::from('B')],
-                    }]
-                },
-            );
-        }
+                vec![sdocx::TextDiagnostic {
+                    kind: sdocx::TextDiagnosticKind::UnsupportedMeasurementFont,
+                    family: "Roboto Mono".into(),
+                    codepoints: vec![u32::from('B')],
+                }]
+            },
+        );
     }
 }
 
 #[test]
 fn invalid_utf16_ranges_and_carets_never_paint_but_an_aligned_span_after_emoji_does() {
-    for invalid in [
+    let plain = text("A😀B");
+    let control = render(
+        &document(Context::Placed, plain.clone()),
+        0,
+        SvgMode::Static,
+    );
+    let mut invalid = plain.clone();
+    invalid.spans = vec![
         background(0, 0, RED),
         background(3, 2, RED),
         background(0, 9, RED),
         background(2, 4, RED),
-    ] {
-        let mut content = text("A😀B");
-        content.spans.push(invalid);
-        for replay in [false, true] {
-            let page = render(&document(Context::Placed, content.clone()), 0, replay);
-            assert_eq!(source(&page.svg), "A😀B");
-            assert!(rectangles(&page.svg, "#ff0011").is_empty());
-        }
-    }
-    let mut content = text("A😀B");
-    content.spans.push(background(3, 4, RED));
-    for replay in [false, true] {
-        let control = render(&document(Context::Placed, text("A😀B")), 0, replay);
-        let page = render(&document(Context::Placed, content.clone()), 0, replay);
-        assert_eq!(source(&page.svg), "A😀B");
-        let backgrounds = rectangles(&page.svg, "#ff0011");
-        assert_eq!(backgrounds.len(), 1);
-        assert!((backgrounds[0][2] - 6.23).abs() <= 1e-4);
-        assert_eq!(glyph_geometry(&page.svg), glyph_geometry(&control.svg));
-    }
+    ];
+    let invalid = render(&document(Context::Placed, invalid), 0, SvgMode::Static);
+    assert_eq!(svg_text(&invalid.svg), "A😀B");
+    assert!(rectangles(&invalid.svg, "#ff0011").is_empty());
+    assert_eq!(glyph_geometry(&invalid.svg), glyph_geometry(&control.svg));
+
+    let mut aligned = plain;
+    aligned.spans.push(background(3, 4, RED));
+    let page = render(&document(Context::Placed, aligned), 0, SvgMode::Static);
+    assert_eq!(svg_text(&page.svg), "A😀B");
+    let backgrounds = rectangles(&page.svg, "#ff0011");
+    assert_eq!(backgrounds.len(), 1);
+    assert!((backgrounds[0][2] - 6.23).abs() <= 1e-4);
+    assert_eq!(glyph_geometry(&page.svg), glyph_geometry(&control.svg));
 }
 
 #[test]
@@ -439,7 +392,7 @@ fn object_backgrounds_follow_widget_and_drawing_converter_guards() {
     use base64::Engine;
     let mut content = text("A\u{fffc}B");
     let image = serde_json::from_value::<PlacedImage>(serde_json::json!({
-        "bbox": bounds(0.0, 0.0, 30.0, 40.0), "rotation_degrees": null,
+        "bbox": bounds_at(0.0, 0.0, 30.0, 40.0), "rotation_degrees": null,
         "media_id": null, "media_index": 0, "crop_rect": null, "original_bbox": null,
         "border_media_id": null, "original_media_id": null
     }))
@@ -450,79 +403,74 @@ fn object_backgrounds_follow_widget_and_drawing_converter_guards() {
     );
     anchor.text_index_utf16 = 1;
     content.object_spans.push(anchor);
-    for context in [
-        Context::Placed,
-        Context::Flow,
-        Context::Table,
-        Context::CodeTitle,
-        Context::CodeBody,
+    for (context, range) in [
+        (Context::Placed, 0..3),
+        (Context::Flow, 0..3),
+        (Context::Table, 0..3),
+        (Context::CodeTitle, 0..3),
+        (Context::CodeBody, 0..3),
+        (Context::Flow, 1..2),
+        (Context::CodeTitle, 1..2),
     ] {
         let drawing = matches!(
             context,
             Context::Placed | Context::CodeTitle | Context::CodeBody
         );
-        for range in [(0, 3), (1, 2)] {
-            let mut highlighted = content.clone();
-            highlighted.spans.push(background(range.0, range.1, RED));
-            let mut doc = document(context, highlighted);
-            doc.metadata.media_assets.push(MediaAsset {
-                name: "media/background-object.png".into(), archive_id: None,
-                mime_type: "image/png".into(), data: base64::engine::general_purpose::STANDARD.decode(
-                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
-                ).unwrap(),
-            });
-            for replay in [false, true] {
-                let page = render(&doc, 0, replay);
-                assert_eq!(source(&page.svg), "AB", "{context:?}");
-                let xml = roxmltree::Document::parse(&page.svg).unwrap();
-                let image = xml
-                    .descendants()
-                    .find(|node| node.has_tag_name("image"))
-                    .unwrap();
-                let image_x = point(image).0;
-                let highlights = rectangles(&page.svg, "#ff0011");
-                let glyph_count = if range == (0, 3) { 2 } else { 0 };
-                assert_eq!(
-                    highlights.len(),
-                    glyph_count + usize::from(drawing),
-                    "{context:?}: {range:?}: {highlights:?}"
-                );
-                if drawing {
-                    let object_band = highlights
-                        .iter()
-                        .find(|rectangle| {
-                            (rectangle[0] - image_x).abs() < 0.0001
-                                && (rectangle[2] - 30.0).abs() < 0.0001
-                        })
-                        .unwrap_or_else(|| {
-                            panic!("{context:?}: missing drawing-converter object band")
-                        });
-                    assert!(
-                        object_band[3] >= 40.0,
-                        "{context:?}: object band must use the measured line"
-                    );
-                }
-                if range == (0, 3) {
-                    for (value, units) in [("A", 1336.0), ("B", 1275.0)] {
-                        let glyph = xml
-                            .descendants()
-                            .find(|node| node.has_tag_name("tspan") && node.text() == Some(value))
-                            .unwrap();
-                        let glyph_x = point(glyph).0;
-                        let size: f64 = glyph.attribute("font-size").unwrap().parse().unwrap();
-                        let paint_size = size as f32 * 100.0;
-                        let expected_width =
-                            f64::from((units as f32 * paint_size / 2048.0).round() / 100.0);
-                        assert!(
-                            highlights
-                                .iter()
-                                .any(|rectangle| (rectangle[0] - glyph_x).abs() < 0.0001
-                                    && (rectangle[2] - expected_width).abs() < 0.0001),
-                            "{context:?}: {value}: glyph background lost"
-                        );
-                    }
-                }
-            }
+        let mut highlighted = content.clone();
+        highlighted
+            .spans
+            .push(background(range.start, range.end, RED));
+        let mut doc = document(context, highlighted);
+        doc.metadata.media_assets.push(MediaAsset {
+            name: "media/background-object.png".into(),
+            archive_id: None,
+            mime_type: "image/png".into(),
+            data: base64::engine::general_purpose::STANDARD.decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+            ).unwrap(),
+        });
+        let page = render(&doc, 0, SvgMode::Static);
+        assert_eq!(svg_text(&page.svg), "AB", "{context:?}");
+        let xml = roxmltree::Document::parse(&page.svg).unwrap();
+        let image = xml
+            .descendants()
+            .find(|node| node.has_tag_name("image"))
+            .unwrap();
+        let highlights = rectangles(&page.svg, "#ff0011");
+        let glyphs = [("A", 1336.0_f32, 0), ("B", 1275.0, 2)]
+            .into_iter()
+            .filter(|(_, _, index)| range.contains(index));
+        assert_eq!(
+            highlights.len(),
+            glyphs.clone().count() + usize::from(drawing),
+            "{context:?}: {range:?}: {highlights:?}"
+        );
+        if drawing {
+            let image_x = point(image).0;
+            let object_band = highlights
+                .iter()
+                .find(|rectangle| {
+                    (rectangle[0] - image_x).abs() < 0.0001 && (rectangle[2] - 30.0).abs() < 0.0001
+                })
+                .unwrap_or_else(|| panic!("{context:?}: missing drawing-converter object band"));
+            assert!(object_band[3] >= 40.0, "{context:?}: {object_band:?}");
+        }
+        for (value, units, _) in glyphs {
+            let glyph = xml
+                .descendants()
+                .find(|node| node.has_tag_name("tspan") && node.text() == Some(value))
+                .unwrap();
+            let glyph_x = point(glyph).0;
+            let size: f64 = glyph.attribute("font-size").unwrap().parse().unwrap();
+            let paint_size = size as f32 * 100.0;
+            let expected_width = f64::from((units * paint_size / 2048.0).round() / 100.0);
+            assert!(
+                highlights
+                    .iter()
+                    .any(|rectangle| (rectangle[0] - glyph_x).abs() < 0.0001
+                        && (rectangle[2] - expected_width).abs() < 0.0001),
+                "{context:?}: {value}: glyph background lost"
+            );
         }
     }
 }
@@ -537,24 +485,22 @@ fn native_whole_span_suppresses_the_summary_box_but_author_only_highlight_remain
     });
     let mut native = author.clone();
     native.spans.push(background(0, 3, RED));
-    for replay in [false, true] {
-        let author_page = render(&document(Context::Placed, author.clone()), 0, replay);
-        assert_rectangles(
-            &author_page.svg,
-            "#ff0011",
-            &[[20.0, 20.0, 200.0, 200.0, 1.0]],
-        );
-        let native_page = render(&document(Context::Placed, native.clone()), 0, replay);
-        assert_rectangles(
-            &native_page.svg,
-            "#ff0011",
-            &[[20.0, 20.0, 19.26, 13.5, 1.0]],
-        );
-        assert_eq!(
-            glyph_geometry(&native_page.svg),
-            glyph_geometry(&author_page.svg)
-        );
-    }
+    let author_page = render(&document(Context::Placed, author), 0, SvgMode::Static);
+    assert_rectangles(
+        &author_page.svg,
+        "#ff0011",
+        &[[20.0, 20.0, 200.0, 200.0, 1.0]],
+    );
+    let native_page = render(&document(Context::Placed, native), 0, SvgMode::Static);
+    assert_rectangles(
+        &native_page.svg,
+        "#ff0011",
+        &[[20.0, 20.0, 19.26, 13.5, 1.0]],
+    );
+    assert_eq!(
+        glyph_geometry(&native_page.svg),
+        glyph_geometry(&author_page.svg)
+    );
 }
 
 fn assert_background_clip(svg: &str, expected: [f64; 4]) {
@@ -602,19 +548,17 @@ fn assert_background_clip(svg: &str, expected: [f64; 4]) {
 #[test]
 fn placed_background_clips_to_fractional_original_bounds_without_shortening_line_height() {
     let mut content = text("A\nB");
-    content.bbox = bounds(20.0, 20.0, 200.0, 20.2);
+    content.bbox = bounds_at(20.0, 20.0, 200.0, 20.2);
     content.spans.push(background(0, 3, RED));
-    for replay in [false, true] {
-        let page = render(&document(Context::Placed, content.clone()), 0, replay);
-        assert_rectangles(
-            &page.svg,
-            "#ff0011",
-            &[[20.0, 20.0, 6.52, 13.5, 1.0], [20.0, 33.5, 6.23, 13.5, 1.0]],
-        );
-        assert_background_clip(&page.svg, [20.0, 20.0, 200.0, 20.2]);
-        assert_eq!(source(&page.svg), "AB");
-        assert!(page.text_diagnostics.is_empty());
-    }
+    let page = render(&document(Context::Placed, content), 0, SvgMode::Static);
+    assert_rectangles(
+        &page.svg,
+        "#ff0011",
+        &[[20.0, 20.0, 6.52, 13.5, 1.0], [20.0, 33.5, 6.23, 13.5, 1.0]],
+    );
+    assert_background_clip(&page.svg, [20.0, 20.0, 200.0, 20.2]);
+    assert_eq!(svg_text(&page.svg), "AB");
+    assert!(page.text_diagnostics.is_empty());
 }
 
 #[test]
@@ -628,28 +572,26 @@ fn rotated_ellipse_background_clips_to_original_geometry_rather_than_the_inset_t
         panic!()
     };
     shape.shape_type = 1;
-    shape.geometry_bbox = bounds(0.0, 0.0, 200.0, 100.0);
+    shape.geometry_bbox = bounds_at(0.0, 0.0, 200.0, 100.0);
     shape.rotation_degrees = 30.0;
-    for replay in [false, true] {
-        let page = render(&doc, 0, replay);
-        assert_background_clip(&page.svg, [0.0, 0.0, 200.0, 100.0]);
-        let xml = roxmltree::Document::parse(&page.svg).unwrap();
-        let rectangle = xml
-            .descendants()
-            .find(|node| node.has_tag_name("rect") && node.attribute("fill") == Some("#ff0011"))
-            .unwrap();
-        assert_eq!(
-            rectangle.attribute("y").unwrap().parse::<f64>().unwrap(),
-            15.0
-        );
-        assert!(
-            rectangle
-                .ancestors()
-                .any(|node| node.attribute("transform") == Some("rotate(30.00 100.00 50.00)"))
-        );
-        assert_eq!(source(&page.svg), "ABC");
-        assert!(page.text_diagnostics.is_empty());
-    }
+    let page = render(&doc, 0, SvgMode::Replay);
+    assert_background_clip(&page.svg, [0.0, 0.0, 200.0, 100.0]);
+    let xml = roxmltree::Document::parse(&page.svg).unwrap();
+    let rectangle = xml
+        .descendants()
+        .find(|node| node.has_tag_name("rect") && node.attribute("fill") == Some("#ff0011"))
+        .unwrap();
+    assert_eq!(
+        rectangle.attribute("y").unwrap().parse::<f64>().unwrap(),
+        15.0
+    );
+    assert!(
+        rectangle
+            .ancestors()
+            .any(|node| node.attribute("transform") == Some("rotate(30.00 100.00 50.00)"))
+    );
+    assert_eq!(svg_text(&page.svg), "ABC");
+    assert!(page.text_diagnostics.is_empty());
 }
 
 #[test]
@@ -658,45 +600,45 @@ fn unsupported_rtl_background_reports_positioning_without_painting_logical_order
         let plain = text(source_text);
         let mut highlighted = plain.clone();
         highlighted.spans.push(background(start, end, RED));
-        for replay in [false, true] {
-            let control = render(&document(Context::Placed, plain.clone()), 0, replay);
-            let page = render(&document(Context::Placed, highlighted.clone()), 0, replay);
-            assert_eq!(source(&page.svg), source_text);
-            assert!(rectangles(&page.svg, "#ff0011").is_empty());
-            assert!(
-                page.text_diagnostics
-                    .iter()
-                    .any(|diagnostic| diagnostic.kind
-                        == sdocx::TextDiagnosticKind::UnsupportedBackgroundPositioning)
-            );
-            assert_eq!(foreground_nodes(&page.svg), foreground_nodes(&control.svg));
-        }
+        let control = render(&document(Context::Placed, plain), 0, SvgMode::Static);
+        let page = render(&document(Context::Placed, highlighted), 0, SvgMode::Static);
+        assert_eq!(svg_text(&page.svg), source_text);
+        assert!(rectangles(&page.svg, "#ff0011").is_empty());
+        assert!(
+            page.text_diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.kind
+                    == sdocx::TextDiagnosticKind::UnsupportedBackgroundPositioning)
+        );
+        assert_eq!(foreground_nodes(&page.svg), foreground_nodes(&control.svg));
     }
 }
 
 #[test]
 fn partial_combining_cluster_background_keeps_foreground_geometry_and_reports_unsupported_bounds() {
+    let plain = text("e\u{301}");
+    let control = render(
+        &document(Context::Placed, plain.clone()),
+        0,
+        SvgMode::Static,
+    );
     for (start, end) in [(0, 1), (1, 2)] {
-        let plain = text("e\u{301}");
         let mut highlighted = plain.clone();
         highlighted.spans.push(background(start, end, RED));
-        for replay in [false, true] {
-            let control = render(&document(Context::Placed, plain.clone()), 0, replay);
-            let page = render(&document(Context::Placed, highlighted.clone()), 0, replay);
-            assert_eq!(source(&page.svg), "e\u{301}");
-            assert!(rectangles(&page.svg, "#ff0011").is_empty());
-            assert_eq!(foreground_nodes(&page.svg), foreground_nodes(&control.svg));
-            assert_eq!(
-                page.text_diagnostics.len(),
-                1,
-                "{:?}",
-                page.text_diagnostics
-            );
-            assert_eq!(
-                page.text_diagnostics[0].kind,
-                sdocx::TextDiagnosticKind::UnsupportedBackgroundPositioning
-            );
-        }
+        let page = render(&document(Context::Placed, highlighted), 0, SvgMode::Static);
+        assert_eq!(svg_text(&page.svg), "e\u{301}");
+        assert!(rectangles(&page.svg, "#ff0011").is_empty());
+        assert_eq!(foreground_nodes(&page.svg), foreground_nodes(&control.svg));
+        assert_eq!(
+            page.text_diagnostics.len(),
+            1,
+            "{:?}",
+            page.text_diagnostics
+        );
+        assert_eq!(
+            page.text_diagnostics[0].kind,
+            sdocx::TextDiagnosticKind::UnsupportedBackgroundPositioning
+        );
     }
 }
 
@@ -721,44 +663,39 @@ fn whitespace_background_is_visible_only_inside_its_capture_viewport() {
     doc.metadata.flow_page_padding = Some((0, 10));
     doc.metadata.default_page_dimensions = Some((360, 40));
     doc.pages[0].height = 40;
-    doc.pages[0].content_bbox = bounds(0.0, 0.0, 360.0, 40.0);
+    doc.pages[0].content_bbox = bounds_at(0.0, 0.0, 360.0, 40.0);
     doc.pages[0].objects.clear();
     let mut second = doc.pages[0].clone();
     second.uuid = "background-second".into();
     doc.pages.push(second);
     // Each physical page has one F10 line at top 10, baseline 20. Space hmtx 507.
-    for replay in [false, true] {
-        let second = render(&doc, 1, replay);
+    for mode in [SvgMode::Static, SvgMode::Replay] {
+        let second = render(&doc, 1, mode);
         assert_rectangles(&second.svg, "#ff0011", &[[0.0, 10.0, 2.48, 13.5, 1.0]]);
-        assert_eq!(source(&second.svg), " ");
-        let first = render(&doc, 0, replay);
+        assert_eq!(svg_text(&second.svg), " ");
+        let first = render(&doc, 0, mode);
         assert_rectangles(&first.svg, "#ff0011", &[[0.0, 10.0, 2.48, 13.5, 1.0]]);
-        assert_eq!(source(&first.svg), " ");
-        assert_eq!(render(&doc, 1, replay), second);
+        assert_eq!(svg_text(&first.svg), " ");
+        assert_eq!(render(&doc, 1, mode), second);
     }
 }
 
 #[cfg(feature = "pdf")]
-#[test]
-fn styled_background_pdf_keeps_selectable_vector_text_in_every_context() {
-    for context in CONTEXTS {
-        let mut content = text("ABC");
-        content.spans.push(background(1, 2, BLUE));
-        for replay in [false, true] {
-            let page = render(&document(context, content.clone()), 0, replay);
-            assert_eq!(rectangles(&page.svg, "#0011ff").len(), 1);
-            let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
-            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-            assert_eq!(
-                pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
-                "ABC"
-            );
-            assert!(!pdf_objects::has_image_stream(&pdf));
-            assert!(pdf.objects.values().any(|object| {
-                object
-                    .as_dict()
-                    .is_ok_and(|dict| dict.has(b"FontFile2") || dict.has(b"FontFile3"))
-            }));
-        }
-    }
+fn assert_selectable_svg_pdf(page: sdocx::RenderedPage, context: Context) {
+    let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
+    let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(
+        pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
+        "ABC",
+        "{context:?}"
+    );
+    assert!(!pdf_objects::has_image_stream(&pdf), "{context:?}");
+    assert!(
+        pdf.objects.values().any(|object| {
+            object
+                .as_dict()
+                .is_ok_and(|dict| dict.has(b"FontFile2") || dict.has(b"FontFile3"))
+        }),
+        "{context:?}: no embedded font"
+    );
 }

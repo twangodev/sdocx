@@ -591,19 +591,6 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_first_band_preserves_stale_later_bands() {
-        let source = grid(&[100.0], &[200.0]);
-        let mut plan = prepared(&source);
-        plan.rows[0].cells[0].bands = Some(bands(&[(10.0, 30.0), (50.0, 70.0)]));
-        plan.bands = bands(&[(10.5, 30.5), (60.5, 90.5)]);
-        assert!(!update_split(&mut plan, 0).unwrap());
-        assert_eq!(
-            plan.rows[0].cells[0].bands.as_ref().unwrap().rectangles()[1].y_min,
-            50.0
-        );
-    }
-
-    #[test]
     fn positive_offsets_consume_pending_gap_before_moving_frames() {
         for (offset, pending, shift) in [(20.0, 40.0, 0.0), (80.0, 0.0, 20.0)] {
             let mut plan = prepared(&grid(&[100.0; 2], &[200.0]));

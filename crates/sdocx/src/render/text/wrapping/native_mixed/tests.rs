@@ -107,75 +107,6 @@ fn long_mixed_paragraph_retains_only_each_selected_line_and_later_source_offsets
 }
 
 #[test]
-fn object_feedback_uses_the_source_anchor_after_a_surrogate_pair() {
-    let fonts = FontBook::default();
-    let settings = TextSettings::resolved();
-    for prefix in ["", "😀\n"] {
-        let start = prefix.chars().count();
-        let anchor = prefix.encode_utf16().count() + 1;
-        let mut content = text(&format!("{prefix}A\u{fffc}"));
-        content.font_size = Some(17.0);
-        content
-            .object_spans
-            .push(image(anchor as i32, 1.0, ObjectSpanLayoutOption::Inline));
-        let styled = StyledText::new(&content, TextContext::Flow, settings);
-        let renderer = TextRenderer::new(settings, &fonts);
-        let end = styled.index.len();
-        let mut wrapper = ParagraphWrapper::new(
-            &styled,
-            start..end,
-            8.0,
-            RenderTheme::for_canvas(false),
-            None,
-            &renderer,
-            ObjectMeasurementContext::Frame,
-        )
-        .unwrap();
-        let mut slots =
-            NativeMixedSlots::new(&styled, start..end, &wrapper.items, &wrapper.allowed)
-                .unwrap()
-                .unwrap();
-        let mut supplied = slots.entries.to_vec();
-        for (entry, advance) in supplied.iter_mut().zip([3.0, 4.0]) {
-            entry.advance = advance;
-            entry.break_end_utf16 = Some(2);
-        }
-        slots.entries = NativeWrapEntries::new(supplied, Some(vec![false, true])).unwrap();
-        let MeasuredItem::Object { placement, .. } = &mut wrapper.items[1] else {
-            panic!("missing object")
-        };
-        placement.object.advance = 4.0;
-        let mut calls = Vec::new();
-        let selection = slots
-            .select(
-                &styled,
-                start..end,
-                [8.0, 8.0],
-                &mut wrapper.items,
-                &mut |placement| {
-                    calls.push(
-                        styled
-                            .index
-                            .char_to_utf16(placement.object.source.start)
-                            .unwrap() as usize,
-                    );
-                    placement.object.advance = 20.0;
-                },
-            )
-            .unwrap()
-            .unwrap();
-        assert_eq!(calls, [anchor]);
-        assert!(selection.encountered_object_metric);
-        assert_eq!(selection.end, end);
-        slots.entries.update_advance(1, 20.0).unwrap();
-        assert_eq!(
-            slots.block_width(&styled, start..selection.end).unwrap(),
-            23.0
-        );
-    }
-}
-
-#[test]
 fn production_mixed_slots_retain_combining_zeros_and_sdk_callback_state() {
     let mut content = text("x\u{327}\u{301}\u{fffc}A");
     content.font_size = Some(17.0);
@@ -196,12 +127,11 @@ fn production_mixed_slots_retain_combining_zeros_and_sdk_callback_state() {
         ObjectMeasurementContext::Frame,
     )
     .unwrap();
-    let slots = NativeMixedSlots::new(&styled, 0..5, &wrapper.items, &wrapper.allowed)
-        .unwrap()
-        .unwrap();
+    let slots = wrapper.native_mixed.as_ref().unwrap();
     assert_eq!(slots.entries.len(), 5);
     assert_eq!(slots.entries[1].advance.to_bits(), 0);
     assert_eq!(slots.entries[2].advance.to_bits(), 0);
+    let base_advance = slots.entries[0].advance;
     let mut calls = 0;
     let line = wrapper
         .candidate(100.0, |placement| {
@@ -213,11 +143,8 @@ fn production_mixed_slots_retain_combining_zeros_and_sdk_callback_state() {
     assert_eq!(calls, 1);
     assert_eq!(line.source, 0..5);
     assert!(line.native_mixed.is_some());
-    assert_eq!(line.objects[0].x, f64::from(slots.entries[0].advance));
-    assert_eq!(
-        line.placements[1].x,
-        f64::from(slots.entries[0].advance + 12.5)
-    );
+    assert_eq!(line.objects[0].x, f64::from(base_advance));
+    assert_eq!(line.placements[1].x, f64::from(base_advance + 12.5));
     wrapper.restore(line);
     assert_eq!(wrapper.items[1].advance(), 12.5);
 }
@@ -332,8 +259,10 @@ fn two_sdk_objects_keep_warm_mutations_and_separate_grouped_width_from_cursor() 
                     };
                 },
             )
+            .unwrap()
             .unwrap();
-        assert_eq!(selected.map(|selection| selection.end), Some(end));
+        assert_eq!(selected.end, end);
+        assert!(selected.encountered_object_metric);
         assert_eq!(
             callbacks,
             [

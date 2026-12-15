@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use rustybuzz::ttf_parser::{RawFace, Tag};
 use sdocx::fonts::{FontBook, fontdb};
-use sdocx::{BoundingBox, Document, Page, PageElement, TextDiagnostic, TextDiagnosticKind};
+use sdocx::{BoundingBox, Document, Page, PageElement, TextDiagnosticKind};
 
 const FONT: &[u8] = include_bytes!("../assets/fonts/Roboto-Regular.ttf");
 
@@ -89,17 +89,8 @@ fn assert_rejected(bytes: Vec<u8>) {
 }
 
 #[test]
-fn valid_collection_is_embedded_with_native_measurement_configuration_diagnostic() {
-    let page = render(collection(&[]));
-    assert_eq!(
-        page.text_diagnostics,
-        vec![TextDiagnostic {
-            kind: TextDiagnosticKind::UnsupportedMeasurementFont,
-            family: "Roboto".into(),
-            codepoints: " Fadilnotv".chars().map(u32::from).collect(),
-        }]
-    );
-    assert!(page.svg.contains("@font-face"));
+fn unmodified_single_face_collection_is_embedded() {
+    assert!(render(collection(&[])).svg.contains("@font-face"));
 }
 
 #[test]

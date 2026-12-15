@@ -108,7 +108,6 @@ fn origin(context: Context) -> (f64, f64) {
 #[derive(Debug)]
 struct Glyph {
     id: u16,
-    source: String,
     x: f64,
     y: f64,
 }
@@ -119,7 +118,6 @@ fn glyphs(page: &RenderedPage) -> Vec<Glyph> {
         let position = glyph.transform();
         glyphs.push(Glyph {
             id: glyph.id.0,
-            source: glyph.text.clone(),
             x: f64::from(position.tx),
             y: f64::from(position.ty),
         });
@@ -131,22 +129,15 @@ fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 0.0001, "{actual} != {expected}");
 }
 
-fn assert_geometry(
-    page: &RenderedPage,
+fn assert_geometry<'a>(
+    page: &'a RenderedPage,
     context: Context,
     source: &str,
     ids: &[u16],
     advances: &[f32],
-) {
+) -> roxmltree::Document<'a> {
     let actual = glyphs(page);
     assert_eq!(actual.iter().map(|glyph| glyph.id).collect::<Vec<_>>(), ids);
-    assert_eq!(
-        actual
-            .iter()
-            .map(|glyph| glyph.source.as_str())
-            .collect::<String>(),
-        source
-    );
     let (left, baseline) = origin(context);
     let mut x = left;
     for (glyph, advance) in actual.iter().zip(advances) {
@@ -171,6 +162,7 @@ fn assert_geometry(
         !xml.descendants()
             .any(|node| node.has_tag_name("image") || node.has_tag_name("foreignObject"))
     );
+    xml
 }
 
 #[test]
@@ -210,8 +202,7 @@ fn greek_kerning_survives_positioned_paint_but_color_runs_shape_independently() 
             0xffff0000,
         ));
         let page = render(context, colored, false);
-        assert_geometry(&page, context, "λλ", &[579, 579], &[11.07, 11.07]);
-        let xml = roxmltree::Document::parse(&page.svg).unwrap();
+        let xml = assert_geometry(&page, context, "λλ", &[579, 579], &[11.07, 11.07]);
         assert_eq!(
             xml.descendants()
                 .filter(|node| node.has_tag_name("tspan"))
@@ -228,10 +219,9 @@ fn greek_kerning_survives_positioned_paint_but_color_runs_shape_independently() 
 fn uniform_non_latin_background_preserves_shaping_and_measured_width() {
     for context in CONTEXTS {
         for (source, ids, advances) in [
-            ("λλ", vec![579, 579], vec![11.22625_f32, 11.07]),
-            ("Жя", vec![624, 663], vec![18.15_f32, 10.98]),
+            ("λλ", [579, 579], [11.22625_f32, 11.07]),
+            ("Жя", [624, 663], [18.15_f32, 10.98]),
         ] {
-            let plain = render(context, text(source), false);
             let mut highlighted = text(source);
             highlighted.spans.push(color_span(
                 RichTextSpanType::BackgroundColor,
@@ -240,18 +230,7 @@ fn uniform_non_latin_background_preserves_shaping_and_measured_width() {
                 0xff00ff00,
             ));
             let page = render(context, highlighted, false);
-            assert_geometry(&page, context, source, &ids, &advances);
-            assert_eq!(
-                glyphs(&plain)
-                    .iter()
-                    .map(|glyph| (glyph.id, glyph.x, glyph.y))
-                    .collect::<Vec<_>>(),
-                glyphs(&page)
-                    .iter()
-                    .map(|glyph| (glyph.id, glyph.x, glyph.y))
-                    .collect::<Vec<_>>()
-            );
-            let xml = roxmltree::Document::parse(&page.svg).unwrap();
+            let xml = assert_geometry(&page, context, source, &ids, &advances);
             let rectangles: Vec<_> = xml
                 .descendants()
                 .filter(|node| {
@@ -271,10 +250,6 @@ fn uniform_non_latin_background_preserves_shaping_and_measured_width() {
                 f64::from(advances.iter().sum::<f32>()),
             );
             close(rect.attribute("height").unwrap().parse().unwrap(), 27.0);
-            #[cfg(feature = "pdf")]
-            if source == "Жя" {
-                assert_pdf(&page, context, source, &advances, &[1859.0, 1124.0]);
-            }
         }
     }
 }

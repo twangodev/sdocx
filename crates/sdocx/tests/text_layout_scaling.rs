@@ -1,31 +1,18 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
 use std::time::Instant;
 
 use sdocx::fonts::FontBook;
 use sdocx::{
-    BoundingBox, Document, DocumentMetadata, Page, PageElement, RenderOptions, RichTextBox,
-    TextDiagnostic, TextDiagnosticKind, render_document_svg_with_fonts,
+    BoundingBox, Document, DocumentMetadata, Page, PageElement, RenderOptions, TextDiagnostic,
+    TextDiagnosticKind, render_document_svg_with_fonts,
 };
 
 fn document(source: &str) -> Document {
-    let text = RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
-        font_size: Some(17.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
-    };
+    let text = text_fixture::plain_text(source, BoundingBox::default(), 17.0);
     Document {
         pages: vec![Page {
             uuid: "text-layout-scaling".into(),

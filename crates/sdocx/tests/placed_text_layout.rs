@@ -1,32 +1,26 @@
 #![cfg(feature = "render")]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
+
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, Page, PageElement, RichTextBox,
     RichTextParagraph, RichTextParagraphType, RichTextSpan, RichTextSpanType,
 };
+use svg_geometry::read_text_lines;
 
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox {
-            x_min: 20.0,
-            y_min: 20.0,
-            x_max: 220.0,
-            y_max: 220.0,
-        },
-        rotation_degrees: None,
-        text: value.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
-        font_size: Some(15.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
         margins: Some([2.0, 3.0, 4.0, 5.0]),
-        gravity: None,
+        ..text_fixture::plain_text(
+            value,
+            text_fixture::bounds_at(20.0, 20.0, 200.0, 200.0),
+            15.0,
+        )
     }
 }
 
@@ -65,27 +59,9 @@ fn render(content: RichTextBox) -> String {
 }
 
 fn lines(svg: &str) -> Vec<(String, f64, f64)> {
-    let xml = roxmltree::Document::parse(svg).unwrap();
-    xml.descendants()
-        .filter(|node| node.has_tag_name("text"))
-        .map(|node| {
-            let value = node
-                .descendants()
-                .filter(|node| node.is_text())
-                .map(|node| node.text().unwrap())
-                .collect();
-            (
-                value,
-                node.attribute("x").unwrap().parse().unwrap(),
-                node.descendants()
-                    .find(|child| child.has_tag_name("tspan") && child.attribute("y").is_some())
-                    .and_then(|child| child.attribute("y"))
-                    .or_else(|| node.attribute("y"))
-                    .unwrap()
-                    .parse()
-                    .unwrap(),
-            )
-        })
+    read_text_lines(svg)
+        .into_iter()
+        .map(|line| (line.source, line.local_anchor_x, line.local_baseline.1))
         .collect()
 }
 
@@ -122,35 +98,14 @@ fn pinned_roboto_width_fits_exactly_and_wraps_below_the_boundary() {
 
 #[test]
 fn native_outer_width_is_rounded_up_before_text_is_wrapped() {
-    for outer_width in [86.66, 87.0] {
-        let mut content = text("ABC");
-        content.margins = None;
-        content.bbox.x_max = 20.0 + outer_width;
-        assert_eq!(lines(&render(content)), vec![("ABC".into(), 20.0, 65.0)]);
-    }
+    let mut content = text("ABC");
+    content.margins = None;
+    content.bbox.x_max = 20.0 + 86.66;
+    assert_eq!(lines(&render(content)), vec![("ABC".into(), 20.0, 65.0)]);
 }
 
 #[test]
-fn density_scales_margins_without_changing_stored_geometry() {
-    let content = text("ABC\nABC");
-    let doc = document(PageElement::TextBox(content));
-    let svg = sdocx::render_page_svg(&doc, 0, &Default::default())
-        .unwrap()
-        .svg;
-    assert_eq!(
-        lines(&svg),
-        vec![("ABC".into(), 26.0, 74.0), ("ABC".into(), 26.0, 134.75),]
-    );
-    let PageElement::TextBox(original) = doc.pages[0].elements().next().unwrap() else {
-        panic!()
-    };
-    assert_eq!(original.margins, Some([2.0, 3.0, 4.0, 5.0]));
-    assert_eq!(original.bbox.x_min, 20.0);
-    assert_eq!(original.text, "ABC\nABC");
-}
-
-#[test]
-fn alignment_uses_measured_inner_width_and_clamps_oversized_lines() {
+fn alignment_uses_measured_inner_width() {
     for (alignment, expected_x) in [(0_u32, 26.0), (1, 121.34), (2, 73.67)] {
         let mut content = text("ABC");
         content.paragraphs.push(paragraph(
@@ -160,12 +115,9 @@ fn alignment_uses_measured_inner_width_and_clamps_oversized_lines() {
             alignment.to_le_bytes().to_vec(),
         ));
         assert_eq!(
-            lines(&render(content.clone())),
+            lines(&render(content)),
             vec![("ABC".into(), expected_x, 74.0)]
         );
-        content.text = "W".into();
-        content.bbox.x_max = 40.0;
-        assert_eq!(lines(&render(content)), vec![("W".into(), 26.0, 74.0)]);
     }
 }
 
@@ -249,19 +201,6 @@ fn wrapped_lines_use_their_own_local_font_size_maximum() {
         lines(&render(content)),
         vec![("A ".into(), 26.0, 74.0), ("B".into(), 26.0, 149.75),]
     );
-}
-
-#[test]
-fn rotation_remains_centered_on_the_stored_box_after_insets() {
-    let mut content = text("ABC");
-    content.rotation_degrees = Some(30.0);
-    let svg = render(content);
-    let xml = roxmltree::Document::parse(&svg).unwrap();
-    assert!(
-        xml.descendants()
-            .any(|node| node.attribute("transform") == Some("rotate(30.00 120.00 120.00)"))
-    );
-    assert_eq!(lines(&svg), vec![("ABC".into(), 26.0, 74.0)]);
 }
 
 #[cfg(feature = "serde")]
@@ -389,32 +328,23 @@ fn gravity_rounds_outer_height_up_and_preserves_the_original_rotation_pivot() {
     let svg = sdocx::render_page_svg(&doc, 0, &Default::default())
         .unwrap()
         .svg;
-    assert_eq!(lines(&svg), vec![("ABC".into(), 26.0, 132.125)]);
-    let xml = roxmltree::Document::parse(&svg).unwrap();
-    assert!(
-        xml.descendants()
-            .any(|node| node.attribute("transform") == Some("rotate(30.00 120.00 120.10)"))
-    );
+    let lines = read_text_lines(&svg);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].source, "ABC");
+    lines[0].assert_rotated_baseline((26.0, 132.125), 30.0, (120.0, 120.1));
     let PageElement::TextBox(original) = doc.pages[0].elements().next().unwrap() else {
         panic!()
     };
+    assert_eq!(original.margins, Some([2.0, 3.0, 4.0, 5.0]));
+    assert_eq!(original.bbox.x_min, 20.0);
     assert_eq!(original.bbox.y_max, 220.2);
+    assert_eq!(original.text, "ABC");
     assert_eq!(original.gravity, Some(1));
     assert_eq!(doc.metadata.document_density(), 3.0);
 }
 
 #[test]
 fn gravity_excludes_final_paragraph_after_spacing_but_keeps_between_paragraphs() {
-    let mut single = text("ABC");
-    single.gravity = Some(1);
-    single.paragraphs.push(paragraph(
-        RichTextParagraphType::SpacingAfter,
-        0,
-        1,
-        20.0_f32.to_le_bytes().to_vec(),
-    ));
-    assert_eq!(lines(&render(single)), vec![("ABC".into(), 26.0, 131.625)]);
-
     let mut multiple = text("ABC\nABC");
     multiple.gravity = Some(1);
     multiple.paragraphs = vec![

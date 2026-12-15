@@ -1,19 +1,16 @@
-#![cfg(feature = "render")]
-
 #[cfg(feature = "pdf")]
-#[path = "support/pdf_objects.rs"]
-mod pdf_objects;
+use super::pdf_objects;
+use super::render_page::preview_and_replay;
+use super::text_fixture::{closed_span as span, font_name};
 
-#[path = "support/list_marker.rs"]
-mod list_marker;
+use super::list_marker;
 
-#[path = "support/svg_geometry.rs"]
-mod svg_geometry;
+use super::svg_geometry;
 use svg_geometry::svg_position;
 
 use sdocx::{
     BoundingBox, Document, PageElement, RichTextBox, RichTextParagraph, RichTextParagraphType,
-    RichTextSpan, RichTextSpanType,
+    RichTextSpanType,
 };
 
 fn document(kind: u32, number: u32, initial: u32, width: u32) -> Document {
@@ -33,14 +30,6 @@ fn content(doc: &mut Document) -> &mut RichTextBox {
         panic!()
     };
     content
-}
-
-fn modes(doc: &Document) -> [sdocx::RenderedPage; 2] {
-    let layout = sdocx::layout_document(doc);
-    [
-        sdocx::render_layout_page_svg(doc, &layout, 0, &Default::default()).unwrap(),
-        sdocx::render_layout_page_replay_svg(doc, &layout, 0, &Default::default()).unwrap(),
-    ]
 }
 
 fn node_source(node: roxmltree::Node<'_, '_>) -> String {
@@ -104,7 +93,7 @@ fn numbered_marker_strings_follow_native_start_rollover_and_conversion_rules() {
         (7, 3999, 1, "mmmcmxcix."),
         (7, 4000, 1, "mmmm."),
     ] {
-        for page in modes(&document(kind, number, initial, 360)) {
+        for page in preview_and_replay(&document(kind, number, initial, 360)) {
             assert_eq!(source(&page.svg), format!("{marker}item"));
             let xml = roxmltree::Document::parse(&page.svg).unwrap();
             assert!(
@@ -139,7 +128,7 @@ fn numeric_reservations_and_retained_glyphs_use_pinned_default_face_metrics() {
             let expected_body_x = svg_decimal(
                 10.0 + f64::from(advances.iter().sum::<f32>()) + logical_gap * gap_scale,
             );
-            for page in modes(&document(kind, number, initial, width)) {
+            for page in preview_and_replay(&document(kind, number, initial, width)) {
                 let xml = roxmltree::Document::parse(&page.svg).unwrap();
                 let marker_node = xml
                     .descendants()
@@ -190,16 +179,6 @@ fn numeric_reservations_and_retained_glyphs_use_pinned_default_face_metrics() {
     }
 }
 
-fn font_span(kind: RichTextSpanType, start: u32, end: u32, payload: Vec<u8>) -> RichTextSpan {
-    RichTextSpan {
-        kind,
-        start_utf16: start,
-        end_utf16: end,
-        interval_type: sdocx::SpanIntervalType::from(1),
-        payload,
-    }
-}
-
 #[test]
 fn markers_use_first_content_size_with_one_delta_and_ignore_parent_face_styles() {
     let fonts = sdocx::fonts::FontBook::default();
@@ -215,31 +194,11 @@ fn markers_use_first_content_size_with_one_delta_and_ignore_parent_face_styles()
         let text = content(&mut doc);
         text.text = "AB".into();
         text.spans = vec![
-            font_span(
-                RichTextSpanType::FontSize,
-                0,
-                1,
-                10_f32.to_le_bytes().to_vec(),
-            ),
-            font_span(
-                RichTextSpanType::FontSize,
-                1,
-                2,
-                20_f32.to_le_bytes().to_vec(),
-            ),
-            font_span(
-                RichTextSpanType::FontName,
-                0,
-                2,
-                [
-                    vec![0; 8],
-                    12_u16.to_le_bytes().to_vec(),
-                    b"Roboto Mono\0".to_vec(),
-                ]
-                .concat(),
-            ),
-            font_span(RichTextSpanType::Bold, 0, 2, vec![1, 0]),
-            font_span(RichTextSpanType::Italic, 0, 2, vec![1, 0]),
+            span(RichTextSpanType::FontSize, 0, 1, &10_f32.to_le_bytes()),
+            span(RichTextSpanType::FontSize, 1, 2, &20_f32.to_le_bytes()),
+            font_name(0, 2, "Roboto Mono"),
+            span(RichTextSpanType::Bold, 0, 2, &[1, 0]),
+            span(RichTextSpanType::Italic, 0, 2, &[1, 0]),
         ];
         let expected_body_x = svg_decimal(
             10.0 + f64::from(
@@ -248,7 +207,7 @@ fn markers_use_first_content_size_with_one_delta_and_ignore_parent_face_styles()
                     .sum::<f32>(),
             ) + 9.0 * f64::from(width / 360),
         );
-        for page in modes(&doc) {
+        for page in preview_and_replay(&doc) {
             let xml = roxmltree::Document::parse(&page.svg).unwrap();
             let marker = xml
                 .descendants()
@@ -301,7 +260,7 @@ fn markers_use_first_content_size_with_one_delta_and_ignore_parent_face_styles()
 
 #[test]
 fn oversized_roman_markers_report_measurement_failure_without_losing_body() {
-    for page in modes(&document(7, i32::MAX as u32, 1, 360)) {
+    for page in preview_and_replay(&document(7, i32::MAX as u32, 1, 360)) {
         assert_eq!(source(&page.svg), "item");
         assert_eq!(page.text_diagnostics.len(), 1);
         assert_eq!(
@@ -321,26 +280,11 @@ fn marker_size_skips_the_retained_linefeed_and_uses_the_first_content_span() {
     text.paragraphs[0].start_paragraph = 1;
     text.paragraphs[0].end_paragraph = 2;
     text.spans = vec![
-        font_span(
-            RichTextSpanType::FontSize,
-            0,
-            1,
-            40_f32.to_le_bytes().to_vec(),
-        ),
-        font_span(
-            RichTextSpanType::FontSize,
-            1,
-            2,
-            10_f32.to_le_bytes().to_vec(),
-        ),
-        font_span(
-            RichTextSpanType::FontSize,
-            2,
-            3,
-            20_f32.to_le_bytes().to_vec(),
-        ),
+        span(RichTextSpanType::FontSize, 0, 1, &40_f32.to_le_bytes()),
+        span(RichTextSpanType::FontSize, 1, 2, &10_f32.to_le_bytes()),
+        span(RichTextSpanType::FontSize, 2, 3, &20_f32.to_le_bytes()),
     ];
-    for page in modes(&doc) {
+    for page in preview_and_replay(&doc) {
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
         let marker = xml
             .descendants()
@@ -372,7 +316,7 @@ fn fractional_marker_width_is_ceiled_for_its_child_and_reserved_before_body_wrap
     let advance = f64::from(native_marker_advances("1.", 20.0).iter().sum::<f32>());
     assert_ne!(advance, advance.floor());
     let body_x = svg_decimal(10.0 + advance + 9.0);
-    for page in modes(&doc) {
+    for page in preview_and_replay(&doc) {
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
         let lines: Vec<_> = xml
             .descendants()
@@ -394,8 +338,9 @@ fn fractional_marker_width_is_ceiled_for_its_child_and_reserved_before_body_wrap
 
 #[test]
 fn numeric_children_center_on_mixed_object_lines_and_explicit_pixel_spacing() {
-    let face = rustybuzz::Face::from_slice(include_bytes!("../assets/fonts/Roboto-Regular.ttf"), 0)
-        .unwrap();
+    let face =
+        rustybuzz::Face::from_slice(include_bytes!("../../assets/fonts/Roboto-Regular.ttf"), 0)
+            .unwrap();
     assert_eq!(face.units_per_em(), 2048);
     assert_eq!(face.capital_height(), Some(1456));
     let cap_ratio = 1456.0_f32 / 2048.0;
@@ -445,7 +390,7 @@ fn numeric_children_center_on_mixed_object_lines_and_explicit_pixel_spacing() {
             layout_option: sdocx::ObjectSpanLayoutOption::Inline,
             layout_constraint: sdocx::ObjectSpanLayoutConstraint::Normal,
         });
-        for page in modes(&doc) {
+        for page in preview_and_replay(&doc) {
             let xml = roxmltree::Document::parse(&page.svg).unwrap();
             let marker = xml
                 .descendants()
@@ -487,7 +432,7 @@ fn numbered_exports_keep_marker_and_body_selectable_without_raster_objects() {
         (7, 3999, "mmmcmxcix."),
     ] {
         let doc = document(kind, number, 1, 1080);
-        let page = modes(&doc).into_iter().next().unwrap();
+        let page = sdocx::render_page_svg(&doc, 0, &Default::default()).unwrap();
         let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
         assert_eq!(

@@ -1,5 +1,3 @@
-#![cfg(feature = "pdf")]
-
 #[path = "support/text_fixture.rs"]
 mod text_fixture;
 

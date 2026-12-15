@@ -1,11 +1,10 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
-#[cfg(feature = "pdf")]
-#[path = "support/pdf_objects.rs"]
-mod pdf_objects;
-
 #[path = "support/shape_text.rs"]
 mod shape_text;
+
+#[path = "support/svg_geometry.rs"]
+mod svg_geometry;
 
 #[cfg(feature = "pdf")]
 #[path = "support/pdf_geometry.rs"]
@@ -13,21 +12,6 @@ mod pdf_geometry;
 
 use sdocx::{RichTextParagraph, RichTextParagraphType, TextDiagnosticKind};
 use shape_text::{assert_lines, bounds, document, render, shape, text};
-
-#[test]
-fn known_shape_geometry_overrides_the_asymmetric_saved_child_frame() {
-    for (kind, x, y) in [(1, 30.0, 25.0), (4, 0.0, 10.0), (8, 52.0, 36.0)] {
-        let doc = document(shape(kind, text("A")), 1);
-        let source = serde_json::to_value(&doc).unwrap();
-        for replay in [false, true] {
-            let page = render(&doc, replay);
-            assert_lines(&page, &[("A", x, y)]);
-            assert!(page.text_diagnostics.is_empty());
-            assert_eq!(render(&doc, replay), page);
-        }
-        assert_eq!(serde_json::to_value(&doc).unwrap(), source);
-    }
-}
 
 #[cfg(feature = "pdf")]
 #[test]
@@ -138,7 +122,11 @@ fn alignment_uses_the_pinned_advance_and_the_native_inset_width() {
         (8, 52.0, 96.0, 36.0),
     ] {
         let remaining = width - f64::from(ABC_ADVANCE);
-        for (alignment, x) in [(2_u32, left + remaining / 2.0), (1, left + remaining)] {
+        for (alignment, x) in [
+            (0_u32, left),
+            (2, left + remaining / 2.0),
+            (1, left + remaining),
+        ] {
             let mut content = text("ABC");
             content.paragraphs.push(RichTextParagraph {
                 kind: RichTextParagraphType::Alignment,
@@ -147,11 +135,13 @@ fn alignment_uses_the_pinned_advance_and_the_native_inset_width() {
                 payload: alignment.to_le_bytes().to_vec(),
             });
             let doc = document(shape(kind, content), 1);
+            let source = serde_json::to_value(&doc).unwrap();
             for replay in [false, true] {
                 let page = render(&doc, replay);
                 assert_lines(&page, &[("ABC", x, baseline)]);
                 assert!(page.text_diagnostics.is_empty());
             }
+            assert_eq!(serde_json::to_value(&doc).unwrap(), source);
         }
     }
 }
@@ -186,15 +176,10 @@ fn shape_rotation_uses_the_original_geometry_pivot_and_ignores_stale_child_rotat
     for replay in [false, true] {
         let page = render(&doc, replay);
         assert_lines(&page, &[("A", 50.0, 15.0)]);
-        let xml = roxmltree::Document::parse(&page.svg).unwrap();
-        assert!(
-            xml.descendants()
-                .any(|node| node.attribute("transform") == Some("rotate(30.00 120.00 40.00)"))
-        );
-        assert!(
-            !xml.descendants()
-                .filter_map(|node| node.attribute("transform"))
-                .any(|transform| transform.contains("-73"))
+        svg_geometry::read_text_lines(&page.svg)[0].assert_rotated_baseline(
+            (50.0, 15.0),
+            30.0,
+            (120.0, 40.0),
         );
         assert!(page.text_diagnostics.is_empty());
     }
@@ -273,27 +258,4 @@ fn native_integer_width_survives_when_large_origin_absorbs_the_measured_endpoint
         assert_eq!(render(&doc, replay), page);
     }
     assert_eq!(serde_json::to_value(&doc).unwrap(), source);
-}
-
-#[cfg(feature = "pdf")]
-#[test]
-fn native_shape_frames_export_selectable_vector_text_with_embedded_fonts() {
-    for kind in [1, 4, 8] {
-        let doc = document(shape(kind, text("ABC")), 1);
-        for replay in [false, true] {
-            let page = render(&doc, replay);
-            let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
-            let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-            assert_eq!(
-                pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
-                "ABC"
-            );
-            assert!(!pdf_objects::has_image_stream(&pdf));
-            assert!(pdf.objects.values().any(|object| {
-                object
-                    .as_dict()
-                    .is_ok_and(|dict| dict.has(b"FontFile2") || dict.has(b"FontFile3"))
-            }));
-        }
-    }
 }

@@ -51,26 +51,15 @@ fn top_layer_marker_is_one_darken_batch_after_text() {
     page.objects = vec![marker(false, 10.).into(), marker(true, 40.).into()];
     page.objects.push(
         PageElement::TextBox(RichTextBox {
-            text_area_type: None,
             bbox: BoundingBox {
                 x_min: 4.,
                 y_min: 4.,
                 x_max: 80.,
                 y_max: 40.,
             },
-            rotation_degrees: None,
-            text: "under the highlighter".into(),
             color: Some(Color { r: 0, g: 0, b: 0 }),
-            highlight_color: None,
-            underline: false,
             font_size: Some(12.),
-            runs: Vec::new(),
-            spans: Vec::new(),
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..crate::render::tests::plain_text("under the highlighter")
         })
         .into(),
     );

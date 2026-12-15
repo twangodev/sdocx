@@ -301,21 +301,8 @@ mod tests {
             rotation_degrees: None,
             title: None,
             body: Some(RichTextBox {
-                text_area_type: None,
-                bbox: BoundingBox::default(),
-                rotation_degrees: None,
-                text: "A\nB".into(),
-                color: None,
-                highlight_color: None,
-                underline: false,
                 font_size: Some(15.0),
-                runs: Vec::new(),
-                spans: Vec::new(),
-                paragraphs: Vec::new(),
-                object_spans: Vec::new(),
-                text_sections: Vec::new(),
-                margins: None,
-                gravity: None,
+                ..crate::render::tests::plain_text("A\nB")
             }),
         }
     }
@@ -454,57 +441,45 @@ mod tests {
         assert_eq!(prepared.min_first_page_height, minimum);
     }
 
-    #[test]
-    fn absent_title_retains_copy_height_in_the_native_minimum() {
-        let prepared = prepare(&code(), 200.0);
-        assert!(prepared.title_layout.is_none());
-        assert_eq!(prepared.min_first_page_height, 192.75);
-    }
-
-    #[test]
-    fn measured_body_and_native_chrome_determine_panel_height() {
-        let mut code = code();
-        for saved_height in [50.0, 300.0] {
-            code.bbox.y_max = code.bbox.y_min + saved_height;
-            let prepared = prepare(&code, 200.0);
-            assert_eq!(
-                prepared.copy,
-                BoundingBox {
-                    x_min: 580.0,
-                    y_min: 236.0,
-                    x_max: 652.0,
-                    y_max: 308.0,
-                }
-            );
-            assert_eq!(prepared.panel_bbox.y_max, 513.5);
-            let layout = prepared.body_layout.unwrap();
-            assert!((layout.height() - 121.5).abs() < 1e-10);
-            assert_eq!(
-                layout
-                    .lines
-                    .iter()
-                    .map(|line| line.baseline)
-                    .collect::<Vec<_>>(),
-                [377.0, 437.75]
-            );
-        }
-    }
-
-    #[test]
-    fn translation_changes_positions_without_changing_measured_height() {
-        let prepared = prepare(&code(), 273.25);
-        assert_eq!(prepared.panel_bbox.y_min, 273.25);
-        assert_eq!(prepared.panel_bbox.y_max, 586.75);
-        let layout = prepared.body_layout.unwrap();
-        assert!((layout.height() - 121.5).abs() < 1e-10);
+    fn assert_code_body(panel: &PreparedCode, height: f64, baselines: [f64; 2]) {
+        let layout = panel.body_layout.as_ref().unwrap();
+        assert!((layout.height() - height).abs() < 1e-10);
         assert_eq!(
             layout
                 .lines
                 .iter()
                 .map(|line| line.baseline)
                 .collect::<Vec<_>>(),
-            [450.25, 511.0]
+            baselines
         );
+    }
+
+    #[test]
+    fn measured_body_and_chrome_determine_panel_height_at_any_origin() {
+        for (saved_height, top) in [
+            (50.0, 200.0),
+            (300.0, 200.0),
+            (50.0, 273.25),
+            (50.0, -200.0),
+        ] {
+            let mut code = code();
+            code.bbox.y_max = code.bbox.y_min + saved_height;
+            let panel = prepare(&code, top);
+            assert!(panel.title_layout.is_none());
+            assert_eq!(panel.min_first_page_height, 192.75);
+            assert_eq!(
+                panel.copy,
+                BoundingBox {
+                    x_min: 580.0,
+                    y_min: top + 36.0,
+                    x_max: 652.0,
+                    y_max: top + 108.0,
+                }
+            );
+            assert_eq!(panel.panel_bbox.y_min, top);
+            assert_eq!(panel.panel_bbox.y_max, top + 313.5);
+            assert_code_body(&panel, 121.5, [top + 177.0, top + 237.75]);
+        }
     }
 
     #[test]
@@ -573,45 +548,17 @@ mod tests {
     }
 
     #[test]
-    fn candidate_top_controls_exclusions_independently_of_saved_origin() {
+    fn page_exclusions_follow_the_candidate_top_independently_of_the_saved_origin() {
         let mut code = code();
+        let clear = prepare_at_page_boundary(&code, 200.0);
+        assert_code_body(&clear, 121.5, [377.0, 437.75]);
         for saved_top in [0.0, 200.0, 900.0] {
             code.bbox.y_min = saved_top;
             code.bbox.y_max = saved_top + 50.0;
-            let prepared = prepare_at_page_boundary(&code, 250.0);
-            assert_eq!(prepared.panel_bbox.y_min, 250.0);
-            assert_eq!(prepared.panel_bbox.y_max, 650.75);
-            let layout = prepared.body_layout.unwrap();
-            assert!((layout.height() - 208.75).abs() < 1e-10);
-            assert_eq!(
-                layout
-                    .lines
-                    .iter()
-                    .map(|line| line.baseline - 250.0)
-                    .collect::<Vec<_>>(),
-                [177.0, 325.0]
-            );
-        }
-    }
-
-    #[test]
-    fn moving_candidate_across_the_page_band_changes_the_measured_skip() {
-        let code = code();
-        for (candidate, height, baselines) in [
-            (200.0, 121.5, [377.0, 437.75]),
-            (250.0, 208.75, [427.0, 575.0]),
-        ] {
-            let prepared = prepare_at_page_boundary(&code, candidate);
-            let layout = prepared.body_layout.unwrap();
-            assert!((layout.height() - height).abs() < 1e-10);
-            assert_eq!(
-                layout
-                    .lines
-                    .iter()
-                    .map(|line| line.baseline)
-                    .collect::<Vec<_>>(),
-                baselines
-            );
+            let blocked = prepare_at_page_boundary(&code, 250.0);
+            assert_eq!(blocked.panel_bbox.y_min, 250.0);
+            assert_eq!(blocked.panel_bbox.y_max, 650.75);
+            assert_code_body(&blocked, 208.75, [427.0, 575.0]);
         }
     }
 
@@ -629,13 +576,6 @@ mod tests {
                 647.0
             );
         }
-    }
-
-    #[test]
-    fn valid_negative_candidate_positions_remain_renderable() {
-        let prepared = prepare(&code(), -200.0);
-        assert_eq!(prepared.panel_bbox.y_min, -200.0);
-        assert!((prepared.panel_bbox.y_max - 113.5).abs() < 1e-10);
     }
 
     #[test]

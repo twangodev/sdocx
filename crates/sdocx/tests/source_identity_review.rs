@@ -1,5 +1,3 @@
-#![cfg(feature = "serde")]
-
 #[path = "support/text_fixture.rs"]
 mod text_fixture;
 

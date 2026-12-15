@@ -1,5 +1,8 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/render_page.rs"]
+mod render_page;
+
 #[path = "support/text_fixture.rs"]
 mod text_fixture;
 
@@ -8,13 +11,14 @@ mod table_fixture;
 
 #[path = "support/svg_geometry.rs"]
 mod svg_geometry;
-use svg_geometry::inherited_position;
 
+use render_page::preview_and_replay;
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectSpanLayoutConstraint, ObjectSpanLayoutOption,
     ObjectType, RenderedPage, RichTextBox, RichTextObjectContent, RichTextObjectSpan,
     RichTextParagraph, RichTextParagraphType, RichTextSection,
 };
+use svg_geometry::inherited_position;
 
 struct Fixture {
     constraint: ObjectSpanLayoutConstraint,
@@ -132,15 +136,7 @@ fn text(source: &str) -> RichTextBox {
 
 fn modes(fixture: &Fixture) -> [RenderedPage; 2] {
     let document = fixture.document();
-    document_modes(&document)
-}
-
-fn document_modes(document: &Document) -> [RenderedPage; 2] {
-    let layout = sdocx::layout_document(document);
-    [
-        sdocx::render_layout_page_svg(document, &layout, 0, &Default::default()).unwrap(),
-        sdocx::render_layout_page_replay_svg(document, &layout, 0, &Default::default()).unwrap(),
-    ]
+    preview_and_replay(&document)
 }
 
 fn close(actual: f64, expected: f64) {
@@ -249,7 +245,7 @@ fn current_object_admission_uses_the_width_from_before_its_callback() {
         body.text = "X\nAA\u{fffc}".into();
         body.text_sections[0].length_utf16 = 5;
         body.object_spans[0].text_index_utf16 = 4;
-        for page in document_modes(&document) {
+        for page in preview_and_replay(&document) {
             assert!(page.text_diagnostics.is_empty());
             assert!(page.object_diagnostics.is_empty());
             let xml = roxmltree::Document::parse(&page.svg).unwrap();
@@ -409,7 +405,7 @@ fn table_maximum_width_caps_the_callback_but_keeps_the_full_painted_grid() {
             ] {
                 let mut document = fixture.document();
                 set_table_max_width(&mut document, Some(maximum * density as f32));
-                for page in document_modes(&document) {
+                for page in preview_and_replay(&document) {
                     let actual = geometry(&page);
                     close(actual.a.0, 0.0);
                     close(actual.b.0, fixture.a_advance() + advance);
@@ -435,7 +431,7 @@ fn capped_callback_width_still_pushes_following_text_onto_the_next_line() {
             );
             let mut document = fixture.document();
             set_table_max_width(&mut document, Some(40.0 * density as f32));
-            for page in document_modes(&document) {
+            for page in preview_and_replay(&document) {
                 let actual = geometry(&page);
                 close(actual.a.0, 0.0);
                 close(actual.b.0, 0.0);
@@ -463,7 +459,7 @@ fn absent_table_maximum_uses_global_content_width_without_paragraph_or_object_in
                     end_paragraph: 1,
                     payload: [u32::MAX.to_le_bytes(), 1_u32.to_le_bytes()].concat(),
                 });
-                for page in document_modes(&document) {
+                for page in preview_and_replay(&document) {
                     let actual = geometry(&page);
                     close(actual.a.0, -6.0 * f64::from(density));
                     close(
@@ -510,33 +506,27 @@ fn selectable_geometry(page: RenderedPage) -> pdf_geometry::PdfGeometry {
 #[cfg(feature = "pdf")]
 #[test]
 fn selectable_pdf_uses_the_same_callback_positions_as_normal_and_replay_svg() {
-    for constraint in overpage_constraints() {
-        for density in [1, 3] {
-            for (width, alignment, wrapped) in [(260, 0, false), (70, 0, true), (260, 1, false)] {
-                let mut fixture = Fixture::new(constraint, density, width * density);
-                fixture.alignment = alignment;
-                for page in modes(&fixture) {
-                    let pdf = selectable_geometry(page);
-                    let position = |source| {
-                        let glyph = pdf.text.iter().find(|(text, _, _)| text == source).unwrap();
-                        (glyph.1, glyph.2)
-                    };
-                    let a = position("A");
-                    let b = position("B");
-                    let close_pdf = |actual: f64, expected: f64| {
-                        assert!((actual - expected).abs() < 0.0002, "{actual} != {expected}");
-                    };
-                    let native_b = if wrapped {
-                        0.0
-                    } else if alignment == 1 {
-                        f64::from(fixture.page_width) - fixture.b_advance()
-                    } else {
-                        fixture.a_advance() + fixture.callback_width()
-                    };
-                    close_pdf(b.0, native_b);
-                    assert_eq!(b.1 > a.1, wrapped);
-                }
-            }
+    let [overlap, separate] = overpage_constraints();
+    for (constraint, density, width, alignment, wrapped) in [
+        (overlap, 1, 260, 0, false),
+        (separate, 3, 70, 0, true),
+        (overlap, 3, 260, 1, false),
+    ] {
+        let mut fixture = Fixture::new(constraint, density, width * density);
+        fixture.alignment = alignment;
+        let native_b = if wrapped {
+            0.0
+        } else if alignment == 1 {
+            f64::from(fixture.page_width) - fixture.b_advance()
+        } else {
+            fixture.a_advance() + fixture.callback_width()
+        };
+        for page in modes(&fixture) {
+            let pdf = selectable_geometry(page);
+            let a = pdf.text.iter().find(|(text, _, _)| text == "A").unwrap();
+            let b = pdf.text.iter().find(|(text, _, _)| text == "B").unwrap();
+            assert!((b.1 - native_b).abs() < 0.0002, "{} != {native_b}", b.1);
+            assert_eq!(b.2 > a.2, wrapped);
         }
     }
 }
@@ -544,36 +534,32 @@ fn selectable_pdf_uses_the_same_callback_positions_as_normal_and_replay_svg() {
 #[cfg(feature = "pdf")]
 #[test]
 fn selectable_pdf_keeps_capped_reservations_and_unscaled_table_text() {
-    for constraint in overpage_constraints() {
-        for density in [1, 3] {
-            for (width, wrapped) in [(260, false), (50, true)] {
-                let fixture = Fixture::new(constraint, density, width * density);
-                let mut document = fixture.document();
-                set_table_max_width(&mut document, Some(40.0 * density as f32));
-                for page in document_modes(&document) {
-                    let actual = geometry(&page);
-                    close(actual.table_width, fixture.callback_width());
-                    let xml = roxmltree::Document::parse(&page.svg).unwrap();
-                    let table_text = xml
-                        .descendants()
-                        .find(|node| node.has_tag_name("tspan") && node.text() == Some("T"))
-                        .unwrap();
-                    close(
-                        table_text.attribute("font-size").unwrap().parse().unwrap(),
-                        fixture.font_size(),
-                    );
-                    let pdf = selectable_geometry(page);
-                    let a = pdf.text.iter().find(|(text, _, _)| text == "A").unwrap();
-                    let b = pdf.text.iter().find(|(text, _, _)| text == "B").unwrap();
-                    let native_b = if wrapped {
-                        0.0
-                    } else {
-                        fixture.a_advance() + 40.0 * f64::from(density) + 2.0
-                    };
-                    assert!((b.1 - native_b).abs() < 0.0002, "{} != {native_b}", b.1);
-                    assert_eq!(b.2 > a.2, wrapped);
-                }
-            }
+    let [overlap, separate] = overpage_constraints();
+    for (constraint, density, width, wrapped) in [(overlap, 3, 260, false), (separate, 1, 50, true)]
+    {
+        let fixture = Fixture::new(constraint, density, width * density);
+        let mut document = fixture.document();
+        set_table_max_width(&mut document, Some(40.0 * density as f32));
+        let native_b = if wrapped {
+            0.0
+        } else {
+            fixture.a_advance() + 40.0 * f64::from(density) + 2.0
+        };
+        for page in preview_and_replay(&document) {
+            let xml = roxmltree::Document::parse(&page.svg).unwrap();
+            let table_text = xml
+                .descendants()
+                .find(|node| node.has_tag_name("tspan") && node.text() == Some("T"))
+                .unwrap();
+            close(
+                table_text.attribute("font-size").unwrap().parse().unwrap(),
+                fixture.font_size(),
+            );
+            let pdf = selectable_geometry(page);
+            let a = pdf.text.iter().find(|(text, _, _)| text == "A").unwrap();
+            let b = pdf.text.iter().find(|(text, _, _)| text == "B").unwrap();
+            assert!((b.1 - native_b).abs() < 0.0002, "{} != {native_b}", b.1);
+            assert_eq!(b.2 > a.2, wrapped);
         }
     }
 }

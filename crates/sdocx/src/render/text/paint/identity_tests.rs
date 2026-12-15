@@ -4,7 +4,7 @@ use super::*;
 use crate::fonts::FontBook;
 use crate::render::text::{ObjectMeasurementContext, TextContext, TextSettings, wrap_paragraph};
 use crate::render::vector::Svg;
-use crate::{BoundingBox, RichTextBox, RichTextSpan, RichTextSpanType, SpanIntervalType};
+use crate::{RichTextBox, RichTextSpan, RichTextSpanType, SpanIntervalType};
 
 #[derive(Debug, PartialEq)]
 struct RetainedGlyph {
@@ -34,21 +34,8 @@ impl RetainedLine {
 
 fn text_box(source: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: source.into(),
-        color: None,
-        highlight_color: None,
-        underline: false,
         font_size: Some(45.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..crate::render::tests::plain_text(source)
     }
 }
 

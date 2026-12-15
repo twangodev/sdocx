@@ -1,45 +1,31 @@
 #![cfg(all(feature = "render", feature = "serde"))]
 
+#[path = "support/text_fixture.rs"]
+mod text_fixture;
+
+#[path = "support/render_page.rs"]
+mod render_page;
+
 #[path = "support/table_fixture.rs"]
 mod table_fixture;
 
 #[path = "support/svg_geometry.rs"]
 mod svg_geometry;
-use svg_geometry::{node_or_parent_number, svg_position};
 
 use base64::Engine;
+use render_page::preview_and_replay;
 use sdocx::{
     BoundingBox, Color, Document, DocumentMetadata, MediaAsset, ObjectSpanLayoutConstraint,
-    ObjectSpanLayoutOption, ObjectType, Page, PageElement, PlacedImage, RenderedPage, RichTextBox,
+    ObjectSpanLayoutOption, ObjectType, Page, PageElement, PlacedImage, RichTextBox,
     RichTextCodeBlock, RichTextObjectContent, RichTextObjectSpan, RichTextSpan, RichTextSpanType,
 };
-
-fn bounds(left: f64, top: f64, width: f64, height: f64) -> BoundingBox {
-    BoundingBox {
-        x_min: left,
-        y_min: top,
-        x_max: left + width,
-        y_max: top + height,
-    }
-}
+use svg_geometry::{node_or_parent_number, svg_position, tspan_text};
+use text_fixture::bounds_at;
 
 fn text(value: &str) -> RichTextBox {
     RichTextBox {
-        text_area_type: None,
-        bbox: BoundingBox::default(),
-        rotation_degrees: None,
-        text: value.into(),
         color: Some(Color { r: 0, g: 0, b: 0 }),
-        highlight_color: None,
-        underline: false,
-        font_size: Some(20.0),
-        runs: Vec::new(),
-        spans: Vec::new(),
-        paragraphs: Vec::new(),
-        object_spans: Vec::new(),
-        text_sections: Vec::new(),
-        margins: None,
-        gravity: None,
+        ..text_fixture::plain_text(value, BoundingBox::default(), 20.0)
     }
 }
 
@@ -54,7 +40,7 @@ fn image(
         object_data: Vec::new(),
         content: Some(RichTextObjectContent::Image(Box::new(
             serde_json::from_value::<PlacedImage>(
-                serde_json::json!({ "bbox": bounds(0.0, 0.0, width, height),
+                serde_json::json!({ "bbox": bounds_at(0.0, 0.0, width, height),
                 "rotation_degrees": null, "media_id": null, "media_index": 0,
                 "crop_rect": null, "original_bbox": null, "border_media_id": null,
                 "original_media_id": null }),
@@ -79,7 +65,7 @@ fn document(element: PageElement) -> Document {
     Document {
         pages: vec![Page {
             uuid: "mixed-objects".into(), width: 360, height: 800,
-            content_bbox: bounds(0.0, 0.0, 360.0, 800.0),
+            content_bbox: bounds_at(0.0, 0.0, 360.0, 800.0),
             background_color: Some(Color { r: 255, g: 255, b: 255 }),
             template: None, background: Default::default(), objects: vec![element.into()],
         }],
@@ -95,20 +81,11 @@ fn document(element: PageElement) -> Document {
     }
 }
 
-fn modes(doc: &Document) -> [RenderedPage; 2] {
-    let layout = sdocx::layout_document(doc);
-    [
-        sdocx::render_layout_page_svg(doc, &layout, 0, &Default::default()).unwrap(),
-        sdocx::render_layout_page_replay_svg(doc, &layout, 0, &Default::default()).unwrap(),
-    ]
-}
-
-fn selectable(svg: &str) -> String {
-    let xml = roxmltree::Document::parse(svg).unwrap();
-    xml.descendants()
-        .filter(|node| node.has_tag_name("tspan"))
-        .filter_map(|node| node.text())
-        .collect()
+fn sole_inline_image<'a>(xml: &'a roxmltree::Document<'a>) -> roxmltree::Node<'a, 'a> {
+    let mut images = xml.descendants().filter(|node| node.has_tag_name("image"));
+    let image = images.next().expect("inline image");
+    assert!(images.next().is_none(), "duplicate inline image");
+    image
 }
 
 fn span<'a>(xml: &'a roxmltree::Document<'a>, value: &str) -> roxmltree::Node<'a, 'a> {
@@ -122,18 +99,16 @@ fn inline_image_uses_pinned_neighbor_advances_and_native_mixed_baseline() {
     let a_advance = 1305.0_f32 / 100.0;
     let image_left = 10.0 + f64::from(a_advance + 4.0_f32);
     assert_ne!(image_left, 14.0 + f64::from(a_advance));
-    for page in modes(&document(PageElement::TextBox(mixed()))) {
+    let [preview, replay] = preview_and_replay(&document(PageElement::TextBox(mixed())));
+    for page in [&preview, &replay] {
         assert!(page.object_diagnostics.is_empty());
-        assert_eq!(selectable(&page.svg), "AB");
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
+        assert_eq!(tspan_text(&xml), "AB");
         assert_eq!(node_or_parent_number(span(&xml, "A"), "x"), 10.0);
         assert_eq!(node_or_parent_number(span(&xml, "B"), "x"), 61.05);
         assert_eq!(node_or_parent_number(span(&xml, "A"), "y"), 100.001);
         assert_eq!(node_or_parent_number(span(&xml, "B"), "y"), 100.001);
-        let image = xml
-            .descendants()
-            .find(|node| node.has_tag_name("image"))
-            .unwrap();
+        let image = sole_inline_image(&xml);
         assert_eq!(svg_position(image), (image_left, 0.001));
         assert_eq!(
             image.attribute("width").unwrap().parse::<f64>().unwrap(),
@@ -144,6 +119,8 @@ fn inline_image_uses_pinned_neighbor_advances_and_native_mixed_baseline() {
             100.0
         );
     }
+    #[cfg(feature = "pdf")]
+    assert_mixed_pdf(&preview);
 }
 
 #[test]
@@ -151,17 +128,12 @@ fn wrapping_accounts_for_the_object_width_and_preserves_text_neighbors() {
     for (page_width, suffix_baseline) in [(84, 100.001), (83, 127.00101)] {
         let mut doc = document(PageElement::TextBox(mixed()));
         doc.pages[0].width = page_width;
-        for page in modes(&doc) {
-            assert_eq!(selectable(&page.svg), "AB");
+        for page in preview_and_replay(&doc) {
             let xml = roxmltree::Document::parse(&page.svg).unwrap();
+            assert_eq!(tspan_text(&xml), "AB");
             assert_eq!(node_or_parent_number(span(&xml, "A"), "y"), 100.001);
             assert_eq!(node_or_parent_number(span(&xml, "B"), "y"), suffix_baseline);
-            assert_eq!(
-                xml.descendants()
-                    .filter(|node| node.has_tag_name("image"))
-                    .count(),
-                1
-            );
+            sole_inline_image(&xml);
         }
     }
 }
@@ -175,16 +147,15 @@ fn block_objects_force_separate_lines_and_apply_native_symmetric_margin_units() 
     ] {
         let mut content = mixed();
         content.object_spans[0].layout_option = option;
-        let page = modes(&document(PageElement::TextBox(content)))
-            .into_iter()
-            .next()
-            .unwrap();
-        assert_eq!(selectable(&page.svg), "AB");
+        let page = sdocx::render_page_svg(
+            &document(PageElement::TextBox(content)),
+            0,
+            &Default::default(),
+        )
+        .unwrap();
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
-        let image = xml
-            .descendants()
-            .find(|node| node.has_tag_name("image"))
-            .unwrap();
+        assert_eq!(tspan_text(&xml), "AB");
+        let image = sole_inline_image(&xml);
         let (image_left, image_top) = svg_position(image);
         let prefix_y = node_or_parent_number(span(&xml, "A"), "y");
         let suffix_y = node_or_parent_number(span(&xml, "B"), "y");
@@ -231,9 +202,9 @@ fn anchor_only_styles_do_not_inflate_text_or_draw_spurious_decorations() {
             payload: vec![0, 0, 255, 255],
         },
     ];
-    for page in modes(&document(PageElement::TextBox(content.clone()))) {
-        assert_eq!(selectable(&page.svg), "AB");
+    for page in preview_and_replay(&document(PageElement::TextBox(content.clone()))) {
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
+        assert_eq!(tspan_text(&xml), "AB");
         for value in ["A", "B"] {
             let node = span(&xml, value);
             assert_eq!(node.attribute("font-size"), Some("20.00"));
@@ -255,16 +226,11 @@ fn unsupported_script_positioning_and_supplementary_prefixes_keep_objects_and_so
         content
             .object_spans
             .push(image(anchor, 30.0, 100.0, ObjectSpanLayoutOption::Inline));
-        for page in modes(&document(PageElement::TextBox(content.clone()))) {
+        for page in preview_and_replay(&document(PageElement::TextBox(content.clone()))) {
             assert!(page.object_diagnostics.is_empty());
-            assert_eq!(selectable(&page.svg), expected);
             let xml = roxmltree::Document::parse(&page.svg).unwrap();
-            assert_eq!(
-                xml.descendants()
-                    .filter(|node| node.has_tag_name("image"))
-                    .count(),
-                1
-            );
+            assert_eq!(tspan_text(&xml), expected);
+            sole_inline_image(&xml);
         }
     }
 }
@@ -275,21 +241,13 @@ fn last_stored_duplicate_selects_its_own_geometry_without_consuming_neighbor_tex
     content
         .object_spans
         .push(image(1, 60.0, 100.0, ObjectSpanLayoutOption::Inline));
-    for page in modes(&document(PageElement::TextBox(content.clone()))) {
-        assert_eq!(selectable(&page.svg), "AB");
+    for page in preview_and_replay(&document(PageElement::TextBox(content.clone()))) {
         assert!(page.object_diagnostics.is_empty());
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
-        let images = xml
-            .descendants()
-            .filter(|node| node.has_tag_name("image"))
-            .collect::<Vec<_>>();
-        assert_eq!(images.len(), 1);
+        assert_eq!(tspan_text(&xml), "AB");
+        let image = sole_inline_image(&xml);
         assert_eq!(
-            images[0]
-                .attribute("width")
-                .unwrap()
-                .parse::<f64>()
-                .unwrap(),
+            image.attribute("width").unwrap().parse::<f64>().unwrap(),
             60.0
         );
         assert_eq!(node_or_parent_number(span(&xml, "B"), "x"), 91.05);
@@ -337,9 +295,9 @@ fn local_styles_remain_on_both_sides_of_the_object_and_end_at_the_next_line() {
             payload: vec![1, 0],
         },
     ];
-    for page in modes(&document(PageElement::TextBox(content.clone()))) {
-        assert_eq!(selectable(&page.svg), "ABC");
+    for page in preview_and_replay(&document(PageElement::TextBox(content.clone()))) {
         let xml = roxmltree::Document::parse(&page.svg).unwrap();
+        assert_eq!(tspan_text(&xml), "ABC");
         for (value, size, color) in [
             ("A", "18.00", "#0000ff"),
             ("B", "22.00", "#ff0000"),
@@ -370,8 +328,9 @@ fn only_valid_replacement_anchors_are_removed_from_selectable_text() {
     let mut unsupported = image(3, 30.0, 100.0, ObjectSpanLayoutOption::Inline);
     unsupported.content = None;
     content.object_spans.push(unsupported);
-    for page in modes(&document(PageElement::TextBox(content.clone()))) {
-        assert_eq!(selectable(&page.svg), "AB\u{fffc} C");
+    for page in preview_and_replay(&document(PageElement::TextBox(content.clone()))) {
+        let xml = roxmltree::Document::parse(&page.svg).unwrap();
+        assert_eq!(tspan_text(&xml), "AB\u{fffc} C");
         assert_eq!(
             page.object_diagnostics,
             vec![sdocx::ObjectDiagnostic {
@@ -379,13 +338,7 @@ fn only_valid_replacement_anchors_are_removed_from_selectable_text() {
                 kind: sdocx::ObjectDiagnosticKind::UnsupportedContent,
             }]
         );
-        let xml = roxmltree::Document::parse(&page.svg).unwrap();
-        assert_eq!(
-            xml.descendants()
-                .filter(|node| node.has_tag_name("image"))
-                .count(),
-            1
-        );
+        sole_inline_image(&xml);
     }
 }
 
@@ -405,10 +358,10 @@ fn embedded(content: RichTextObjectContent, kind: ObjectType) -> RichTextBox {
 #[test]
 fn placed_text_and_both_code_text_frames_keep_mixed_source_and_images() {
     let mut placed = mixed();
-    placed.bbox = bounds(10.0, 0.0, 340.0, 700.0);
+    placed.bbox = bounds_at(10.0, 0.0, 340.0, 700.0);
     let code_title = embedded(
         RichTextObjectContent::CodeBlock(Box::new(RichTextCodeBlock {
-            bbox: bounds(0.0, 0.0, 360.0, 700.0),
+            bbox: bounds_at(0.0, 0.0, 360.0, 700.0),
             rotation_degrees: None,
             title: Some(mixed()),
             body: Some(text("body")),
@@ -417,7 +370,7 @@ fn placed_text_and_both_code_text_frames_keep_mixed_source_and_images() {
     );
     let code_body = embedded(
         RichTextObjectContent::CodeBlock(Box::new(RichTextCodeBlock {
-            bbox: bounds(0.0, 0.0, 360.0, 700.0),
+            bbox: bounds_at(0.0, 0.0, 360.0, 700.0),
             rotation_degrees: None,
             title: Some(text("Title")),
             body: Some(mixed()),
@@ -429,16 +382,11 @@ fn placed_text_and_both_code_text_frames_keep_mixed_source_and_images() {
         (code_title, "ABbody"),
         (code_body, "TitleAB"),
     ] {
-        for page in modes(&document(PageElement::TextBox(content.clone()))) {
-            assert_eq!(selectable(&page.svg), expected);
+        for page in preview_and_replay(&document(PageElement::TextBox(content))) {
             assert!(page.object_diagnostics.is_empty());
             let xml = roxmltree::Document::parse(&page.svg).unwrap();
-            assert_eq!(
-                xml.descendants()
-                    .filter(|node| node.has_tag_name("image"))
-                    .count(),
-                1
-            );
+            assert_eq!(tspan_text(&xml), expected);
+            sole_inline_image(&xml);
             assert_eq!(span(&xml, "A").attribute("font-size"), Some("20.00"));
             assert_eq!(span(&xml, "B").attribute("font-size"), Some("20.00"));
         }
@@ -449,7 +397,7 @@ fn placed_text_and_both_code_text_frames_keep_mixed_source_and_images() {
 #[test]
 fn shape_and_table_text_keep_mixed_source_and_images() {
     let mut placed = mixed();
-    placed.bbox = bounds(10.0, 0.0, 340.0, 700.0);
+    placed.bbox = bounds_at(10.0, 0.0, 340.0, 700.0);
     let shape = serde_json::from_value(serde_json::json!({
         "text_editable": true, "text_area_type": null, "shape_type": 0,
         "metadata": {
@@ -466,27 +414,18 @@ fn shape_and_table_text_keep_mixed_source_and_images() {
         "fill": "None", "pen_name_id": null, "pen_settings_id": null, "text": placed,
     }))
     .unwrap();
-    let frame = bounds(10.0, 0.0, 340.0, 700.0);
+    let frame = bounds_at(10.0, 0.0, 340.0, 700.0);
     let table = table_fixture::single_cell_table(frame, 340.0, 700.0, mixed());
     let table = embedded(
         RichTextObjectContent::Table(Box::new(table)),
         ObjectType::Table,
     );
     for element in [PageElement::Shape(shape), PageElement::TextBox(table)] {
-        for page in modes(&document(element)) {
-            assert_eq!(selectable(&page.svg), "AB");
+        for page in preview_and_replay(&document(element)) {
             assert!(page.object_diagnostics.is_empty());
             let xml = roxmltree::Document::parse(&page.svg).unwrap();
-            assert_eq!(
-                xml.descendants()
-                    .filter(|node| node.has_tag_name("image"))
-                    .count(),
-                1
-            );
-            let image = xml
-                .descendants()
-                .find(|node| node.has_tag_name("image"))
-                .unwrap();
+            assert_eq!(tspan_text(&xml), "AB");
+            let image = sole_inline_image(&xml);
             assert_eq!(node_or_parent_number(image, "width"), 30.0);
             assert_eq!(node_or_parent_number(image, "height"), 100.0);
             assert!(
@@ -494,42 +433,15 @@ fn shape_and_table_text_keep_mixed_source_and_images() {
                     .any(|node| node.has_tag_name("foreignObject"))
             );
             #[cfg(feature = "pdf")]
-            {
-                let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
-                let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-                assert_eq!(
-                    pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),
-                    "AB"
-                );
-                assert!(pdf.objects.values().any(|object| {
-                    object
-                        .as_dict()
-                        .is_ok_and(|dict| dict.has(b"FontFile2") || dict.has(b"FontFile3"))
-                }));
-                assert_eq!(
-                    pdf.objects
-                        .values()
-                        .filter(|object| object.as_stream().is_ok_and(|stream| {
-                            stream.dict.get(b"Subtype").is_ok_and(|value| {
-                                value.as_name().is_ok_and(|name| name == b"Image")
-                            })
-                        }))
-                        .count(),
-                    1
-                );
-            }
+            assert_mixed_pdf(&page);
         }
     }
 }
 
 #[cfg(feature = "pdf")]
-#[test]
-fn mixed_latin_text_remains_selectable_in_vector_pdf_with_one_inline_image() {
-    let page = modes(&document(PageElement::TextBox(mixed())))
-        .into_iter()
-        .next()
-        .unwrap();
-    let bytes = sdocx::render_svg_pages_pdf(&[page], &Default::default()).unwrap();
+fn assert_mixed_pdf(page: &sdocx::RenderedPage) {
+    let bytes =
+        sdocx::render_svg_pages_pdf(std::slice::from_ref(page), &Default::default()).unwrap();
     let pdf = lopdf::Document::load_mem(&bytes).unwrap();
     assert_eq!(
         pdf.extract_text(&[1]).unwrap().replace(['\n', ' '], ""),

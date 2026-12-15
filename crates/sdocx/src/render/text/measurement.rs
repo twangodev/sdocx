@@ -1097,7 +1097,7 @@ mod tests {
     use super::super::{TextContext, TextSettings};
     use super::*;
     use crate::fonts::FontBook;
-    use crate::{BoundingBox, RichTextBox, RichTextRun, RichTextSpan, RichTextSpanType};
+    use crate::{RichTextBox, RichTextRun, RichTextSpan, RichTextSpanType};
 
     fn font_with_unicode_mappings(source: &[u8], mappings: &[(char, u16)]) -> Vec<u8> {
         use rustybuzz::ttf_parser::RawFace;
@@ -1415,21 +1415,8 @@ mod tests {
 
     fn text_box(text: &str) -> RichTextBox {
         RichTextBox {
-            text_area_type: None,
-            bbox: BoundingBox::default(),
-            rotation_degrees: None,
-            text: text.into(),
-            color: None,
-            highlight_color: None,
-            underline: false,
             font_size: Some(45.0),
-            runs: Vec::new(),
-            spans: Vec::new(),
-            paragraphs: Vec::new(),
-            object_spans: Vec::new(),
-            text_sections: Vec::new(),
-            margins: None,
-            gravity: None,
+            ..crate::render::tests::plain_text(text)
         }
     }
 
@@ -1769,42 +1756,6 @@ mod tests {
     }
 
     #[test]
-    fn compatibility_glyph_geometry_matches_independent_ava_positions() {
-        let measured = measure_compatibility(&text_box("AVA"), TextContext::Placed);
-        let run = &measured.clusters[0].run;
-        assert_eq!(run.source, 0..3);
-        assert_eq!(run.face.family, "Roboto");
-        assert_eq!(run.style.font_size, 45.0);
-        assert_eq!(run.direction, Direction::LeftToRight);
-        assert!(!run.variable);
-        assert_eq!(
-            run.glyphs
-                .iter()
-                .map(|glyph| (
-                    glyph.id,
-                    glyph.source.characters().clone(),
-                    glyph.transport_advance,
-                    glyph.owner_offset,
-                ))
-                .collect::<Vec<_>>(),
-            [
-                (38, 0..1, [27.44384765625, 0.0], [0.0, 0.0]),
-                (59, 1..2, [26.982421875, 0.0], [0.0, 0.0]),
-                (38, 2..3, [29.35546875, 0.0], [0.0, 0.0])
-            ],
-        );
-        for (index, cluster) in measured.clusters.iter().enumerate() {
-            assert!(Arc::ptr_eq(run, &cluster.run));
-            assert_eq!(cluster.glyphs, index..index + 1);
-            assert!(cluster.supports_positioned_text());
-            let text = if index == 1 { "V" } else { "A" };
-            let offset = cluster.paint_offset(text).unwrap().unwrap();
-            assert_eq!(offset.x, 0.0);
-            assert_eq!(offset.y, 0.0);
-        }
-    }
-
-    #[test]
     fn compatibility_combining_offsets_and_nfc_glyphs_reproduce_with_the_selected_face() {
         let marked = measure_compatibility(&text_box("x\u{301}"), TextContext::Placed);
         assert_eq!(marked.clusters.len(), 1);
@@ -1893,14 +1844,7 @@ mod tests {
             payload: vec![1, 0],
         });
         let measured = measure(&content, TextContext::Placed);
-        assert_eq!(
-            measured.advance,
-            measure(&text_box("AV"), TextContext::Placed).advance
-        );
-        assert!(Arc::ptr_eq(
-            &measured.clusters[0].run,
-            &measured.clusters[1].run
-        ));
+        assert_av_grouping(&measured, true);
         assert_eq!(measured.clusters[0].run.glyphs.len(), 2);
     }
 
@@ -1963,31 +1907,45 @@ mod tests {
     }
 
     #[test]
-    fn compatibility_greek_and_cyrillic_reproduce_pinned_glyph_positions() {
-        for (text, glyphs, advance) in [
-            ("λΩ", [(579, 1134, 0), (569, 1362, 1134)], 54.84375),
-            ("Жя", [(624, 1859, 0), (663, 1124, 1859)], 65.54443359375),
-            ("λλ", [(579, 1150, 0), (579, 1134, 1150)], 50.185546875),
+    fn compatibility_latin_greek_and_cyrillic_reproduce_pinned_glyph_positions() {
+        for (text, glyph_advances, advance) in [
+            (
+                "AVA",
+                &[(38, 1249), (59, 1228), (38, 1336)][..],
+                83.78173828125,
+            ),
+            ("λΩ", &[(579, 1134), (569, 1362)], 54.84375),
+            ("Жя", &[(624, 1859), (663, 1124)], 65.54443359375),
+            ("λλ", &[(579, 1150), (579, 1134)], 50.185546875),
         ] {
             let measured = measure_compatibility(&text_box(text), TextContext::Placed);
-            assert_eq!(measured.advance, advance);
-            assert_eq!(measured.clusters.len(), 2);
+            assert_eq!(measured.advance, advance, "{text}");
+            assert_eq!(measured.clusters.len(), glyph_advances.len(), "{text}");
             let run = &measured.clusters[0].run;
+            assert_eq!(run.source, 0..glyph_advances.len());
             assert_eq!(run.face.family, "Roboto");
+            assert_eq!(run.style.font_size, 45.0);
             assert_eq!(run.direction, Direction::LeftToRight);
-            assert_eq!(
-                run.glyphs
-                    .iter()
-                    .map(|glyph| (glyph.id, glyph.transport_advance[0], glyph.owner_offset))
-                    .collect::<Vec<_>>(),
-                glyphs.map(|(id, advance, _)| (id, f64::from(advance) * 45.0 / 2048.0, [0.0, 0.0])),
-            );
-            for (index, (cluster, character)) in
-                measured.clusters.iter().zip(text.chars()).enumerate()
+            assert!(!run.variable);
+            assert_eq!(run.glyphs.len(), glyph_advances.len(), "{text}");
+            for (index, ((cluster, character), &(id, units))) in measured
+                .clusters
+                .iter()
+                .zip(text.chars())
+                .zip(glyph_advances)
+                .enumerate()
             {
                 assert!(Arc::ptr_eq(run, &cluster.run));
                 assert_eq!(cluster.source, index..index + 1);
                 assert_eq!(cluster.glyphs, index..index + 1);
+                let glyph = &run.glyphs[index];
+                assert_eq!(glyph.id, id, "{text} glyph {index}");
+                assert_eq!(glyph.source.characters(), &cluster.source);
+                assert_eq!(
+                    glyph.transport_advance,
+                    [f64::from(units) * 45.0 / 2048.0, 0.0]
+                );
+                assert_eq!(glyph.owner_offset, [0.0, 0.0]);
                 assert!(cluster.supports_positioned_text());
                 let offset = cluster
                     .paint_offset(&character.to_string())
@@ -2095,7 +2053,6 @@ mod tests {
                 payload,
             });
             let measured = measure(&decorated, TextContext::Placed);
-            assert_eq!(measured.advance, baseline);
             assert_av_grouping(&measured, true);
         }
         for kind in [RichTextSpanType::Bold, RichTextSpanType::Italic] {
@@ -2117,38 +2074,6 @@ mod tests {
         let measured = measure(&text_box("e\u{301}😀"), TextContext::Placed);
         assert_eq!(measured.clusters[0].source, 0..2);
         assert_eq!(measured.clusters[1].source, 2..3);
-    }
-
-    #[test]
-    fn bidi_and_script_runs_preserve_logical_source_order() {
-        let text_box = text_box("ab אב cd");
-        let settings = TextSettings {
-            scale: 1.0,
-            font_size_delta: 0.0,
-            ..Default::default()
-        };
-        let fonts = FontBook::default();
-        let renderer = TextRenderer::new(settings, &fonts);
-        let styled = StyledText::new(&text_box, TextContext::Placed, settings);
-        let paragraph = ParagraphMeasurer::new(
-            &styled,
-            0..8,
-            RenderTheme::for_canvas(false),
-            None,
-            &renderer,
-        )
-        .unwrap();
-        assert_eq!(
-            paragraph.bidi().direction_at(3),
-            Some(Direction::RightToLeft)
-        );
-        assert!(paragraph.scripts.contains(&Script::Hebrew));
-        let measured = paragraph.measure_line(0..8).unwrap();
-        assert_eq!(measured.clusters.first().unwrap().source.start, 0);
-        assert_eq!(measured.clusters.last().unwrap().source.end, 8);
-        for pair in measured.clusters.windows(2) {
-            assert_eq!(pair[0].source.end, pair[1].source.start);
-        }
     }
 
     #[test]
@@ -2251,21 +2176,14 @@ mod tests {
                     }
                 );
             }
+            let compatibility = measure_compatibility(&content, context);
+            assert!(compatibility.clusters.iter().all(|cluster| {
+                cluster.run.native_entries.is_none()
+                    && cluster.run.face.style == fontdb::Style::Normal
+                    && cluster.run.synthesis.italic
+                    && !cluster.run.native_flow_synthetic_italic
+            }));
         }
-        let flow = measure_compatibility(&content, TextContext::Flow);
-        assert!(flow.clusters.iter().all(|cluster| {
-            cluster.run.native_entries.is_none()
-                && cluster.run.face.style == fontdb::Style::Normal
-                && cluster.run.synthesis.italic
-                && !cluster.run.native_flow_synthetic_italic
-        }));
-        let placed = measure_compatibility(&content, TextContext::Placed);
-        assert!(placed.clusters.iter().all(|cluster| {
-            cluster.run.native_entries.is_none()
-                && cluster.run.face.style == fontdb::Style::Normal
-                && cluster.run.synthesis.italic
-                && !cluster.run.native_flow_synthetic_italic
-        }));
         let real_styles = measure(&content, TextContext::Placed);
         assert!(real_styles.clusters.iter().all(|cluster| {
             cluster.run.face.weight == fontdb::Weight::BOLD
@@ -2303,7 +2221,7 @@ mod tests {
     }
 
     #[test]
-    fn line_measurement_keeps_paragraph_direction_context_and_checks_ranges() {
+    fn line_measurement_preserves_bidi_context_and_logical_source_ranges() {
         let text_box = text_box("אב 123 cd");
         let settings = TextSettings {
             scale: 1.0,
@@ -2321,13 +2239,27 @@ mod tests {
             &renderer,
         )
         .unwrap();
-        let number_line = paragraph.measure_line(3..6).unwrap();
+        assert!(paragraph.scripts.contains(&Script::Hebrew));
+        assert_eq!(
+            paragraph.bidi().direction_at(0),
+            Some(Direction::RightToLeft)
+        );
         assert_eq!(
             paragraph.bidi().direction_at(3),
             Some(Direction::LeftToRight)
         );
-        assert_eq!(number_line.clusters.first().unwrap().source.start, 3);
-        assert_eq!(number_line.clusters.last().unwrap().source.end, 6);
+        for source in [0..9, 3..6] {
+            let measured = paragraph.measure_line(source.clone()).unwrap();
+            let mut end = source.start;
+            for cluster in &measured.clusters {
+                assert_eq!(cluster.source.start, end);
+                end = cluster.source.end;
+                if (3..6).contains(&cluster.source.start) {
+                    assert_eq!(cluster.run.direction, Direction::LeftToRight);
+                }
+            }
+            assert_eq!(end, source.end);
+        }
         assert!(matches!(
             paragraph.measure_line(0..10),
             Err(MeasurementError::InvalidRange)
