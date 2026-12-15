@@ -1,4 +1,11 @@
-//! Degenerate strokes must render across all registered pen profiles.
+//! Exercise degenerate strokes using sampled pen profiles.
+
+#[cfg(feature = "pdf")]
+#[path = "../../tests/support/pdf_page.rs"]
+mod pdf_page;
+#[cfg(feature = "pdf")]
+#[path = "../../tests/support/pdf_stroke.rs"]
+mod pdf_stroke;
 
 use super::{RenderOptions, render_document_svg};
 use crate::{
@@ -183,11 +190,44 @@ fn svg(document: &Document) -> String {
         .svg
 }
 
+#[cfg(feature = "pdf")]
+fn bounded_stroke() -> impl Strategy<Value = Stroke> {
+    (8.0_f64..24.0, 40.0_f64..56.0, 1.0_f32..5.0).prop_map(|(y_min, y_max, pen_width)| {
+        let start = Point { x: 8.0, y: y_min };
+        let end = Point { x: 56.0, y: y_max };
+        Stroke {
+            rendering: None,
+            bbox: BoundingBox {
+                x_min: start.x,
+                y_min: start.y,
+                x_max: end.x,
+                y_max: end.y,
+            },
+            points: vec![start, end],
+            pressures: vec![1.0; 2],
+            timestamps: Vec::new(),
+            tilts: Vec::new(),
+            orientations: Vec::new(),
+            color: Some(Color { r: 0, g: 0, b: 0 }),
+            pen_width,
+        }
+    })
+}
+
+#[cfg(feature = "pdf")]
+fn pdf(document: &Document) -> Result<Vec<u8>, crate::PdfError> {
+    crate::render_document_pdf(
+        document,
+        &RenderOptions::default(),
+        &crate::PdfOptions::default(),
+    )
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
     #[test]
-    fn degenerate_strokes_render_deterministic_finite_svg_for_every_pen(stroke in stroke()) {
+    fn degenerate_strokes_render_deterministic_finite_svg(stroke in stroke()) {
         let document = document(stroke);
         let rendered = svg(&document);
         prop_assert!(roxmltree::Document::parse(&rendered).is_ok(), "{rendered}");
@@ -201,14 +241,31 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(96))]
 
     #[test]
-    fn degenerate_strokes_export_pdf_or_report_why_for_every_pen(stroke in stroke()) {
-        let pdf = crate::render_document_pdf(
-            &document(stroke),
-            &RenderOptions::default(),
-            &crate::PdfOptions::default(),
-        );
-        if let Ok(bytes) = pdf {
-            prop_assert!(lopdf::Document::load_mem(&bytes).is_ok());
+    fn degenerate_strokes_export_pdf_or_report_why(stroke in stroke()) {
+        let has_samples = !stroke.points.is_empty();
+        let document = document(stroke);
+        match pdf(&document) {
+            Ok(bytes) => {
+                pdf_page::read_single_page_at_96_dpi(&bytes, (PAGE, PAGE))?;
+            }
+            Err(crate::PdfError::Conversion(reason)) if has_samples => {
+                prop_assert!(!reason.trim().is_empty());
+            }
+            Err(error) => prop_assert!(false, "unexpected single-page ink error: {error}"),
         }
+    }
+}
+
+#[cfg(feature = "pdf")]
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    #[test]
+    fn bounded_strokes_export_single_page_pdf(stroke in bounded_stroke()) {
+        let [start, end] = [stroke.points[0], stroke.points[1]].map(|point| [point.x, point.y]);
+        let document = document(stroke);
+        let bytes = pdf(&document)?;
+        let exported = pdf_page::read_single_page_at_96_dpi(&bytes, (PAGE, PAGE))?;
+        prop_assert!(pdf_stroke::page_has_stroke_segment(&exported, 1, start, end, 0.01));
     }
 }

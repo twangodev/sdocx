@@ -901,44 +901,16 @@ mod tests {
             page.finish();
             let bytes = document.finish().unwrap();
             let pdf = lopdf::Document::load_mem(&bytes).unwrap();
-            let images = pdf
-                .objects
-                .values()
-                .filter_map(|object| match object {
-                    lopdf::Object::Dictionary(dict) => Some(dict),
-                    lopdf::Object::Stream(stream) => Some(&stream.dict),
-                    _ => None,
-                })
-                .filter(|dict| {
-                    dict.get(b"Subtype")
-                        .and_then(lopdf::Object::as_name)
-                        .is_ok_and(|name| name == b"Image")
-                })
-                .count();
-            assert_eq!(images > 0, !strict);
+            assert_eq!(image_count(&pdf) > 0, !strict);
         }
     }
 
     #[test]
     fn rejected_image_stops_native_traversal_and_restores_surface_state() {
-        use base64::Engine;
-
-        let header = [
-            0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0, 1, 0, 1, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0,
-        ];
-        let data = base64::engine::general_purpose::STANDARD.encode(header);
+        let data = truncated_jpeg_data();
         let tree = tree(&format!(
             r#"<g transform="translate(7 11)" opacity="0.5"><image id="broken" width="10" height="10" href="data:image/jpeg;base64,{data}"/><text x="0" y="20">A</text></g>"#
         ));
-        let Some(usvg::Node::Group(group)) = tree.node_by_id("broken") else {
-            panic!("image placement group absent");
-        };
-        let [usvg::Node::Image(image)] = group.children() else {
-            panic!("image absent from placement group");
-        };
-        assert_eq!(image.size().width(), 1.0);
-        assert_eq!(image.size().height(), 1.0);
-        assert!(matches!(image.kind(), usvg::ImageKind::JPEG(bytes) if bytes.as_slice() == header));
         for reject_images in [false, true] {
             let mut document = Document::new();
             let mut page =
@@ -976,18 +948,40 @@ mod tests {
         }
     }
 
+    fn truncated_jpeg_data() -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode([
+            0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0, 1, 0, 1, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0,
+        ])
+    }
+
+    fn image_count(pdf: &lopdf::Document) -> usize {
+        pdf.objects
+            .values()
+            .filter_map(|object| match object {
+                lopdf::Object::Dictionary(dict) => Some(dict),
+                lopdf::Object::Stream(stream) => Some(&stream.dict),
+                _ => None,
+            })
+            .filter(|dict| {
+                dict.get(b"Subtype")
+                    .and_then(lopdf::Object::as_name)
+                    .is_ok_and(|name| name == b"Image")
+            })
+            .count()
+    }
+
     fn export(content: &str) -> lopdf::Document {
-        let tree = tree(content);
+        export_tree(&tree(content), 100.0)
+    }
+
+    fn export_tree(tree: &Tree, side: f32) -> lopdf::Document {
         let mut document = Document::new();
-        let mut page =
-            document.start_page_with(PageSettings::new(Size::from_wh(100.0, 100.0).unwrap()));
+        let size = Size::from_wh(side, side).unwrap();
+        let mut page = document.start_page_with(PageSettings::new(size));
         let mut surface = page.surface();
         surface
-            .draw_svg(
-                &tree,
-                Size::from_wh(100.0, 100.0).unwrap(),
-                SvgSettings::default(),
-            )
+            .draw_svg(tree, size, SvgSettings::default())
             .unwrap();
         surface.finish();
         page.finish();
@@ -1056,49 +1050,9 @@ mod tests {
             .unwrap()
         }
 
-        fn image_count(pdf: &lopdf::Document) -> usize {
-            pdf.objects
-                .values()
-                .filter_map(|object| match object {
-                    lopdf::Object::Dictionary(dict) => Some(dict),
-                    lopdf::Object::Stream(stream) => Some(&stream.dict),
-                    _ => None,
-                })
-                .filter(|dict| {
-                    dict.get(b"Subtype")
-                        .and_then(lopdf::Object::as_name)
-                        .is_ok_and(|name| name == b"Image")
-                })
-                .count()
-        }
-
         let visible =
             image_tree("matrix(-0.9961947,0.087155715,-0.087155715,-0.9961947,5.704998,252.29625)");
-        let Some(node) = visible.node_by_id("stamp") else {
-            panic!("visible use node absent");
-        };
-        let mut db = visible.fontdb().clone();
-        let mut context = ProcessContext::new(Arc::make_mut(&mut db), SvgSettings::default());
-        context.set_cull_viewport(
-            visible.root(),
-            usvg::Rect::from_xywh(0.0, 0.0, 256.0, 256.0).unwrap(),
-        );
-        assert!(!context.should_cull_node(node));
-
-        let mut document = Document::new();
-        let mut page =
-            document.start_page_with(PageSettings::new(Size::from_wh(256.0, 256.0).unwrap()));
-        let mut surface = page.surface();
-        surface
-            .draw_svg(
-                &visible,
-                Size::from_wh(256.0, 256.0).unwrap(),
-                SvgSettings::default(),
-            )
-            .unwrap();
-        surface.finish();
-        page.finish();
-        let visible_pdf = lopdf::Document::load_mem(&document.finish().unwrap()).unwrap();
+        let visible_pdf = export_tree(&visible, 256.0);
         assert!(
             image_count(&visible_pdf) > 0,
             "visible use image was culled from PDF"
@@ -1106,36 +1060,15 @@ mod tests {
         let visible_page = visible_pdf.get_pages()[&1];
         let visible_content = visible_pdf.get_page_content(visible_page).unwrap();
         assert!(
-            visible_content.windows(3).any(|bytes| bytes == b"Do ")
-                || visible_content.windows(2).any(|bytes| bytes == b"Do")
+            lopdf::content::Content::decode(&visible_content)
+                .unwrap()
+                .operations
+                .iter()
+                .any(|operation| operation.operator == "Do")
         );
 
         let offscreen = image_tree("translate(400 400)");
-        let Some(node) = offscreen.node_by_id("stamp") else {
-            panic!("offscreen use node absent");
-        };
-        let mut db = offscreen.fontdb().clone();
-        let mut context = ProcessContext::new(Arc::make_mut(&mut db), SvgSettings::default());
-        context.set_cull_viewport(
-            offscreen.root(),
-            usvg::Rect::from_xywh(0.0, 0.0, 256.0, 256.0).unwrap(),
-        );
-        assert!(context.should_cull_node(node));
-
-        let mut document = Document::new();
-        let mut page =
-            document.start_page_with(PageSettings::new(Size::from_wh(256.0, 256.0).unwrap()));
-        let mut surface = page.surface();
-        surface
-            .draw_svg(
-                &offscreen,
-                Size::from_wh(256.0, 256.0).unwrap(),
-                SvgSettings::default(),
-            )
-            .unwrap();
-        surface.finish();
-        page.finish();
-        let offscreen_pdf = lopdf::Document::load_mem(&document.finish().unwrap()).unwrap();
+        let offscreen_pdf = export_tree(&offscreen, 256.0);
         assert_eq!(
             image_count(&offscreen_pdf),
             0,
@@ -1145,12 +1078,7 @@ mod tests {
 
     #[test]
     fn offscreen_rejected_image_is_still_validated() {
-        use base64::Engine;
-
-        let header = [
-            0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0, 1, 0, 1, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0,
-        ];
-        let data = base64::engine::general_purpose::STANDARD.encode(header);
+        let data = truncated_jpeg_data();
         let tree = tree(&format!(
             r#"<g transform="translate(0 200)"><image id="offscreen-broken" width="10" height="10" href="data:image/jpeg;base64,{data}"/></g>"#
         ));

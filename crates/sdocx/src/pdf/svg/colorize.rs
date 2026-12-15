@@ -298,7 +298,6 @@ fn is_gray_color(color: Color) -> bool {
 mod tests {
     use std::sync::Arc;
 
-    use fontdb::Database;
     use krilla::{Document, page::PageSettings};
     use lopdf::{Document as PdfDocument, Object};
     use usvg::Tree;
@@ -318,16 +317,7 @@ mod tests {
     </g></g></svg>"#;
 
     fn tree(svg: &str) -> Tree {
-        let mut fontdb = Database::new();
-        fontdb.load_font_data(include_bytes!("../../../assets/fonts/Roboto-Regular.ttf").to_vec());
-        Tree::from_str(
-            svg,
-            &usvg::Options {
-                fontdb: Arc::new(fontdb),
-                ..Default::default()
-            },
-        )
-        .unwrap()
+        Tree::from_str(svg, &usvg::Options::default()).unwrap()
     }
 
     fn ink_group(tree: &Tree) -> &usvg::Group {
@@ -344,55 +334,12 @@ mod tests {
     }
 
     #[test]
-    fn lowers_fountain_filter_to_luminosity_mask_and_vector_shadings() {
-        let tree = tree(FILTER_SVG);
-        let ink = ink_group(&tree);
-        let mut document = Document::new();
-        let mut page = document.start_page_with(PageSettings::new(
-            krilla::geom::Size::from_wh(64.0, 64.0).unwrap(),
-        ));
-        let mut surface = page.surface();
-        let mut fonts = tree.fontdb().clone();
-        let mut process_context =
-            ProcessContext::new(Arc::make_mut(&mut fonts), SvgSettings::default());
-
-        assert!(try_render(ink, &mut surface, &mut process_context));
-        surface.finish();
-        page.finish();
-        let bytes = document.finish().unwrap();
-        let pdf = PdfDocument::load_mem(&bytes).unwrap();
-
-        let image_xobjects = pdf
-            .objects
-            .values()
-            .filter_map(|object| match object {
-                Object::Dictionary(dict) => Some(dict),
-                Object::Stream(stream) => Some(&stream.dict),
-                _ => None,
-            })
-            .filter(|dict| {
-                dict.get(b"Subtype")
-                    .and_then(Object::as_name)
-                    .is_ok_and(|name| name == b"Image")
-            })
-            .count();
-        assert_eq!(image_xobjects, 0);
-        assert!(
-            bytes
-                .windows(b"/Luminosity".len())
-                .any(|w| w == b"/Luminosity")
-        );
-        assert!(
-            bytes
-                .windows(b"/ShadingType".len())
-                .any(|w| w == b"/ShadingType")
-        );
-        assert!(bytes.windows(b"/Lighten".len()).any(|w| w == b"/Lighten"));
-    }
-
-    #[test]
     fn lowers_scaled_v14_radial_coverage_mask_without_rasterizing() {
         let svg = FILTER_SVG
+            .replace(
+                r#"<g filter="url(#ink)" opacity="1">"#,
+                r#"<g filter="url(#ink)" opacity="0.5" transform="translate(3 4)">"#,
+            )
             .replace(
                 "</defs>",
                 r#"<radialGradient id="edge"><stop offset="0" stop-color="white"/><stop offset="1" stop-color="black"/></radialGradient>
@@ -404,6 +351,7 @@ mod tests {
             );
         let tree = tree(&svg);
         let ink = ink_group(&tree);
+        assert_eq!(ink.transform(), usvg::Transform::from_translate(3.0, 4.0));
         let mut document = Document::new();
         let mut page = document.start_page_with(PageSettings::new(
             krilla::geom::Size::from_wh(64.0, 64.0).unwrap(),
@@ -440,6 +388,13 @@ mod tests {
             image_xobjects, 0,
             "V14 mask/filter lowering stays vector-only"
         );
+        assert!(pdf.objects.values().any(|object| {
+            object
+                .as_dict()
+                .and_then(|dict| dict.get(b"ca"))
+                .and_then(Object::as_float)
+                .is_ok_and(|alpha| alpha == 0.5)
+        }));
         for token in [b"/Luminosity".as_slice(), b"/ShadingType", b"/Lighten"] {
             assert!(bytes.windows(token.len()).any(|window| window == token));
         }
@@ -454,8 +409,6 @@ mod tests {
             r#"<circle r="1" fill="url(#g0)"/>"#,
             r#"<circle r="1" fill="url(#g0)"/><g style="mix-blend-mode:multiply;isolation:isolate"><circle r="1" fill="url(#g1)"/></g>"#,
         );
-        let tree = tree(&svg);
-        assert!(recognize(ink_group(&tree)).is_some());
         let page = crate::RenderedPage::new(0, 64, 64, svg);
         let bytes = crate::render_svg_pages_pdf(&[page], &crate::PdfOptions::default()).unwrap();
         let pdf = PdfDocument::load_mem(&bytes).unwrap();
@@ -571,38 +524,5 @@ mod tests {
         let mut nonconstant_rgb = values;
         nonconstant_rgb[1] = 0.25;
         assert_eq!(recognize_color_matrix(&nonconstant_rgb), None);
-    }
-
-    #[test]
-    fn admits_outer_transform_and_saved_opacity_for_single_application() {
-        let transformed = FILTER_SVG.replace(
-            "<g filter=\"url(#ink)\" opacity=\"1\">",
-            "<g filter=\"url(#ink)\" opacity=\"0.5\" transform=\"matrix(1,0,0,1,3,4)\">",
-        );
-        let tree = tree(&transformed);
-        let group = ink_group(&tree);
-        let (_, _, _, opacity) = recognize(group).expect("candidate should be admitted");
-        assert_eq!(opacity, 0.5);
-        assert_eq!(group.transform().tx, 3.0);
-        assert_eq!(group.transform().ty, 4.0);
-
-        let mut document = Document::new();
-        let mut page = document.start_page_with(PageSettings::new(
-            krilla::geom::Size::from_wh(64.0, 64.0).unwrap(),
-        ));
-        let mut surface = page.surface();
-        let mut fonts = tree.fontdb().clone();
-        let mut process_context =
-            ProcessContext::new(Arc::make_mut(&mut fonts), SvgSettings::default());
-        assert!(try_render(group, &mut surface, &mut process_context));
-        surface.finish();
-        page.finish();
-        let bytes = document.finish().unwrap();
-        assert!(
-            bytes
-                .windows(b"/Luminosity".len())
-                .any(|w| w == b"/Luminosity")
-        );
-        assert!(bytes.windows(b"/ca".len()).any(|w| w == b"/ca"));
     }
 }

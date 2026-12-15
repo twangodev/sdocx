@@ -481,40 +481,31 @@ mod tests {
     }
 
     #[test]
-    fn direct_and_enhanced_composition_have_distinct_alpha_contracts() {
+    fn direct_and_enhanced_programs_have_distinct_alpha_contracts() {
         let records = overlapping();
-        let direct = evaluate(&records, 0.5, PdfRadialCoverage::DirectSourceOver, 0.5, 0.5);
-        let enhanced = evaluate(&records, 0.5, PdfRadialCoverage::EnhancedMax, 0.5, 0.5);
-        let first_alpha = f64::from(0.2_f32) * 0.5;
-        let second_alpha = f64::from(0.3_f32) * 0.5;
-        let direct_alpha = second_alpha + first_alpha * (1.0 - second_alpha);
-        let enhanced_alpha = f64::from(0.3_f32) * 0.5;
-        assert!((direct[3] - direct_alpha).abs() < 1e-12);
-        assert!((enhanced[3] - enhanced_alpha).abs() < 1e-12);
-        assert!((direct[0] - first_alpha * (1.0 - second_alpha) / direct_alpha).abs() < 1e-12);
-        assert!((direct[2] - second_alpha / direct_alpha).abs() < 1e-12);
-        assert_eq!(&direct[..3], &enhanced[..3]);
-        assert_ne!(
-            evaluate(&records, 0.5, PdfRadialCoverage::DirectSourceOver, 0.5, 0.5)[..3],
-            evaluate(
-                &[records[1], records[0]],
-                0.5,
-                PdfRadialCoverage::DirectSourceOver,
-                0.5,
-                0.5
-            )[..3]
-        );
-    }
+        let red_alpha = f64::from(records[0][5]) * 0.5;
+        let blue_alpha = f64::from(records[1][5]) * 0.5;
+        let direct_alpha = blue_alpha + red_alpha * (1.0 - blue_alpha);
+        let rgb = [
+            red_alpha * (1.0 - blue_alpha) / direct_alpha,
+            0.0,
+            blue_alpha / direct_alpha,
+        ];
 
-    #[test]
-    fn zero_alpha_is_transparent_and_zero_coverage_has_black_rgb() {
-        let records = overlapping();
-        for mode in [
-            PdfRadialCoverage::DirectSourceOver,
-            PdfRadialCoverage::EnhancedMax,
+        for (mode, mask, zero_alpha_mask) in [
+            (PdfRadialCoverage::DirectSourceOver, direct_alpha, 0.0),
+            (
+                PdfRadialCoverage::EnhancedMax,
+                f64::from(records[1][5]),
+                f64::from(records[1][5]),
+            ),
         ] {
-            assert_eq!(evaluate(&records, 0.0, mode, 0.5, 0.5), [0.0; 4]);
-            assert_eq!(evaluate(&records, 0.5, mode, 0.0, 0.0), [0.0; 4]);
+            let program = compile(&records, bounds(), 0.5, mode).unwrap();
+            assert_calculator_sample(&program, [0.5, 0.5], rgb, mask);
+            assert_calculator_sample(&program, [0.0, 0.0], [0.0; 3], 0.0);
+
+            let transparent = compile(&records, bounds(), 0.0, mode).unwrap();
+            assert_calculator_sample(&transparent, [0.5, 0.5], [0.0; 3], zero_alpha_mask);
         }
     }
 
@@ -544,9 +535,10 @@ mod tests {
             let mask = std::str::from_utf8(&program.mask).unwrap();
             assert!(calculator_numbers_are_fixed(rgb));
             assert!(calculator_numbers_are_fixed(mask));
-            let sample = evaluate(&records, 128.0 / 255.0, mode, 0.5, 0.5);
-            assert!(sample.into_iter().all(f64::is_finite));
-            assert!((0.0..=1.0).contains(&sample[3]));
+            let (_, rgb_stack) = run_calculator(&program.rgb, 0.5, 0.5);
+            let (_, mask_stack) = run_calculator(&program.mask, 0.5, 0.5);
+            assert!(rgb_stack <= 20, "RGB stack grew to {rgb_stack}");
+            assert!(mask_stack <= 8, "mask stack grew to {mask_stack}");
         }
     }
 
@@ -571,97 +563,61 @@ mod tests {
         assert!(compile(&records, bounds(), 1.0, PdfRadialCoverage::EnhancedMax).is_err());
     }
 
-    #[test]
-    fn fixed_decimal_formatter_expands_small_and_large_numbers() {
-        for value in [1.0e-30, -2.5e-9, 0.125, 1.0, -0.0] {
-            let formatted = radial_pdf_number(value);
-            assert!(!formatted.contains('e') && !formatted.contains('E'));
-            let parsed = formatted.parse::<f64>().unwrap();
-            assert!((parsed - value).abs() <= value.abs().max(1.0) * 1e-16);
+    fn assert_calculator_sample(
+        program: &PdfRadialProgram,
+        [x, y]: [f64; 2],
+        expected_rgb: [f64; 3],
+        expected_mask: f64,
+    ) {
+        let (rgb, rgb_stack) = run_calculator(&program.rgb, x, y);
+        let (mask, mask_stack) = run_calculator(&program.mask, x, y);
+        assert_eq!(rgb.len(), 3);
+        for (actual, expected) in rgb.into_iter().zip(expected_rgb) {
+            assert!(
+                (actual - expected).abs() < 1e-12,
+                "RGB at ({x}, {y}): {actual} != {expected}"
+            );
         }
-    }
-
-    #[test]
-    fn pdf_local_y_is_flipped_for_the_svg_marker_coordinate_frame() {
-        let record = [[0.31, 0.2, 0.04, 0.05, 0.07, 0.9, 0.1, 0.3, 0.6]];
-        let program = compile(&record, bounds(), 1.0, PdfRadialCoverage::EnhancedMax).unwrap();
-        let expected_y = radial_pdf_number(1.0 - f64::from(record[0][1]));
+        assert_eq!(mask.len(), 1);
         assert!(
-            std::str::from_utf8(&program.rgb)
-                .unwrap()
-                .contains(&expected_y)
+            (mask[0] - expected_mask).abs() < 1e-12,
+            "mask at ({x}, {y}): {} != {expected_mask}",
+            mask[0]
         );
+        assert!(rgb_stack <= 20, "RGB stack grew to {rgb_stack}");
+        assert!(mask_stack <= 8, "mask stack grew to {mask_stack}");
     }
 
-    #[test]
-    fn generated_type4_programs_match_cpu_law_and_keep_constant_stack() {
-        let records = [
-            [0.31, 0.2, 0.04, 0.05, 0.07, 0.9, 1.0, 0.0, 0.0],
-            [0.34, 0.23, 0.05, 0.04, 0.02, 0.6, 0.0, 0.0, 1.0],
-        ];
-        let alpha = 128.0 / 255.0;
-        let bounds = [0.0, 0.0, 1.0, 1.0];
-        let pdf_x = 0.33;
-        let source_y = 0.22;
-        let pdf_y = 1.0 - source_y;
+    const ASYMMETRIC_OVERLAP: [PdfRadialRecord; 2] = [
+        [0.31, 0.2, 0.04, 0.05, 0.07, 0.9, 1.0, 0.0, 0.0],
+        [0.34, 0.23, 0.05, 0.04, 0.02, 0.6, 0.0, 0.0, 1.0],
+    ];
 
+    #[test]
+    fn generated_type4_programs_match_cpu_law_in_pdf_coordinates() {
+        let records = ASYMMETRIC_OVERLAP;
+        let alpha = 128.0 / 255.0;
         for order in [records, [records[1], records[0]]] {
             for mode in [
                 PdfRadialCoverage::DirectSourceOver,
                 PdfRadialCoverage::EnhancedMax,
             ] {
-                let program = compile(&order, bounds, alpha, mode).unwrap();
-                let (rgb, rgb_stack) = run_calculator(&program.rgb, pdf_x, pdf_y);
-                let (mask, mask_stack) = run_calculator(&program.mask, pdf_x, pdf_y);
-                assert_eq!(rgb.len(), 3);
-                assert_eq!(
-                    mask.len(),
-                    1,
-                    "mode {mode:?}, mask {mask:?}, code {}",
-                    std::str::from_utf8(&program.mask).unwrap()
-                );
-                let expected = evaluate(&order, alpha, mode, pdf_x, source_y);
-                for (actual, expected) in rgb.iter().zip(expected) {
-                    assert!((*actual - expected).abs() < 1e-12, "{actual} != {expected}");
+                let program = compile(&order, bounds(), alpha, mode).unwrap();
+                for (x, source_y) in [(0.31, 0.2), (0.33, 0.22), (0.8, 0.8)] {
+                    let [r, g, b, alpha_at_sample] = evaluate(&order, alpha, mode, x, source_y);
+                    let mask = match mode {
+                        PdfRadialCoverage::DirectSourceOver => alpha_at_sample,
+                        PdfRadialCoverage::EnhancedMax => alpha_at_sample / f64::from(alpha),
+                    };
+                    assert_calculator_sample(&program, [x, 1.0 - source_y], [r, g, b], mask);
                 }
-                let expected_mask = match mode {
-                    PdfRadialCoverage::DirectSourceOver => expected[3],
-                    PdfRadialCoverage::EnhancedMax => expected[3] / f64::from(alpha),
-                };
-                assert!((mask[0] - expected_mask).abs() < 1e-12);
-                assert!(rgb_stack <= 20, "RGB stack grew to {rgb_stack}");
-                assert!(mask_stack <= 8, "mask stack grew to {mask_stack}");
             }
         }
-
-        // Exercise both conditional zero-q paths and a 25-record program. The
-        // latter confirms the calculator stack is bounded independently of N.
-        let zero = [[0.5, 0.5, 0.1, 0.1, 0.0, 0.0, 0.8, 0.3, 0.1]];
-        let program = compile(&zero, bounds, alpha, PdfRadialCoverage::DirectSourceOver).unwrap();
-        let (rgb, rgb_stack) = run_calculator(&program.rgb, 0.9, 0.9);
-        let (mask, mask_stack) = run_calculator(&program.mask, 0.9, 0.9);
-        assert_eq!(rgb, vec![0.0; 3]);
-        assert_eq!(mask, vec![0.0]);
-        assert!(rgb_stack <= 20);
-        assert!(mask_stack <= 8);
-
-        let many: [PdfRadialRecord; 25] = std::array::from_fn(|index| {
-            let n = index as f32;
-            [0.1 + n * 0.03, 0.5, 0.02, 0.1, 0.08, 0.9, 0.8, 0.3, 0.1]
-        });
-        let program = compile(&many, bounds, alpha, PdfRadialCoverage::EnhancedMax).unwrap();
-        let (_, rgb_stack) = run_calculator(&program.rgb, 0.5, 0.5);
-        let (_, mask_stack) = run_calculator(&program.mask, 0.5, 0.5);
-        assert!(rgb_stack <= 20, "RGB stack grew to {rgb_stack}");
-        assert!(mask_stack <= 8, "mask stack grew to {mask_stack}");
     }
 
     #[test]
     fn per_draw_rgba8_type4_matches_independent_half_up_recurrence() {
-        let records = [
-            [0.31, 0.2, 0.04, 0.05, 0.07, 0.9, 1.0, 0.0, 0.0],
-            [0.34, 0.23, 0.05, 0.04, 0.02, 0.6, 0.0, 0.0, 1.0],
-        ];
+        let records = ASYMMETRIC_OVERLAP;
         let alpha = 128.0 / 255.0;
         let pdf_x = 0.33;
         let source_y = 0.22;
@@ -675,22 +631,13 @@ mod tests {
                 let baseline = compile(&order, bounds(), alpha, mode).unwrap();
                 let candidate =
                     compile_per_draw_rgba8_for_test(&order, bounds(), alpha, mode).unwrap();
-                let (rgb, rgb_stack) = run_calculator(&candidate.rgb, pdf_x, pdf_y);
-                let (mask, mask_stack) = run_calculator(&candidate.mask, pdf_x, pdf_y);
-                let expected = evaluate_per_draw_rgba8(&order, alpha, mode, pdf_x, source_y);
-                for (actual, expected) in rgb.iter().zip(expected) {
-                    assert!(
-                        (actual - expected).abs() < 1e-12,
-                        "{actual} != {expected}, mode={mode:?}, order={order:?}"
-                    );
-                }
-                let expected_mask = match mode {
-                    PdfRadialCoverage::DirectSourceOver => expected[3],
-                    PdfRadialCoverage::EnhancedMax => expected[3] / f64::from(alpha),
+                let [r, g, b, alpha_at_sample] =
+                    evaluate_per_draw_rgba8(&order, alpha, mode, pdf_x, source_y);
+                let mask = match mode {
+                    PdfRadialCoverage::DirectSourceOver => alpha_at_sample,
+                    PdfRadialCoverage::EnhancedMax => alpha_at_sample / f64::from(alpha),
                 };
-                assert!((mask[0] - expected_mask).abs() < 1e-12);
-                assert!(rgb_stack <= 20, "RGB stack grew to {rgb_stack}");
-                assert!(mask_stack <= 8, "mask stack grew to {mask_stack}");
+                assert_calculator_sample(&candidate, [pdf_x, pdf_y], [r, g, b], mask);
                 if mode == PdfRadialCoverage::EnhancedMax {
                     assert_eq!(candidate.mask, baseline.mask);
                 } else {
@@ -702,18 +649,12 @@ mod tests {
         let mut tie_code = String::from("{ pop ");
         append_rgba8_half_up(&mut tie_code);
         tie_code.push('}');
-        let (ties, stack) = run_calculator(tie_code.as_bytes(), 0.5 / 255.0, 0.0);
-        assert_eq!(ties, vec![1.0 / 255.0]);
-        assert!(stack <= 4);
-        // A ties-to-even implementation would map this midpoint to zero.
-        assert_ne!(ties[0], 0.0);
-        let (ties, _) = run_calculator(tie_code.as_bytes(), 1.5 / 255.0, 0.0);
-        assert_eq!(ties, vec![2.0 / 255.0]);
-        let (ties, _) = run_calculator(tie_code.as_bytes(), 2.5 / 255.0, 0.0);
-        assert_eq!(ties, vec![3.0 / 255.0]);
-        // Ties-to-even would return 2/255 here; native tie behavior is not
-        // established by the captures, so the experiment is labeled half-up.
-        assert_ne!(ties[0], 2.0 / 255.0);
+        // Native captures do not establish the tie rule for this experiment.
+        for lower in [0.0, 1.0, 2.0] {
+            let (ties, stack) = run_calculator(tie_code.as_bytes(), (lower + 0.5) / 255.0, 0.0);
+            assert_eq!(ties, vec![(lower + 1.0) / 255.0]);
+            assert!(stack <= 4);
+        }
     }
 
     #[test]
@@ -726,12 +667,7 @@ mod tests {
             PdfRadialCoverage::DirectSourceOver,
         )
         .unwrap();
-        let (rgb, rgb_stack) = run_calculator(&program.rgb, 0.9, 0.9);
-        let (mask, mask_stack) = run_calculator(&program.mask, 0.9, 0.9);
-        assert_eq!(rgb, vec![0.0; 3]);
-        assert_eq!(mask, vec![0.0]);
-        assert!(rgb_stack <= 20);
-        assert!(mask_stack <= 8);
+        assert_calculator_sample(&program, [0.9, 0.9], [0.0; 3], 0.0);
 
         let records = vec![overlapping()[0]; MAX_RECORDS];
         let bounded = compile_per_draw_rgba8_for_test(

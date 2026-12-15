@@ -403,68 +403,42 @@ mod tests {
     }
 
     #[test]
-    fn quiz_image_cut_uses_native_line_bottom_not_saved_image_bottom() {
-        struct ImageCut;
-        impl SegmentQueries for ImageCut {
+    fn page_cuts_use_the_measured_image_line_bottom_at_both_captured_widths() {
+        struct ImageLine {
+            expected_band: [f32; 4],
+        }
+
+        impl SegmentQueries for ImageLine {
             fn body_cut(&self, band: [f32; 4]) -> Result<BodyCutObservation, PlanError> {
-                assert_eq!(band, [0.0, 6065.0, 1812.0, 6066.0]);
+                assert_eq!(band, self.expected_band);
                 Ok(BodyCutObservation {
                     visible: true,
                     line_index: Some(112),
                     line_count: 116,
-                    line_rect: [1111490560, 1168837030, 1141759706, 1170258266].map(f32::from_bits),
+                    // Both quiz controls measured this line at 6167.169. The saved image ends at 6154.564.
+                    line_rect: [0x4240_0000, 0x45ab_09a6, 0x440d_deda, 0x45c0_b95a]
+                        .map(f32::from_bits),
                 })
             }
         }
 
-        // Native body layout of the quiz's LF/U+FFFC source and block image,
-        // with resolved font 36, frame width 1812 and margins [48,30,48,30].
-        // The saved image ends at 6154.564, but its native line ends at 6167.169.
-        // This tests that one observed cut, not the complete note topology.
-        let planner = Planner {
-            note_width: 1812,
-            note_height: 15372,
-            default_height: 1527,
-            records: &[],
-            queries: &ImageCut,
-        };
-        assert_eq!(planner.normal_height(4539, 6066, None).unwrap(), 1628);
-    }
-
-    #[test]
-    fn native_body_cut_extends_nominal_page_to_measured_image_line_bottom() {
-        struct ImageCut;
-        impl SegmentQueries for ImageCut {
-            fn body_cut(&self, band: [f32; 4]) -> Result<BodyCutObservation, PlanError> {
-                assert_eq!(band, [0.0, 6_084.0, 1_080.0, 6_085.0]);
-                Ok(BodyCutObservation {
-                    visible: true,
-                    line_index: Some(112),
-                    line_count: 116,
-                    line_rect: [
-                        48.0,
-                        f32::from_bits(0x45ab09a6),
-                        f32::from_bits(0x440ddeda),
-                        f32::from_bits(0x45c0b95a),
-                    ],
-                })
-            }
+        for (width, height, default_height, top, cut, expected_height) in [
+            (1812, 15372, 1527, 4539, 6066, 1628),
+            (1080, 8000, 1300, 4785, 6085, 1382),
+        ] {
+            let planner = Planner {
+                note_width: width,
+                note_height: height,
+                default_height,
+                records: &[],
+                queries: &ImageLine {
+                    expected_band: [0.0, (cut - 1) as f32, width as f32, cut as f32],
+                },
+            };
+            let selected = planner.normal_height(top, cut, None).unwrap();
+            assert_eq!(selected, expected_height, "body width {width}");
+            assert_eq!(top + selected, 6167);
         }
-
-        // The native body-query control measured this LF-plus-image line and
-        // `updateHeightByBodyText(1300, 1080, 4785)` returned 1382. This pins
-        // the planner's corresponding height selection; the native
-        // accumulateNormalPage append path was not executed by that control.
-        let planner = Planner {
-            note_width: 1_080,
-            note_height: 8_000,
-            default_height: 1_300,
-            records: &[],
-            queries: &ImageCut,
-        };
-        let selected_height = planner.normal_height(4_785, 6_085, None).unwrap();
-        assert_eq!(selected_height, 1_382);
-        assert_eq!(4_785 + selected_height, 6_167);
     }
 
     #[test]

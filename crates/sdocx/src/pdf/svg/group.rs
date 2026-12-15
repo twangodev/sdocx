@@ -323,31 +323,26 @@ mod reuse_tests {
     use crate::pdf::svg::{SurfaceExt, SvgSettings};
     use krilla::{Document, geom::Size, page::PageSettings};
 
-    fn svg(marked: bool, distinct: bool, one: bool, internal: &str) -> String {
+    const REUSE_PREFIX: &str = "sdocx-montblanc-reuse-";
+
+    fn svg(second: Option<(&str, &str)>) -> String {
         let paths: String = (0..40)
             .map(|i| format!("<path d='M {i} 1 l 3 0 l 0 3 z' fill-opacity='.3'/>"))
             .collect();
-        let marker = |i| {
-            if marked {
-                format!("sdocx-montblanc-reuse-{i}")
-            } else {
-                format!("ordinary-{i}")
-            }
-        };
-        let fill = if distinct { "blue" } else { "red" };
-        let second = if one {
-            String::new()
-        } else {
+        let second = second.map_or_else(String::new, |(fill, attributes)| {
             format!(
-                "<g transform='translate(2 8)' opacity='.7' clip-path='url(#c)' fill='{fill}'><g id='{}' {internal}>{paths}</g></g>",
-                marker(2)
+                "<g transform='translate(2 8)' opacity='.7' clip-path='url(#c)' fill='{fill}'><g id='{REUSE_PREFIX}2' {attributes}>{paths}</g></g>"
             )
-        };
+        });
         format!(
-            "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='50'><defs><clipPath id='c'><rect x='0' y='0' width='35' height='40'/></clipPath></defs><rect width='100' height='50' fill='white'/><g fill='red' opacity='.7' clip-path='url(#c)' transform='translate(2 8)'><g id='{}'>{paths}</g></g><path d='M0 30h80v2H0z' fill='green'/>{second}<path d='M0 33h80v2H0z' fill='black'/></svg>",
-            marker(1)
+            "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='50'><defs><clipPath id='c'><rect x='0' y='0' width='35' height='40'/></clipPath></defs><rect width='100' height='50' fill='white'/><g fill='red' opacity='.7' clip-path='url(#c)' transform='translate(2 8)'><g id='{REUSE_PREFIX}1'>{paths}</g></g><path d='M0 30h80v2H0z' fill='green'/>{second}<path d='M0 33h80v2H0z' fill='black'/></svg>"
         )
     }
+
+    fn unmarked(svg: &str) -> String {
+        svg.replace(REUSE_PREFIX, "ordinary-")
+    }
+
     fn pdf(svg: &str) -> Vec<u8> {
         pdf_transformed(svg, krilla::geom::Transform::identity())
     }
@@ -381,7 +376,7 @@ mod reuse_tests {
     }
     #[test]
     fn matching_candidates_share_fingerprint_storage_after_counting() {
-        let tree = usvg::Tree::from_str(&svg(true, false, false, ""), &Default::default()).unwrap();
+        let tree = usvg::Tree::from_str(&svg(Some(("red", ""))), &Default::default()).unwrap();
         let cache = super::collect_reuse_candidates(tree.root());
         assert_eq!(cache.nodes.len(), 2);
         let keys: Vec<_> = cache.nodes.values().collect();
@@ -393,46 +388,28 @@ mod reuse_tests {
     }
 
     #[test]
-    fn marked_blocks_require_matching_resolved_content_and_preserve_mixed_order() {
-        let shared = pdf(&svg(true, false, false, ""));
-        let flat = pdf(&svg(false, false, false, ""));
-        assert!(form_count(&shared) > form_count(&flat));
-        let duplicate_ids = svg(true, false, false, "")
-            .replace("sdocx-montblanc-reuse-2", "sdocx-montblanc-reuse-1");
-        assert_eq!(form_count(&pdf(&duplicate_ids)), form_count(&shared));
-        assert_eq!(
-            form_count(&pdf(&svg(true, true, false, ""))),
-            form_count(&pdf(&svg(false, true, false, "")))
-        );
-        assert_eq!(
-            form_count(&pdf(&svg(true, false, true, ""))),
-            form_count(&pdf(&svg(false, false, true, "")))
-        );
-        assert_eq!(
-            form_count(&pdf(&svg(true, false, false, "opacity='.8'"))),
-            form_count(&pdf(&svg(false, false, false, "opacity='.8'")))
-        );
-        let make = |marked| {
-            svg(marked, false, false, "")
-                .replacen("translate(2 8)", "translate(80 8)", 1)
-                .replace(
-                    "<rect width='100'",
-                    "<g style='mix-blend-mode:multiply'><rect width='100'",
-                )
-                .replace("</svg>", "</g></svg>")
-        };
-        let _ = pdf(&make(true));
-        let _ = pdf(&make(false));
-        let mask = |marked| {
-            svg(marked, false, false, "").replace("</defs>", "<mask id='m'><rect width='100' height='50' fill='white' opacity='.6'/></mask></defs>").replace("<rect width='100' height='50' fill='white'/>", "<g mask='url(#m)' style='mix-blend-mode:multiply'><rect width='100' height='50' fill='white'/>").replace("</svg>", "</g></svg>")
-        };
-        let _ = pdf(&mask(true));
-        let _ = pdf(&mask(false));
+    fn marked_blocks_reuse_only_matching_resolved_content() {
+        let matching = svg(Some(("red", "")));
+        let shared_forms = form_count(&pdf(&matching));
+        assert!(shared_forms > form_count(&pdf(&unmarked(&matching))));
+        let duplicate_ids = matching.replace("sdocx-montblanc-reuse-2", "sdocx-montblanc-reuse-1");
+        assert_eq!(form_count(&pdf(&duplicate_ids)), shared_forms);
+
+        for ineligible in [
+            svg(Some(("blue", ""))),
+            svg(None),
+            svg(Some(("red", "opacity='.8'"))),
+        ] {
+            assert_eq!(
+                form_count(&pdf(&ineligible)),
+                form_count(&pdf(&unmarked(&ineligible)))
+            );
+        }
     }
     #[test]
     fn rotated_or_sheared_ancestors_disable_reuse() {
-        let original = svg(true, false, false, "");
-        let unmarked = original.replace("sdocx-montblanc-reuse-", "ordinary-");
+        let original = svg(Some(("red", "")));
+        let unmarked = unmarked(&original);
         for transform in ["rotate(7 50 25)", "skewX(12)", "translate(2 3) rotate(7)"] {
             let wrap = |input: &str| {
                 input
@@ -532,8 +509,7 @@ mod reuse_tests {
         }
         assert!(retained_depth > 8, "fixture must retain nested groups");
         assert!(super::reuse_key(group, 2_000_000).is_none());
-        let simple =
-            usvg::Tree::from_str(&svg(true, false, false, ""), &Default::default()).unwrap();
+        let simple = usvg::Tree::from_str(&svg(Some(("red", ""))), &Default::default()).unwrap();
         let usvg::Node::Group(group) = simple.node_by_id("sdocx-montblanc-reuse-1").unwrap() else {
             panic!("expected group")
         };

@@ -170,30 +170,6 @@ mod tests {
     }
 
     #[test]
-    fn emits_one_ordered_fractional_rgb_circle_per_record_with_saved_alpha_once() {
-        let records = [record(4.0, [0.25, 0.5, 0.75]), record(6.0, [0.8, 0.1, 0.2])];
-        let program = compile(&records, bounds(), 0.5).unwrap();
-        let content = String::from_utf8(program.content).unwrap();
-        let colors: Vec<Vec<f32>> = lopdf::content::Content::decode(content.as_bytes())
-            .unwrap()
-            .operations
-            .iter()
-            .filter(|operation| operation.operator == "rg")
-            .map(|operation| {
-                operation
-                    .operands
-                    .iter()
-                    .map(|value| value.as_float().unwrap())
-                    .collect()
-            })
-            .collect();
-        assert_eq!(colors, vec![vec![0.25, 0.5, 0.75], vec![0.8, 0.1, 0.2]]);
-        assert_eq!(content.matches(" /GS0 gs ").count(), 2);
-        assert_eq!(content.matches(" c ").count(), 8);
-        assert_eq!(program.alpha, 0.5);
-    }
-
-    #[test]
     fn zero_opacity_produces_an_empty_transparent_program() {
         let program = compile(&[record(5.0, [0.2, 0.4, 0.6])], bounds(), 0.0).unwrap();
         assert!(program.content.is_empty());

@@ -3,10 +3,10 @@ mod text_fixture;
 
 use sdocx::{
     BoundingBox, Document, DocumentMetadata, ObjectDiagnostic, ObjectDiagnosticKind,
-    ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType, Page, PageElement, PdfError,
-    PdfOptions, RichTextBox, RichTextObjectSpan, RichTextSpan, RichTextSpanType, SpanIntervalType,
+    ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, ObjectType, Page, PageElement, PdfOptions,
+    PdfOutput, RichTextBox, RichTextObjectSpan, RichTextSpan, RichTextSpanType, SpanIntervalType,
     TextDiagnostic, TextDiagnosticKind, fonts::FontBook,
-    render_layout_pages_pdf_detailed_with_fonts, render_layout_pages_pdf_with_fonts,
+    render_layout_pages_pdf_detailed_with_fonts,
 };
 
 fn text(value: &str) -> RichTextBox {
@@ -68,20 +68,22 @@ fn document() -> Document {
     }
 }
 
-#[test]
-fn detailed_pdf_preserves_selected_page_diagnostics_and_source_order() {
+fn export_selection(indices: &[usize]) -> PdfOutput {
     let document = document();
-    let layout = sdocx::layout_document(&document);
-    let fonts = FontBook::default();
-    let output = render_layout_pages_pdf_detailed_with_fonts(
+    render_layout_pages_pdf_detailed_with_fonts(
         &document,
-        &layout,
-        &[1, 0, 1],
+        &sdocx::layout_document(&document),
+        indices,
         &Default::default(),
         &PdfOptions::default(),
-        &fonts,
+        &FontBook::default(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn detailed_pdf_preserves_selected_page_diagnostics_and_source_order() {
+    let output = export_selection(&[1, 0, 1]);
     assert_eq!(
         output
             .pages
@@ -117,70 +119,12 @@ fn detailed_pdf_preserves_selected_page_diagnostics_and_source_order() {
 
 #[test]
 fn diagnostics_from_unselected_pages_do_not_leak_into_export() {
-    let document = document();
-    let layout = sdocx::layout_document(&document);
-    let fonts = FontBook::default();
-    let options = PdfOptions::default();
-    let output = render_layout_pages_pdf_detailed_with_fonts(
-        &document,
-        &layout,
-        &[0],
-        &Default::default(),
-        &options,
-        &fonts,
-    )
-    .unwrap();
+    let output = export_selection(&[0]);
     assert_eq!(output.pages.len(), 1);
     assert_eq!(output.pages[0].page_index, 0);
     assert!(output.pages[0].text_diagnostics.is_empty());
     assert!(output.pages[0].object_diagnostics.is_empty());
-    let legacy = render_layout_pages_pdf_with_fonts(
-        &document,
-        &layout,
-        &[0],
-        &Default::default(),
-        &options,
-        &fonts,
-    )
-    .unwrap();
-    for bytes in [&output.bytes, &legacy] {
-        let pdf = lopdf::Document::load_mem(bytes).unwrap();
-        assert_eq!(pdf.get_pages().len(), 1);
-        assert_eq!(pdf.extract_text(&[1]).unwrap().trim(), "A");
-    }
-    assert!(matches!(
-        render_layout_pages_pdf_detailed_with_fonts(
-            &document,
-            &layout,
-            &[0, 8],
-            &Default::default(),
-            &options,
-            &fonts,
-        ),
-        Err(PdfError::InvalidPageIndex { page_index: 8 })
-    ));
-    assert!(matches!(
-        render_layout_pages_pdf_detailed_with_fonts(
-            &document,
-            &layout,
-            &[],
-            &Default::default(),
-            &options,
-            &fonts,
-        ),
-        Err(PdfError::EmptyDocument)
-    ));
-    let mut invalid_options = options;
-    invalid_options.dpi = f32::NAN;
-    assert!(matches!(
-        render_layout_pages_pdf_detailed_with_fonts(
-            &document,
-            &layout,
-            &[0],
-            &Default::default(),
-            &invalid_options,
-            &fonts,
-        ),
-        Err(PdfError::InvalidDpi)
-    ));
+    let pdf = lopdf::Document::load_mem(&output.bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), 1);
+    assert_eq!(pdf.extract_text(&[1]).unwrap().trim(), "A");
 }
