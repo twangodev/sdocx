@@ -30,6 +30,10 @@ sdocx-cli note.sdocx -o note.png
 sdocx-cli note.sdocx -o note.pdf --pages "1-3, 5"
 ```
 
+For notes written over an imported PDF, the CLI and browser use Hayro to
+draw the paper under vector ink in SVG. PDF export keeps the original
+pages, including selectable text, for [supported layouts](docs/pdf-paper-preservation.md).
+
 ## Rust
 
 ```rust
@@ -37,6 +41,10 @@ let doc = sdocx::parse("note.sdocx")?;
 let layout = sdocx::layout_document(&doc);
 println!("{} visible page(s)", layout.pages.len());
 ```
+
+The optional `pdf-render` feature includes `render` and enables PDF paper in
+SVG and replay. Enable `pdf` for document PDF export. The two features can
+be used independently.
 
 ## JavaScript
 
