@@ -189,6 +189,45 @@ fn saved_rectangles_are_painted_in_order_and_only_failed_placements_are_reported
 }
 
 #[test]
+fn overlapping_paper_keeps_saved_order_across_source_changes() {
+    let mut document = note(vec![
+        paper(),
+        PdfPaperRecord {
+            media_id: 8,
+            rectangle: PdfPaperRectangle::Integer([0, 30, 100, 100]),
+            ..paper()
+        },
+        PdfPaperRecord {
+            rectangle: PdfPaperRectangle::Integer([0, 60, 100, 100]),
+            ..paper()
+        },
+    ]);
+    let entries = &mut document.metadata.media_manifest.as_mut().unwrap().entries;
+    entries.push(MediaManifestEntry {
+        bind_id: 8,
+        file_name: "blue.pdf".into(),
+        ..entries[0].clone()
+    });
+    document.metadata.archive_resources.push(ArchiveResource {
+        name: "media/blue.pdf".into(),
+        archive_id: None,
+        content: ArchiveResourceContent::Opaque {
+            data: solid_pdf("0 0 1"),
+        },
+    });
+    let page = render_document_svg(&document, &RenderOptions::default()).remove(0);
+    assert!(page.background_diagnostics.is_empty());
+    let tree = resvg::usvg::Tree::from_str(&page.svg, &Default::default()).unwrap();
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(100, 100).unwrap();
+    resvg::render(&tree, Default::default(), &mut pixmap.as_mut());
+    let colors = [15, 45, 75].map(|y| {
+        let pixel = pixmap.pixel(50, y).unwrap();
+        [pixel.red(), pixel.green(), pixel.blue()]
+    });
+    assert_eq!(colors, [[255, 0, 0], [0, 0, 255], [255, 0, 0]]);
+}
+
+#[test]
 fn invalid_pdf_keeps_ink_and_reports_the_missing_paper() {
     let mut document = note(vec![paper()]);
     document.metadata.archive_resources[0].content = ArchiveResourceContent::Opaque {

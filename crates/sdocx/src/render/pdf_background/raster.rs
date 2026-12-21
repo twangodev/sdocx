@@ -6,7 +6,9 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 
 use super::{Image, RenderOptions};
-use crate::{BoundingBox, DocumentMetadata, Page, PdfPaperRecord, PdfPaperRectangle};
+use crate::{
+    ArchiveResourceResolver, BoundingBox, DocumentMetadata, Page, PdfPaperRecord, PdfPaperRectangle,
+};
 
 const MAX_EDGE: u16 = 4096;
 const MAX_PAGE_PIXELS: usize = 8 * 1024 * 1024;
@@ -16,7 +18,12 @@ const MAX_CACHED_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Default)]
 pub(in crate::render) struct PdfBackgroundCache {
     source: Option<Pdf>,
-    rasters: VecDeque<Raster>,
+    rasters: RasterCache,
+}
+
+#[derive(Default)]
+struct RasterCache {
+    pages: VecDeque<Raster>,
 }
 
 struct Raster {
@@ -33,26 +40,25 @@ impl PdfBackgroundCache {
         metadata: &DocumentMetadata,
         options: &RenderOptions,
     ) -> Vec<Image> {
-        if page.width == 0 || page.height == 0 {
+        if page.width == 0 || page.height == 0 || records.is_empty() {
             return Vec::new();
         }
         let width = options.pdf_background_width.unwrap_or(page.width).max(1);
         let scale = f64::from(width) / f64::from(page.width);
         let pixel_budget = MAX_PAGE_PIXELS / records.len();
         let resolver = metadata.archive_resource_resolver();
-        records
-            .iter()
-            .filter_map(|record| {
+        let mut images = Vec::new();
+        for placements in records.chunk_by(|a, b| a.media_id == b.media_id) {
+            let Some((pdf, rasters)) = self.bind(&resolver, placements[0].media_id) else {
+                continue;
+            };
+            let cache = RenderCache::new();
+            images.extend(placements.iter().filter_map(|record| {
                 let bbox = destination(record.rectangle)?;
                 let size = raster_size(bbox, scale, pixel_budget);
                 let index = usize::try_from(record.page_index).ok()?;
-                let source = resolver
-                    .resolve(u32::try_from(record.media_id).ok()?)
-                    .ok()?;
-                if source.inferred {
-                    return None;
-                }
-                let png = self.page_png(source.data, index, size)?;
+                let png =
+                    rasters.get_or_render(index, size, || rasterize(pdf, &cache, index, size))?;
                 Some(
                     Image::embedded(&png, "image/png")
                         .x(bbox.x_min)
@@ -61,39 +67,59 @@ impl PdfBackgroundCache {
                         .height(bbox.y_max - bbox.y_min)
                         .stretched(),
                 )
-            })
-            .collect()
+            }));
+        }
+        images
     }
 
-    fn page_png(&mut self, bytes: &[u8], index: usize, size: [u16; 2]) -> Option<Cow<'_, [u8]>> {
+    fn bind(
+        &mut self,
+        resolver: &ArchiveResourceResolver<'_>,
+        id: i32,
+    ) -> Option<(&Pdf, &mut RasterCache)> {
+        let resolved = resolver.resolve(u32::try_from(id).ok()?).ok()?;
+        if resolved.inferred {
+            return None;
+        }
+        let bytes = resolved.data;
         if self
             .source
             .as_ref()
             .is_none_or(|pdf| pdf.data().as_ref() != bytes)
         {
-            self.rasters.clear();
+            self.rasters.pages.clear();
             self.source = Pdf::new(bytes.to_vec()).ok();
         }
-        let pdf = self.source.as_ref()?;
+        Some((self.source.as_ref()?, &mut self.rasters))
+    }
+}
+
+impl RasterCache {
+    fn get_or_render(
+        &mut self,
+        index: usize,
+        size: [u16; 2],
+        render: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> Option<Cow<'_, [u8]>> {
         if let Some(position) = self
-            .rasters
+            .pages
             .iter()
             .position(|r| r.index == index && r.size == size)
         {
-            let hit = self.rasters.remove(position)?;
-            self.rasters.push_front(hit);
+            let hit = self.pages.remove(position)?;
+            self.pages.push_front(hit);
         } else {
-            let png = rasterize(pdf, index, size)?;
+            let png = render()?;
             if png.len() > MAX_CACHED_BYTES {
                 return Some(Cow::Owned(png));
             }
-            let mut bytes = self.rasters.iter().map(|r| r.png.len()).sum::<usize>() + png.len();
-            while self.rasters.len() >= MAX_CACHED_PAGES || bytes > MAX_CACHED_BYTES {
-                bytes -= self.rasters.pop_back()?.png.len();
+            let mut bytes = self.pages.iter().map(|r| r.png.len()).sum::<usize>() + png.len();
+            while self.pages.len() >= MAX_CACHED_PAGES || bytes > MAX_CACHED_BYTES {
+                bytes -= self.pages.pop_back()?.png.len();
             }
-            self.rasters.push_front(Raster { index, size, png });
+            self.pages.push_front(Raster { index, size, png });
         }
-        Some(Cow::Borrowed(&self.rasters.front()?.png))
+        Some(Cow::Borrowed(&self.pages.front()?.png))
     }
 }
 
@@ -121,7 +147,12 @@ fn raster_size(bbox: BoundingBox, scale: f64, pixel_budget: usize) -> [u16; 2] {
     [width, height].map(|length| ((length * scale) as u16).max(1))
 }
 
-fn rasterize(pdf: &Pdf, index: usize, [width, height]: [u16; 2]) -> Option<Vec<u8>> {
+fn rasterize<'a>(
+    pdf: &'a Pdf,
+    cache: &RenderCache<'a>,
+    index: usize,
+    [width, height]: [u16; 2],
+) -> Option<Vec<u8>> {
     let page = pdf.pages().get(index)?;
     let crop = page.intersected_crop_box();
     if [crop.width(), crop.height()]
@@ -138,7 +169,7 @@ fn rasterize(pdf: &Pdf, index: usize, [width, height]: [u16; 2]) -> Option<Vec<u
     };
     hayro::render(
         page,
-        &RenderCache::new(),
+        cache,
         &InterpreterSettings::default(),
         &RenderSettings::default(),
         &settings,
@@ -150,6 +181,25 @@ fn rasterize(pdf: &Pdf, index: usize, [width, height]: [u16; 2]) -> Option<Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_hits_refresh_recency_and_sizes_have_distinct_entries() {
+        let mut cache = RasterCache::default();
+        for index in 0..MAX_CACHED_PAGES {
+            cache
+                .get_or_render(index, [10, 10], || Some(vec![index as u8]))
+                .unwrap();
+        }
+        let hit = cache
+            .get_or_render(0, [10, 10], || panic!("repainted cached page"))
+            .unwrap();
+        assert_eq!(&*hit, &[0]);
+        cache.get_or_render(0, [20, 20], || Some(vec![9])).unwrap();
+        assert_eq!(cache.pages.len(), MAX_CACHED_PAGES);
+        assert!(!cache.pages.iter().any(|page| page.index == 1));
+        assert_eq!(cache.pages[0].size, [20, 20]);
+        assert_eq!(cache.pages[1].size, [10, 10]);
+    }
 
     #[test]
     fn extreme_zoom_and_elongated_placements_obey_the_pixel_budget() {
