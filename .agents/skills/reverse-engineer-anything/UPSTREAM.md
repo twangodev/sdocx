@@ -1,7 +1,7 @@
 # Upstream
 
 - Source: https://github.com/morluto/rea
-- Commit: `50b6975d861069e2c6cfa202780621449f863802`
+- Commit: `f052d2975614b009e19cf10b9ec62600f79d1493`
 - Path: `.agents/skills/reverse-engineer-anything/`
 - License: MIT; see [LICENSE](LICENSE).
 
