@@ -39,10 +39,12 @@ mod slice_tests;
 #[cfg(feature = "pdf")]
 pub(crate) use query::{BodyQueryObservation, ContinuousBodyQuerySnapshot};
 
-/// Reuses body-text measurement across pages without retaining rendered SVG.
+/// Reuses body-text measurement and imported PDF paper without retaining rendered SVG.
 /// Source, fonts, options and page geometry changes automatically invalidate plans.
 #[derive(Default)]
 pub struct DocumentTextCache {
+    #[cfg(feature = "pdf-render")]
+    pub(super) pdf_backgrounds: super::pdf_background::PdfBackgroundCache,
     context: Option<BodyPreparationContext>,
     plans: Vec<(BodyPlanKey, Rc<PreparedBodyPlan>)>,
     #[cfg(feature = "pdf")]
@@ -91,10 +93,14 @@ impl DocumentTextCache {
             ..Self::default()
         }
     }
-    /// Release retained body plans and their font references.
+    /// Release retained body plans, font references, and PDF backgrounds.
     pub fn clear(&mut self) {
         self.context = None;
         self.plans.clear();
+        #[cfg(feature = "pdf-render")]
+        {
+            self.pdf_backgrounds = Default::default();
+        }
     }
 
     pub(super) fn bind(&mut self, document: &Document, options: &RenderOptions, fonts: &FontBook) {

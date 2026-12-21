@@ -319,6 +319,11 @@ impl Eq for Crayon2DocumentGridProfile {}
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct RenderOptions {
+    /// Target width of a whole note page in pixels when rasterizing PDF paper.
+    /// Defaults to the note width. The vector viewport and ink are unchanged.
+    #[cfg(feature = "pdf-render")]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub pdf_background_width: Option<u32>,
     /// Opt into the explicit Crayon2 host grid for a unit-pixel page viewport.
     #[cfg_attr(feature = "serde", serde(default))]
     pub crayon2_grid_profile: Option<Crayon2DocumentGridProfile>,

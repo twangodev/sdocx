@@ -4,13 +4,13 @@ use super::body::{PreparedBodyText, page_text_renderer};
 use super::stroke::{StrokePass, StrokeRenderer};
 use super::text::{TextRenderer, render_placed_text, render_text_box};
 use super::vector::{
-    Blend, ColorValue, Data, Group, LineCap, PageTemplate, Paint, Path, Rectangle, Scene, Styled,
-    Svg, Transform, ViewBox, coordinate, decimal,
+    Blend, ColorValue, Data, Group, Image, LineCap, PageTemplate, Paint, Path, Rectangle, Scene,
+    Styled, Svg, Transform, ViewBox, coordinate, decimal,
 };
 use super::{
-    BackgroundDiagnostic, DocumentTextCache, GeometryDiagnostic, PageRenderMode, PageSceneRequest,
-    PageSlice, RenderOptions, RenderTheme, RenderedPage, TextDiagnostic, TextDiagnosticKind,
-    argb_rgb, fonts, images, placed, shapes,
+    DocumentTextCache, GeometryDiagnostic, PageRenderMode, PageSceneRequest, PageSlice,
+    RenderOptions, RenderTheme, RenderedPage, TextDiagnostic, TextDiagnosticKind, argb_rgb, fonts,
+    images, placed, shapes,
 };
 use crate::model::{ObjectPlacement, composition::RenderPass, page_background};
 use crate::progress::WorkProgress;
@@ -32,9 +32,15 @@ impl DocumentTextCache {
         let layout_page = request.layout_page();
         let page = &layout_page.page;
         let slice = request.slice();
-        let theme = RenderTheme::resolve(page, &document.metadata, options.color_mode);
-        let mut text_renderer = page_text_renderer(document, layout_page, options, fonts);
         observer(Progress::pending(ProgressStage::Preparing));
+        let paper = self.prepare_pdf_background(page, &document.metadata, options, mode);
+        let color_mode = if paper.has_source {
+            crate::RenderColorMode::Light
+        } else {
+            options.color_mode
+        };
+        let theme = RenderTheme::resolve(page, &document.metadata, color_mode);
+        let mut text_renderer = page_text_renderer(document, layout_page, options, fonts);
         let body_text =
             PreparedBodyText::new(document, layout_page, theme, &text_renderer, self, slice);
         text_renderer.image_page_width = Some(page.width);
@@ -49,7 +55,7 @@ impl DocumentTextCache {
             strokes: StrokeRenderer::new(theme, [page.width, page.height], slice, options),
             rotated_arc_sector_approximation: options.rotated_arc_sector_approximation,
         }
-        .paint(observer);
+        .paint(paper.images, observer);
         (
             RenderedPage {
                 source_page_index: layout_page.source_page_index,
@@ -60,17 +66,7 @@ impl DocumentTextCache {
                 object_diagnostics: text_renderer.object_diagnostics(),
                 geometry_diagnostics: svg.take_geometry_diagnostics(),
                 paint_diagnostics: svg.take_paint_diagnostics(),
-                background_diagnostics: page
-                    .background
-                    .pdf_paper
-                    .as_ref()
-                    .filter(|records| !records.is_empty())
-                    .map(|records| {
-                        vec![BackgroundDiagnostic::PdfPaperOmitted {
-                            record_count: records.len(),
-                        }]
-                    })
-                    .unwrap_or_default(),
+                background_diagnostics: paper.diagnostics,
             },
             svg,
         )
@@ -90,8 +86,11 @@ struct PageComposition<'a> {
 }
 
 impl PageComposition<'_> {
-    fn paint(&self, observer: &mut dyn FnMut(Progress)) -> Scene {
+    fn paint(&self, paper: Vec<Image>, observer: &mut dyn FnMut(Progress)) -> Scene {
         let mut svg = self.canvas();
+        for image in paper {
+            svg.push(image);
+        }
         let total = self.page.composed_objects().count();
         let mut progress = WorkProgress::new(observer, ProgressStage::Rendering, total);
         self.paint_pass(&mut svg, RenderPass::Base, &mut progress);

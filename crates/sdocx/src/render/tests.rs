@@ -3,6 +3,8 @@ mod images;
 mod line_gradients;
 #[cfg(feature = "serde")]
 mod options;
+#[cfg(feature = "pdf-render")]
+mod pdf_background;
 mod radial_line_gradients;
 mod stroke_fixtures;
 mod svg_pages;

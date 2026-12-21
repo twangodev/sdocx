@@ -45,6 +45,14 @@ pub(crate) fn template_pattern(
         return Ok(None);
     };
     if matches!(template.source, PageTemplateSource::CustomPdf { .. }) {
+        if cfg!(feature = "pdf-render")
+            && background
+                .pdf_paper
+                .as_ref()
+                .is_some_and(|records| !records.is_empty())
+        {
+            return Ok(None);
+        }
         return Err("PDF paper is retained; SVG previews omit its source PDF background");
     }
     if template.source != PageTemplateSource::BuiltIn || !matches!(template.id, 1..=3 | 7..=9) {

@@ -128,11 +128,6 @@ test('preview ink aligns with all 20 targets and four numbers in both Samsung ex
 test('preview paints the imported PDF corners and swatches after rotation and cropping', async ({ calibration }) => {
 	const previews = await calibration.evaluate(({ previews }, sizes) => previews(sizes), sizes);
 	const diagnostics = previews.map(p => p.background_diagnostics);
-	if (diagnostics.some(d => d.length)) {
-		expect(diagnostics).toEqual(sizes.map(() => [{ kind: 'pdf_paper_omitted', record_count: 1 }]));
-		for (const preview of previews) expect(preview.paper).toEqual(Array(4).fill([252, 252, 252]));
-		test.fail(true, 'SVG currently reports and omits all four PDF backgrounds.');
-	}
 	expect(diagnostics).toEqual([[], [], [], []]);
 	expectPaper(previews);
 });

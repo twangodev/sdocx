@@ -83,7 +83,7 @@ jobs:
       - uses: taiki-e/install-action@nextest
       - name: Test the SDK independently of the CLI and WASM features
         run: |
-          for features in "" serde render render,serde pdf; do
+          for features in "" serde render render,serde pdf-render pdf; do
             echo "::group::SDK ${features:-parser only}"
             cargo nextest run --locked -p sdocx --no-default-features --features "$features" --no-fail-fast
             echo "::endgroup::"

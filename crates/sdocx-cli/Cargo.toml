@@ -9,7 +9,7 @@ repository = "https://github.com/twangodev/sdocx"
 readme = "../../README.md"
 
 [dependencies]
-sdocx = { version = "1.2.1", path = "../sdocx", features = ["pdf"] }
+sdocx = { version = "1.2.1", path = "../sdocx", features = ["pdf", "pdf-render"] }
 clap = { version = "4.5.60", features = ["derive"] }
 resvg = "0.47.0"
 
