@@ -2,7 +2,7 @@ import { ConverterClient, type ConverterClientPort, type ProgressListener } from
 import { assertAcceptedFile, isLargeFile } from '$converter/protocol';
 import { toInspectionView } from '$converter/view-model';
 import { errorMessage, type LibraryDocument, type PreparedDocument } from './model';
-import { createThumbnail } from './thumbnail';
+import { createThumbnail, THUMBNAIL_EDGE } from './thumbnail';
 import { pendingProgress, type ProcessingProgress } from '$converter/progress';
 
 export type ImportOutcome =
@@ -95,7 +95,7 @@ export class ImportProcessor {
 						let thumbnail: Blob | null = null;
 						if (summary.pageCount > 0) {
 							try {
-								const result = await client.renderPage(0, 'auto');
+								const result = await client.renderPage(0, 'auto', undefined, THUMBNAIL_EDGE);
 								if (run.cancelled) break;
 								update(pendingProgress('encoding'));
 								if (run.cancelled) break;

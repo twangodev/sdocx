@@ -5,6 +5,7 @@ import { createExportManifest, createZip, pageFilename, svgToPng, textBytes } fr
 import { pendingProgress, type WorkListener } from './progress';
 import type { ColorMode, PageRenderReport } from './protocol';
 import { pageReport } from './render-reports';
+import type { PreviewPage } from './view-model';
 
 interface ExportDocumentOptions {
 	client: Pick<ConverterClientPort, 'exportPdf' | 'exportJson' | 'renderPage'>;
@@ -12,6 +13,7 @@ interface ExportDocumentOptions {
 	pngScale: ExportRequest['pngScale'];
 	indices: number[];
 	pageCount: number;
+	pdfLayout: readonly PreviewPage[];
 	colorMode: ColorMode;
 	stem: string;
 	sourceName: string;
@@ -27,10 +29,16 @@ interface ExportDocumentResult {
 }
 
 export async function buildDocumentExport({
-	client, format, pngScale, indices, pageCount, colorMode, stem, sourceName,
+	client, format, pngScale, indices, pageCount, pdfLayout, colorMode, stem, sourceName,
 	assertCurrent, onProgress, onStatus, onWork
 }: ExportDocumentOptions): Promise<ExportDocumentResult> {
 	const reports: PageRenderReport[] = [];
+	function renderPage(index: number) {
+		const page = pdfLayout[index];
+		const scale = format === 'png' || format === 'everything' ? pngScale : 1;
+		const width = page?.hasPdf && scale > 1 ? page.width * scale : undefined;
+		return client.renderPage(index, colorMode, onProgress, width);
+	}
 	if (!indices.length || indices.some((index) => !Number.isInteger(index) || index < 0 || index >= pageCount)) {
 		throw new Error('Select valid pages to export.');
 	}
@@ -47,7 +55,7 @@ export async function buildDocumentExport({
 		assertCurrent();
 		blob = new Blob([json], { type: 'application/json' });
 	} else if (!exportsAsZip(format, indices.length)) {
-		const result = await client.renderPage(indices[0], colorMode, onProgress);
+		const result = await renderPage(indices[0]);
 		assertCurrent();
 		reports.push(pageReport(result));
 		if (format === 'png') onWork(pendingProgress('encoding'));
@@ -65,7 +73,7 @@ export async function buildDocumentExport({
 			for (const [position, index] of indices.entries()) {
 				assertCurrent();
 				onStatus(`Rendering page ${position + 1} of ${indices.length}`);
-				const result = await client.renderPage(index, colorMode, onProgress);
+				const result = await renderPage(index);
 				assertCurrent();
 				reports.push(pageReport(result));
 				if (format === 'svg' || format === 'everything') {

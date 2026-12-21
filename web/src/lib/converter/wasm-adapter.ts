@@ -12,6 +12,7 @@ interface WasmDocumentSession {
 	resolve_pages(selection: string): Uint32Array;
 	render_pdf_pages_detailed?(pageIndices: Uint32Array, colorMode: ColorMode): unknown;
 	render_svg_detailed?(pageIndex: number, colorMode: ColorMode): unknown;
+	render_svg_with_pdf_width?(pageIndex: number, colorMode: ColorMode, width: number, onProgress?: NativeProgressCallback): unknown;
 	dispose?: () => void;
 	render_svg_detailed_with_progress?: (pageIndex: number, colorMode: ColorMode, onProgress: NativeProgressCallback) => unknown;
 	render_pdf_pages_detailed_with_progress?: (pageIndices: Uint32Array, colorMode: ColorMode, onProgress: NativeProgressCallback) => unknown;
@@ -106,8 +107,13 @@ export class BrowserDocumentSession {
 		return normalizeInspection(callOrRead(this.inner.inspection, this.inner));
 	}
 
-	renderPage(pageIndex: number, colorMode: ColorMode, onProgress?: WorkListener): SvgRenderResult {
+	renderPage(pageIndex: number, colorMode: ColorMode, onProgress?: WorkListener, pdfBackgroundWidth?: number): SvgRenderResult {
 		this.assertActive();
+		if (pdfBackgroundWidth !== undefined) {
+			const render = requireWasmMethod(this.inner.render_svg_with_pdf_width, 'PDF background sizing');
+			const callback = onProgress && nativeProgressCallback(onProgress);
+			return validateSvgResult(render.call(this.inner, pageIndex, colorMode, pdfBackgroundWidth, callback), pageIndex);
+		}
 		const result = onProgress
 			? requireWasmMethod(this.inner.render_svg_detailed_with_progress, 'live progress').call(
 				this.inner, pageIndex, colorMode, nativeProgressCallback(onProgress)

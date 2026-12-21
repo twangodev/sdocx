@@ -71,7 +71,7 @@ export type ConverterRequestPayload =
 	| { type: 'load'; bytes: ArrayBuffer }
 	| { type: 'inspect' }
 	| { type: 'debug'; request: DebugRequest }
-	| { type: 'renderPage'; pageIndex: number; colorMode: ColorMode }
+	| { type: 'renderPage'; pageIndex: number; colorMode: ColorMode; pdfBackgroundWidth?: number }
 	| { type: 'exportPdf'; pageIndices: number[]; colorMode: ColorMode }
 	| { type: 'resolvePages'; selection: string }
 	| { type: 'exportJson' }

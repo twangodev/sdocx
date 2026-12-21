@@ -18,7 +18,7 @@ interface ActiveDocumentSession {
 	resolvePages(selection: string): number[];
 	exportPdf(pageIndices: number[], colorMode: ColorMode, onProgress?: WorkListener): Promise<PdfRenderResult>;
 	debug?(request: DebugRequest): unknown;
-	renderPage(pageIndex: number, colorMode: ColorMode, onProgress?: WorkListener): SvgRenderResult;
+	renderPage(pageIndex: number, colorMode: ColorMode, onProgress?: WorkListener, pdfBackgroundWidth?: number): SvgRenderResult;
 	dispose(): void;
 }
 
@@ -51,7 +51,9 @@ export class ConverterWorkerSession {
 			case 'inspect':
 				return this.requireSession().inspection() satisfies ConverterResponseMap['inspect'];
 			case 'renderPage':
-				return this.requireSession().renderPage(request.pageIndex, request.colorMode, this.observer(request)) satisfies ConverterResponseMap['renderPage'];
+				return this.requireSession().renderPage(
+					request.pageIndex, request.colorMode, this.observer(request), request.pdfBackgroundWidth
+				) satisfies ConverterResponseMap['renderPage'];
 			case 'exportPdf': {
 				const result = await this.requireSession().exportPdf(request.pageIndices, request.colorMode, this.observer(request));
 				this.assertCurrent(request.generation);

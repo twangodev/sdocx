@@ -132,6 +132,27 @@ test('preview paints the imported PDF corners and swatches after rotation and cr
 	expectPaper(previews);
 });
 
+test('thumbnail and 2× paper change only the embedded raster', async ({ calibration }) => {
+	const result = await calibration.evaluate(async ({ session }) => {
+		const sizes = [];
+		const layers: string[] = [];
+		for (const width of [384, 1080, 2160]) {
+			const { svg } = session.render_svg_with_pdf_width(0, 'light', width);
+			const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
+			const paper = root.querySelector('image')!;
+			const image = new Image();
+			image.src = paper.getAttribute('href')!;
+			await image.decode();
+			sizes.push([image.naturalWidth, image.naturalHeight]);
+			paper.removeAttribute('href');
+			layers.push(root.outerHTML);
+		}
+		return { sizes, identical: layers.every(layer => layer === layers[0]) };
+	});
+	expect(result.sizes).toEqual([[384, 496], [1080, 1397], [2160, 2794]]);
+	expect(result.identical).toBe(true);
+});
+
 test('page-list PDF export preserves the four source pages and aligned ink', async ({ calibration }) => {
 	const bytes = await calibration.evaluate(({ session }) => session.render_pdf(undefined, 'light') as Uint8Array);
 	const exported = await expectPreservedPaper(bytes);

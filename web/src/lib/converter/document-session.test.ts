@@ -39,6 +39,13 @@ function svgResult(page_index = 0): SvgRenderResult {
 	return { svg: '<svg/>', page_index, source_page_index: page_index, text_diagnostics: [], object_diagnostics: [], geometry_diagnostics: [], paint_diagnostics: [], background_diagnostics: [] };
 }
 
+function pdfSummary(pageCount: number): DocumentSummary {
+	const pages = Array.from({ length: pageCount }, () => ({
+		page: { width: 1080, height: 1397, background: { pdf_paper: [{ media_id: 0 }] } }
+	}));
+	return { pageCount, inspection: { layout: { pages } } };
+}
+
 function pdfResult(indices: number[]): PdfRenderResult {
 	return { bytes: new Uint8Array([37, 80, 68, 70]), pages: indices.map(index => ({
 		page_index: index, source_page_index: index, text_diagnostics: [], object_diagnostics: [], geometry_diagnostics: [], paint_diagnostics: [], background_diagnostics: []
@@ -187,6 +194,25 @@ describe('document-scoped worker requests', () => {
 });
 
 describe('render report scopes', () => {
+	it('uses the requested PNG scale for PDF paper in single-page and ZIP exports', async () => {
+		const client = clientWith(vi.fn(async () => pdfSummary(2)));
+		client.renderPage = vi.fn(async index => svgResult(index));
+		vi.spyOn(files, 'svgToPng').mockResolvedValue(new Blob(['png']));
+		vi.spyOn(files, 'downloadBlob').mockImplementation(() => {});
+		const session = new DocumentSession({ createClient: () => client });
+		const stop = session.start();
+		try {
+			await session.load(file('paper.sdocx', Promise.resolve(new ArrayBuffer(1))));
+			vi.mocked(client.renderPage).mockClear();
+			await session.downloadExport({ format: 'png', pageIndices: [1], pngScale: 2 });
+			await session.downloadExport({ format: 'png', pageIndices: [0, 1], pngScale: 2 });
+			expect(vi.mocked(client.renderPage).mock.calls.map(([page, , , width]) => [page, width]))
+				.toEqual([[1, 2160], [0, 2160], [1, 2160]]);
+		} finally {
+			stop();
+		}
+	});
+
 	it('collects ZIP reports once per rendered page while reusing SVG for PNG output', async () => {
 		const client = clientWith(vi.fn(async () => ({ pageCount: 2, inspection: {} })));
 		client.renderPage = vi.fn(async index => ({ ...svgResult(index), object_diagnostics: [{ kind: 'ArchiveNotice', anchor_utf16: index }] }));
@@ -224,7 +250,7 @@ describe('render report scopes', () => {
 		for (const mode of ['dark', 'light', 'auto'] as const) {
 			session.colorMode = mode;
 			expect(await session.renderThumbnailSvg(source)).toBe('<svg/>');
-			expect(client.renderPage).toHaveBeenLastCalledWith(0, 'auto');
+			expect(client.renderPage).toHaveBeenLastCalledWith(0, 'auto', undefined, 384);
 		}
 		expect(session.previewReports).toEqual(viewerReports);
 		expect(session.exportReports).toEqual([]);

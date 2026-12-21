@@ -79,7 +79,7 @@ impl DocumentSession {
 
     /// Render one visible page as a standalone SVG document.
     pub fn render_svg(&self, page_index: usize, color_mode: &str) -> Result<String, JsError> {
-        self.render_svg_output(page_index, color_mode, None, None)
+        self.render_svg_output(page_index, &render_options(color_mode, None)?, None)
             .map(|output| output.svg)
     }
 
@@ -91,7 +91,7 @@ impl DocumentSession {
         page_index: usize,
         color_mode: &str,
     ) -> Result<String, JsError> {
-        self.render_svg_output(page_index, color_mode, Some(2), None)
+        self.render_svg_output(page_index, &render_options(color_mode, Some(2))?, None)
             .map(|output| output.svg)
     }
 
@@ -101,7 +101,20 @@ impl DocumentSession {
         page_index: usize,
         color_mode: &str,
     ) -> Result<JsValue, JsError> {
-        self.render_svg_details(page_index, color_mode, None)
+        self.render_svg_details(page_index, &render_options(color_mode, None)?, None)
+    }
+
+    /// Rasterize PDF paper for a target page width without scaling the SVG ink.
+    pub fn render_svg_with_pdf_width(
+        &self,
+        page_index: usize,
+        color_mode: &str,
+        width: u32,
+        callback: Option<js_sys::Function>,
+    ) -> Result<JsValue, JsError> {
+        let mut options = render_options(color_mode, None)?;
+        options.pdf_background_width = Some(width);
+        self.render_svg_details(page_index, &options, callback.as_ref())
     }
 
     /// Add a TTF/OTF font for preview, replay, and PDF export.
@@ -174,7 +187,11 @@ impl DocumentSession {
         color_mode: &str,
         callback: &js_sys::Function,
     ) -> Result<JsValue, JsError> {
-        self.render_svg_details(page_index, color_mode, Some(callback))
+        self.render_svg_details(
+            page_index,
+            &render_options(color_mode, None)?,
+            Some(callback),
+        )
     }
 
     /// Export the same detailed PDF reports with live scene and page-writing counters.
@@ -243,29 +260,27 @@ impl DocumentSession {
     fn render_svg_details(
         &self,
         page_index: usize,
-        color_mode: &str,
+        options: &sdocx::RenderOptions,
         callback: Option<&js_sys::Function>,
     ) -> Result<JsValue, JsError> {
-        let page = self.render_svg_output(page_index, color_mode, None, callback)?;
+        let page = self.render_svg_output(page_index, options, callback)?;
         serialize_for_js(&render_output::SvgOutput::new(page_index, page))
     }
 
     fn render_svg_output(
         &self,
         page_index: usize,
-        color_mode: &str,
-        marker2_output_scale: Option<u32>,
+        options: &sdocx::RenderOptions,
         callback: Option<&js_sys::Function>,
     ) -> Result<sdocx::RenderedPage, JsError> {
         let active = self.active()?;
-        let options = render_options(color_mode, marker2_output_scale)?;
         active
             .borrow_render_cache()?
             .render_layout_page_svg_with_progress(
                 &active.parsed.document,
                 &active.layout,
                 page_index,
-                &options,
+                options,
                 &active.fonts,
                 &mut progress::observer(callback),
             )
@@ -763,7 +778,7 @@ mod tests {
             }]
         );
         assert_eq!(expected.source_page_index, 2);
-        let page = session.render_svg_output(0, "light", None, None).unwrap();
+        let page = session.render_svg_output(0, &options, None).unwrap();
         assert_eq!(page, expected);
         assert_eq!(session.render_svg(0, "light").unwrap(), expected.svg);
         let output = crate::render_output::SvgOutput::new(0, page);

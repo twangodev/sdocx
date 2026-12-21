@@ -26,7 +26,7 @@ export interface ConverterClientPort {
 	load(bytes: ArrayBuffer, generation: number): Promise<DocumentSummary>;
 	inspect(): Promise<unknown>;
 	debug?(request: DebugRequest): Promise<unknown>;
-	renderPage(pageIndex: number, colorMode: ColorMode, onProgress?: ProgressListener): Promise<SvgRenderResult>;
+	renderPage(pageIndex: number, colorMode: ColorMode, onProgress?: ProgressListener, pdfBackgroundWidth?: number): Promise<SvgRenderResult>;
 	exportPdf(pageIndices: number[], colorMode: ColorMode, onProgress?: ProgressListener): Promise<PdfRenderResult>;
 	resolvePages(selection: string): Promise<number[]>;
 	exportJson(): Promise<string>;
@@ -58,8 +58,8 @@ export class ConverterClient implements ConverterClientPort {
 		return this.request({ type: 'inspect' });
 	}
 
-	async renderPage(pageIndex: number, colorMode: ColorMode, onProgress?: ProgressListener): Promise<SvgRenderResult> {
-		return this.request({ type: 'renderPage', pageIndex, colorMode }, [], onProgress);
+	async renderPage(pageIndex: number, colorMode: ColorMode, onProgress?: ProgressListener, pdfBackgroundWidth?: number): Promise<SvgRenderResult> {
+		return this.request({ type: 'renderPage', pageIndex, colorMode, pdfBackgroundWidth }, [], onProgress);
 	}
 
 	async exportPdf(pageIndices: number[], colorMode: ColorMode, onProgress?: ProgressListener): Promise<PdfRenderResult> {

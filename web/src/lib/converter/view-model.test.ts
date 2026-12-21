@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { toInspectionView } from './view-model';
+import { pdfPreviewLayout, toInspectionView } from './view-model';
 
 describe('inspection presentation', () => {
+	it('reads visible sheet dimensions in layout order only for notes using PDF paper', () => {
+		const blank = { page: { width: 300, height: 500 } };
+		const imported = { page: { width: 300, height: 200, background: { pdf_paper: [{}] } } };
+		const layout = { pages: [imported, blank] };
+		expect(pdfPreviewLayout({ layout }, 2)).toEqual([
+			{ width: 300, height: 200, hasPdf: true }, { width: 300, height: 500, hasPdf: false }
+		]);
+		expect(pdfPreviewLayout({ layout }, 3)).toEqual([]);
+		expect(pdfPreviewLayout({ layout: { pages: [blank] } }, 1)).toEqual([]);
+		expect(pdfPreviewLayout({ layout: { pages: [imported, {}] } }, 2)).toEqual([]);
+	});
+
 	it('reads both document metadata and parser diagnostics', () => {
 		const view = toInspectionView({
 			document: {

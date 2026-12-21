@@ -40,7 +40,7 @@ it('imports sequentially, renders only first pages, and continues after invalid 
 	expect(save.mock.calls.map(([, collectionId]) => collectionId)).toEqual(['course', 'course']);
 	expect(save.mock.calls[0][0].contentHash).toMatch(/^[a-f0-9]{64}$/);
 	expect(client.renderPage).toHaveBeenCalledTimes(2);
-	expect(client.renderPage).toHaveBeenCalledWith(0, 'auto');
+	expect(client.renderPage).toHaveBeenCalledWith(0, 'auto', undefined, 384);
 	expect(thumbnail).toHaveBeenNthCalledWith(1, '<svg/>');
 	expect(thumbnail).toHaveBeenNthCalledWith(2, '<svg/>');
 	expect(save.mock.calls[0][0].thumbnail).toBeInstanceOf(Blob);

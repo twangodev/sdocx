@@ -17,7 +17,8 @@ import {
 	type WorkerPhase
 } from './protocol';
 import { exportDetails, requiresWholeDocument, type ExportRequest } from './export-options';
-import { toInspectionView, type InspectionView } from './view-model';
+import { pdfPreviewLayout, toInspectionView, type InspectionView, type PreviewPage } from './view-model';
+import { THUMBNAIL_EDGE } from '../library/thumbnail';
 import { pageReport } from './render-reports';
 import { pendingProgress, type ProcessingProgress, type WorkListener } from './progress';
 
@@ -39,6 +40,7 @@ export class DocumentSession {
 	details = $state<InspectionView | null>(null);
 	colorMode = $state<ColorMode>('auto');
 	previewUrls = $state<string[]>([]);
+	pdfLayout = $state.raw<PreviewPage[]>([]);
 	previewReports = $state<PageRenderReport[]>([]);
 	previewColorMode = $state<ColorMode>('auto');
 	exportReports = $state<PageRenderReport[]>([]);
@@ -126,6 +128,7 @@ export class DocumentSession {
 			const nextSummary = await this.requireClient().load(bytes, generation);
 			if (!this.isCurrentDocument(generation)) return;
 			this.summary = nextSummary;
+			this.pdfLayout = pdfPreviewLayout(nextSummary.inspection, nextSummary.pageCount);
 			this.details = toInspectionView(nextSummary.inspection);
 			this.status = `${nextSummary.pageCount} ${nextSummary.pageCount === 1 ? 'page' : 'pages'} ready`;
 			this.phase = 'ready';
@@ -178,7 +181,7 @@ export class DocumentSession {
 
 	async renderThumbnailSvg(file: File): Promise<string> {
 		if (this.activeFile !== file) throw new Error('Document replaced.');
-		const result = await this.renderCurrentPage(0, 'auto');
+		const result = await this.requestCurrentDocument(client => client.renderPage(0, 'auto', undefined, THUMBNAIL_EDGE));
 		return result.svg;
 	}
 
@@ -218,7 +221,7 @@ export class DocumentSession {
 		this.exportColorMode = colorMode;
 		await this.withExport(isCurrent, async () => {
 			const { blob, reports } = await buildDocumentExport({
-				client, format, pngScale, indices, pageCount, colorMode, stem, sourceName,
+				client, format, pngScale, indices, pageCount, colorMode, stem, sourceName, pdfLayout: this.pdfLayout,
 				assertCurrent, onProgress,
 				onStatus: (status) => { this.exportProgress = status; },
 				onWork: (progress) => { this.exportWork = progress; }
@@ -287,6 +290,7 @@ export class DocumentSession {
 		this.exportReports = [];
 		this.activeFile = null;
 		this.summary = null;
+		this.pdfLayout = [];
 		this.details = null;
 		this.onResetView?.();
 	}
