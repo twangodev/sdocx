@@ -29,6 +29,7 @@
 		"@types/node": "^24.10.0",
 		"fake-indexeddb": "^6.2.5",
 		"pdf-lib": "^1.17.1",
+		"pdfjs-dist": "6.0.227",
 		"svelte": "^5.56.8",
 		"svelte-check": "^4.7.4",
 		"tailwindcss": "^4.3.3",
