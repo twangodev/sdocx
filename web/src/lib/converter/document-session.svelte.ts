@@ -20,6 +20,7 @@ import { exportDetails, requiresWholeDocument, type ExportRequest } from './expo
 import { pdfPreviewLayout, toInspectionView, type InspectionView, type PreviewPage } from './view-model';
 import { THUMBNAIL_EDGE } from '../library/thumbnail';
 import { pageReport } from './render-reports';
+import { PdfPreviewQueue } from './pdf-preview-queue';
 import { pendingProgress, type ProcessingProgress, type WorkListener } from './progress';
 
 export interface RenderedPage {
@@ -58,6 +59,8 @@ export class DocumentSession {
 	private client: ConverterClientPort | undefined;
 	private documentGeneration = 0;
 	private previewGeneration = 0;
+	private previewQueue?: PdfPreviewQueue;
+	private previewWindow?: ReadonlyMap<number, number>;
 	private readonly onResetView?: () => void;
 	private readonly onPageRendered?: (page: RenderedPage) => void;
 	private readonly createClient: (onProgress: ProgressListener) => ConverterClientPort;
@@ -179,6 +182,11 @@ export class DocumentSession {
 		await this.renderPreviews();
 	}
 
+	setPreviewWindow(pages: ReadonlyMap<number, number>): void {
+		this.previewWindow = pages;
+		void this.previewQueue?.update(pages);
+	}
+
 	async renderThumbnailSvg(file: File): Promise<string> {
 		if (this.activeFile !== file) throw new Error('Document replaced.');
 		const result = await this.requestCurrentDocument(client => client.renderPage(0, 'auto', undefined, THUMBNAIL_EDGE));
@@ -240,7 +248,6 @@ export class DocumentSession {
 		const onProgress = forwardProgressWhile(isCurrent, (progress) => { this.progress = progress; });
 		const pageCount = this.summary.pageCount;
 		const colorMode = this.colorMode;
-		const file = this.activeFile;
 		this.rendering = true;
 		this.phase = 'rendering';
 		this.progress = pendingProgress('preparing');
@@ -250,17 +257,25 @@ export class DocumentSession {
 		this.previewReports = [];
 		this.previewColorMode = colorMode;
 		try {
-			for (let index = 0; index < pageCount; index += 1) {
-				this.status = `Rendering page ${index + 1} of ${pageCount}`;
-				const result = await this.requireClient().renderPage(index, colorMode, onProgress);
-				if (!isCurrent()) return;
-				this.previewReports = [...this.previewReports, pageReport(result)];
-				if (file) this.onPageRendered?.({ file, pageIndex: index, svg: result.svg });
-				const url = URL.createObjectURL(svgBlob(result.svg));
-				this.previewUrls[index] = url;
-				this.previewUrls = [...this.previewUrls];
+			if (this.pdfLayout.length) {
+				this.previewQueue = new PdfPreviewQueue({
+					render: (index, width) => this.requireClient().renderPage(
+						index, colorMode, this.rendering ? onProgress : undefined, width
+					),
+					show: page => this.showPreview(page),
+					release: index => this.releasePreview(index),
+					fail: cause => { this.error = messageFrom(cause); }
+				});
+				await this.previewQueue.update(this.previewWindow ?? new Map([[0, this.pdfLayout[0].width]]));
+			} else {
+				for (let index = 0; index < pageCount; index += 1) {
+					this.status = `Rendering page ${index + 1} of ${pageCount}`;
+					const result = await this.requireClient().renderPage(index, colorMode, onProgress);
+					if (!isCurrent()) return;
+					this.showPreview(result);
+				}
 			}
-			this.status = `${pageCount} ${pageCount === 1 ? 'page' : 'pages'} rendered locally`;
+			if (isCurrent()) this.status = `${pageCount} ${pageCount === 1 ? 'page' : 'pages'} ready`;
 		} catch (cause) {
 			if (isCurrent()) this.error = messageFrom(cause);
 		} finally {
@@ -274,6 +289,7 @@ export class DocumentSession {
 
 	private resetWork(): void {
 		this.previewGeneration += 1;
+		this.previewWindow = undefined;
 		this.parsing = false;
 		this.rendering = false;
 		this.exporting = false;
@@ -295,7 +311,33 @@ export class DocumentSession {
 		this.onResetView?.();
 	}
 
+	private showPreview(result: SvgRenderResult): void {
+		const index = result.page_index;
+		const report = pageReport(result);
+		const existing = this.previewQueue
+			? this.previewReports.findIndex(item => item.page_index === index)
+			: -1;
+		if (existing < 0) {
+			this.previewReports.push(report);
+			if (this.activeFile) this.onPageRendered?.({ file: this.activeFile, pageIndex: index, svg: result.svg });
+		} else {
+			this.previewReports[existing] = report;
+		}
+		const url = URL.createObjectURL(svgBlob(result.svg));
+		this.releasePreview(index);
+		this.previewUrls[index] = url;
+	}
+
+	private releasePreview(index: number): void {
+		const url = this.previewUrls[index];
+		if (!url) return;
+		URL.revokeObjectURL(url);
+		this.previewUrls[index] = '';
+	}
+
 	private releasePreviews(): void {
+		this.previewQueue?.dispose();
+		this.previewQueue = undefined;
 		for (const url of this.previewUrls) {
 			if (url) URL.revokeObjectURL(url);
 		}

@@ -64,21 +64,26 @@ async function openCalibration(bytes: Uint8Array) {
 		} finally { await task.destroy(); }
 	}
 
+	async function measureImage(blob: Blob, size: { width: number; height: number }) {
+		const url = URL.createObjectURL(blob);
+		try {
+			const image = new Image();
+			image.src = url;
+			await image.decode();
+			const canvas = document.createElement('canvas');
+			canvas.width = size.width * scale;
+			canvas.height = size.height * scale;
+			canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
+			return { ...measure(canvas), size: [image.naturalWidth, image.naturalHeight] };
+		} finally { URL.revokeObjectURL(url); }
+	}
+
 	async function previews(sizes: { width: number; height: number }[]) {
 		const pages = [];
 		for (const [i, size] of sizes.entries()) {
 			const { svg, background_diagnostics } = session.render_svg_detailed(i, 'light');
-			const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
-			try {
-				const image = new Image();
-				image.src = url;
-				await image.decode();
-				const canvas = document.createElement('canvas');
-				canvas.width = size.width * scale;
-				canvas.height = size.height * scale;
-				canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
-				pages.push({ ...measure(canvas), background_diagnostics, size: [image.naturalWidth, image.naturalHeight] });
-			} finally { URL.revokeObjectURL(url); }
+			const image = await measureImage(new Blob([svg], { type: 'image/svg+xml' }), size);
+			pages.push({ ...image, background_diagnostics });
 		}
 		return pages;
 	}
@@ -90,7 +95,7 @@ async function openCalibration(bytes: Uint8Array) {
 		return new Uint8Array(resource.content.Opaque.data);
 	}
 
-	return { session, embeddedPdf, pdf, previews };
+	return { session, embeddedPdf, pdf, previews, measureImage };
 }
 
 type Calibration = Awaited<ReturnType<typeof openCalibration>>;

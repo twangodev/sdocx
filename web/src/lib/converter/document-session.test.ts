@@ -193,6 +193,67 @@ describe('document-scoped worker requests', () => {
 	});
 });
 
+describe('PDF preview window', () => {
+	it('skips superseded renders and releases offscreen and replaced URLs', async () => {
+		const client = clientWith(vi.fn(async () => pdfSummary(100)));
+		const pending = deferred<SvgRenderResult>();
+		client.renderPage = vi.fn(async index => index === 1 ? pending.promise : svgResult(index));
+		const revoke = vi.spyOn(URL, 'revokeObjectURL');
+		const session = new DocumentSession({ createClient: () => client });
+		const stop = session.start();
+		try {
+			await session.load(file('paper.sdocx', Promise.resolve(new ArrayBuffer(1))));
+			expect(client.renderPage).toHaveBeenCalledTimes(1);
+			const first = session.previewUrls[0];
+			session.setPreviewWindow(new Map([[1, 1080], [2, 1080]]));
+			session.setPreviewWindow(new Map([[99, 1080]]));
+			expect(revoke).toHaveBeenCalledWith(first);
+			expect(client.renderPage).toHaveBeenCalledTimes(2);
+			pending.resolve(svgResult(1));
+			await vi.waitFor(() => expect(session.previewUrls[99]).toBeTruthy());
+			expect(session.previewUrls.filter(Boolean)).toHaveLength(1);
+			expect(session.previewReports.map(page => page.page_index)).toEqual([0, 99]);
+			const last = session.previewUrls[99];
+			session.setPreviewWindow(new Map([[99, 2160]]));
+			await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith(last));
+			expect(session.previewReports).toHaveLength(2);
+			expect(vi.mocked(client.renderPage).mock.calls.map(([i, , , w]) => [i, w])).toEqual([
+				[0, 1080], [1, 1080], [99, 1080], [99, 2160]
+			]);
+		} finally {
+			stop();
+		}
+	});
+
+	it('does not publish late PDF pages after a theme change or cancellation', async () => {
+		const client = clientWith(vi.fn(async () => pdfSummary(3)));
+		const pending = deferred<SvgRenderResult>();
+		client.renderPage = vi.fn(async (index, mode) =>
+			index === 1 && mode === 'auto' ? pending.promise : svgResult(index));
+		const session = new DocumentSession({ createClient: () => client });
+		const stop = session.start();
+		try {
+			await session.load(file('paper.sdocx', Promise.resolve(new ArrayBuffer(1))));
+			session.setPreviewWindow(new Map([[1, 1080]]));
+			await session.setColorMode('light');
+			const visible = session.previewUrls[1];
+			pending.resolve(svgResult(1));
+			await pending.promise;
+			expect(session.previewUrls[1]).toBe(visible);
+			const late = deferred<SvgRenderResult>();
+			vi.mocked(client.renderPage).mockReturnValueOnce(late.promise);
+			session.setPreviewWindow(new Map([[2, 1080]]));
+			session.cancel();
+			late.resolve(svgResult(2));
+			await late.promise;
+			expect(session.previewUrls).toEqual([]);
+			expect(session.previewReports).toEqual([]);
+		} finally {
+			stop();
+		}
+	});
+});
+
 describe('render report scopes', () => {
 	it('uses the requested PNG scale for PDF paper in single-page and ZIP exports', async () => {
 		const client = clientWith(vi.fn(async () => pdfSummary(2)));

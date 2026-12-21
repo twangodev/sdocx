@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { unzipSync } from 'fflate';
 import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, type PDFPage } from 'pdf-lib';
-import { expect } from '../fixtures/browser';
+import { expect, trackPreviewBlobs, type Page } from '../fixtures/browser';
 import { readImportFile, test, type Measurements } from '../fixtures/pdf-import';
 
 const portrait = { width: 612, height: 792 };
@@ -179,4 +181,70 @@ test('export preserves selected PDF sheets in order, including repeated pages', 
 	expect(result.pages).toMatchObject(indices.map(index => ({
 		page_index: index, source_page_index: index, background_diagnostics: []
 	})));
+});
+
+async function importNote(page: Page) {
+	await page.locator('input[type=file]').setInputFiles({
+		name: 'paper.sdocx', mimeType: 'application/zip', buffer: Buffer.from(readImportFile('page-list.sdocx'))
+	});
+	await expect(page.getByRole('button', { name: 'Export document', exact: true })).toBeEnabled();
+}
+
+test('2× PNG download contains the four papers with aligned ink', async ({ page, calibration }) => {
+	await importNote(page);
+	await page.getByRole('button', { name: 'Export document', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await dialog.getByLabel('Format', { exact: true }).selectOption('png');
+	await dialog.getByLabel('PNG resolution').selectOption('2');
+	const download = page.waitForEvent('download');
+	await dialog.getByRole('button', { name: 'Download ZIP' }).click();
+	const path = await (await download).path();
+	const entries = unzipSync(await readFile(path));
+	expect(Object.keys(entries)).toHaveLength(4);
+	const images = [];
+	for (const [index, size] of sizes.entries()) {
+		const bytes = entries[`paper-page-00${index + 1}.png`];
+		images.push(await calibration.evaluate(({ measureImage }, { bytes, size }) =>
+			measureImage(new Blob([new Uint8Array(bytes)], { type: 'image/png' }), size), { bytes, size }));
+	}
+	expect(images.map(image => image.size)).toEqual(noteSizes.map(([w, h]) => [w * 2, h * 2]));
+	expectPaper(images);
+	const reference = await calibration.evaluate(({ pdf }, bytes) => pdf(bytes), readImportFile('page-list.pdf'));
+	expectInk(images, reference);
+});
+
+test('viewer loads nearby PDF pages and refreshes the background after zoom', async ({ page }) => {
+	test.skip(!process.env.SDOCX_CORPUS_DIR, 'Set SDOCX_CORPUS_DIR to run the PDF import calibration.');
+	await page.addInitScript(trackPreviewBlobs);
+	await page.route('https://rybbit.twango.dev/api/script.js', route => route.fulfill({ body: '' }));
+	await page.goto('/');
+	await importNote(page);
+	const first = page.getByAltText('Rendered preview of page 1');
+	const last = page.getByAltText('Rendered preview of page 4');
+	const sheets = page.locator('[data-pdf-preview]');
+	await expect(first).toBeVisible();
+	await expect(sheets).toHaveCount(4);
+	await expect(last).not.toBeAttached();
+	await expect(page.getByText('No parser warnings', { exact: true })).toBeVisible();
+	const heights = () => sheets.evaluateAll(nodes => nodes.map(node => node.clientHeight));
+	const before = await heights();
+	expect(before[3]).toBe(before[0]);
+	await sheets.last().scrollIntoViewIfNeeded();
+	await expect(last).toBeInViewport();
+	await expect(first).not.toBeAttached();
+	expect(await heights()).toEqual(before);
+	await sheets.first().scrollIntoViewIfNeeded();
+	await expect(first).toBeInViewport();
+
+	const backgroundWidth = () => first.evaluate(async (preview: HTMLImageElement) => {
+		const svg = await window.previewBlobs.get(preview.src)!.text();
+		const paper = new DOMParser().parseFromString(svg, 'image/svg+xml').querySelector('image')!;
+		const image = new Image();
+		image.src = paper.getAttribute('href')!;
+		await image.decode();
+		return image.naturalWidth;
+	});
+	expect(await backgroundWidth()).toBe(1080);
+	await page.getByRole('button', { name: 'Zoom in' }).click();
+	await expect.poll(backgroundWidth).toBeGreaterThan(1080);
 });

@@ -11,6 +11,7 @@
 	import ViewerStatus from './ViewerStatus.svelte';
 	import ProcessingProgress from './ui/ProcessingProgress.svelte';
 	import { gesturePreview } from '$lib/viewer/gesture-preview';
+	import { observePdfPages } from '$lib/viewer/pdf-preview-window';
 
 	interface DocumentViewerModel {
 		document: {
@@ -49,6 +50,14 @@
 		notification
 	}: Props = $props();
 	const progress = $derived(model.view.exporting ? session.exportWork : session.progress);
+
+	$effect(() => {
+		const { scroller, surface } = zoom;
+		const pages = session.pdfLayout;
+		if (scroller && surface && pages.length) {
+			return observePdfPages(scroller, surface, pages, widths => session.setPreviewWindow(widths));
+		}
+	});
 </script>
 
 <div
@@ -96,38 +105,50 @@
 			{onPageChange}
 		>
 			{#snippet page(url, index)}
-				{#if url}
+				{@const size = session.pdfLayout[index]}
+				{#if url || size}
 					{@const overlay =
 						debugPreview?.pageIndex === index ? debugPreview : null}
 					{@const replaying = overlay?.frame.partial ?? false}
 					<div
 						class="viewer-page relative max-w-full"
+						data-pdf-preview={size ? index : undefined}
+						style:aspect-ratio={size ? `${size.width} / ${size.height}` : undefined}
+						style:width={size && zoom.pageFit
+							? `min(100%, ${size.width}px, calc((100svh - 11.5rem) * ${size.width / size.height}))`
+							: undefined}
 						class:w-full={!zoom.pageFit}
 						class:replaying={replaying}
 					>
-						<img
-							use:gesturePreview={{
-								src: url,
-								active: zoom.gestureZoom !== null,
-								suppressed: replaying
-							}}
-							data-page-zoom-target
-							class="block border border-black/15 bg-white shadow-[0_8px_24px_rgb(0_0_0_/_0.16)] {zoom.pageFit
-								? 'h-auto w-auto max-h-[calc(100svh-11.5rem)] max-w-full'
-								: 'w-full max-w-full'}"
-							src={url}
-							alt={`Rendered preview of page ${index + 1}`}
-						/>
-						{#if overlay}
-							<ReplayOverlay
-								replay={overlay.replay}
-								frame={overlay.frame}
-								selectedOffset={overlay.selectedOffset}
-								sampleIndex={overlay.sampleIndex}
-								onselect={overlay.onSelect}
-								sourcePage={overlay.sourcePage}
-								{session}
+						{#if url}
+							<img
+								use:gesturePreview={{
+									src: url,
+									active: zoom.gestureZoom !== null,
+									suppressed: replaying
+								}}
+								data-page-zoom-target
+								class="block border border-black/15 bg-white shadow-[0_8px_24px_rgb(0_0_0_/_0.16)] {size ? 'absolute inset-0 h-full w-full' : zoom.pageFit
+									? 'h-auto w-auto max-h-[calc(100svh-11.5rem)] max-w-full'
+									: 'w-full max-w-full'}"
+								src={url}
+								alt={`Rendered preview of page ${index + 1}`}
 							/>
+							{#if overlay}
+								<ReplayOverlay
+									replay={overlay.replay}
+									frame={overlay.frame}
+									selectedOffset={overlay.selectedOffset}
+									sampleIndex={overlay.sampleIndex}
+									onselect={overlay.onSelect}
+									sourcePage={overlay.sourcePage}
+									{session}
+								/>
+							{/if}
+						{:else}
+							<div class="page-placeholder absolute inset-0 grid place-items-center border border-subtle bg-surface">
+								<span class="size-4 animate-spin rounded-full border border-subtle border-t-accent" aria-hidden="true"></span>
+							</div>
 						{/if}
 					</div>
 				{:else}
