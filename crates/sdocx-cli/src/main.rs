@@ -395,37 +395,25 @@ fn convert(cli: Cli) -> Result<(), String> {
     };
 
     let mut text_cache = sdocx::DocumentTextCache::default();
-    let rendered_pages: Vec<_> = page_indices
-        .iter()
-        .map(|&index| {
-            text_cache
-                .render_layout_page_svg(&doc, &layout, index, &render_options, &fonts)
-                .expect("validated visible page index")
-        })
-        .collect();
-    report_render_warnings(
-        page_indices
-            .iter()
-            .copied()
-            .zip(&rendered_pages)
-            .map(|(page_index, page)| PageWarnings::from_svg(page_index, page)),
-    );
-
-    if rendered_pages.len() == 1 {
-        writer.write(&output_base, &rendered_pages[0].svg)?;
-    } else {
-        let stem = output_base
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let ext = output_base
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or(format.ext());
-        for (index, rendered_page) in page_indices.iter().zip(rendered_pages) {
-            let path = output_base.with_file_name(format!("{stem}_page{index}.{ext}"));
-            writer.write(&path, &rendered_page.svg)?;
-        }
+    for &index in &page_indices {
+        let page = text_cache
+            .render_layout_page_svg(&doc, &layout, index, &render_options, &fonts)
+            .expect("validated visible page index");
+        report_render_warnings([PageWarnings::from_svg(index, &page)]);
+        let path = if page_indices.len() == 1 {
+            output_base.clone()
+        } else {
+            let stem = output_base
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy();
+            let ext = output_base
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or(format.ext());
+            output_base.with_file_name(format!("{stem}_page{index}.{ext}"))
+        };
+        writer.write(&path, &page.svg)?;
     }
     Ok(())
 }
