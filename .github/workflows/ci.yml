@@ -61,6 +61,9 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v1
       - uses: taiki-e/install-action@nextest
       - run: cargo nextest run --profile ci --all-features --no-fail-fast
+      - name: Test workspace documentation examples
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo test --locked --workspace --all-features --doc
       - name: Upload test results to Codecov
         if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
         uses: codecov/codecov-action@v5
@@ -69,9 +72,13 @@ jobs:
           files: target/nextest/ci/junit.xml
 
   sdk-features:
-    name: SDK feature combinations
+    name: SDK (${{ matrix.features || 'parser only' }})
     needs: [fmt, clippy, msrv]
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["", serde, render, "render,serde", pdf-render, pdf]
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -81,15 +88,7 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@v1
       - uses: taiki-e/install-action@nextest
-      - name: Test the SDK independently of the CLI and WASM features
-        run: |
-          for features in "" serde render render,serde pdf-render pdf; do
-            echo "::group::SDK ${features:-parser only}"
-            cargo nextest run --locked -p sdocx --no-default-features --features "$features" --no-fail-fast
-            echo "::endgroup::"
-          done
-      - name: Compile and test documentation examples
-        run: cargo test --locked --workspace --all-features --doc
+      - run: cargo nextest run --locked -p sdocx --no-default-features --features "${{ matrix.features }}" --no-fail-fast
 
   coverage:
     name: Coverage
