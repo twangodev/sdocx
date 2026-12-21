@@ -111,10 +111,7 @@ test('page-list layout exposes the four pages in both Samsung exports', async ({
 		return { count: session.page_count, indices: layout.pages.map((p: { source_page_index: number }) => p.source_page_index) };
 	});
 	expect(visible.count).toBe(visible.indices.length);
-	if (visible.count === 5) {
-		expect(visible.indices).toEqual([0, 1, 2, 3, 4]);
-		test.fail(true, 'Layout currently retains the trailing blank record with different paper.');
-	}
+	expect(visible.count).toBe(standard.getPageCount());
 	expect(visible.indices).toEqual([0, 1, 2, 3]);
 });
 

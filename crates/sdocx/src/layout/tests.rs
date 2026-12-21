@@ -909,6 +909,62 @@ fn list_mode_omits_only_the_trailing_compatibility_record() {
 }
 
 #[test]
+fn list_mode_recognizes_the_default_blank_sheet_after_pdf_paper() {
+    let mut imported = blank_page(0);
+    imported.height = 834;
+    imported.background.pdf_paper = Some(vec![crate::PdfPaperRecord {
+        media_id: 3,
+        page_index: 9,
+        rectangle: crate::PdfPaperRectangle::Integer([0, 0, 1080, 834]),
+    }]);
+    let mut last = blank_page(1);
+    last.background.image_mode = Some(2);
+    last.background.width = Some(1080);
+    let document = Document {
+        pages: vec![imported, last],
+        metadata: DocumentMetadata {
+            page_mode: Some(0),
+            default_page_dimensions: Some((1080, 1527)),
+            flow_dimensions: Some((1080, 834 + 24 + 1527)),
+            flow_page_padding: Some((0, 24)),
+            ..Default::default()
+        },
+    };
+    let layout = layout_document(&document);
+    assert!(layout.omitted_trailing_blank_page);
+    assert_eq!(layout.stored_page_count, 2);
+    assert_eq!(layout.pages.len(), 1);
+    assert_eq!(layout.pages[0].page.height, 834);
+
+    let keeps_both = |mutated: &Document| assert_eq!(layout_document(mutated).pages.len(), 2);
+    let mut annotated = document.clone();
+    annotated.pages[1].objects.push(
+        PageElement::Image {
+            bbox: BoundingBox::default(),
+            media_index: 1,
+        }
+        .into(),
+    );
+    keeps_both(&annotated);
+    let mut typed = document.clone();
+    typed.metadata.note_text = Some(body_with_sections("last", &[(0, 0), (0, 4)]));
+    keeps_both(&typed);
+    let mut different_paper = document.clone();
+    different_paper.pages[1].background.image_id = Some(7);
+    keeps_both(&different_paper);
+    let mut incomplete = document.clone();
+    incomplete.metadata.flow_dimensions = Some((1080, 834));
+    keeps_both(&incomplete);
+    let mut wrong_size = document.clone();
+    wrong_size.metadata.default_page_dimensions = Some((1080, 834));
+    keeps_both(&wrong_size);
+    let mut partial_pdf = document;
+    partial_pdf.pages[0].background.pdf_paper.as_mut().unwrap()[0].rectangle =
+        crate::PdfPaperRectangle::Integer([0, 0, 1080, 800]);
+    keeps_both(&partial_pdf);
+}
+
+#[test]
 fn list_mode_keeps_a_final_page_with_decoded_content() {
     let mut document = Document {
         pages: (0..2).map(blank_page).collect(),

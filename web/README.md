@@ -91,9 +91,9 @@ SDOCX_CORPUS_DIR="$PWD/../hf" bun run test:e2e pdf-import.spec.ts
 The tests verify the embedded source PDF and page bindings. They use PDF.js in
 the test browser to compare 20 pen dots and four handwritten numbers with both
 Samsung exports. The calibration covers portrait, landscape, 90° rotation and
-an offset crop. Three known results are marked as expected failures only when
-the suite observes them directly — the extra blank page, the missing preview
-backgrounds and the unsupported page-list PDF export.
+an offset crop. The four visible pages exclude a trailing blank record stored
+at the default note size. Missing preview backgrounds and unsupported page-list
+PDF export are marked as expected failures while those limitations remain.
 
 The V14 fountain test uses a checked-in notebook. Two additional notebook paths
 enable fixture-specific checks. Set `SDOCX_DEBUG_FIXTURE` for dense replay and

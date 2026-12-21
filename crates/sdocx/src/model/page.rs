@@ -24,6 +24,19 @@ pub struct Page {
     pub objects: Vec<crate::PageObject>,
 }
 
+impl Page {
+    pub(crate) fn full_page_pdf(&self) -> Option<&PdfPaperRecord> {
+        let [record] = self.background.pdf_paper.as_deref()? else {
+            return None;
+        };
+        let PdfPaperRectangle::Integer([0, 0, right, bottom]) = record.rectangle else {
+            return None;
+        };
+        (right > 0 && bottom > 0 && right as u32 == self.width && bottom as u32 == self.height)
+            .then_some(record)
+    }
+}
+
 /// Optional fields of the native page background. Unknown values stay intact.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
