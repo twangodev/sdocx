@@ -134,6 +134,30 @@ test('preview paints the imported PDF corners and swatches after rotation and cr
 	expectPaper(previews);
 });
 
+test('replay keeps PDF paper visible independently of the stroke timeline', async ({ calibration }) => {
+	const layers = await calibration.evaluate(({ session }) => {
+		const parser = new DOMParser();
+		return Array.from({ length: session.page_count }, (_, page) => {
+			function debugSvg(kind: string) {
+				const request = JSON.stringify({ kind, page, colorMode: 'light' });
+				return parser.parseFromString(JSON.parse(session.debug(request)).svg, 'image/svg+xml');
+			}
+			const background = debugSvg('background');
+			const replay = debugSvg('replay-svg');
+			const paper = background.querySelector('image')?.getAttribute('href');
+			return {
+				strokes: replay.querySelectorAll('[data-replay-stroke]').length,
+				samePaper: !!paper && replay.querySelector('image')?.getAttribute('href') === paper,
+				animatedImages: replay.querySelectorAll('[data-replay-stroke] image').length,
+				backgroundStrokes: background.querySelectorAll('[data-replay-stroke]').length
+			};
+		});
+	});
+	expect(layers).toEqual([7, 6, 7, 7].map(strokes => ({
+		strokes, samePaper: true, animatedImages: 0, backgroundStrokes: 0
+	})));
+});
+
 test('thumbnail and 2× paper change only the embedded raster', async ({ calibration }) => {
 	const result = await calibration.evaluate(async ({ session }) => {
 		const sizes = [];
