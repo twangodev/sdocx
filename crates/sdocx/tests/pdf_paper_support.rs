@@ -661,7 +661,6 @@ fn page_invokes_xobject(
     invoked_xobjects(pdf, xobjects, &content, subtype).any(|stream| matches(stream, resources))
 }
 
-#[cfg(feature = "serde")]
 fn page_references_image_size(
     pdf: &PdfDocument,
     page_number: u32,
@@ -727,6 +726,89 @@ fn page_has_crossing_stroke(pdf: &PdfDocument, page_number: u32) -> bool {
     let [start, end] = CROSSING_STROKE;
     page_has_stroke_segment(pdf, page_number, start, end, 0.0)
         || page_invokes_crossing_stroke_form(pdf, page_number)
+}
+
+fn mixed_page_list() -> Document {
+    let mut note = document_with_records(
+        true,
+        None,
+        0,
+        1,
+        false,
+        &[[
+            PDF_BINDING as i32,
+            0,
+            0,
+            0,
+            NOTE_WIDTH as i32,
+            NOTE_WIDTH as i32,
+        ]],
+        &[[612., 612.]],
+    );
+    note.metadata.page_mode = Some(0);
+    note.metadata.page_dimensions = Some((NOTE_WIDTH, NOTE_WIDTH));
+    note.metadata.flow_dimensions = Some((NOTE_WIDTH, NOTE_WIDTH * 2));
+    note.pages[0].height = NOTE_WIDTH;
+    let mut ordinary = note.pages[0].clone();
+    ordinary.uuid = "ordinary".into();
+    ordinary.template = None;
+    ordinary.background = Default::default();
+    note.pages.push(ordinary);
+    note
+}
+
+#[test]
+fn page_list_preserves_paper_size_and_ink_across_mixed_repeated_selections() {
+    let note = mixed_page_list();
+    for dpi in [72., 144.] {
+        let selection = [1, 0, 0, 1];
+        let output = export(&note, &selection, dpi).unwrap();
+        let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+        assert_eq!(pdf.get_pages().len(), selection.len());
+        assert_eq!(output.pages.len(), selection.len());
+        for (i, report) in output.pages.iter().enumerate() {
+            assert_eq!(report.page_index, selection[i]);
+            assert_eq!(report.source_page_index, selection[i]);
+            assert!(report.paper_page.is_none());
+            assert!(report.background_diagnostics.is_empty());
+            let number = (i + 1) as u32;
+            if selection[i] == 0 {
+                assert_eq!(page_box(&pdf, number), [0., 0., 612., 612.]);
+                assert!(page_invokes_crossing_stroke_form(&pdf, number));
+                assert!(page_references_image_size(&pdf, number, 1, 1));
+            } else {
+                let side = f64::from(NOTE_WIDTH) * 72. / f64::from(dpi);
+                assert_eq!(page_box(&pdf, number), [0., 0., side, side]);
+                assert!(page_has_crossing_stroke(&pdf, number));
+                assert!(!page_references_image_size(&pdf, number, 1, 1));
+            }
+        }
+    }
+}
+
+#[test]
+fn page_list_reports_the_selected_sheet_with_missing_or_incompatible_paper() {
+    let check = |change: fn(&mut sdocx::Page)| {
+        let mut note = mixed_page_list();
+        change(&mut note.pages[0]);
+        assert!(export(&note, &[1], 96.).is_ok());
+        assert!(matches!(
+            export(&note, &[1, 1, 0], 96.),
+            Err(PdfError::UnsupportedPdfPaper {
+                output_page_index: 2,
+                source_page_index: 0,
+                record_count: 1
+            })
+        ));
+    };
+    check(|page| page.background.pdf_paper.as_mut().unwrap()[0].media_id = -1000);
+    check(|page| page.background.pdf_paper.as_mut().unwrap()[0].media_id = 999);
+    check(|page| page.background.rotation = Some(90));
+    check(|page| {
+        page.height -= 20;
+        page.background.pdf_paper.as_mut().unwrap()[0].rectangle =
+            sdocx::PdfPaperRectangle::Integer([0, 0, page.width as i32, page.height as i32]);
+    });
 }
 
 #[test]

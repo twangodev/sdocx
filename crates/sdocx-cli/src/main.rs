@@ -171,7 +171,7 @@ struct Cli {
         long,
         value_name = "WIDTH",
         value_parser = parse_pdf_load_width,
-        help = "Samsung Notes load width for PDF-backed notes; preserves stored width by default"
+        help = "Samsung Notes load width for continuous PDF paper (defaults to stored width)"
     )]
     pdf_load_width: Option<u32>,
 

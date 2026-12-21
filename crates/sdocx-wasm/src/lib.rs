@@ -158,7 +158,7 @@ impl DocumentSession {
     }
 
     /// Export visible pages in order with one report per physical PDF page.
-    /// Retained paper reports include a zero-based `paper_page.index` and total `paper_page.count`.
+    /// Continuous paper reports include a zero-based `paper_page.index` and total `paper_page.count`.
     pub fn render_pdf_pages_detailed(
         &self,
         page_indices: &[u32],

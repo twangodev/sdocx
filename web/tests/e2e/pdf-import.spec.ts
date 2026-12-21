@@ -21,16 +21,16 @@ function contentHashes(page: PDFPage) {
 	});
 }
 
-async function expectPreservedPaper(bytes: Uint8Array) {
+async function expectPreservedPaper(bytes: Uint8Array, indices = [0, 1, 2, 3]) {
 	const source = await PDFDocument.load(readImportFile('source.pdf'));
 	const output = await PDFDocument.load(bytes);
 	expect(source.getPageCount()).toBe(4);
-	expect(output.getPageCount()).toBe(4);
+	expect(output.getPageCount()).toBe(indices.length);
 	expect(source.getPages().map(p => p.getRotation().angle)).toEqual([0, 0, 90, 0]);
 	expect(source.getPage(3).getMediaBox()).toEqual({ x: 0, y: 0, width: 684, height: 864 });
 	expect(source.getPage(3).getCropBox()).toEqual({ x: 24, y: 48, ...portrait });
 	for (const [i, page] of output.getPages().entries()) {
-		const original = source.getPage(i);
+		const original = source.getPage(indices[i]);
 		expect(page.getMediaBox()).toEqual(original.getMediaBox());
 		expect(page.getCropBox()).toEqual(original.getCropBox());
 		expect(page.getRotation()).toEqual(original.getRotation());
@@ -133,16 +133,29 @@ test('preview paints the imported PDF corners and swatches after rotation and cr
 });
 
 test('page-list PDF export preserves the four source pages and aligned ink', async ({ calibration }) => {
-	const result = await calibration.evaluate(({ session }) => {
-		try { return { bytes: session.render_pdf(undefined, 'light') as Uint8Array }; }
-		catch (error) { return { error: (error as Error).message }; }
-	});
-	test.fail(result.error === 'cannot export output page 0 (source page 0): 1 retained PDF paper record(s) are not supported by this export route',
-		'The PDF exporter currently accepts only continuous PDF paper.');
-	expect(result.error).toBeUndefined();
-	await expectPreservedPaper(result.bytes!);
-	const output = await calibration.evaluate(({ pdf }, data) => pdf(data), result.bytes!);
+	const bytes = await calibration.evaluate(({ session }) => session.render_pdf(undefined, 'light') as Uint8Array);
+	const exported = await expectPreservedPaper(bytes);
+	const images = exported.context.enumerateIndirectObjects()
+		.map(([, obj]) => obj)
+		.filter((obj): obj is PDFRawStream => obj instanceof PDFRawStream && obj.dict.get(PDFName.of('Subtype')) === PDFName.of('Image'));
+	// The small color strip in the source is the only bitmap in this fixture.
+	expect(images.length).toBeGreaterThan(0);
+	for (const image of images) {
+		expect(image.dict.get(PDFName.of('Width'))?.toString()).toBe('256');
+		expect(image.dict.get(PDFName.of('Height'))?.toString()).toBe('32');
+	}
+	const output = await calibration.evaluate(({ pdf }, data) => pdf(data), bytes);
 	const reference = await calibration.evaluate(({ pdf }, data) => pdf(data), readImportFile('page-list.pdf'));
 	expectPaper(output);
 	expectInk(output, reference);
+});
+
+test('export preserves selected PDF sheets in order, including repeated pages', async ({ calibration }) => {
+	const indices = [3, 2, 3];
+	const result = await calibration.evaluate(({ session }, indices) =>
+		session.render_pdf_pages_detailed(new Uint32Array(indices), 'light'), indices);
+	await expectPreservedPaper(result.bytes, indices);
+	expect(result.pages).toMatchObject(indices.map(index => ({
+		page_index: index, source_page_index: index, background_diagnostics: []
+	})));
 });

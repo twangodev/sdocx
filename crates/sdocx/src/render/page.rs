@@ -127,6 +127,9 @@ impl PageComposition<'_> {
         #[cfg(feature = "pdf")]
         if self.mode == PageRenderMode::RetainedPdf {
             svg.retain_native_paint();
+            if self.page.full_page_pdf().is_some() {
+                return svg;
+            }
         }
         if self.slice.is_some_and(|slice| !slice.include_canvas()) {
             return svg;

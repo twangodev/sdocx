@@ -1,8 +1,9 @@
-//! Export retained PDF paper through the bounded SingleX route.
+//! Preserve imported PDF pages under note overlays.
 
 mod admission;
 mod assembly;
 mod overlay;
+mod page_list;
 mod plan;
 mod scale;
 mod segments;
@@ -15,32 +16,45 @@ mod tests;
 use crate::fonts::FontBook;
 use crate::render::DocumentTextCache;
 use crate::{
-    BackgroundDiagnostic, Document, LayoutDocument, LayoutPage, Progress, RenderOptions,
+    BackgroundDiagnostic, Document, LayoutDocument, LayoutPage, PageMode, Progress, RenderOptions,
     RenderedPage,
 };
 
 use super::{GeneratedPdf, PdfError, PdfOptions, PdfOutput, PdfPageDiagnostics};
 
-/// Returns an expanded physical PDF for supported paper, or falls through to
-/// ordinary scene export when the selection contains no retained paper.
-pub(super) fn render_selected(
+pub(super) enum Selection<'a> {
+    Ordinary,
+    PageList(page_list::PageListPaper),
+    Continuous(&'a LayoutPage),
+}
+
+pub(super) fn select<'a>(
     document: &Document,
     layout: &LayoutDocument,
-    selected_pages: &[&LayoutPage],
-    render_options: &RenderOptions,
+    selected_pages: &[&'a LayoutPage],
     pdf_options: &PdfOptions,
-    fonts: &FontBook,
-    observer: &mut dyn FnMut(Progress),
-) -> Result<Option<PdfOutput>, PdfError> {
+) -> Result<Selection<'a>, PdfError> {
     let fixed_axis = pdf_options.pdf_paper_fixed_axis_size;
     if let Some(axis) = fixed_axis {
         scale::validate_fixed_axis_size(axis)?;
     }
-    let Some(selected) = admission::select_singlex(document, layout, selected_pages)? else {
-        return Ok(None);
-    };
+    if document.metadata.page_mode() == Some(PageMode::PageList) {
+        return page_list::admit(&document.metadata, selected_pages, fixed_axis);
+    }
+    Ok(admission::select_singlex(document, layout, selected_pages)?
+        .map_or(Selection::Ordinary, Selection::Continuous))
+}
 
-    let normalized = fixed_axis
+pub(super) fn render_continuous(
+    document: &Document,
+    selected: &LayoutPage,
+    render_options: &RenderOptions,
+    pdf_options: &PdfOptions,
+    fonts: &FontBook,
+    observer: &mut dyn FnMut(Progress),
+) -> Result<PdfOutput, PdfError> {
+    let normalized = pdf_options
+        .pdf_paper_fixed_axis_size
         .map(|axis| scale::normalize_for_fixed_axis(document, selected, axis))
         .transpose()?;
     let (document, selected, profile) =
@@ -68,7 +82,6 @@ pub(super) fn render_selected(
         &mut cache,
         observer,
     )
-    .map(Some)
 }
 
 pub(super) fn reject_omitted(pages: &[RenderedPage]) -> Result<(), PdfError> {
