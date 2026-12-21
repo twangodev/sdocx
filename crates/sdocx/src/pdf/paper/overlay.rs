@@ -2,6 +2,7 @@
 
 use lopdf::{Dictionary, Stream};
 
+use super::admission::ImportedSourcePage;
 use super::assembly::{
     OutputPage, ValidatedAssemblyInputs, assemble_validated_output_pages, validate_assembly_inputs,
 };
@@ -195,6 +196,38 @@ pub(super) fn render_singlex_pdf_paper_plan(
     Ok(PdfOutput::new(assembled, pages))
 }
 
+pub(super) fn output_page<'a>(
+    page_index: usize,
+    note_size: [u32; 2],
+    source: Option<&'a ImportedSourcePage>,
+    overlay_bytes: &'a [u8],
+    overlay_units: f64,
+) -> Result<OutputPage<'a>, PdfError> {
+    let overlay_page_number =
+        u32::try_from(page_index + 1).map_err(|_| PdfError::InvalidPageSize { page_index })?;
+    let Some(source) = source else {
+        return Ok(OutputPage::OverlayOnly {
+            overlay_bytes,
+            overlay_page_number,
+        });
+    };
+    let display_to_source = imported_overlay_placement(
+        &source.geometry,
+        note_size.map(f64::from),
+        0.0,
+        overlay_units,
+    )
+    .map_err(|_| PdfError::InvalidPageSize { page_index })?;
+    Ok(OutputPage::Imported {
+        source_key: &source.source_key,
+        source_page_index: source.source_page_index,
+        overlay_bytes,
+        overlay_page_number,
+        display_to_source,
+        clip: source.geometry.crop,
+    })
+}
+
 impl SingleXPaperPlan {
     fn validate_overlay(
         &self,
@@ -202,33 +235,20 @@ impl SingleXPaperPlan {
         overlay_units: f64,
     ) -> Result<ValidatedAssemblyInputs<'_>, PdfError> {
         let constrained_overlay_bytes = self.constrain_overlay(overlay, overlay_units)?;
-        let mut outputs = Vec::with_capacity(self.output_pages.len());
-        for (index, output) in self.output_pages.iter().enumerate() {
-            let overlay_page_number = u32::try_from(index + 1)
-                .map_err(|_| PdfError::InvalidPageSize { page_index: index })?;
-            if let Some(imported_source) = &output.imported_source {
-                let display_to_source = imported_overlay_placement(
-                    &imported_source.geometry,
-                    [f64::from(self.note_width), f64::from(output.scene_height)],
-                    0.0,
+        let outputs = self
+            .output_pages
+            .iter()
+            .enumerate()
+            .map(|(index, output)| {
+                output_page(
+                    index,
+                    [self.note_width, output.scene_height],
+                    output.imported_source.as_ref(),
+                    &constrained_overlay_bytes,
                     overlay_units,
                 )
-                .map_err(|_| PdfError::InvalidPageSize { page_index: index })?;
-                outputs.push(OutputPage::Imported {
-                    source_key: &imported_source.source_key,
-                    source_page_index: imported_source.source_page_index,
-                    overlay_bytes: &constrained_overlay_bytes,
-                    overlay_page_number,
-                    display_to_source,
-                    clip: imported_source.geometry.crop,
-                });
-            } else {
-                outputs.push(OutputPage::OverlayOnly {
-                    overlay_bytes: &constrained_overlay_bytes,
-                    overlay_page_number,
-                });
-            }
-        }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         validate_assembly_inputs(&self.parsed_sources, &outputs)
             .map_err(|_| PdfError::InvalidPageSize { page_index: 0 })
     }
