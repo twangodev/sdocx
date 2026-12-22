@@ -296,15 +296,90 @@ test('viewer loads nearby PDF pages and refreshes the background after zoom', as
 	await sheets.first().scrollIntoViewIfNeeded();
 	await expect(first).toBeInViewport();
 
-	const backgroundWidth = () => first.evaluate(async (preview: HTMLImageElement) => {
+	const effectivePaperWidth = () => first.evaluate(async (preview: HTMLImageElement) => {
 		const svg = await window.previewBlobs.get(preview.src)!.text();
-		const paper = new DOMParser().parseFromString(svg, 'image/svg+xml').querySelector('image')!;
+		const xml = new DOMParser().parseFromString(svg, 'image/svg+xml');
+		const paper = xml.querySelector('[data-pdf-detail] image') ?? xml.querySelector('image')!;
 		const image = new Image();
 		image.src = paper.getAttribute('href')!;
 		await image.decode();
-		return image.naturalWidth;
+		return Math.round(image.naturalWidth * Number(xml.documentElement.getAttribute('width')) / Number(paper.getAttribute('width')));
 	});
-	expect(await backgroundWidth()).toBe(1080);
+	expect(await effectivePaperWidth()).toBe(1080);
 	await page.getByRole('button', { name: 'Zoom in' }).click();
-	await expect.poll(backgroundWidth).toBeGreaterThan(1080);
+	await expect.poll(effectivePaperWidth).toBeGreaterThan(1080);
+});
+
+test('viewport tiles follow the crop and rotation without moving ink or affecting export', async ({ calibration }) => {
+	const result = await calibration.evaluate(async ({ session, measureImage }, sizes) => {
+		const rendered = [];
+		let progress = 0;
+		for (const [index, size] of sizes.entries()) {
+			const original = session.render_svg(index, 'light');
+			const { svg, background_diagnostics } = session.render_svg_viewport(
+				index, 'light', 8192, new Uint32Array([0, 0, 1280, 768]), () => progress++
+			);
+			const xml = new DOMParser().parseFromString(svg, 'image/svg+xml');
+			const tiles = Array.from(xml.querySelectorAll('[data-pdf-detail] image'));
+			const dimensions = tiles.map(tile => {
+				const header = atob(tile.getAttribute('href')!.split(',')[1].slice(0, 32));
+				const view = new DataView(Uint8Array.from(header, ch => ch.charCodeAt(0)).buffer);
+				return [view.getUint32(16), view.getUint32(20)];
+			});
+			const image = await measureImage(new Blob([svg], { type: 'image/svg+xml' }), size);
+			rendered.push({ ...image, dimensions, background_diagnostics, unchanged: original === session.render_svg(index, 'light') });
+		}
+		let invalid = '';
+		try { session.render_svg_viewport(0, 'auto', 100, new Uint32Array([10, 0, 9, 5])); }
+		catch (error) { invalid = String(error); }
+		return { rendered, progress, invalid };
+	}, sizes);
+	expect(result.invalid).toContain('invalid PDF viewport');
+	expect(result.progress).toBeGreaterThan(0);
+	for (const sheet of result.rendered) {
+		expect(sheet.dimensions).toHaveLength(6);
+		expect(sheet.dimensions.flat().every(length => length >= 512 && length <= 514)).toBe(true);
+		expect(sheet.unchanged).toBe(true);
+		expect(sheet.background_diagnostics).toEqual([]);
+	}
+	expectPaper(result.rendered);
+	const reference = await calibration.evaluate(({ pdf }, bytes) => pdf(bytes), readImportFile('page-list.pdf'));
+	expectInk(result.rendered, reference);
+});
+
+test('400% zoom refines the visible area and replaces tiles after a horizontal pan', async ({ page }) => {
+	test.skip(!process.env.SDOCX_CORPUS_DIR, 'Set SDOCX_CORPUS_DIR to run the PDF import calibration.');
+	await page.addInitScript(trackPreviewBlobs);
+	await page.route('https://rybbit.twango.dev/api/script.js', route => route.fulfill({ body: '' }));
+	await page.goto('/');
+	await importNote(page);
+	await page.getByRole('button', { name: 'Zoom and page fit', exact: true }).click();
+	await page.getByRole('menuitem', { name: '400%', exact: true }).click();
+	const scroller = page.locator('.canvas-wrap');
+	const first = page.getByAltText('Rendered preview of page 1');
+	const detail = () => first.evaluate(async (preview: HTMLImageElement) => {
+		const svg = await window.previewBlobs.get(preview.src)!.text();
+		const xml = new DOMParser().parseFromString(svg, 'image/svg+xml');
+		const tiles = Array.from(xml.querySelectorAll('[data-pdf-detail] image'));
+		xml.querySelector('[data-pdf-detail]')?.remove();
+		const rest = xml.documentElement.outerHTML;
+		return {
+			count: tiles.length,
+			left: Number(tiles[0]?.getAttribute('x') ?? -1),
+			hasBlueInk: rest.includes('#1447ff'),
+			digest: Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rest))))
+		};
+	});
+	await scroller.evaluate(el => el.scrollTo(0, 0));
+	await expect.poll(async () => (await detail()).left).toBe(0);
+	const before = await detail();
+	expect(before.count).toBeGreaterThan(1);
+	expect(before.count).toBeLessThanOrEqual(32);
+	await scroller.evaluate(el => el.scrollTo(el.scrollWidth, 0));
+	await expect.poll(async () => (await detail()).left).toBeGreaterThan(540);
+	const after = await detail();
+	expect(after.hasBlueInk).toBe(true);
+	expect(after.digest).toEqual(before.digest);
+	await scroller.evaluate(el => el.scrollTo(0, 0));
+	await expect.poll(async () => (await detail()).left).toBe(0);
 });

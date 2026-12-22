@@ -53,6 +53,7 @@ pub use options::{
     Pencil3RenderProfile, RenderOptions, SimpleBrushRenderProfile,
 };
 pub use paint_diagnostic::{PaintDiagnostic, PaintDiagnosticKind, PaintRole};
+pub use pdf_background::{PdfPagePreview, PdfViewport};
 pub use stroke::{
     Pencil3PaperSampler, ReplayStroke, prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
     prepare_stroke_for_viewport_with_theme,
@@ -254,6 +255,7 @@ pub(crate) struct RenderedScene {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PageRenderMode {
     Svg,
+    Preview,
     Replay,
     #[cfg(feature = "pdf")]
     RetainedPdf {

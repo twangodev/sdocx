@@ -156,6 +156,7 @@ children!(SvgMask);
 
 pub(super) struct Scene {
     elements: Vec<Node>,
+    paper_slots: std::collections::BTreeMap<usize, usize>,
     page_viewport: Option<super::viewport::Viewport>,
     next_id: usize,
     shared_definitions: std::collections::HashSet<String>,
@@ -185,6 +186,7 @@ impl Scene {
     pub fn new(root: Svg) -> Self {
         Self {
             elements: vec![root.into()],
+            paper_slots: Default::default(),
             page_viewport: None,
             next_id: 0,
             shared_definitions: std::collections::HashSet::new(),
@@ -289,6 +291,32 @@ impl Scene {
             self.elements.last_mut().unwrap().append(node);
         }
     }
+    pub fn reserve_paper_detail(&mut self, placement: usize) {
+        let root = &mut self.elements[0].element;
+        self.paper_slots
+            .insert(placement, root.get_children().len());
+        root.append(svg_element::Group::new().set("data-pdf-detail", placement));
+    }
+    pub fn render_with_paper_detail(&mut self, images: Vec<(usize, Image)>) -> String {
+        let children = self.elements[0].element.get_children_mut();
+        for (placement, image) in images {
+            if let Some(&slot) = self.paper_slots.get(&placement) {
+                children[slot]
+                    .get_children_mut()
+                    .expect("paper group")
+                    .push(Box::new(image.0.element));
+            }
+        }
+        let output = self.finish();
+        let children = self.elements[0].element.get_children_mut();
+        for &slot in self.paper_slots.values() {
+            children[slot]
+                .get_children_mut()
+                .expect("paper group")
+                .clear();
+        }
+        output
+    }
     pub(super) fn claim_shared_definition(&mut self, key: &'static str) -> bool {
         if self.shared_definitions.contains(key) {
             false
@@ -371,7 +399,7 @@ impl Scene {
         }
     }
 
-    pub fn finish(self) -> String {
+    pub fn finish(&self) -> String {
         assert_eq!(self.elements.len(), 1);
         if self.elements[0].valid {
             self.elements[0].element.to_string()

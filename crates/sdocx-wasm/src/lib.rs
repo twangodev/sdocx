@@ -43,7 +43,14 @@ struct ActiveDocument {
     layout: sdocx::LayoutDocument,
     fonts: sdocx::fonts::FontBook,
     text_cache: RefCell<sdocx::DocumentTextCache>,
+    preview: RefCell<Option<CachedPreview>>,
     debugger: debugger::Source,
+}
+
+struct CachedPreview {
+    page_index: usize,
+    color_mode: sdocx::RenderColorMode,
+    page: sdocx::PdfPagePreview,
 }
 
 #[wasm_bindgen]
@@ -115,6 +122,30 @@ impl DocumentSession {
     ) -> Result<JsValue, JsError> {
         let page =
             self.render_svg_output(page_index, color_mode, Some(width), callback.as_ref())?;
+        serialize_for_js(&render_output::SvgOutput::new(page_index, page))
+    }
+
+    /// Refine a visible PDF rectangle given its left, top, right and bottom
+    /// edges in pixels at the requested width of the entire note page.
+    pub fn render_svg_viewport(
+        &self,
+        page_index: usize,
+        color_mode: &str,
+        page_width: u32,
+        edges: &[u32],
+        callback: Option<js_sys::Function>,
+    ) -> Result<JsValue, JsError> {
+        let viewport = edges
+            .try_into()
+            .ok()
+            .and_then(|edges| sdocx::PdfViewport::new(page_width, edges))
+            .ok_or_else(|| JsError::new("invalid PDF viewport"))?;
+        let page = self.active()?.render_viewport(
+            page_index,
+            color_mode,
+            viewport,
+            &mut progress::observer(callback.as_ref()),
+        )?;
         serialize_for_js(&render_output::SvgOutput::new(page_index, page))
     }
 
@@ -246,6 +277,7 @@ impl DocumentSession {
                 layout,
                 fonts: sdocx::fonts::FontBook::default(),
                 text_cache: RefCell::new(sdocx::DocumentTextCache::default()),
+                preview: RefCell::default(),
             }),
         })
     }
@@ -342,6 +374,50 @@ impl DocumentSession {
 }
 
 impl ActiveDocument {
+    fn render_viewport(
+        &self,
+        page_index: usize,
+        color_mode: &str,
+        viewport: sdocx::PdfViewport,
+        observer: &mut dyn FnMut(sdocx::Progress),
+    ) -> Result<sdocx::RenderedPage, JsError> {
+        let mut cache = self.borrow_render_cache()?;
+        let mut preview = self.preview.borrow_mut();
+        let mut options = render_options(color_mode, None)?;
+        let document = &self.parsed.document;
+        let current = match preview.as_mut() {
+            Some(current)
+                if current.page_index == page_index && current.color_mode == options.color_mode =>
+            {
+                current
+            }
+            _ => {
+                let page = self
+                    .layout
+                    .pages
+                    .get(page_index)
+                    .ok_or_else(page_out_of_bounds_error)?;
+                options.pdf_background_width = Some(page.page.width.min(1080));
+                let page = cache
+                    .prepare_pdf_preview(
+                        document,
+                        &self.layout,
+                        page_index,
+                        &options,
+                        &self.fonts,
+                        observer,
+                    )
+                    .ok_or_else(page_out_of_bounds_error)?;
+                preview.insert(CachedPreview {
+                    page_index,
+                    color_mode: options.color_mode,
+                    page,
+                })
+            }
+        };
+        Ok(current.page.render(document, &mut cache, viewport))
+    }
+
     fn page_count(&self) -> usize {
         self.layout.pages.len()
     }
@@ -361,6 +437,7 @@ impl ActiveDocument {
         }
         self.fonts = sdocx::fonts::FontBook::new(database);
         self.text_cache.get_mut().clear();
+        self.preview.get_mut().take();
         Ok(())
     }
 }
@@ -760,6 +837,33 @@ mod tests {
             cold_session.render_pdf_pages(&[2, 0, 2], "light").unwrap(),
             warm_pdf
         );
+    }
+
+    #[test]
+    fn panning_reuses_prepared_ink_until_the_page_or_theme_changes() {
+        let session = DocumentSession::new(include_bytes!(
+            "../../sdocx-cli/tests/fixtures/retained-paper.sdocx"
+        ))
+        .unwrap();
+        let active = session.active().unwrap();
+        let original = session.render_svg(0, "light").unwrap();
+        let render = |x, mode| {
+            let mut calls = 0;
+            let viewport = sdocx::PdfViewport::new(8000, [x, 0, x + 512, 512]).unwrap();
+            let output = active
+                .render_viewport(0, mode, viewport, &mut |_| calls += 1)
+                .unwrap();
+            assert!(output.svg.contains("data-pdf-detail"));
+            (output.svg, calls)
+        };
+        let (left, calls) = render(0, "light");
+        assert!(calls > 0);
+        let (right, calls) = render(4096, "light");
+        assert_ne!(left, right);
+        assert_eq!(calls, 0);
+        assert_eq!(render(0, "light"), (left, 0));
+        assert!(render(0, "dark").1 > 0);
+        assert_eq!(original, session.render_svg(0, "light").unwrap());
     }
 
     #[test]

@@ -225,6 +225,29 @@ fn overlapping_paper_keeps_saved_order_across_source_changes() {
         [pixel.red(), pixel.green(), pixel.blue()]
     });
     assert_eq!(colors, [[255, 0, 0], [0, 0, 255], [255, 0, 0]]);
+
+    let mut cache = DocumentTextCache::default();
+    let mut preview = cache
+        .prepare_pdf_preview(
+            &document,
+            &layout_document(&document),
+            0,
+            &RenderOptions::default(),
+            &FontBook::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+    let tiled = preview.render(
+        &document,
+        &mut cache,
+        crate::PdfViewport::new(4000, [1750, 250, 2210, 3600]).unwrap(),
+    );
+    let tree = resvg::usvg::Tree::from_str(&tiled.svg, &Default::default()).unwrap();
+    let mut refined = resvg::tiny_skia::Pixmap::new(100, 100).unwrap();
+    resvg::render(&tree, Default::default(), &mut refined.as_mut());
+    for y in [15, 45, 75] {
+        assert_eq!(refined.pixel(50, y), pixmap.pixel(50, y));
+    }
 }
 
 #[test]
@@ -240,4 +263,42 @@ fn invalid_pdf_keeps_ink_and_reports_the_missing_paper() {
         page.background_diagnostics,
         [BackgroundDiagnostic::PdfPaperOmitted { record_count: 1 }]
     );
+}
+
+#[test]
+fn zoom_replaces_only_the_visible_tiles_between_paper_and_ink() {
+    let note = note(vec![paper()]);
+    let layout = layout_document(&note);
+    let mut cache = DocumentTextCache::default();
+    let mut preview = cache
+        .prepare_pdf_preview(
+            &note,
+            &layout,
+            0,
+            &RenderOptions::default(),
+            &FontBook::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+    let mut draw = |edges| {
+        preview.render(
+            &note,
+            &mut cache,
+            crate::PdfViewport::new(8192, edges).unwrap(),
+        )
+    };
+    let left = draw([0, 0, 1010, 490]);
+    let right = draw([8000, 8000, 8192, 8192]);
+    assert_eq!(left.svg.matches("<image").count(), 3);
+    assert_eq!(right.svg.matches("<image").count(), 2);
+    assert!(left.svg.find("<image").unwrap() < left.svg.find("data-pdf-detail").unwrap());
+    assert!(left.svg.rfind("<image").unwrap() < left.svg.find(r##"stroke="#1a1a1a""##).unwrap());
+    assert_eq!(
+        left.svg.split_once("</g>").unwrap().1,
+        right.svg.split_once("</g>").unwrap().1
+    );
+    assert_eq!(left.svg, draw([0, 0, 1010, 490]).svg);
+    let export = render_document_svg(&note, &RenderOptions::default()).remove(0);
+    assert_eq!(paper_png(&left), paper_png(&export));
+    assert!(!export.svg.contains("data-pdf-detail"));
 }

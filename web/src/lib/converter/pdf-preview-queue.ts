@@ -1,20 +1,25 @@
-import type { SvgRenderResult } from './protocol';
+import type { PdfRenderTarget, SvgRenderResult } from './protocol';
+
+export function samePdfTarget(a?: PdfRenderTarget, b?: PdfRenderTarget): boolean {
+	return a === b || (typeof a === 'object' && typeof b === 'object' && a.pageWidth === b.pageWidth
+		&& a.edges.every((edge, index) => edge === b.edges[index]));
+}
 
 interface PreviewCallbacks {
-	render(index: number, width: number): Promise<SvgRenderResult>;
+	render(index: number, target: PdfRenderTarget): Promise<SvgRenderResult>;
 	show(page: SvgRenderResult): void;
 	release(index: number): void;
 	fail(index: number, cause: unknown): void;
 }
 
 export class PdfPreviewQueue {
-	private requested = new Map<number, number>();
-	private displayed = new Map<number, number>();
+	private requested = new Map<number, PdfRenderTarget>();
+	private displayed = new Map<number, PdfRenderTarget>();
 	private busy = false;
 
 	constructor(private readonly callbacks: PreviewCallbacks) {}
 
-	async update(pages: ReadonlyMap<number, number>): Promise<void> {
+	async update(pages: ReadonlyMap<number, PdfRenderTarget>): Promise<void> {
 		this.requested = new Map(pages);
 		for (const index of this.displayed.keys()) {
 			if (pages.has(index)) continue;
@@ -25,14 +30,14 @@ export class PdfPreviewQueue {
 		this.busy = true;
 		try {
 			for (let next = this.nextPage(); next; next = this.nextPage()) {
-				const [index, width] = next;
+				const [index, target] = next;
 				try {
-					const page = await this.callbacks.render(index, width);
-					if (this.requested.get(index) !== width) continue;
+					const page = await this.callbacks.render(index, target);
+					if (!samePdfTarget(this.requested.get(index), target)) continue;
 					this.callbacks.show(page);
-					this.displayed.set(index, width);
+					this.displayed.set(index, target);
 				} catch (cause) {
-					if (this.requested.get(index) !== width) continue;
+					if (!samePdfTarget(this.requested.get(index), target)) continue;
 					this.requested.delete(index);
 					this.callbacks.fail(index, cause);
 				}
@@ -43,8 +48,8 @@ export class PdfPreviewQueue {
 	}
 
 	private nextPage() {
-		for (const [index, width] of this.requested) {
-			if (this.displayed.get(index) !== width) return [index, width] as const;
+		for (const [index, target] of this.requested) {
+			if (!samePdfTarget(this.displayed.get(index), target)) return [index, target] as const;
 		}
 	}
 

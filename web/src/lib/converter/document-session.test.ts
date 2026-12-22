@@ -194,6 +194,34 @@ describe('document-scoped worker requests', () => {
 });
 
 describe('PDF preview window', () => {
+	it('coalesces identical viewport requests and discards stale tiles during a pan', async () => {
+		const client = clientWith(vi.fn(async () => pdfSummary(1)));
+		client.renderPage = vi.fn(async () => svgResult());
+		const pending = deferred<SvgRenderResult>();
+		const session = new DocumentSession({ createClient: () => client });
+		const stop = session.start();
+		const pan = (left: number) => session.setPreviewWindow(new Map([[0, {
+			pageWidth: 8192, edges: [left, 0, left + 768, 512] as const
+		}]]));
+		try {
+			await session.load(file('pan.sdocx', Promise.resolve(new ArrayBuffer(1))));
+			const initial = session.previewUrls[0];
+			vi.mocked(client.renderPage).mockReturnValueOnce(pending.promise);
+			pan(0);
+			pan(256);
+			pan(512);
+			pan(512);
+			pending.reject(new Error('Stale tile'));
+			await vi.waitFor(() => expect(session.previewUrls[0]).not.toBe(initial));
+			pan(512);
+			expect(client.renderPage).toHaveBeenCalledTimes(3);
+			expect(vi.mocked(client.renderPage).mock.calls[2][3]).toEqual({ pageWidth: 8192, edges: [512, 0, 1280, 512] });
+			expect(session.previewErrors.size).toBe(0);
+		} finally {
+			stop();
+		}
+	});
+
 	it('clears only the recovered sheet error and keeps export failures separate', async () => {
 		const client = clientWith(vi.fn(async () => pdfSummary(3)));
 		client.renderPage = vi.fn(async index => svgResult(index));

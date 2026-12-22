@@ -36,6 +36,13 @@ stored page width, subject to the [render limits](../docs/pdf-paper-preservation
 returns the same SVG and diagnostics fields as `render_svg_detailed`. Width
 is measured in pixels across the whole note page.
 
+At high zoom the viewer uses
+`DocumentSession.render_svg_viewport(pageIndex, colorMode, pageWidth, edges, callback?)`.
+Pass a `Uint32Array` with the visible left, top, right and bottom edges in
+pixels relative to the sheet. The worker prepares the ink once and asks
+Rust to refine the visible paper after scrolling or resizing. The standalone
+SVG includes the lower-resolution paper outside the visible rectangle.
+
 ## PDF export
 
 Open **Export document** to download a PDF of all pages by default. Choose

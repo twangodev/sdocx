@@ -56,7 +56,7 @@
 		const { scroller, surface } = zoom;
 		const pages = session.pdfLayout;
 		if (scroller && surface && pages.length) {
-			return observePdfPages(scroller, surface, pages, widths => session.setPreviewWindow(widths));
+			return observePdfPages(scroller, surface, pages, targets => session.setPreviewWindow(targets));
 		}
 	});
 </script>
