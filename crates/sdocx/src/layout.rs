@@ -140,17 +140,11 @@ pub fn layout_document_with_progress(
 }
 
 fn omits_trailing_blank_page(document: &Document) -> bool {
-    // Native list-mode export excludes its final compatibility record, even
-    // when the body text is empty. Require a complete flow canvas and matching
-    // background so incomplete/ambiguous documents retain their final page.
-    has_list_compatibility_page(document)
-        && document.pages.len() > 1
-        && document.pages.last().is_some_and(is_blank_storage_page)
-}
-
-fn has_list_compatibility_page(document: &Document) -> bool {
     let metadata = &document.metadata;
-    if metadata.page_mode() != Some(PageMode::PageList) || document.pages.len() < 2 {
+    let [.., previous, last] = document.pages.as_slice() else {
+        return false;
+    };
+    if metadata.page_mode() != Some(PageMode::PageList) || !is_blank_storage_page(last) {
         return false;
     }
     let Some((flow_width, flow_height)) = metadata.flow_dimensions else {
@@ -165,15 +159,34 @@ fn has_list_compatibility_page(document: &Document) -> bool {
         .map(|page| u64::from(page.height))
         .sum::<u64>()
         + (document.pages.len() as u64 - 1) * u64::from(padding);
-    let last = &document.pages[document.pages.len() - 1];
-    let previous = &document.pages[document.pages.len() - 2];
     total_height == u64::from(flow_height)
         && flow_width == last.width
         && last.width == previous.width
-        && last.height == previous.height
+        && last.background_color == previous.background_color
+        && (same_paper(previous, last) || default_sheet_after_pdf(document, previous, last))
+}
+
+fn same_paper(previous: &Page, last: &Page) -> bool {
+    last.height == previous.height
         && last.background == previous.background
         && last.template == previous.template
-        && last.background_color == previous.background_color
+}
+
+fn default_sheet_after_pdf(document: &Document, previous: &Page, last: &Page) -> bool {
+    previous.full_page_pdf().is_some()
+        && document.metadata.default_page_dimensions == Some((last.width, last.height))
+        && last.objects.is_empty()
+        && last.template.is_none()
+        && last.background
+            == crate::PageBackground {
+                image_mode: Some(2),
+                width: Some(last.width),
+                color_argb: previous.background.color_argb,
+                ..Default::default()
+            }
+        && document.metadata.note_text.as_ref().is_none_or(|body| {
+            body.text.is_empty() && body.object_spans.is_empty() && body.paragraphs.is_empty()
+        })
 }
 
 fn is_blank_storage_page(page: &Page) -> bool {

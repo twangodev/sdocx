@@ -81,6 +81,20 @@ SDOCX_CORPUS_DIR="$PWD/../hf" bun run test:e2e
 Each top-level `.sdocx` file needs a matching `.pdf` export from Samsung Notes.
 The tests compare visible page counts and check SVG, replay, and PDF output across themes.
 
+The [PDF import tests](tests/e2e/pdf-import.spec.ts) use the corpus's `pdf-import/`
+directory separately. Run just those checks with
+
+```sh
+SDOCX_CORPUS_DIR="$PWD/../hf" bun run test:e2e pdf-import.spec.ts
+```
+
+The tests verify the embedded source PDF and page bindings. They use PDF.js in
+the test browser to compare 20 pen dots and four handwritten numbers with both
+Samsung exports. The calibration covers portrait, landscape, 90° rotation and
+an offset crop. The four visible pages exclude a trailing blank record stored
+at the default note size. Missing preview backgrounds and unsupported page-list
+PDF export are marked as expected failures while those limitations remain.
+
 The V14 fountain test uses a checked-in notebook. Two additional notebook paths
 enable fixture-specific checks. Set `SDOCX_DEBUG_FIXTURE` for dense replay and
 scrubbing, and `SDOCX_MARKER4_FIXTURE` for the six-stroke highlighter capture.
