@@ -44,7 +44,7 @@ async function openCalibration(bytes: Uint8Array) {
 		return { width: w, height: h, paper, marks };
 	}
 
-	async function pdf(data: Uint8Array) {
+	async function pdf(data: Uint8Array, displaySizes?: { width: number; height: number }[]) {
 		const pdfjs: typeof import('pdfjs-dist') = await import(`${location.origin}/pdf.mjs`);
 		pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.mjs';
 		const task = pdfjs.getDocument({ data });
@@ -54,10 +54,12 @@ async function openCalibration(bytes: Uint8Array) {
 			for (let i = 1; i <= pdfDocument.numPages; i++) {
 				const page = await pdfDocument.getPage(i);
 				const viewport = page.getViewport({ scale });
+				const size = displaySizes?.[i - 1];
 				const canvas = document.createElement('canvas');
-				canvas.width = viewport.width;
-				canvas.height = viewport.height;
-				await page.render({ canvas, viewport }).promise;
+				canvas.width = size ? size.width * scale : viewport.width;
+				canvas.height = size ? size.height * scale : viewport.height;
+				const transform = size ? [canvas.width / viewport.width, 0, 0, canvas.height / viewport.height, 0, 0] : undefined;
+				await page.render({ canvas, viewport, transform }).promise;
 				pages.push(measure(canvas));
 			}
 			return pages;
