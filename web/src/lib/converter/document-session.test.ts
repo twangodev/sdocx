@@ -220,6 +220,10 @@ describe('PDF preview window', () => {
 			expect(vi.mocked(client.renderPage).mock.calls.map(([i, , , w]) => [i, w])).toEqual([
 				[0, 1080], [1, 1080], [99, 1080], [99, 2160]
 			]);
+			const replacement = session.previewUrls[99];
+			session.setPreviewWindow(new Map());
+			expect(revoke).toHaveBeenCalledWith(replacement);
+			expect(session.previewUrls.filter(Boolean)).toEqual([]);
 		} finally {
 			stop();
 		}

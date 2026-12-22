@@ -8,6 +8,7 @@ export function observePdfPages(
 ) {
 	const nearby = new Set<HTMLElement>();
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let disposed = false;
 
 	function refresh() {
 		const widths = new Map<number, number>();
@@ -18,14 +19,16 @@ export function observePdfPages(
 			const scale = page.hasPdf ? Math.max(1, Math.ceil(pixels / page.width)) : 1;
 			widths.set(index, Math.min(4096, scale * page.width));
 		}
-		if (widths.size) update(widths);
+		update(widths);
 	}
 
 	const resize = new ResizeObserver(() => {
+		if (disposed) return;
 		clearTimeout(timer);
 		timer = setTimeout(refresh, 120);
 	});
 	const visibility = new IntersectionObserver(entries => {
+		if (disposed) return;
 		for (const entry of entries) {
 			const element = entry.target as HTMLElement;
 			if (entry.isIntersecting) {
@@ -41,6 +44,7 @@ export function observePdfPages(
 
 	for (const page of surface.querySelectorAll('[data-pdf-preview]')) visibility.observe(page);
 	return () => {
+		disposed = true;
 		clearTimeout(timer);
 		visibility.disconnect();
 		resize.disconnect();
