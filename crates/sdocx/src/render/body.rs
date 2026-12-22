@@ -43,7 +43,6 @@ pub(crate) use query::{BodyQueryObservation, ContinuousBodyQuerySnapshot};
 /// Source, fonts, options and page geometry changes automatically invalidate plans.
 #[derive(Default)]
 pub struct DocumentTextCache {
-    #[cfg(feature = "pdf-render")]
     pub(super) pdf_backgrounds: super::pdf_background::PdfBackgroundCache,
     context: Option<BodyPreparationContext>,
     plans: Vec<(BodyPlanKey, Rc<PreparedBodyPlan>)>,
@@ -97,10 +96,7 @@ impl DocumentTextCache {
     pub fn clear(&mut self) {
         self.context = None;
         self.plans.clear();
-        #[cfg(feature = "pdf-render")]
-        {
-            self.pdf_backgrounds = Default::default();
-        }
+        self.pdf_backgrounds = Default::default();
     }
 
     pub(super) fn bind(&mut self, document: &Document, options: &RenderOptions, fonts: &FontBook) {

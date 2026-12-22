@@ -9,8 +9,7 @@ repository = "https://github.com/twangodev/sdocx"
 readme = "../../README.md"
 
 [features]
-render = ["dep:base64", "dep:svg", "dep:fontdb", "dep:rustybuzz", "dep:write-fonts", "dep:cssparser", "dep:unicode-bidi", "dep:unicode-script", "dep:unicode-linebreak", "dep:unicode-segmentation", "dep:skrifa", "dep:read-fonts", "dep:bytemuck", "dep:bitflags", "dep:once_cell", "dep:smallvec", "dep:imagesize", "dep:png"]
-pdf-render = ["render", "dep:hayro"]
+render = ["dep:base64", "dep:svg", "dep:fontdb", "dep:rustybuzz", "dep:write-fonts", "dep:cssparser", "dep:unicode-bidi", "dep:unicode-script", "dep:unicode-linebreak", "dep:unicode-segmentation", "dep:skrifa", "dep:read-fonts", "dep:bytemuck", "dep:bitflags", "dep:once_cell", "dep:smallvec", "dep:imagesize", "dep:png", "dep:hayro"]
 pdf = ["render", "dep:krilla", "dep:usvg", "dep:roxmltree", "dep:svgtypes", "dep:png", "dep:resvg", "dep:tiny-skia", "dep:lopdf", "dep:i_overlay", "dep:i_float", "dep:flate2"]
 serde = ["dep:serde"]
 

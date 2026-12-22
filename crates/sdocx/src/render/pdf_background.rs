@@ -2,10 +2,8 @@ use super::vector::Image;
 use super::{BackgroundDiagnostic, DocumentTextCache, PageRenderMode, RenderOptions};
 use crate::{DocumentMetadata, Page};
 
-#[cfg(feature = "pdf-render")]
 mod raster;
 
-#[cfg(feature = "pdf-render")]
 pub(super) use raster::PdfBackgroundCache;
 
 #[derive(Default)]
@@ -34,15 +32,9 @@ impl DocumentTextCache {
             };
         }
 
-        #[cfg(feature = "pdf-render")]
         let images = self
             .pdf_backgrounds
             .render(page, records, metadata, options);
-        #[cfg(not(feature = "pdf-render"))]
-        let images = {
-            let _ = (metadata, options);
-            Vec::new()
-        };
         let missing = records.len() - images.len();
         let mut diagnostics = Vec::new();
         if missing > 0 {

@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        features: ["", serde, render, "render,serde", pdf-render, pdf]
+        features: ["", serde, render, "render,serde", pdf]
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
