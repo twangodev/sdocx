@@ -196,6 +196,7 @@ test('viewer parses, renders, and exports without an upload', async ({ page }, t
 
 	await expect(page.getByRole('heading', { name: typeof localFixture === 'string' ? '01-basic-test' : 'Viewer controls' })).toBeVisible();
 	await expect(page.getByAltText('Rendered preview of page 1')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Invert PDF paper' })).toHaveCount(0);
 	const pageStack = page.locator('.page-stack');
 	await expect(pageStack.locator('img')).toHaveCount(5);
 	const viewerBody = page.locator('.viewer-body');

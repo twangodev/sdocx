@@ -42,6 +42,7 @@ export class DocumentSession {
 	summary = $state<DocumentSummary | null>(null);
 	details = $state<InspectionView | null>(null);
 	colorMode = $state<ColorMode>('auto');
+	invertPdfPaper = $state(false);
 	previewUrls = $state<string[]>([]);
 	readonly previewErrors = new SvelteMap<number, string>();
 	pdfLayout = $state.raw<PreviewPage[]>([]);
@@ -185,12 +186,32 @@ export class DocumentSession {
 		await this.renderPreviews();
 	}
 
+	togglePdfInversion(): void {
+		if (!this.previewWindow || !this.pdfLayout.length) return;
+		this.invertPdfPaper = !this.invertPdfPaper;
+		for (const index of this.previewErrors.keys()) {
+			if (this.pdfLayout[index]?.hasPdf) this.previewErrors.delete(index);
+		}
+		void this.previewQueue?.update(this.previewTargets(this.previewWindow));
+	}
+
+	private previewTargets(pages: ReadonlyMap<number, PdfRenderTarget>): ReadonlyMap<number, PdfRenderTarget> {
+		if (!this.invertPdfPaper) return pages;
+		const targets = new Map(pages);
+		for (const [index, target] of pages) {
+			if (!this.pdfLayout[index]?.hasPdf) continue;
+			const view = typeof target === 'number' ? { pageWidth: target } : target;
+			targets.set(index, { ...view, inverted: true });
+		}
+		return targets;
+	}
+
 	setPreviewWindow(pages: ReadonlyMap<number, PdfRenderTarget>): void {
 		for (const index of this.previewErrors.keys()) {
 			if (!samePdfTarget(pages.get(index), this.previewWindow?.get(index))) this.previewErrors.delete(index);
 		}
 		this.previewWindow = pages;
-		void this.previewQueue?.update(pages);
+		void this.previewQueue?.update(this.previewTargets(pages));
 	}
 
 	async renderThumbnailSvg(file: File): Promise<string> {
@@ -273,7 +294,7 @@ export class DocumentSession {
 					fail: (index, cause) => { this.previewErrors.set(index, messageFrom(cause)); }
 				});
 				this.previewWindow ??= new Map([[0, this.pdfLayout[0].width]]);
-				await this.previewQueue.update(this.previewWindow);
+				await this.previewQueue.update(this.previewTargets(this.previewWindow));
 			} else {
 				for (let index = 0; index < pageCount; index += 1) {
 					this.status = `Rendering page ${index + 1} of ${pageCount}`;
@@ -314,6 +335,7 @@ export class DocumentSession {
 		this.activeFile = null;
 		this.summary = null;
 		this.pdfLayout = [];
+		this.invertPdfPaper = false;
 		this.details = null;
 		this.onResetView?.();
 	}

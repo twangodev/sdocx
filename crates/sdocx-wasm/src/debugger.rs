@@ -435,11 +435,7 @@ impl Source {
                             Some("light") => sdocx::RenderColorMode::Light,
                             _ => sdocx::RenderColorMode::Auto,
                         };
-                        let theme = sdocx::RenderTheme::resolve(
-                            &preview_layout.pages[preview_index].page,
-                            &parsed.document.metadata,
-                            options.color_mode,
-                        );
+                        options.invert_pdf_paper = r["invertPdfPaper"].as_bool().unwrap_or(false);
                         let background = if replay {
                             text_cache.render_layout_page_replay_svg(
                                 &parsed.document,
@@ -457,10 +453,16 @@ impl Source {
                                 fonts,
                             )
                         }
-                        .ok_or("cannot render page")?
-                        .svg;
+                        .ok_or("cannot render page")?;
+                        let page = &preview_layout.pages[preview_index].page;
+                        let theme = sdocx::RenderTheme::for_rendered_page(
+                            page,
+                            &parsed.document.metadata,
+                            &options,
+                            &background.background_diagnostics,
+                        );
                         Value::from_iter([
-                            ("svg", Value::String(background)),
+                            ("svg", Value::String(background.svg)),
                             ("defaultInk", theme.default_ink().into()),
                         ])
                     }

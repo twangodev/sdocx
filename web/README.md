@@ -32,12 +32,19 @@ pixels at higher zoom and keeps the handwriting in a separate SVG layer.
 Thumbnails use a small background. A 2× PNG download requests twice the
 stored page width, subject to the [render limits](../docs/pdf-paper-preservation.md).
 
-`DocumentSession.render_svg_with_pdf_width(pageIndex, colorMode, width, callback?)`
+Choose **Invert PDF paper** in the toolbar to read light worksheets on a dark
+background. The viewer adjusts neutral ink for contrast and keeps colored
+ink unchanged. The setting applies to previews and stroke replay for the
+open note. It resets on the next note and leaves thumbnails and downloads
+unchanged.
+
+`DocumentSession.render_svg_with_pdf_width(pageIndex, colorMode, width, callback?, invertPdfPaper?)`
 returns the same SVG and diagnostics fields as `render_svg_detailed`. Width
-is measured in pixels across the whole note page.
+is measured in pixels across the whole note page. Inversion defaults to
+false in both preview methods.
 
 At high zoom the viewer uses
-`DocumentSession.render_svg_viewport(pageIndex, colorMode, pageWidth, edges, callback?)`.
+`DocumentSession.render_svg_viewport(pageIndex, colorMode, pageWidth, edges, callback?, invertPdfPaper?)`.
 Pass a `Uint32Array` with the visible left, top, right and bottom edges in
 pixels relative to the sheet. The worker prepares the ink once and asks
 Rust to refine the visible paper after scrolling or resizing. The standalone

@@ -909,6 +909,20 @@ fn page_list_uses_the_saved_sheet_for_non_unit_pdf_coordinates() {
         data: source_pdf_pages(90, 2, &[[612., 612.]]),
     };
     let output = export(&note, &[0], 144.).unwrap();
+    let mut preview_options = sdocx::RenderOptions::default();
+    preview_options.invert_pdf_paper = true;
+    let mut pdf_options = PdfOptions::default();
+    pdf_options.dpi = 144.;
+    let from_inverted_view = render_layout_pages_pdf_detailed_with_fonts(
+        &note,
+        &sdocx::layout_document(&note),
+        &[0],
+        &preview_options,
+        &pdf_options,
+        &FontBook::default(),
+    )
+    .unwrap();
+    assert_eq!(from_inverted_view.bytes, output.bytes);
     assert_eq!(
         output.pages[0].background_diagnostics,
         [BackgroundDiagnostic::PdfPaperRasterized { record_count: 1 }]

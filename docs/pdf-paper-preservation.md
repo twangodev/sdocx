@@ -42,7 +42,11 @@ The CLI and WASM packages enable it through `pdf`. Each valid record
 produces one embedded PNG at the saved rectangle, in record order. Hayro
 applies the effective crop and page rotation. The SVG renderer draws ink,
 text and objects above the paper. The debugger uses the same background for
-replay. The PDF image retains its colors under the viewer's dark theme.
+replay. The PDF image retains its colors under the viewer's dark theme by
+default. **Invert PDF paper** sets `RenderOptions::invert_pdf_paper` for
+previews and replay. It inverts the PDF pixels and adjusts neutral ink for
+contrast on sheets where PDF paper was painted. Colored ink, ordinary
+sheets, library thumbnails and downloads keep their original appearance.
 
 `RenderOptions::pdf_background_width` sets the target width across the whole
 note page in pixels. The default is one pixel per note unit. A raster has a
@@ -52,8 +56,8 @@ assets can require additional memory.
 
 `DocumentTextCache` keeps one parsed PDF and a 16 MiB cache of at most 40
 PNG regions, including at most eight whole pages. The cache key includes
-the source bytes, PDF page index, full resolution, pixel origin and region
-size. `clear()` releases both paper and text data.
+the source bytes, PDF page index, full resolution, pixel origin, region
+size and inversion setting. `clear()` releases both paper and text data.
 
 For high zoom, `DocumentTextCache::prepare_pdf_preview` prepares the vector
 scene with a whole-sheet image under the ink. `PdfPagePreview::render` takes

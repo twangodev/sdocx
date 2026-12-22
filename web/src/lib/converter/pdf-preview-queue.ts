@@ -1,8 +1,10 @@
 import type { PdfRenderTarget, SvgRenderResult } from './protocol';
 
 export function samePdfTarget(a?: PdfRenderTarget, b?: PdfRenderTarget): boolean {
-	return a === b || (typeof a === 'object' && typeof b === 'object' && a.pageWidth === b.pageWidth
-		&& a.edges.every((edge, index) => edge === b.edges[index]));
+	if (a === b) return true;
+	if (typeof a !== 'object' || typeof b !== 'object') return false;
+	if (a.pageWidth !== b.pageWidth || a.inverted !== b.inverted) return false;
+	return a.edges === b.edges || Boolean(a.edges?.every((edge, index) => edge === b.edges?.[index]));
 }
 
 interface PreviewCallbacks {

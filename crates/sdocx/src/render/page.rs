@@ -34,12 +34,8 @@ impl DocumentTextCache {
         let slice = request.slice();
         observer(Progress::pending(ProgressStage::Preparing));
         let paper = self.prepare_pdf_background(page, &document.metadata, options, mode);
-        let color_mode = if paper.has_source {
-            crate::RenderColorMode::Light
-        } else {
-            options.color_mode
-        };
-        let theme = RenderTheme::resolve(page, &document.metadata, color_mode);
+        let theme =
+            RenderTheme::for_rendered_page(page, &document.metadata, options, &paper.diagnostics);
         let mut text_renderer = page_text_renderer(document, layout_page, options, fonts);
         let body_text =
             PreparedBodyText::new(document, layout_page, theme, &text_renderer, self, slice);

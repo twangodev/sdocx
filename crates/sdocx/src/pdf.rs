@@ -332,6 +332,7 @@ pub fn render_layout_pages_pdf_detailed_with_cache_and_progress(
 
     let mut svg_safe_options = render_options.clone();
     svg_safe_options.old_pencil_svg_profile = false;
+    svg_safe_options.invert_pdf_paper = false;
     let render_options = &svg_safe_options;
     let paper = match paper::select(document, layout, &selected_pages, &pdf_options)? {
         paper::Selection::Ordinary => None,

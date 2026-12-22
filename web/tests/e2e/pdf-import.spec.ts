@@ -383,3 +383,60 @@ test('400% zoom refines the visible area and replaces tiles after a horizontal p
 	await scroller.evaluate(el => el.scrollTo(0, 0));
 	await expect.poll(async () => (await detail()).left).toBe(0);
 });
+
+test('paper inversion applies to the viewer and its tiles while SVG downloads stay original', async ({ page, calibration }) => {
+	await page.evaluate(trackPreviewBlobs);
+	await importNote(page);
+	const toggle = page.getByRole('button', { name: 'Invert PDF paper' });
+	await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+	const first = page.getByAltText('Rendered preview of page 1');
+	const inspect = () => first.evaluate(async (preview: HTMLImageElement) => {
+		const blob = window.previewBlobs.get(preview.src)!;
+		const svg = await blob.text();
+		const image = new Image();
+		image.src = preview.src;
+		await image.decode();
+		const canvas = document.createElement('canvas');
+		canvas.width = 612;
+		canvas.height = 792;
+		const ctx = canvas.getContext('2d')!;
+		ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+		return {
+			paper: Array.from(ctx.getImageData(36, 3, 1, 1).data),
+			blue: svg.includes('#1447ff'),
+			tiles: new DOMParser().parseFromString(svg, 'image/svg+xml').querySelectorAll('[data-pdf-detail] image').length
+		};
+	});
+	const original = await inspect();
+	expect(original.blue).toBe(true);
+	expect(original.paper[0]).toBeLessThan(10);
+	await toggle.click();
+	await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+	await expect.poll(async () => (await inspect()).paper[0]).toBeGreaterThan(245);
+	const inverted = await inspect();
+	expect(inverted.blue).toBe(true);
+	for (const [i, channel] of inverted.paper.slice(0, 3).entries()) {
+		expect(Math.abs(channel + original.paper[i] - 255)).toBeLessThanOrEqual(2);
+	}
+
+	await page.getByRole('button', { name: 'Zoom and page fit', exact: true }).click();
+	await page.getByRole('menuitem', { name: '400%', exact: true }).click();
+	await page.locator('.canvas-wrap').evaluate(el => el.scrollTo(0, 0));
+	await expect.poll(async () => (await inspect()).tiles).toBeGreaterThan(0);
+	const zoomed = await inspect();
+	expect(zoomed.paper[0]).toBeGreaterThan(245);
+	expect(zoomed.blue).toBe(true);
+
+	await page.getByRole('button', { name: 'Export document', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await dialog.getByLabel('Format', { exact: true }).selectOption('svg');
+	const download = page.waitForEvent('download');
+	await dialog.getByRole('button', { name: 'Download ZIP' }).click();
+	const entries = unzipSync(await readFile(await (await download).path()));
+	const reference = await calibration.evaluate(({ session }) => session.render_svg(0, 'auto'));
+	expect(sha256(entries['paper-page-001.svg'])).toBe(sha256(new TextEncoder().encode(reference)));
+	await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+	await toggle.click();
+	await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+	await expect.poll(async () => (await inspect()).paper[0]).toBeLessThan(10);
+});
