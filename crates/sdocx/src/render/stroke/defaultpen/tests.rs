@@ -110,6 +110,37 @@ fn defaultpen_public_replay_keeps_each_native_instance_in_source_order() {
 
 #[cfg(feature = "pdf")]
 #[test]
+fn pdf_keeps_ordered_disks_that_overlap_the_page() {
+    let stroke = defaultpen_stroke(&[(30., 32.), (30., -5000.), (30., 50.)], 0xff33_6699);
+    let mut page = page_with_uncolored_stroke();
+    page.objects = vec![stroke.into()];
+    let doc = document(page);
+    let layout = layout_document(&doc);
+    let options = RenderOptions::default();
+    let scenes = render::DocumentTextCache::default().render_layout_page_scenes(
+        &doc,
+        &[&layout.pages[0]],
+        &options,
+        &crate::fonts::FontBook::default(),
+        &mut |_| {},
+    );
+    let circles = |svg: &str| {
+        roxmltree::Document::parse(svg)
+            .unwrap()
+            .descendants()
+            .filter(|node| node.has_tag_name("circle"))
+            .map(|node| ["cy", "r"].map(|attr| circle_attribute(node, attr)))
+            .collect::<Vec<_>>()
+    };
+    let mut expected = circles(&render_document_svg(&doc, &options)[0].svg);
+    assert!(expected.len() > 1000);
+    expected.retain(|[y, radius]| y + radius > 0.);
+    assert!(expected.iter().any(|[y, _]| *y < 0.));
+    assert_eq!(circles(&scenes[0].page.svg), expected);
+}
+
+#[cfg(feature = "pdf")]
+#[test]
 fn defaultpen_scale_profile_matches_native_controls_and_preserves_replay() {
     assert!(RenderOptions::default().defaultpen_output_scale.is_none());
     use render::DefaultPenOutputScale::{Four, Two};

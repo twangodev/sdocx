@@ -5,7 +5,7 @@ use super::stroke::{StrokePass, StrokeRenderer};
 use super::text::{TextRenderer, render_placed_text, render_text_box};
 use super::vector::{
     Blend, ColorValue, Data, Group, Image, LineCap, PageTemplate, Paint, Path, Rectangle, Scene,
-    Styled, Svg, Transform, ViewBox, coordinate, decimal,
+    Styled, Transform, coordinate, decimal,
 };
 use super::{
     DocumentTextCache, GeometryDiagnostic, PageRenderMode, PageSceneRequest, PageSlice,
@@ -118,12 +118,7 @@ impl PageComposition<'_> {
         let width = self.page.width;
         let height = self.slice.map_or(self.page.height, PageSlice::height);
         let y = f64::from(self.slice.map_or(0, PageSlice::y));
-        let mut svg = Scene::new(
-            Svg::new()
-                .view_box(ViewBox::new(0.0, y, f64::from(width), f64::from(height), 1))
-                .width(width)
-                .height(height),
-        );
+        let mut svg = Scene::for_page(width, y, height);
         #[cfg(feature = "pdf")]
         if self.mode == PageRenderMode::RetainedPdf {
             svg.retain_native_paint();

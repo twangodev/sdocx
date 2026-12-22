@@ -68,6 +68,27 @@ fn public_oblique_svg_uses_native_saved_mesh_color_and_replay_parts() {
 }
 
 #[test]
+fn long_oblique_svg_only_expands_triangles_that_reach_the_page() {
+    let mut stroke = oblique_saved_stroke(false);
+    stroke.points[0].y = 10.0;
+    stroke.points[1] = crate::Point { x: 4096.0, y: 10.0 };
+    stroke.rendering.as_mut().unwrap().properties.compressed = false;
+    let mut page = page_with_uncolored_stroke();
+    page.objects = vec![stroke.into()];
+    let document = document(page);
+    let options = RenderOptions::default();
+    let svg = render_document_svg(&document, &options).remove(0).svg;
+    let layout = layout_document(&document);
+    let replay = render::render_layout_page_replay_svg(&document, &layout, 0, &options)
+        .unwrap()
+        .svg;
+    let paths = svg.matches("<path").count();
+    assert!((1..2000).contains(&paths), "visible path count {paths}");
+    assert_eq!(replay.matches("<path").count(), paths);
+    assert!(replay.contains(r#"data-replay-part="2""#));
+}
+
+#[test]
 fn descendant_oblique_keeps_the_context_free_fallback() {
     for selected_v1 in [false, true] {
         let stroke = oblique_saved_stroke(selected_v1);

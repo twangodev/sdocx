@@ -98,6 +98,9 @@ pub(super) fn render_prepared_stroke_with_fallback<'a>(
         Ok(Some(stamps)) => {
             for batch in stamps.batches() {
                 for (point, &radius) in batch.points.iter().zip(batch.radii) {
+                    if !disk_visible(svg, point, radius) {
+                        continue;
+                    }
                     svg.push(
                         Circle::new()
                             .replay_part(replay.then_some(ReplayPart(batch.source_sample)))
@@ -150,6 +153,9 @@ pub(super) fn render_prepared_stroke_with_fallback<'a>(
     if let Some(radii) = paint.dot_radii.as_ref().filter(|_| !invalid_ordered_replay) {
         let mut path = ReplayPath::default();
         for (p, r) in paint.points.iter().zip(radii) {
+            if !disk_visible(svg, p, *r) {
+                continue;
+            }
             let radius = coordinate(*r, 4);
             path.push(
                 Data::new()
@@ -168,6 +174,9 @@ pub(super) fn render_prepared_stroke_with_fallback<'a>(
                 replay,
             );
         }
+        if path.is_empty() {
+            return;
+        }
         let mut node = path.finish().fill(Paint::from_hex(color));
         if (paint.opacity - 1.0).abs() > 1e-4 {
             node = node.fill_opacity(decimal(paint.opacity, 4));
@@ -184,6 +193,17 @@ pub(super) fn render_prepared_stroke_with_fallback<'a>(
     } else {
         render_generic_stroke(svg, paint, replay);
     }
+}
+
+fn disk_visible(svg: &Scene, point: &crate::Point, radius: f64) -> bool {
+    // SVG and replay expose the full stamp sequence, including off-page samples.
+    !svg.retains_native_paint()
+        || svg.intersects_page(crate::BoundingBox {
+            x_min: point.x - radius,
+            y_min: point.y - radius,
+            x_max: point.x + radius,
+            y_max: point.y + radius,
+        })
 }
 
 fn render_generic_stroke(svg: &mut Scene, paint: &crate::PreparedStroke<'_>, replay: bool) {

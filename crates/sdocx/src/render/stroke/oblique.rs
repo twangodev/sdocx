@@ -74,20 +74,19 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
             .add(matrix),
     );
 
-    let mut fields = Vec::with_capacity(mesh.triangles.len());
+    let mut fields = Vec::new();
     for (index, triangle) in mesh.triangles.iter().enumerate() {
         if !valid_triangle(triangle) {
             return false;
         }
-        if zero_area(triangle) {
-            fields.push((index, Field::Empty));
+        if zero_area(triangle) || !svg.intersects_page(triangle_bounds(triangle)) {
             continue;
         }
         if let Some((gradient, field)) = gradient_for(svg, triangle) {
             definitions = definitions.add(gradient);
             fields.push((index, field));
         } else if triangle.vertices.iter().all(|v| v.coverage == 0.0) {
-            fields.push((index, Field::Empty));
+            continue;
         } else if triangle.vertices.iter().all(|v| v.coverage == 1.0) {
             fields.push((index, Field::White));
         } else {
@@ -98,6 +97,9 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
         }
     }
 
+    if fields.is_empty() {
+        return true;
+    }
     svg.scope(definitions, |_| {});
     let outer_group = Group::new().filtered(&filter).opacity(paint.opacity);
     svg.scope(outer_group, |svg| {
@@ -106,9 +108,6 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
             // max/lighten coverage, not a translucent accumulation.
             svg.push(field_bounds);
             for (index, field) in &fields {
-                if matches!(field, Field::Empty) {
-                    continue;
-                }
                 let Some(triangle) = mesh.triangles.get(*index) else {
                     continue;
                 };
@@ -139,7 +138,6 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
                             .crisp_edges()
                             .data(data),
                     ),
-                    Field::Empty => unreachable!(),
                 };
                 svg.scope(group, |svg| {
                     svg.push(black);
@@ -153,9 +151,18 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
 
 #[derive(Clone, Copy)]
 enum Field {
-    Empty,
     White,
     Gradient(crate::render::vector::Definition<Gradient>),
+}
+
+fn triangle_bounds(triangle: &CoverageTriangle) -> crate::BoundingBox {
+    let [a, b, c] = triangle.vertices;
+    crate::BoundingBox::from_f32_edges([
+        a.x.min(b.x).min(c.x),
+        a.y.min(b.y).min(c.y),
+        a.x.max(b.x).max(c.x),
+        a.y.max(b.y).max(c.y),
+    ])
 }
 
 fn gradient_for(svg: &mut Scene, triangle: &CoverageTriangle) -> Option<(LinearGradient, Field)> {

@@ -79,6 +79,37 @@ fn svg(doc: &Document, scale: Option<u32>) -> String {
 }
 
 #[test]
+fn pdf_skips_off_page_disks_but_keeps_stamps_crossing_a_slice_boundary() {
+    let mut marker = stroke();
+    marker.points = vec![Point { x: 10., y: 20. }, Point { x: 10_010., y: 20. }];
+    marker.pressures.truncate(2);
+    marker.rendering.as_mut().unwrap().style.pen_size = Some(8.0);
+    let doc = document(vec![marker]);
+    let layout = crate::layout_document(&doc);
+    let page = &layout.pages[0];
+    let scenes = DocumentTextCache::default().render_layout_page_scene_requests(
+        &doc,
+        &[
+            PageSceneRequest::full_page(page),
+            PageSceneRequest::sliced(page, 22, 40, false).unwrap(),
+            PageSceneRequest::sliced(page, 25, 40, false).unwrap(),
+        ],
+        &opts(None),
+        &FontBook::default(),
+        &mut |_| {},
+    );
+    let disks = |svg: &str| svg.matches('M').count();
+    assert!(disks(&svg(&doc, None)) > 4096);
+    let visible = disks(&scenes[0].page.svg);
+    assert!(
+        (245..=255).contains(&visible),
+        "visible disk count {visible}"
+    );
+    assert_eq!(disks(&scenes[1].page.svg), visible);
+    assert!(!scenes[2].page.svg.contains("<path"));
+}
+
+#[test]
 fn marker2_guard_replay_slice_and_invalid() {
     let original = stroke();
     let doc = document(vec![original.clone()]);
