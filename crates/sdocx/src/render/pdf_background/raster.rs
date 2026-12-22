@@ -50,6 +50,12 @@ impl RasterRegion {
     }
 }
 
+pub(super) struct PlacedRaster {
+    pub placement: usize,
+    pub region: RasterRegion,
+    pub bbox: BoundingBox,
+}
+
 struct Raster {
     index: usize,
     region: RasterRegion,
@@ -63,7 +69,7 @@ impl PdfBackgroundCache {
         records: &[PdfPaperRecord],
         metadata: &DocumentMetadata,
         options: &RenderOptions,
-    ) -> Vec<Image> {
+    ) -> Vec<(usize, Image)> {
         if page.width == 0 || page.height == 0 || records.is_empty() {
             return Vec::new();
         }
@@ -71,21 +77,39 @@ impl PdfBackgroundCache {
         let scale = f64::from(width) / f64::from(page.width);
         let pixel_budget = MAX_PAGE_PIXELS / records.len();
         let viewport = crate::render::Viewport::for_page(page.width, 0.0, page.height);
+        let regions = records
+            .iter()
+            .enumerate()
+            .filter_map(|(placement, record)| {
+                let bbox = destination(record.rectangle)?;
+                viewport.intersects(bbox).then(|| PlacedRaster {
+                    placement,
+                    bbox,
+                    region: RasterRegion::whole(raster_size(bbox, scale, pixel_budget)),
+                })
+            })
+            .collect::<Vec<_>>();
+        self.render_regions(metadata, records, &regions)
+    }
+
+    pub(super) fn render_regions(
+        &mut self,
+        metadata: &DocumentMetadata,
+        records: &[PdfPaperRecord],
+        regions: &[PlacedRaster],
+    ) -> Vec<(usize, Image)> {
         let resolver = metadata.archive_resource_resolver();
+        let media = |r: &PlacedRaster| records[r.placement].media_id;
         let mut images = Vec::new();
-        for placements in records.chunk_by(|a, b| a.media_id == b.media_id) {
-            let Some((pdf, rasters)) = self.bind(&resolver, placements[0].media_id) else {
+        for group in regions.chunk_by(|a, b| media(a) == media(b)) {
+            let Some((pdf, rasters)) = self.bind(&resolver, media(&group[0])) else {
                 continue;
             };
             let cache = RenderCache::new();
-            images.extend(placements.iter().filter_map(|record| {
-                let bbox = destination(record.rectangle)?;
-                if !viewport.intersects(bbox) {
-                    return None;
-                }
-                let region = RasterRegion::whole(raster_size(bbox, scale, pixel_budget));
-                let index = usize::try_from(record.page_index).ok()?;
-                rasters.image(pdf, &cache, index, region, bbox)
+            images.extend(group.iter().filter_map(|r| {
+                let index = usize::try_from(records[r.placement].page_index).ok()?;
+                let image = rasters.image(pdf, &cache, index, r.region, r.bbox)?;
+                Some((r.placement, image))
             }));
         }
         images
@@ -166,7 +190,7 @@ impl RasterCache {
     }
 }
 
-fn destination(rectangle: PdfPaperRectangle) -> Option<BoundingBox> {
+pub(super) fn destination(rectangle: PdfPaperRectangle) -> Option<BoundingBox> {
     let [x_min, y_min, x_max, y_max] = match rectangle {
         PdfPaperRectangle::Integer(edges) => edges.map(f64::from),
         PdfPaperRectangle::LegacyFloatBits(bits) => bits.map(f32::from_bits).map(f64::from),

@@ -86,10 +86,13 @@ struct PageComposition<'a> {
 }
 
 impl PageComposition<'_> {
-    fn paint(&self, paper: Vec<Image>, observer: &mut dyn FnMut(Progress)) -> Scene {
+    fn paint(&self, paper: Vec<(usize, Image)>, observer: &mut dyn FnMut(Progress)) -> Scene {
         let mut svg = self.canvas();
-        for image in paper {
+        for (placement, image) in paper {
             svg.push(image);
+            if self.mode == PageRenderMode::Preview {
+                svg.reserve_paper_detail(placement);
+            }
         }
         let total = self.page.composed_objects().count();
         let mut progress = WorkProgress::new(observer, ProgressStage::Rendering, total);
