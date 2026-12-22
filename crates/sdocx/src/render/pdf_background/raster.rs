@@ -1,9 +1,11 @@
 use std::{borrow::Cow, collections::VecDeque};
 
-use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_interpret::{InterpreterSettings, util::TransformExt};
 use hayro::hayro_syntax::Pdf;
+use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
-use hayro::{PixmapSettings, RenderCache, RenderSettings};
+use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
+use hayro::{RenderCache, RenderSettings};
 
 use super::{Image, RenderOptions};
 use crate::{
@@ -11,8 +13,9 @@ use crate::{
 };
 
 const MAX_EDGE: u16 = 4096;
-const MAX_PAGE_PIXELS: usize = 8 * 1024 * 1024;
+pub(super) const MAX_PAGE_PIXELS: usize = 8 * 1024 * 1024;
 const MAX_CACHED_PAGES: usize = 8;
+const MAX_CACHED_REGIONS: usize = 40;
 const MAX_CACHED_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
@@ -26,9 +29,30 @@ struct RasterCache {
     pages: VecDeque<Raster>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RasterRegion {
+    pub full_size: [u32; 2],
+    pub origin: [u32; 2],
+    pub size: [u16; 2],
+}
+
+impl RasterRegion {
+    fn whole(size: [u16; 2]) -> Self {
+        Self {
+            full_size: size.map(u32::from),
+            origin: [0, 0],
+            size,
+        }
+    }
+
+    fn is_whole(self) -> bool {
+        self.full_size == self.size.map(u32::from)
+    }
+}
+
 struct Raster {
     index: usize,
-    size: [u16; 2],
+    region: RasterRegion,
     png: Vec<u8>,
 }
 
@@ -59,18 +83,9 @@ impl PdfBackgroundCache {
                 if !viewport.intersects(bbox) {
                     return None;
                 }
-                let size = raster_size(bbox, scale, pixel_budget);
+                let region = RasterRegion::whole(raster_size(bbox, scale, pixel_budget));
                 let index = usize::try_from(record.page_index).ok()?;
-                let png =
-                    rasters.get_or_render(index, size, || rasterize(pdf, &cache, index, size))?;
-                Some(
-                    Image::embedded(&png, "image/png")
-                        .x(bbox.x_min)
-                        .y(bbox.y_min)
-                        .width(bbox.x_max - bbox.x_min)
-                        .height(bbox.y_max - bbox.y_min)
-                        .stretched(),
-                )
+                rasters.image(pdf, &cache, index, region, bbox)
             }));
         }
         images
@@ -99,16 +114,35 @@ impl PdfBackgroundCache {
 }
 
 impl RasterCache {
+    fn image<'a>(
+        &mut self,
+        pdf: &'a Pdf,
+        cache: &RenderCache<'a>,
+        index: usize,
+        region: RasterRegion,
+        bbox: BoundingBox,
+    ) -> Option<Image> {
+        let png = self.get_or_render(index, region, || rasterize(pdf, cache, index, region))?;
+        Some(
+            Image::embedded(&png, "image/png")
+                .x(bbox.x_min)
+                .y(bbox.y_min)
+                .width(bbox.x_max - bbox.x_min)
+                .height(bbox.y_max - bbox.y_min)
+                .stretched(),
+        )
+    }
+
     fn get_or_render(
         &mut self,
         index: usize,
-        size: [u16; 2],
+        region: RasterRegion,
         render: impl FnOnce() -> Option<Vec<u8>>,
     ) -> Option<Cow<'_, [u8]>> {
         if let Some(position) = self
             .pages
             .iter()
-            .position(|r| r.index == index && r.size == size)
+            .position(|r| r.index == index && r.region == region)
         {
             let hit = self.pages.remove(position)?;
             self.pages.push_front(hit);
@@ -118,10 +152,15 @@ impl RasterCache {
                 return Some(Cow::Owned(png));
             }
             let mut bytes = self.pages.iter().map(|r| r.png.len()).sum::<usize>() + png.len();
-            while self.pages.len() >= MAX_CACHED_PAGES || bytes > MAX_CACHED_BYTES {
+            while self.pages.len() >= MAX_CACHED_REGIONS
+                || bytes > MAX_CACHED_BYTES
+                || (region.is_whole()
+                    && self.pages.iter().filter(|p| p.region.is_whole()).count()
+                        >= MAX_CACHED_PAGES)
+            {
                 bytes -= self.pages.pop_back()?.png.len();
             }
-            self.pages.push_front(Raster { index, size, png });
+            self.pages.push_front(Raster { index, region, png });
         }
         Some(Cow::Borrowed(&self.pages.front()?.png))
     }
@@ -155,7 +194,7 @@ fn rasterize<'a>(
     pdf: &'a Pdf,
     cache: &RenderCache<'a>,
     index: usize,
-    [width, height]: [u16; 2],
+    region: RasterRegion,
 ) -> Option<Vec<u8>> {
     let page = pdf.pages().get(index)?;
     let crop = page.intersected_crop_box();
@@ -166,20 +205,41 @@ fn rasterize<'a>(
         return None;
     }
     let (source_width, source_height) = page.render_dimensions();
-    let settings = PixmapSettings {
-        x_scale: (f32::from(width) / source_width).next_up(),
-        y_scale: (f32::from(height) / source_height).next_up(),
-        bg_color: WHITE,
-    };
-    hayro::render(
+    if ![source_width, source_height]
+        .iter()
+        .all(|v| v.is_finite() && *v > 0.0)
+    {
+        return None;
+    }
+    let [width, height] = region.size;
+    let [x, y] = region.origin.map(f64::from);
+    let [full_width, full_height] = region.full_size.map(f64::from);
+    let transform = Affine::translate((-x, -y))
+        * Affine::scale_non_uniform(
+            full_width / f64::from(source_width),
+            full_height / f64::from(source_height),
+        )
+        * page.initial_transform(true).to_kurbo();
+    let mut context = RenderContext::new(width, height);
+    hayro::render_into(
         page,
         cache,
         &InterpreterSettings::default(),
         &RenderSettings::default(),
-        &settings,
-    )
-    .into_png()
-    .ok()
+        &mut context,
+        transform,
+    );
+    context.flush();
+    let mut pixmap = Pixmap::new(width, height);
+    context.render_with(
+        &mut pixmap,
+        &mut Resources::default(),
+        RasterizerSettings {
+            target_init: TargetInit::Clear(WHITE),
+            ..Default::default()
+        },
+    );
+    pixmap.into_png().ok()
 }
 
 #[cfg(test)]
@@ -187,22 +247,120 @@ mod tests {
     use super::*;
 
     #[test]
+    fn adjacent_regions_match_the_full_rotated_crop_pixel_for_pixel() {
+        use pdf_writer::{Rect, Ref};
+        for rotation in [0, 90, 180, 270] {
+            let mut file = pdf_writer::Pdf::new();
+            let [catalog, pages, page, stream] = [1, 2, 3, 4].map(Ref::new);
+            file.catalog(catalog).pages(pages);
+            file.pages(pages).kids([page]).count(1);
+            file.page(page)
+                .parent(pages)
+                .media_box(Rect::new(0., 0., 160., 128.))
+                .crop_box(Rect::new(4., 12., 132., 108.))
+                .rotate(rotation)
+                .contents(stream)
+                .resources();
+            file.stream(
+                stream,
+                b"1 0 0 rg 4 12 78 90 re f 0 0 1 rg 40 33 120 40 re f",
+            );
+            let pdf = Pdf::new(file.finish()).unwrap();
+            let cache = RenderCache::new();
+            let full = hayro::render(
+                &pdf.pages()[0],
+                &cache,
+                &Default::default(),
+                &Default::default(),
+                &hayro::PixmapSettings {
+                    x_scale: 2.,
+                    y_scale: 2.,
+                    bg_color: WHITE,
+                },
+            );
+            let [w, h] = [full.width(), full.height()];
+            let expected = resvg::tiny_skia::Pixmap::decode_png(&full.into_png().unwrap()).unwrap();
+            for x in [0, w / 2] {
+                for y in [0, h / 2] {
+                    let region = RasterRegion {
+                        full_size: [w, h].map(u32::from),
+                        origin: [x, y].map(u32::from),
+                        size: [w / 2, h / 2],
+                    };
+                    let png = rasterize(&pdf, &cache, 0, region).unwrap();
+                    let tile = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
+                    let rect = resvg::tiny_skia::IntRect::from_xywh(
+                        i32::from(x),
+                        i32::from(y),
+                        tile.width(),
+                        tile.height(),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        tile,
+                        expected.clone_rect(rect).unwrap(),
+                        "rotation {rotation}, origin {x}, {y}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cached_tiles_distinguish_zoom_and_position_and_refresh_on_pan() {
+        let mut cache = RasterCache::default();
+        let left = RasterRegion {
+            origin: [0, 0],
+            size: [512, 512],
+            full_size: [8192, 4096],
+        };
+        let right = RasterRegion {
+            origin: [512, 0],
+            ..left
+        };
+        let zoomed = RasterRegion {
+            full_size: [16384, 8192],
+            ..left
+        };
+        for (n, region) in [left, right, zoomed].into_iter().enumerate() {
+            let png = cache
+                .get_or_render(0, region, || Some(vec![n as u8]))
+                .unwrap();
+            assert_eq!(&*png, &[n as u8]);
+        }
+        cache
+            .get_or_render(0, left, || panic!("repainted a cached tile"))
+            .unwrap();
+        assert_eq!(cache.pages.front().unwrap().region, left);
+        for index in 0..MAX_CACHED_REGIONS {
+            cache.get_or_render(index, right, || Some(vec![0])).unwrap();
+        }
+        assert_eq!(cache.pages.len(), MAX_CACHED_REGIONS);
+    }
+
+    #[test]
     fn cache_hits_refresh_recency_and_sizes_have_distinct_entries() {
         let mut cache = RasterCache::default();
         for index in 0..MAX_CACHED_PAGES {
             cache
-                .get_or_render(index, [10, 10], || Some(vec![index as u8]))
+                .get_or_render(index, RasterRegion::whole([10, 10]), || {
+                    Some(vec![index as u8])
+                })
                 .unwrap();
         }
         let hit = cache
-            .get_or_render(0, [10, 10], || panic!("repainted cached page"))
+            .get_or_render(0, RasterRegion::whole([10, 10]), || {
+                panic!("repainted cached page")
+            })
             .unwrap();
         assert_eq!(&*hit, &[0]);
-        cache.get_or_render(0, [20, 20], || Some(vec![9])).unwrap();
+        cache
+            .get_or_render(0, RasterRegion::whole([20, 20]), || Some(vec![9]))
+            .unwrap();
         assert_eq!(cache.pages.len(), MAX_CACHED_PAGES);
         assert!(!cache.pages.iter().any(|page| page.index == 1));
-        assert_eq!(cache.pages[0].size, [20, 20]);
-        assert_eq!(cache.pages[1].size, [10, 10]);
+        assert_eq!(cache.pages[0].region.size, [20, 20]);
+        assert_eq!(cache.pages[1].region.size, [10, 10]);
     }
 
     #[test]
