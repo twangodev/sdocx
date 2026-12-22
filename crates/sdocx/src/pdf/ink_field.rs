@@ -1358,10 +1358,10 @@ struct ValidatedMesh {
 
 impl ValidatedMesh {
     fn new(mesh: &CoverageMesh, bounds: BoundingBox) -> Result<Self, String> {
-        let triangles = triangles(mesh)?;
-        if triangles.len() > MAX_FIELD_TRIANGLES {
+        if mesh.triangles.len() > MAX_FIELD_TRIANGLES {
             return Err("native ink field exceeds triangle budget".into());
         }
+        let triangles = triangles(mesh)?;
         if triangles.is_empty() || triangles.iter().all(|triangle| plane(*triangle).3 == 0.0) {
             return Err("native ink field has no non-degenerate coverage triangles".into());
         }

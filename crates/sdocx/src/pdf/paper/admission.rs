@@ -1,4 +1,4 @@
-//! Admit the supported SingleX note topology and resolve retained sources.
+//! Resolve imported PDF pages and validate the continuous canvas layout.
 
 use lopdf::{Document, ObjectId};
 
@@ -15,6 +15,12 @@ use super::source_pdf::{PageGeometry, ParsedPdf, page_geometry};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub(super) enum PdfPaperAdmissionError {
+    #[error("unsupported PDF paper record {record_index}: {reason}")]
+    UnsupportedSource {
+        record_index: usize,
+        record_count: usize,
+        reason: &'static str,
+    },
     #[error("unsupported SingleX PDF paper at output page {output_page_index}: {reason}")]
     UnsupportedTopology {
         output_page_index: usize,
@@ -82,27 +88,39 @@ pub(super) struct PreparedPdfPaperRecords {
     pub(super) records: Vec<PreparedPdfPaperRecord>,
 }
 
-impl From<PdfPaperAdmissionError> for PdfError {
-    fn from(error: PdfPaperAdmissionError) -> Self {
+impl PdfPaperAdmissionError {
+    pub(super) fn index(&self) -> usize {
         use PdfPaperAdmissionError::*;
-        let (output_page_index, source_page_index, record_count) = match error {
+        match self {
             UnsupportedTopology {
-                output_page_index,
-                source_page_index,
-                record_count,
-                ..
-            } => (output_page_index, source_page_index, record_count),
-            ExternalPdfUnavailable { record_index }
+                output_page_index, ..
+            } => *output_page_index,
+            UnsupportedSource { record_index, .. }
+            | ExternalPdfUnavailable { record_index }
             | NegativeBinding { record_index, .. }
             | Binding { record_index, .. }
             | SourceTooLarge { record_index, .. }
             | InvalidPdf { record_index, .. }
             | EmptyPdf { record_index, .. }
             | NegativePageIndex { record_index, .. }
-            | PageIndexOutOfRange { record_index, .. } => (record_index, 0, 1),
+            | PageIndexOutOfRange { record_index, .. } => *record_index,
+        }
+    }
+}
+
+impl From<PdfPaperAdmissionError> for PdfError {
+    fn from(error: PdfPaperAdmissionError) -> Self {
+        let (source_page_index, record_count) = match error {
+            PdfPaperAdmissionError::UnsupportedTopology {
+                source_page_index,
+                record_count,
+                ..
+            } => (source_page_index, record_count),
+            PdfPaperAdmissionError::UnsupportedSource { record_count, .. } => (0, record_count),
+            _ => (0, 1),
         };
         Self::UnsupportedPdfPaper {
-            output_page_index,
+            output_page_index: error.index(),
             source_page_index,
             record_count,
         }
@@ -299,10 +317,75 @@ pub(super) fn admit_singlex_pdf_paper<'a>(
         expected_y = bottom;
     }
 
+    let AdmittedSources {
+        parsed_sources,
+        records: admitted_records,
+    } = admit_sources(&document.metadata, records)?;
+    let source_strokes = selected
+        .page
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| Some(*index) != inspection_object_index)
+        .map(
+            |(index, object)| match (&object.render_layer, &object.content) {
+                (crate::ObjectRenderLayer::Base, crate::PageObjectContent::Stroke(stroke)) => {
+                    Ok((index, stroke))
+                }
+                _ => Err(reject(
+                    0,
+                    "only root-level base-layer saved strokes are supported",
+                )),
+            },
+        )
+        .collect::<Result<Vec<_>, PdfPaperAdmissionError>>()?;
+    for (_, stroke) in &source_strokes {
+        let Some(rendering) = stroke.rendering.as_ref() else {
+            return Err(reject(0, "saved stroke rendering metadata is required"));
+        };
+        // Native ObjectStroke selection uses geometry/pen size, independent
+        // of IsGenerated; retain this serialized provenance bit while applying
+        // the same supported-style gates as ordinary saved strokes.
+        if rendering.properties.replay_only
+            || rendering.properties.eraser
+            || rendering.properties.rainbow_effect
+            || rendering.properties.reveal_mode
+        {
+            return Err(reject(0, "non-ordinary stroke styles are not supported"));
+        }
+    }
+
+    Ok(AdmittedSingleX {
+        records: admitted_records,
+        source_page_index: selected.source_page_index,
+        source_strokes,
+        parsed_sources,
+        note_width,
+        note_height,
+        default_height_i32,
+        fixed_axis_profile,
+        body_query_snapshot,
+    })
+}
+
+pub(super) struct AdmittedSources {
+    pub(super) parsed_sources: std::collections::BTreeMap<String, ParsedPdf>,
+    pub(super) records: Vec<AdmittedPaperRecord>,
+}
+
+pub(super) fn admit_sources(
+    metadata: &DocumentMetadata,
+    records: &[PdfPaperRecord],
+) -> Result<AdmittedSources, PdfPaperAdmissionError> {
+    let reject = |record_index, reason| PdfPaperAdmissionError::UnsupportedSource {
+        record_index,
+        record_count: records.len(),
+        reason,
+    };
     let PreparedPdfPaperRecords {
         sources: parsed_sources,
         records: prepared_records,
-    } = prepare_pdf_paper_records(&document.metadata, records)?;
+    } = prepare_pdf_paper_records(metadata, records)?;
     for (record_index, record) in prepared_records.iter().enumerate() {
         if record.inferred {
             return Err(reject(
@@ -348,50 +431,9 @@ pub(super) fn admit_singlex_pdf_paper<'a>(
         });
     }
 
-    let source_strokes = selected
-        .page
-        .objects
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| Some(*index) != inspection_object_index)
-        .map(
-            |(index, object)| match (&object.render_layer, &object.content) {
-                (crate::ObjectRenderLayer::Base, crate::PageObjectContent::Stroke(stroke)) => {
-                    Ok((index, stroke))
-                }
-                _ => Err(reject(
-                    0,
-                    "only root-level base-layer saved strokes are supported",
-                )),
-            },
-        )
-        .collect::<Result<Vec<_>, PdfPaperAdmissionError>>()?;
-    for (_, stroke) in &source_strokes {
-        let Some(rendering) = stroke.rendering.as_ref() else {
-            return Err(reject(0, "saved stroke rendering metadata is required"));
-        };
-        // Native ObjectStroke selection uses geometry/pen size, independent
-        // of IsGenerated; retain this serialized provenance bit while applying
-        // the same supported-style gates as ordinary saved strokes.
-        if rendering.properties.replay_only
-            || rendering.properties.eraser
-            || rendering.properties.rainbow_effect
-            || rendering.properties.reveal_mode
-        {
-            return Err(reject(0, "non-ordinary stroke styles are not supported"));
-        }
-    }
-
-    Ok(AdmittedSingleX {
-        records: admitted_records,
-        source_page_index: selected.source_page_index,
-        source_strokes,
+    Ok(AdmittedSources {
         parsed_sources,
-        note_width,
-        note_height,
-        default_height_i32,
-        fixed_axis_profile,
-        body_query_snapshot,
+        records: admitted_records,
     })
 }
 

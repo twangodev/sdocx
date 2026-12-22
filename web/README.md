@@ -92,7 +92,8 @@ The tests verify the embedded source PDF and page bindings. They use PDF.js in
 the test browser to compare 20 pen dots and four handwritten numbers with both
 Samsung exports. The calibration covers portrait, landscape, 90° rotation and
 an offset crop. The four visible pages exclude a trailing blank record stored
-at the default note size. Page-list PDF export is still marked as an expected failure.
+at the default note size. PDF downloads retain the source drawing commands,
+page boxes and rotations, including when selecting and repeating pages.
 
 The V14 fountain test uses a checked-in notebook. Two additional notebook paths
 enable fixture-specific checks. Set `SDOCX_DEBUG_FIXTURE` for dense replay and

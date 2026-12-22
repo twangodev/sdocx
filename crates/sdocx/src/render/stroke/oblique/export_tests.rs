@@ -68,6 +68,27 @@ fn public_oblique_svg_uses_native_saved_mesh_color_and_replay_parts() {
 }
 
 #[test]
+fn long_oblique_svg_only_expands_triangles_that_reach_the_page() {
+    let mut stroke = oblique_saved_stroke(false);
+    stroke.points[0].y = 10.0;
+    stroke.points[1] = crate::Point { x: 4096.0, y: 10.0 };
+    stroke.rendering.as_mut().unwrap().properties.compressed = false;
+    let mut page = page_with_uncolored_stroke();
+    page.objects = vec![stroke.into()];
+    let document = document(page);
+    let options = RenderOptions::default();
+    let svg = render_document_svg(&document, &options).remove(0).svg;
+    let layout = layout_document(&document);
+    let replay = render::render_layout_page_replay_svg(&document, &layout, 0, &options)
+        .unwrap()
+        .svg;
+    let paths = svg.matches("<path").count();
+    assert!((1..2000).contains(&paths), "visible path count {paths}");
+    assert_eq!(replay.matches("<path").count(), paths);
+    assert!(replay.contains(r#"data-replay-part="2""#));
+}
+
+#[test]
 fn descendant_oblique_keeps_the_context_free_fallback() {
     for selected_v1 in [false, true] {
         let stroke = oblique_saved_stroke(selected_v1);
@@ -86,6 +107,35 @@ fn descendant_oblique_keeps_the_context_free_fallback() {
         assert!(!svg.contains("feColorMatrix"));
         assert!(!svg.contains("sdocx-native-ink"));
     }
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn oversized_oblique_pdf_mesh_reaches_the_triangle_limit_without_expanding_svg_paths() {
+    let mut stroke = oblique_saved_stroke(false);
+    stroke.points[1].x = 4096.0;
+    stroke.rendering.as_mut().unwrap().properties.compressed = false;
+    let mut page = page_with_uncolored_stroke();
+    page.objects = vec![stroke.into()];
+    let document = document(page);
+    let layout = layout_document(&document);
+    let scenes = render::DocumentTextCache::default().render_layout_page_scenes(
+        &document,
+        &[&layout.pages[0]],
+        &RenderOptions::default(),
+        &crate::fonts::FontBook::default(),
+        &mut |_| {},
+    );
+    let scene = &scenes[0];
+    assert_eq!(scene.ink.len(), 1);
+    assert!(scene.page.svg.contains("sdocx-native-ink-0"));
+    assert!(!scene.page.svg.contains("linearGradient"));
+    assert!(!scene.page.svg.contains("<path"));
+    let error = crate::pdf::render_native_scene_pdf_for_test(scene, &crate::PdfOptions::default())
+        .unwrap_err();
+    assert!(
+        matches!(error, crate::PdfError::Conversion(reason) if reason.contains("triangle budget"))
+    );
 }
 
 #[cfg(feature = "pdf")]

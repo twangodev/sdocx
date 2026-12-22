@@ -156,6 +156,7 @@ children!(SvgMask);
 
 pub(super) struct Scene {
     elements: Vec<Node>,
+    page_viewport: Option<super::viewport::Viewport>,
     next_id: usize,
     shared_definitions: std::collections::HashSet<String>,
     geometry_diagnostics: Vec<super::GeometryDiagnostic>,
@@ -184,6 +185,7 @@ impl Scene {
     pub fn new(root: Svg) -> Self {
         Self {
             elements: vec![root.into()],
+            page_viewport: None,
             next_id: 0,
             shared_definitions: std::collections::HashSet::new(),
             geometry_diagnostics: Vec::new(),
@@ -191,6 +193,25 @@ impl Scene {
             #[cfg(feature = "pdf")]
             native_paint: None,
         }
+    }
+    pub fn for_page(width: u32, y: f64, height: u32) -> Self {
+        let mut scene = Self::new(
+            Svg::new()
+                .view_box(ViewBox::new(0.0, y, f64::from(width), f64::from(height), 1))
+                .width(width)
+                .height(height),
+        );
+        scene.page_viewport = Some(super::viewport::Viewport::new(crate::BoundingBox {
+            x_min: 0.0,
+            y_min: y,
+            x_max: f64::from(width),
+            y_max: y + f64::from(height),
+        }));
+        scene
+    }
+    pub fn intersects_page(&self, bounds: crate::BoundingBox) -> bool {
+        self.page_viewport
+            .is_none_or(|page| page.intersects(bounds))
     }
     #[cfg(feature = "pdf")]
     pub fn retain_native_paint(&mut self) {

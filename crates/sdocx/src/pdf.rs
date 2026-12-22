@@ -72,8 +72,8 @@ pub struct PdfOptions {
     pub dpi: f32,
     pub font_database: Arc<fontdb::Database>,
     pub native_font_names: Option<NativeFontNameConfig>,
-    /// Load retained PDF-paper notes at this native portrait fixed-axis size.
-    /// `None` preserves the stored page-header coordinate system.
+    /// Load continuous PDF paper at this native portrait fixed-axis size.
+    /// Page-list imports use the stored width and reject a different size.
     pub pdf_paper_fixed_axis_size: Option<u32>,
     retained_fonts: Option<FontBook>,
 }
@@ -153,7 +153,7 @@ pub struct PdfPageDiagnostics {
     pub page_index: usize,
     /// Index of the backing page in the parsed document.
     pub source_page_index: usize,
-    /// Present when the selected canvas is exported with retained PDF paper.
+    /// Present when a continuous canvas is expanded into physical PDF pages.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub paper_page: Option<PdfPaperPage>,
     pub text_diagnostics: Vec<TextDiagnostic>,
@@ -333,21 +333,28 @@ pub fn render_layout_pages_pdf_detailed_with_cache_and_progress(
     let mut svg_safe_options = render_options.clone();
     svg_safe_options.old_pencil_svg_profile = false;
     let render_options = &svg_safe_options;
-    if let Some(output) = paper::render_selected(
-        document,
-        layout,
-        &selected_pages,
-        render_options,
-        &pdf_options,
-        fonts,
-        observer,
-    )? {
-        return Ok(output);
-    }
+    let paper = match paper::select(document, layout, &selected_pages, &pdf_options)? {
+        paper::Selection::Ordinary => None,
+        paper::Selection::PageList(paper) => Some(paper),
+        paper::Selection::Continuous(page) => {
+            return paper::render_continuous(
+                document,
+                page,
+                render_options,
+                &pdf_options,
+                fonts,
+                observer,
+            );
+        }
+    };
 
     let scenes =
         cache.render_layout_page_scenes(document, &selected_pages, render_options, fonts, observer);
     let bytes = render_scenes_pdf_with_progress(&scenes, &pdf_options, observer)?;
+    let bytes = match paper {
+        Some(paper) => paper.assemble(&bytes, pdf_options.dpi)?,
+        None => bytes,
+    };
     let pages = page_indices
         .iter()
         .copied()

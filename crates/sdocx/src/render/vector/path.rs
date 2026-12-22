@@ -114,6 +114,10 @@ impl Default for ReplayPath {
     }
 }
 impl ReplayPath {
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
     pub fn push(&mut self, part: Data, replay: bool) {
         if let Some(part) = part.text() {
             self.data.push_str(&part);

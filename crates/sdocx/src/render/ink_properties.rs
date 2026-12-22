@@ -15,8 +15,19 @@ use crate::{
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::select;
+use proptest::test_runner::{RngSeed, TestRunner};
 
 const PAGE: u32 = 64;
+
+fn stroke_cases(count: u32) -> ProptestConfig {
+    let mut config = ProptestConfig::with_cases(count);
+    if config.rng_seed == RngSeed::Random {
+        config.rng_seed = RngSeed::Fixed(TestRunner::default().rng().random());
+    }
+    // A timeout stops proptest before it can save a regression case.
+    eprintln!("PROPTEST_RNG_SEED={}", config.rng_seed);
+    config
+}
 
 /// Mostly on-page coordinates, plus any finite f32 a corrupt file can carry.
 fn coordinate() -> impl Strategy<Value = f64> {
@@ -224,7 +235,7 @@ fn pdf(document: &Document) -> Result<Vec<u8>, crate::PdfError> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(stroke_cases(512))]
 
     #[test]
     fn degenerate_strokes_render_deterministic_finite_svg(stroke in stroke()) {
@@ -238,7 +249,7 @@ proptest! {
 
 #[cfg(feature = "pdf")]
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
+    #![proptest_config(stroke_cases(96))]
 
     #[test]
     fn degenerate_strokes_export_pdf_or_report_why(stroke in stroke()) {
