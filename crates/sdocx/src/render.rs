@@ -21,6 +21,7 @@ mod object_drawing;
 mod options;
 mod page;
 mod paint_diagnostic;
+mod pdf_background;
 mod pdf_slice;
 mod placed;
 mod shapes;
@@ -91,7 +92,7 @@ use vector::{Scene, Svg};
 #[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
 #[non_exhaustive]
 pub enum BackgroundDiagnostic {
-    /// Imported PDF paper is not yet painted by the SVG preview renderer.
+    /// Number of saved PDF placements that could not be painted.
     PdfPaperOmitted { record_count: usize },
 }
 

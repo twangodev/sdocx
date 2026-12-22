@@ -691,10 +691,16 @@ fn pdf_template_index_follows_the_declared_record_instead_of_page_size() {
     for value in [0_u32, 0, 1080, 1527] {
         properties.extend_from_slice(&value.to_le_bytes());
     }
-    let doc = sdocx::parse_bytes(&archive(&page(&[vec![]], 1 << 8, &properties))).unwrap();
+    let parsed =
+        sdocx::parse_bytes_detailed(&archive(&page(&[vec![]], 1 << 8, &properties))).unwrap();
     assert_eq!(
-        doc.pages[0].template.unwrap().source,
+        parsed.document.pages[0].template.unwrap().source,
         sdocx::PageTemplateSource::CustomPdf { page_index: 3 }
+    );
+    assert!(
+        !parsed.report.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == sdocx::DiagnosticCode::UnsupportedPageTemplate
+        })
     );
 }
 
