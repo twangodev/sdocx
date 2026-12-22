@@ -56,9 +56,15 @@ pub(super) struct PlacedRaster {
     pub bbox: BoundingBox,
 }
 
-struct Raster {
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RasterKey {
     index: usize,
     region: RasterRegion,
+    inverted: bool,
+}
+
+struct Raster {
+    key: RasterKey,
     png: Vec<u8>,
 }
 
@@ -89,7 +95,7 @@ impl PdfBackgroundCache {
                 })
             })
             .collect::<Vec<_>>();
-        self.render_regions(metadata, records, &regions)
+        self.render_regions(metadata, records, &regions, options.invert_pdf_paper)
     }
 
     pub(super) fn render_regions(
@@ -97,6 +103,7 @@ impl PdfBackgroundCache {
         metadata: &DocumentMetadata,
         records: &[PdfPaperRecord],
         regions: &[PlacedRaster],
+        inverted: bool,
     ) -> Vec<(usize, Image)> {
         let resolver = metadata.archive_resource_resolver();
         let media = |r: &PlacedRaster| records[r.placement].media_id;
@@ -108,7 +115,12 @@ impl PdfBackgroundCache {
             let cache = RenderCache::new();
             images.extend(group.iter().filter_map(|r| {
                 let index = usize::try_from(records[r.placement].page_index).ok()?;
-                let image = rasters.image(pdf, &cache, index, r.region, r.bbox)?;
+                let key = RasterKey {
+                    index,
+                    region: r.region,
+                    inverted,
+                };
+                let image = rasters.image(pdf, &cache, key, r.bbox)?;
                 Some((r.placement, image))
             }));
         }
@@ -142,11 +154,10 @@ impl RasterCache {
         &mut self,
         pdf: &'a Pdf,
         cache: &RenderCache<'a>,
-        index: usize,
-        region: RasterRegion,
+        key: RasterKey,
         bbox: BoundingBox,
     ) -> Option<Image> {
-        let png = self.get_or_render(index, region, || rasterize(pdf, cache, index, region))?;
+        let png = self.get_or_render(key, || rasterize(pdf, cache, key))?;
         Some(
             Image::embedded(&png, "image/png")
                 .x(bbox.x_min)
@@ -159,15 +170,10 @@ impl RasterCache {
 
     fn get_or_render(
         &mut self,
-        index: usize,
-        region: RasterRegion,
+        key: RasterKey,
         render: impl FnOnce() -> Option<Vec<u8>>,
     ) -> Option<Cow<'_, [u8]>> {
-        if let Some(position) = self
-            .pages
-            .iter()
-            .position(|r| r.index == index && r.region == region)
-        {
+        if let Some(position) = self.pages.iter().position(|r| r.key == key) {
             let hit = self.pages.remove(position)?;
             self.pages.push_front(hit);
         } else {
@@ -178,13 +184,17 @@ impl RasterCache {
             let mut bytes = self.pages.iter().map(|r| r.png.len()).sum::<usize>() + png.len();
             while self.pages.len() >= MAX_CACHED_REGIONS
                 || bytes > MAX_CACHED_BYTES
-                || (region.is_whole()
-                    && self.pages.iter().filter(|p| p.region.is_whole()).count()
+                || (key.region.is_whole()
+                    && self
+                        .pages
+                        .iter()
+                        .filter(|p| p.key.region.is_whole())
+                        .count()
                         >= MAX_CACHED_PAGES)
             {
                 bytes -= self.pages.pop_back()?.png.len();
             }
-            self.pages.push_front(Raster { index, region, png });
+            self.pages.push_front(Raster { key, png });
         }
         Some(Cow::Borrowed(&self.pages.front()?.png))
     }
@@ -214,13 +224,9 @@ fn raster_size(bbox: BoundingBox, scale: f64, pixel_budget: usize) -> [u16; 2] {
     [width, height].map(|length| ((length * scale) as u16).max(1))
 }
 
-fn rasterize<'a>(
-    pdf: &'a Pdf,
-    cache: &RenderCache<'a>,
-    index: usize,
-    region: RasterRegion,
-) -> Option<Vec<u8>> {
-    let page = pdf.pages().get(index)?;
+fn rasterize<'a>(pdf: &'a Pdf, cache: &RenderCache<'a>, key: RasterKey) -> Option<Vec<u8>> {
+    let page = pdf.pages().get(key.index)?;
+    let region = key.region;
     let crop = page.intersected_crop_box();
     if [crop.width(), crop.height()]
         .iter()
@@ -263,12 +269,27 @@ fn rasterize<'a>(
             ..Default::default()
         },
     );
+    if key.inverted {
+        for pixel in pixmap.data_mut() {
+            pixel.r = pixel.a.saturating_sub(pixel.r);
+            pixel.g = pixel.a.saturating_sub(pixel.g);
+            pixel.b = pixel.a.saturating_sub(pixel.b);
+        }
+    }
     pixmap.into_png().ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn original(index: usize, region: RasterRegion) -> RasterKey {
+        RasterKey {
+            index,
+            region,
+            inverted: false,
+        }
+    }
 
     #[test]
     fn adjacent_regions_match_the_full_rotated_crop_pixel_for_pixel() {
@@ -311,7 +332,7 @@ mod tests {
                         origin: [x, y].map(u32::from),
                         size: [w / 2, h / 2],
                     };
-                    let png = rasterize(&pdf, &cache, 0, region).unwrap();
+                    let png = rasterize(&pdf, &cache, original(0, region)).unwrap();
                     let tile = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
                     let rect = resvg::tiny_skia::IntRect::from_xywh(
                         i32::from(x),
@@ -348,16 +369,18 @@ mod tests {
         };
         for (n, region) in [left, right, zoomed].into_iter().enumerate() {
             let png = cache
-                .get_or_render(0, region, || Some(vec![n as u8]))
+                .get_or_render(original(0, region), || Some(vec![n as u8]))
                 .unwrap();
             assert_eq!(&*png, &[n as u8]);
         }
         cache
-            .get_or_render(0, left, || panic!("repainted a cached tile"))
+            .get_or_render(original(0, left), || panic!("repainted a cached tile"))
             .unwrap();
-        assert_eq!(cache.pages.front().unwrap().region, left);
+        assert_eq!(cache.pages.front().unwrap().key.region, left);
         for index in 0..MAX_CACHED_REGIONS {
-            cache.get_or_render(index, right, || Some(vec![0])).unwrap();
+            cache
+                .get_or_render(original(index, right), || Some(vec![0]))
+                .unwrap();
         }
         assert_eq!(cache.pages.len(), MAX_CACHED_REGIONS);
     }
@@ -367,24 +390,24 @@ mod tests {
         let mut cache = RasterCache::default();
         for index in 0..MAX_CACHED_PAGES {
             cache
-                .get_or_render(index, RasterRegion::whole([10, 10]), || {
+                .get_or_render(original(index, RasterRegion::whole([10, 10])), || {
                     Some(vec![index as u8])
                 })
                 .unwrap();
         }
         let hit = cache
-            .get_or_render(0, RasterRegion::whole([10, 10]), || {
+            .get_or_render(original(0, RasterRegion::whole([10, 10])), || {
                 panic!("repainted cached page")
             })
             .unwrap();
         assert_eq!(&*hit, &[0]);
         cache
-            .get_or_render(0, RasterRegion::whole([20, 20]), || Some(vec![9]))
+            .get_or_render(original(0, RasterRegion::whole([20, 20])), || Some(vec![9]))
             .unwrap();
         assert_eq!(cache.pages.len(), MAX_CACHED_PAGES);
-        assert!(!cache.pages.iter().any(|page| page.index == 1));
-        assert_eq!(cache.pages[0].region.size, [20, 20]);
-        assert_eq!(cache.pages[1].region.size, [10, 10]);
+        assert!(!cache.pages.iter().any(|page| page.key.index == 1));
+        assert_eq!(cache.pages[0].key.region.size, [20, 20]);
+        assert_eq!(cache.pages[1].key.region.size, [10, 10]);
     }
 
     #[test]

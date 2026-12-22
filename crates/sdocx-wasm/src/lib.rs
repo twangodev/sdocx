@@ -50,6 +50,7 @@ struct ActiveDocument {
 struct CachedPreview {
     page_index: usize,
     color_mode: sdocx::RenderColorMode,
+    inverted: bool,
     page: sdocx::PdfPagePreview,
 }
 
@@ -86,7 +87,7 @@ impl DocumentSession {
 
     /// Render one visible page as a standalone SVG document.
     pub fn render_svg(&self, page_index: usize, color_mode: &str) -> Result<String, JsError> {
-        self.render_svg_output(page_index, color_mode, None, None)
+        self.render_svg_output(page_index, color_mode, None, false, None)
             .map(|output| output.svg)
     }
 
@@ -119,9 +120,15 @@ impl DocumentSession {
         color_mode: &str,
         width: u32,
         callback: Option<js_sys::Function>,
+        invert_pdf_paper: Option<bool>,
     ) -> Result<JsValue, JsError> {
-        let page =
-            self.render_svg_output(page_index, color_mode, Some(width), callback.as_ref())?;
+        let page = self.render_svg_output(
+            page_index,
+            color_mode,
+            Some(width),
+            invert_pdf_paper.unwrap_or_default(),
+            callback.as_ref(),
+        )?;
         serialize_for_js(&render_output::SvgOutput::new(page_index, page))
     }
 
@@ -134,6 +141,7 @@ impl DocumentSession {
         page_width: u32,
         edges: &[u32],
         callback: Option<js_sys::Function>,
+        invert_pdf_paper: Option<bool>,
     ) -> Result<JsValue, JsError> {
         let viewport = edges
             .try_into()
@@ -144,6 +152,7 @@ impl DocumentSession {
             page_index,
             color_mode,
             viewport,
+            invert_pdf_paper.unwrap_or_default(),
             &mut progress::observer(callback.as_ref()),
         )?;
         serialize_for_js(&render_output::SvgOutput::new(page_index, page))
@@ -292,7 +301,7 @@ impl DocumentSession {
         color_mode: &str,
         callback: Option<&js_sys::Function>,
     ) -> Result<JsValue, JsError> {
-        let page = self.render_svg_output(page_index, color_mode, None, callback)?;
+        let page = self.render_svg_output(page_index, color_mode, None, false, callback)?;
         serialize_for_js(&render_output::SvgOutput::new(page_index, page))
     }
 
@@ -301,10 +310,12 @@ impl DocumentSession {
         page_index: usize,
         color_mode: &str,
         pdf_background_width: Option<u32>,
+        invert_pdf_paper: bool,
         callback: Option<&js_sys::Function>,
     ) -> Result<sdocx::RenderedPage, JsError> {
         let mut options = render_options(color_mode, None)?;
         options.pdf_background_width = pdf_background_width;
+        options.invert_pdf_paper = invert_pdf_paper;
         self.render_svg_with_options(page_index, &options, callback)
     }
 
@@ -379,15 +390,19 @@ impl ActiveDocument {
         page_index: usize,
         color_mode: &str,
         viewport: sdocx::PdfViewport,
+        inverted: bool,
         observer: &mut dyn FnMut(sdocx::Progress),
     ) -> Result<sdocx::RenderedPage, JsError> {
         let mut cache = self.borrow_render_cache()?;
         let mut preview = self.preview.borrow_mut();
         let mut options = render_options(color_mode, None)?;
+        options.invert_pdf_paper = inverted;
         let document = &self.parsed.document;
         let current = match preview.as_mut() {
             Some(current)
-                if current.page_index == page_index && current.color_mode == options.color_mode =>
+                if current.page_index == page_index
+                    && current.color_mode == options.color_mode
+                    && current.inverted == inverted =>
             {
                 current
             }
@@ -411,6 +426,7 @@ impl ActiveDocument {
                 preview.insert(CachedPreview {
                     page_index,
                     color_mode: options.color_mode,
+                    inverted,
                     page,
                 })
             }
@@ -851,7 +867,7 @@ mod tests {
             let mut calls = 0;
             let viewport = sdocx::PdfViewport::new(8000, [x, 0, x + 512, 512]).unwrap();
             let output = active
-                .render_viewport(0, mode, viewport, &mut |_| calls += 1)
+                .render_viewport(0, mode, viewport, false, &mut |_| calls += 1)
                 .unwrap();
             assert!(output.svg.contains("data-pdf-detail"));
             (output.svg, calls)
@@ -867,6 +883,46 @@ mod tests {
     }
 
     #[test]
+    fn inverting_a_prepared_viewport_and_replay_keeps_exports_unchanged() {
+        let mut session = DocumentSession::new(include_bytes!(
+            "../../sdocx-cli/tests/fixtures/retained-paper.sdocx"
+        ))
+        .unwrap();
+        let original = session
+            .render_svg_output(0, "auto", Some(256), false, None)
+            .unwrap();
+        let inverted = session
+            .render_svg_output(0, "auto", Some(256), true, None)
+            .unwrap();
+        assert_ne!(original.svg, inverted.svg);
+        let viewport = sdocx::PdfViewport::new(6000, [0, 0, 512, 512]).unwrap();
+        let draw = |inverted| {
+            session
+                .active()
+                .unwrap()
+                .render_viewport(0, "auto", viewport, inverted, &mut |_| {})
+                .unwrap()
+                .svg
+        };
+        let normal = draw(false);
+        assert_ne!(normal, draw(true));
+        assert_eq!(normal, draw(false));
+        let replay: serde_json::Value = serde_json::from_str(
+            &session
+                .debug(r#"{"kind":"replay-svg","page":0,"colorMode":"auto","invertPdfPaper":true}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(replay["defaultInk"], "#ffffff");
+        assert_eq!(
+            original,
+            session
+                .render_svg_output(0, "auto", Some(256), false, None)
+                .unwrap()
+        );
+    }
+
+    #[test]
     fn switching_pdf_preview_sizes_keeps_the_session_page_and_export_geometry() {
         let session = DocumentSession::new(include_bytes!(
             "../../sdocx-cli/tests/fixtures/retained-paper.sdocx"
@@ -877,7 +933,7 @@ mod tests {
         let original = session.render_pdf(Some(0), "light").unwrap();
         for width in [192, 384, 192] {
             let rendered = session
-                .render_svg_output(0, "light", Some(width), None)
+                .render_svg_output(0, "light", Some(width), false, None)
                 .unwrap();
             assert_eq!((rendered.width, rendered.height), (page.width, page.height));
             assert!(rendered.background_diagnostics.is_empty());
@@ -925,7 +981,9 @@ mod tests {
             }]
         );
         assert_eq!(expected.source_page_index, 2);
-        let page = session.render_svg_output(0, "light", None, None).unwrap();
+        let page = session
+            .render_svg_output(0, "light", None, false, None)
+            .unwrap();
         assert_eq!(page, expected);
         assert_eq!(session.render_svg(0, "light").unwrap(), expected.svg);
         let output = crate::render_output::SvgOutput::new(0, page);

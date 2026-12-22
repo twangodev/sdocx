@@ -19,6 +19,7 @@ pub struct PdfPagePreview {
     page: RenderedPage,
     scene: Scene,
     records: Vec<PdfPaperRecord>,
+    inverted: bool,
 }
 
 impl PdfPagePreview {
@@ -30,10 +31,12 @@ impl PdfPagePreview {
         viewport: PdfViewport,
     ) -> RenderedPage {
         let regions = viewport.tiles(self.page.width, self.page.height, &self.records);
-        let images =
-            cache
-                .pdf_backgrounds
-                .render_regions(&document.metadata, &self.records, &regions);
+        let images = cache.pdf_backgrounds.render_regions(
+            &document.metadata,
+            &self.records,
+            &regions,
+            self.inverted,
+        );
         let mut page = self.page.clone();
         page.svg = self.scene.render_with_paper_detail(images);
         page
@@ -44,7 +47,6 @@ impl PdfPagePreview {
 pub(super) struct PdfBackground {
     pub images: Vec<(usize, Image)>,
     pub diagnostics: Vec<BackgroundDiagnostic>,
-    pub has_source: bool,
 }
 
 impl DocumentTextCache {
@@ -79,6 +81,7 @@ impl DocumentTextCache {
             page,
             scene,
             records,
+            inverted: options.invert_pdf_paper,
         })
     }
 
@@ -99,10 +102,7 @@ impl DocumentTextCache {
             PageRenderMode::RetainedPdf {
                 preserve_paper: true,
             } => {
-                return PdfBackground {
-                    has_source: true,
-                    ..Default::default()
-                };
+                return PdfBackground::default();
             }
             #[cfg(feature = "pdf")]
             PageRenderMode::RetainedPdf {
@@ -125,7 +125,6 @@ impl DocumentTextCache {
             });
         }
         PdfBackground {
-            has_source: !images.is_empty(),
             images,
             diagnostics,
         }

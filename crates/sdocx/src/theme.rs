@@ -26,6 +26,7 @@ pub struct RenderTheme {
     adapt_colors: bool,
     compatible: bool,
     dark_span_colors: bool,
+    preserve_chroma: bool,
 }
 
 impl RenderTheme {
@@ -40,6 +41,34 @@ impl RenderTheme {
             adapt_colors: dark,
             compatible: true,
             dark_span_colors: dark,
+            preserve_chroma: false,
+        }
+    }
+
+    /// Apply the viewer's paper treatment only when a PDF background could be drawn.
+    pub fn for_rendered_page(
+        page: &Page,
+        metadata: &DocumentMetadata,
+        options: &crate::RenderOptions,
+        diagnostics: &[crate::BackgroundDiagnostic],
+    ) -> Self {
+        let missing = crate::BackgroundDiagnostic::omitted_pdf_records(diagnostics);
+        let has_pdf_paper = page
+            .background
+            .pdf_paper
+            .as_ref()
+            .is_some_and(|records| records.len() > missing);
+        match (has_pdf_paper, options.invert_pdf_paper) {
+            (true, true) => Self::for_inverted_pdf(),
+            (true, false) => Self::resolve(page, metadata, RenderColorMode::Light),
+            (false, _) => Self::resolve(page, metadata, options.color_mode),
+        }
+    }
+
+    fn for_inverted_pdf() -> Self {
+        Self {
+            preserve_chroma: true,
+            ..Self::for_canvas(true)
         }
     }
 
@@ -88,6 +117,7 @@ impl RenderTheme {
         );
         Self {
             background,
+            preserve_chroma: false,
             compatible: metadata.dark_mode_compatibility != Some(false),
             dark_span_colors: metadata.dark_mode_compatibility != Some(false)
                 && is_dark_background(background),
@@ -106,6 +136,9 @@ impl RenderTheme {
     }
 
     pub(crate) fn foreground_color(self, color: Color) -> Color {
+        if self.preserve_chroma && (color.r != color.g || color.g != color.b) {
+            return color;
+        }
         let reversed = reverse_color(color);
         if self.adapt_colors
             && contrast(reversed, self.background) > contrast(color, self.background)
@@ -117,7 +150,9 @@ impl RenderTheme {
     }
 
     pub(crate) fn span_color(self, color: Color) -> Color {
-        if self.dark_span_colors {
+        if self.preserve_chroma {
+            self.foreground_color(color)
+        } else if self.dark_span_colors {
             reverse_color(color)
         } else {
             color
@@ -216,6 +251,22 @@ fn reverse_color(color: Color) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inverted_paper_only_adjusts_neutral_ink_for_contrast() {
+        let theme = RenderTheme::for_inverted_pdf();
+        let black = Color { r: 0, g: 0, b: 0 };
+        let white = Color {
+            r: 255,
+            g: 255,
+            b: 255,
+        };
+        let navy = Color { r: 4, g: 16, b: 47 };
+        for (saved, expected) in [(black, white), (white, white), (navy, navy)] {
+            assert_eq!(theme.foreground_color(saved), expected);
+            assert_eq!(theme.span_color(saved), expected);
+        }
+    }
 
     #[test]
     fn detects_the_active_theme_from_canvas_color() {

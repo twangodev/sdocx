@@ -302,3 +302,78 @@ fn zoom_replaces_only_the_visible_tiles_between_paper_and_ink() {
     assert_eq!(paper_png(&left), paper_png(&export));
     assert!(!export.svg.contains("data-pdf-detail"));
 }
+
+#[test]
+fn inverted_preview_and_replay_share_contrasting_ink_and_invert_every_tile() {
+    let mut document = note(vec![paper()]);
+    document.metadata.dark_mode_compatibility = Some(false);
+    let layout = layout_document(&document);
+    let mut cache = DocumentTextCache::default();
+    let mut options = RenderOptions::default();
+    let fonts = FontBook::default();
+    let original = cache
+        .render_layout_page_svg(&document, &layout, 0, &options, &fonts)
+        .unwrap();
+    options.invert_pdf_paper = true;
+    let preview = cache
+        .render_layout_page_svg(&document, &layout, 0, &options, &fonts)
+        .unwrap();
+    let replay = cache
+        .render_layout_page_replay_svg(&document, &layout, 0, &options, &fonts)
+        .unwrap();
+    let tiled = cache
+        .prepare_pdf_preview(&document, &layout, 0, &options, &fonts, &mut |_| {})
+        .unwrap()
+        .render(
+            &document,
+            &mut cache,
+            crate::PdfViewport::new(8192, [0, 0, 768, 768]).unwrap(),
+        );
+    assert_ne!(paper_png(&original), paper_png(&preview));
+    for page in [preview, replay, tiled] {
+        assert!(page.svg.contains(r##"stroke="#ffffff""##));
+        let xml = roxmltree::Document::parse(&page.svg).unwrap();
+        for image in xml.descendants().filter(|node| node.has_tag_name("image")) {
+            let data = image
+                .attribute("href")
+                .unwrap()
+                .strip_prefix("data:image/png;base64,")
+                .unwrap();
+            let png = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .unwrap();
+            let pixel = resvg::tiny_skia::Pixmap::decode_png(&png)
+                .unwrap()
+                .pixel(10, 10)
+                .unwrap();
+            assert_eq!(
+                [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()],
+                [0, 255, 255, 255]
+            );
+        }
+    }
+    options.invert_pdf_paper = false;
+    assert_eq!(
+        original,
+        cache
+            .render_layout_page_svg(&document, &layout, 0, &options, &fonts)
+            .unwrap()
+    );
+}
+
+#[test]
+fn inversion_leaves_pages_without_drawable_paper_unchanged() {
+    for records in [
+        vec![],
+        vec![PdfPaperRecord {
+            media_id: -1000,
+            ..paper()
+        }],
+    ] {
+        let doc = note(records);
+        let mut options = RenderOptions::default();
+        let expected = render_document_svg(&doc, &options);
+        options.invert_pdf_paper = true;
+        assert_eq!(render_document_svg(&doc, &options), expected);
+    }
+}

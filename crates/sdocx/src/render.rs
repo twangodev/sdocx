@@ -99,6 +99,18 @@ pub enum BackgroundDiagnostic {
     PdfPaperRasterized { record_count: usize },
 }
 
+impl BackgroundDiagnostic {
+    pub(crate) fn omitted_pdf_records(issues: &[Self]) -> usize {
+        issues
+            .iter()
+            .map(|issue| match issue {
+                Self::PdfPaperOmitted { record_count } => *record_count,
+                Self::PdfPaperRasterized { .. } => 0,
+            })
+            .fold(0_usize, usize::saturating_add)
+    }
+}
+
 /// One visible page rendered as a standalone Svg document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

@@ -323,6 +323,10 @@ pub struct RenderOptions {
     /// Defaults to the note width. The vector viewport and ink are unchanged.
     #[cfg_attr(feature = "serde", serde(default))]
     pub pdf_background_width: Option<u32>,
+    /// Invert PDF paper in SVG previews and replay, keeping colored ink intact.
+    /// Document PDF exports always use the original paper.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub invert_pdf_paper: bool,
     /// Opt into the explicit Crayon2 host grid for a unit-pixel page viewport.
     #[cfg_attr(feature = "serde", serde(default))]
     pub crayon2_grid_profile: Option<Crayon2DocumentGridProfile>,
