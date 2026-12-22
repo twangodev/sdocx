@@ -1,12 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::{
-    DocumentMetadata, LayoutPage, Page, PageTemplateSource, PdfError, PdfPaperRecord,
-    render::PageSceneRequest,
+    ArchiveResourceResolver, DocumentMetadata, LayoutPage, Page, PageTemplateSource, PdfError,
+    PdfPaperRecord, render::PageSceneRequest,
 };
 
 use super::Selection;
-use super::admission::{ImportedSourcePage, paper_records, prepare_pdf_paper_records};
+use super::admission::{ImportedSourcePage, paper_records, prepare_pdf_paper_record};
 use super::assembly::{
     assemble_validated_output_pages, catalog_is_page_tree_only, validate_assembly_inputs,
     validate_output_count,
@@ -19,6 +19,7 @@ pub(in crate::pdf) struct PageListPaper {
     pages: Vec<OverlayPage>,
 }
 
+#[derive(Clone)]
 struct OverlayPage {
     note_size: [u32; 2],
     source: Option<ImportedSourcePage>,
@@ -49,65 +50,82 @@ pub(super) fn admit<'a>(
     selected: &[&'a LayoutPage],
     fixed_axis: Option<u32>,
 ) -> Result<Selection<'a>, PdfError> {
-    let reject = |output_page_index: usize| {
-        let page = selected[output_page_index];
-        PdfError::UnsupportedPdfPaper {
-            output_page_index,
-            source_page_index: page.source_page_index,
-            record_count: paper_records(page).len(),
-        }
-    };
-    let mut records = Vec::new();
-    let mut imported_indices = Vec::new();
-    for (index, layout_page) in selected.iter().enumerate() {
-        let placements = paper_records(layout_page);
-        let Some(first) = placements.first() else {
-            continue;
-        };
-        let page = &layout_page.page;
-        if !has_compatible_background(page, first)
-            || fixed_axis.is_some_and(|width| width != page.width)
-        {
-            return Err(reject(index));
-        }
-        records.extend_from_slice(placements);
-        imported_indices.extend(std::iter::repeat_n(index, placements.len()));
-    }
-    if records.is_empty() {
+    if selected.iter().all(|page| paper_records(page).is_empty()) {
         return Ok(Selection::Ordinary);
     }
     validate_output_count(selected.len()).map_err(PdfError::Conversion)?;
-    let prepared = prepare_pdf_paper_records(metadata, &records)
-        .map_err(|error| reject(imported_indices[error.index()]))?;
-    let mut pages = selected
-        .iter()
-        .map(|page| OverlayPage {
-            note_size: [page.page.width, page.page.height],
-            source: None,
-        })
-        .collect::<Vec<_>>();
-    for (index, record) in imported_indices.into_iter().zip(prepared.records) {
-        let source = record
-            .into_source_page(&prepared.sources)
-            .map_err(|_| reject(index))?;
-        if selected[index].page.full_page_pdf().is_none() || source.geometry.user_unit != 1.0 {
+
+    let resolver = metadata.archive_resource_resolver();
+    let mut sources = BTreeMap::new();
+    let mut pages = Vec::<OverlayPage>::with_capacity(selected.len());
+    let mut first_output = HashMap::new();
+    for (index, &sheet) in selected.iter().enumerate() {
+        let first = *first_output
+            .entry(std::ptr::from_ref(sheet))
+            .or_insert(index);
+        if first != index {
+            pages.push(pages[first].clone());
             continue;
         }
-        let [width, height] = pages[index].note_size.map(f64::from);
-        let [pdf_width, pdf_height] = source.geometry.display_size;
-        let scaled_height = width * pdf_height / pdf_width;
-        if (scaled_height - height).abs() < 1.0 {
-            pages[index].source = Some(source);
-        }
+        pages.push(admit_sheet(
+            sheet,
+            index,
+            fixed_axis,
+            &resolver,
+            &mut sources,
+        )?);
     }
-    retain_compatible_catalogs(&prepared.sources, &mut pages);
+    retain_compatible_catalogs(&sources, &mut pages);
     if pages.iter().all(|page| page.source.is_none()) {
         return Ok(Selection::Ordinary);
     }
-    Ok(Selection::PageList(PageListPaper {
-        sources: prepared.sources,
-        pages,
-    }))
+    Ok(Selection::PageList(PageListPaper { sources, pages }))
+}
+
+fn admit_sheet(
+    sheet: &LayoutPage,
+    output_page_index: usize,
+    fixed_axis: Option<u32>,
+    resolver: &ArchiveResourceResolver<'_>,
+    sources: &mut BTreeMap<String, ParsedPdf>,
+) -> Result<OverlayPage, PdfError> {
+    let page = &sheet.page;
+    let mut overlay = OverlayPage {
+        note_size: [page.width, page.height],
+        source: None,
+    };
+    let placements = paper_records(sheet);
+    let Some(first) = placements.first() else {
+        return Ok(overlay);
+    };
+    let reject = || PdfError::UnsupportedPdfPaper {
+        output_page_index,
+        source_page_index: sheet.source_page_index,
+        record_count: placements.len(),
+    };
+    if !has_compatible_background(page, first)
+        || fixed_axis.is_some_and(|width| width != page.width)
+    {
+        return Err(reject());
+    }
+    let full_page = page.full_page_pdf().is_some();
+    for (index, placement) in placements.iter().enumerate() {
+        let source = prepare_pdf_paper_record(resolver, sources, index, placement)
+            .map_err(|_| reject())?
+            .into_source_page(sources)
+            .map_err(|_| reject())?;
+        if full_page && fits_sheet(&source, overlay.note_size) {
+            overlay.source = Some(source);
+        }
+    }
+    Ok(overlay)
+}
+
+fn fits_sheet(source: &ImportedSourcePage, note_size: [u32; 2]) -> bool {
+    let [width, height] = note_size.map(f64::from);
+    let [pdf_width, pdf_height] = source.geometry.display_size;
+    let scaled_height = width * pdf_height / pdf_width;
+    source.geometry.user_unit == 1.0 && (scaled_height - height).abs() < 1.0
 }
 
 fn retain_compatible_catalogs(sources: &BTreeMap<String, ParsedPdf>, pages: &mut [OverlayPage]) {

@@ -850,6 +850,26 @@ fn page_list_rasterizes_only_the_mismatched_paper_and_keeps_vector_ink() {
 }
 
 #[test]
+fn page_list_limits_repeated_selections_before_inspecting_placements() {
+    let mut note = mixed_page_list();
+    note.pages[0].background.rotation = Some(90);
+    let mut selection = vec![0; 10_001];
+    selection[0] = 1;
+    assert!(matches!(
+        export(&note, &selection, 96.),
+        Err(PdfError::Conversion(reason)) if reason.contains("10,000 pages")
+    ));
+    selection.pop();
+    assert!(matches!(
+        export(&note, &selection, 96.),
+        Err(PdfError::UnsupportedPdfPaper {
+            output_page_index: 1,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn page_list_requires_every_placement_before_exporting_an_inset_sheet() {
     let mut note = mixed_page_list();
     let records = note.pages[0].background.pdf_paper.as_mut().unwrap();
@@ -866,10 +886,6 @@ fn page_list_requires_every_placement_before_exporting_an_inset_sheet() {
     let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
     assert!(page_references_image_size(&pdf, 1, 450, 450));
     assert!(page_has_crossing_stroke(&pdf, 1));
-    assert!(matches!(
-        export(&note, &vec![0; 10_001], 96.),
-        Err(PdfError::Conversion(_))
-    ));
     assert!(matches!(
         export_with_fixed_axis(&note, &[0], 96., Some(1080)),
         Err(PdfError::UnsupportedPdfPaper { .. })
