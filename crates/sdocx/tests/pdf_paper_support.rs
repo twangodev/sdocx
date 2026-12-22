@@ -7,10 +7,11 @@ use lopdf::{
     Dictionary, Document as PdfDocument, Object, ObjectId, Stream, content::Content, dictionary,
 };
 use sdocx::{
-    ArchiveResource, ArchiveResourceContent, BoundingBox, Document, ObjectSpanLayoutConstraint,
-    ObjectSpanLayoutOption, PageElement, PdfError, PdfOptions, RichTextBox, RichTextObjectSpan,
-    RichTextParagraph, RichTextParagraphType, RichTextSpan, RichTextSpanType, SpanIntervalType,
-    fonts::FontBook, parse_media_manifest_bytes, render_layout_pages_pdf_detailed_with_fonts,
+    ArchiveResource, ArchiveResourceContent, BackgroundDiagnostic, BoundingBox, Document,
+    ObjectSpanLayoutConstraint, ObjectSpanLayoutOption, PageElement, PdfError, PdfOptions,
+    PdfPaperRectangle, RichTextBox, RichTextObjectSpan, RichTextParagraph, RichTextParagraphType,
+    RichTextSpan, RichTextSpanType, SpanIntervalType, fonts::FontBook, parse_media_manifest_bytes,
+    render_layout_pages_pdf_detailed_with_fonts,
 };
 
 use pdf_stroke::{content_has_stroke_segment, number, page_has_stroke_segment};
@@ -805,10 +806,142 @@ fn page_list_reports_the_selected_sheet_with_missing_or_incompatible_paper() {
     check(|page| page.background.pdf_paper.as_mut().unwrap()[0].media_id = 999);
     check(|page| page.background.rotation = Some(90));
     check(|page| {
-        page.height -= 20;
         page.background.pdf_paper.as_mut().unwrap()[0].rectangle =
-            sdocx::PdfPaperRectangle::Integer([0, 0, page.width as i32, page.height as i32]);
+            PdfPaperRectangle::Integer([-200, 0, -10, 200])
     });
+    check(|page| {
+        page.background.pdf_paper.as_mut().unwrap()[0].rectangle =
+            PdfPaperRectangle::Integer([0, 0, 100, 0])
+    });
+}
+
+#[test]
+fn page_list_rasterizes_only_the_mismatched_paper_and_keeps_vector_ink() {
+    let mut note = mixed_page_list();
+    let mut shorter = note.pages[0].clone();
+    shorter.uuid = "shorter".into();
+    shorter.height -= 20;
+    shorter.background.pdf_paper.as_mut().unwrap()[0].rectangle =
+        PdfPaperRectangle::Integer([0, 0, shorter.width as i32, shorter.height as i32]);
+    note.pages.push(shorter);
+    let selected = [2, 0, 1, 2];
+    let output = export(&note, &selected, 72.).unwrap();
+    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+    assert_eq!(pdf.get_pages().len(), selected.len());
+    for (index, page) in output.pages.iter().enumerate() {
+        let number = index as u32 + 1;
+        assert_eq!(page.page_index, selected[index]);
+        assert!(page_has_crossing_stroke(&pdf, number));
+        if page.page_index == 2 {
+            assert_eq!(
+                page.background_diagnostics,
+                [BackgroundDiagnostic::PdfPaperRasterized { record_count: 1 }]
+            );
+            assert_eq!(page_box(&pdf, number), [0., 0., 1812., 1792.]);
+            assert!(page_references_image_size(&pdf, number, 1812, 1792));
+        } else {
+            assert!(page.background_diagnostics.is_empty());
+            assert_eq!(
+                page_references_image_size(&pdf, number, 1, 1),
+                page.page_index == 0
+            );
+        }
+    }
+}
+
+#[test]
+fn page_list_requires_every_placement_before_exporting_an_inset_sheet() {
+    let mut note = mixed_page_list();
+    let records = note.pages[0].background.pdf_paper.as_mut().unwrap();
+    records[0].rectangle = PdfPaperRectangle::Integer([0, 0, 450, 450]);
+    let mut second = records[0];
+    second.rectangle =
+        PdfPaperRectangle::LegacyFloatBits([450., 450., 900., 900.].map(f32::to_bits));
+    records.push(second);
+    let output = export(&note, &[0], 96.).unwrap();
+    assert_eq!(
+        output.pages[0].background_diagnostics,
+        [BackgroundDiagnostic::PdfPaperRasterized { record_count: 2 }]
+    );
+    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+    assert!(page_references_image_size(&pdf, 1, 450, 450));
+    assert!(page_has_crossing_stroke(&pdf, 1));
+    assert!(matches!(
+        export(&note, &vec![0; 10_001], 96.),
+        Err(PdfError::Conversion(_))
+    ));
+    assert!(matches!(
+        export_with_fixed_axis(&note, &[0], 96., Some(1080)),
+        Err(PdfError::UnsupportedPdfPaper { .. })
+    ));
+    note.pages[0].background.pdf_paper.as_mut().unwrap()[1].rectangle =
+        PdfPaperRectangle::LegacyFloatBits([f32::NAN.to_bits(); 4]);
+    assert!(matches!(
+        export(&note, &[1, 0], 96.),
+        Err(PdfError::UnsupportedPdfPaper {
+            output_page_index: 1,
+            source_page_index: 0,
+            record_count: 1
+        })
+    ));
+}
+
+#[test]
+fn page_list_uses_the_saved_sheet_for_non_unit_pdf_coordinates() {
+    let mut note = mixed_page_list();
+    note.metadata.archive_resources[0].content = ArchiveResourceContent::Opaque {
+        data: source_pdf_pages(90, 2, &[[612., 612.]]),
+    };
+    let output = export(&note, &[0], 144.).unwrap();
+    assert_eq!(
+        output.pages[0].background_diagnostics,
+        [BackgroundDiagnostic::PdfPaperRasterized { record_count: 1 }]
+    );
+    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+    assert_eq!(page_box(&pdf, 1), [0., 0., 906., 906.]);
+    assert!(page_references_image_size(&pdf, 1, 1812, 1812));
+    assert!(page_has_crossing_stroke(&pdf, 1));
+}
+
+#[test]
+fn page_list_keeps_the_largest_compatible_set_of_source_catalogs() {
+    let mut note = mixed_page_list();
+    let mut second = note.pages[0].clone();
+    second.uuid = "second".into();
+    second.background.pdf_paper.as_mut().unwrap()[0].media_id = 43;
+    note.pages.push(second);
+    note.metadata.media_manifest = Some(media_manifest_entries(&[
+        (42, "paper.pdf"),
+        (43, "second.pdf"),
+    ]));
+    let mut source = PdfDocument::load_mem(&source_pdf_pages(0, 1, &[[612., 612.]])).unwrap();
+    source
+        .catalog_mut()
+        .unwrap()
+        .set("PageMode", Object::Name(b"UseOutlines".to_vec()));
+    let mut data = Vec::new();
+    source.save_to(&mut data).unwrap();
+    note.metadata.archive_resources.push(ArchiveResource {
+        name: "media/second.pdf".into(),
+        archive_id: None,
+        content: ArchiveResourceContent::Opaque { data },
+    });
+    for selection in [[0, 2, 2], [2, 0, 0]] {
+        let output = export(&note, &selection, 96.).unwrap();
+        assert_eq!(
+            output.pages[0].background_diagnostics,
+            [BackgroundDiagnostic::PdfPaperRasterized { record_count: 1 }]
+        );
+        assert!(
+            output.pages[1..]
+                .iter()
+                .all(|page| page.background_diagnostics.is_empty())
+        );
+        let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+        assert!(page_references_image_size(&pdf, 1, 1812, 1812));
+        assert!(page_references_image_size(&pdf, 2, 1, 1));
+        assert!(page_references_image_size(&pdf, 3, 1, 1));
+    }
 }
 
 #[test]
@@ -1435,7 +1568,6 @@ fn public_pdf_paper_requires_explicit_continuous_mode_and_portrait_orientation()
     let mut note = document(true, None, 0, 1);
     for (page_mode, orientation) in [
         (None, Some(0)),
-        (Some(0), Some(0)),
         (Some(99), Some(0)),
         (Some(1), None),
         (Some(1), Some(1)),

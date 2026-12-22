@@ -201,12 +201,7 @@ impl Scene {
                 .width(width)
                 .height(height),
         );
-        scene.page_viewport = Some(super::viewport::Viewport::new(crate::BoundingBox {
-            x_min: 0.0,
-            y_min: y,
-            x_max: f64::from(width),
-            y_max: y + f64::from(height),
-        }));
+        scene.page_viewport = Some(super::viewport::Viewport::for_page(width, y, height));
         scene
     }
     pub fn intersects_page(&self, bounds: crate::BoundingBox) -> bool {

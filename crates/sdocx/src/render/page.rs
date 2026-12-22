@@ -120,9 +120,9 @@ impl PageComposition<'_> {
         let y = f64::from(self.slice.map_or(0, PageSlice::y));
         let mut svg = Scene::for_page(width, y, height);
         #[cfg(feature = "pdf")]
-        if self.mode == PageRenderMode::RetainedPdf {
+        if let PageRenderMode::RetainedPdf { preserve_paper } = self.mode {
             svg.retain_native_paint();
-            if self.page.full_page_pdf().is_some() {
+            if preserve_paper {
                 return svg;
             }
         }

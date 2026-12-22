@@ -84,13 +84,16 @@ pub(super) fn render_continuous(
     )
 }
 
-pub(super) fn reject_omitted(pages: &[RenderedPage]) -> Result<(), PdfError> {
-    for (output_page_index, page) in pages.iter().enumerate() {
+pub(super) fn reject_omitted<'a>(
+    pages: impl IntoIterator<Item = &'a RenderedPage>,
+) -> Result<(), PdfError> {
+    for (output_page_index, page) in pages.into_iter().enumerate() {
         let record_count = page
             .background_diagnostics
             .iter()
             .map(|diagnostic| match diagnostic {
                 BackgroundDiagnostic::PdfPaperOmitted { record_count } => *record_count,
+                BackgroundDiagnostic::PdfPaperRasterized { .. } => 0,
             })
             .fold(0_usize, usize::saturating_add);
         if record_count > 0 {

@@ -117,16 +117,21 @@ struct ValidatedImportedPage<'a> {
     clip: [f64; 4],
 }
 
+pub(super) fn validate_output_count(count: usize) -> Result<(), String> {
+    if count == 0 {
+        return Err("PDF paper output must contain at least one page".into());
+    }
+    if count > 10_000 {
+        return Err("PDF paper output exceeds 10,000 pages".into());
+    }
+    Ok(())
+}
+
 pub(super) fn validate_assembly_inputs<'a>(
     parsed: &'a std::collections::BTreeMap<String, ParsedPdf>,
     output_pages: &[OutputPage<'_>],
 ) -> Result<ValidatedAssemblyInputs<'a>, String> {
-    if output_pages.is_empty() {
-        return Err("PDF paper output must contain at least one page".into());
-    }
-    if output_pages.len() > 10_000 {
-        return Err("PDF paper output exceeds 10,000 pages".into());
-    }
+    validate_output_count(output_pages.len())?;
     let mut overlays = Vec::new();
     let mut pages = Vec::with_capacity(output_pages.len());
     let mut overlay_by_buffer = HashMap::<(usize, usize), usize>::new();

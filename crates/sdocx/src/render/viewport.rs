@@ -10,6 +10,15 @@ pub(super) struct Viewport {
 }
 
 impl Viewport {
+    pub fn for_page(width: u32, y: f64, height: u32) -> Self {
+        Self::new(BoundingBox {
+            x_min: 0.0,
+            y_min: y,
+            x_max: f64::from(width),
+            y_max: y + f64::from(height),
+        })
+    }
+
     pub fn new(bounds: BoundingBox) -> Self {
         Self { bounds }
     }

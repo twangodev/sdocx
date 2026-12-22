@@ -88,6 +88,31 @@ pub(super) struct PreparedPdfPaperRecords {
     pub(super) records: Vec<PreparedPdfPaperRecord>,
 }
 
+impl PreparedPdfPaperRecord {
+    pub(super) fn into_source_page(
+        self,
+        sources: &std::collections::BTreeMap<String, ParsedPdf>,
+    ) -> Result<ImportedSourcePage, &'static str> {
+        if self.inferred {
+            return Err("PDF-paper media binding must be authoritative");
+        }
+        let source = sources
+            .get(&self.source_key)
+            .ok_or("resolved PDF-paper source is missing")?;
+        let page = source
+            .doc
+            .get_dictionary(self.source_page_id)
+            .map_err(|_| "source page dictionary is invalid")?;
+        let geometry =
+            page_geometry(&source.doc, page).map_err(|_| "source page geometry is unsupported")?;
+        Ok(ImportedSourcePage {
+            source_key: self.source_key,
+            source_page_index: self.source_page_index,
+            geometry,
+        })
+    }
+}
+
 impl PdfPaperAdmissionError {
     pub(super) fn index(&self) -> usize {
         use PdfPaperAdmissionError::*;
@@ -386,14 +411,6 @@ pub(super) fn admit_sources(
         sources: parsed_sources,
         records: prepared_records,
     } = prepare_pdf_paper_records(metadata, records)?;
-    for (record_index, record) in prepared_records.iter().enumerate() {
-        if record.inferred {
-            return Err(reject(
-                record_index,
-                "PDF-paper media binding must be authoritative",
-            ));
-        }
-    }
     if parsed_sources.len() > 1 {
         for source in parsed_sources.values() {
             if !catalog_is_page_tree_only(&source.doc).unwrap_or(false) {
@@ -406,28 +423,19 @@ pub(super) fn admit_sources(
     }
     let mut admitted_records = Vec::with_capacity(prepared_records.len());
     for (record_index, record) in prepared_records.into_iter().enumerate() {
-        let source = parsed_sources
-            .get(&record.source_key)
-            .ok_or_else(|| reject(record_index, "resolved PDF-paper source is missing"))?;
-        let source_page = source
-            .doc
-            .get_dictionary(record.source_page_id)
-            .map_err(|_| reject(record_index, "source page dictionary is invalid"))?;
-        let geometry = page_geometry(&source.doc, source_page)
-            .map_err(|_| reject(record_index, "source page geometry is unsupported"))?;
-        if geometry.user_unit != 1.0 {
+        let saved_rectangle = record.saved_rectangle;
+        let source = record
+            .into_source_page(&parsed_sources)
+            .map_err(|reason| reject(record_index, reason))?;
+        if source.geometry.user_unit != 1.0 {
             return Err(reject(
                 record_index,
                 "source pages with UserUnit other than 1 are not supported",
             ));
         }
         admitted_records.push(AdmittedPaperRecord {
-            saved_rectangle: record.saved_rectangle,
-            source: ImportedSourcePage {
-                source_key: record.source_key,
-                source_page_index: record.source_page_index,
-                geometry,
-            },
+            saved_rectangle,
+            source,
         });
     }
 
