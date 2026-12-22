@@ -4,7 +4,7 @@ interface PreviewCallbacks {
 	render(index: number, width: number): Promise<SvgRenderResult>;
 	show(page: SvgRenderResult): void;
 	release(index: number): void;
-	fail(cause: unknown): void;
+	fail(index: number, cause: unknown): void;
 }
 
 export class PdfPreviewQueue {
@@ -34,7 +34,7 @@ export class PdfPreviewQueue {
 				} catch (cause) {
 					if (this.requested.get(index) !== width) continue;
 					this.requested.delete(index);
-					this.callbacks.fail(cause);
+					this.callbacks.fail(index, cause);
 				}
 			}
 		} finally {

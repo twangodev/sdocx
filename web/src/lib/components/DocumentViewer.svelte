@@ -7,6 +7,7 @@
 	import type { InspectionView } from '$converter/view-model';
 	import type { DocumentZoomCamera } from '$lib/viewer/document-zoom-camera.svelte';
 	import DocumentInfoPanel from './DocumentInfoPanel.svelte';
+	import ErrorNotice from './ErrorNotice.svelte';
 	import DocumentCanvas from './viewer/DocumentCanvas.svelte';
 	import ViewerStatus from './ViewerStatus.svelte';
 	import ProcessingProgress from './ui/ProcessingProgress.svelte';
@@ -106,6 +107,7 @@
 		>
 			{#snippet page(url, index)}
 				{@const size = session.pdfLayout[index]}
+				{@const previewError = session.previewErrors.get(index)}
 				{#if url || size}
 					{@const overlay =
 						debugPreview?.pageIndex === index ? debugPreview : null}
@@ -145,9 +147,14 @@
 									{session}
 								/>
 							{/if}
-						{:else}
+						{:else if !previewError}
 							<div class="page-placeholder absolute inset-0 grid place-items-center border border-subtle bg-surface">
 								<span class="size-4 animate-spin rounded-full border border-subtle border-t-accent" aria-hidden="true"></span>
+							</div>
+						{/if}
+						{#if previewError}
+							<div class="absolute inset-x-0 top-0 bg-surface">
+								<ErrorNotice message={`Page ${index + 1} preview failed. ${previewError}`} />
 							</div>
 						{/if}
 					</div>

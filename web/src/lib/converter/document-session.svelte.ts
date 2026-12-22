@@ -1,3 +1,4 @@
+import { SvelteMap } from 'svelte/reactivity';
 import { svgBlob } from '../svg-image';
 import type { DebugRequest } from '$lib/debugger/model';
 import {
@@ -41,6 +42,7 @@ export class DocumentSession {
 	details = $state<InspectionView | null>(null);
 	colorMode = $state<ColorMode>('auto');
 	previewUrls = $state<string[]>([]);
+	readonly previewErrors = new SvelteMap<number, string>();
 	pdfLayout = $state.raw<PreviewPage[]>([]);
 	previewReports = $state<PageRenderReport[]>([]);
 	previewColorMode = $state<ColorMode>('auto');
@@ -183,6 +185,9 @@ export class DocumentSession {
 	}
 
 	setPreviewWindow(pages: ReadonlyMap<number, number>): void {
+		for (const index of this.previewErrors.keys()) {
+			if (pages.get(index) !== this.previewWindow?.get(index)) this.previewErrors.delete(index);
+		}
 		this.previewWindow = pages;
 		void this.previewQueue?.update(pages);
 	}
@@ -264,9 +269,10 @@ export class DocumentSession {
 					),
 					show: page => this.showPreview(page),
 					release: index => this.releasePreview(index),
-					fail: cause => { this.error = messageFrom(cause); }
+					fail: (index, cause) => { this.previewErrors.set(index, messageFrom(cause)); }
 				});
-				await this.previewQueue.update(this.previewWindow ?? new Map([[0, this.pdfLayout[0].width]]));
+				this.previewWindow ??= new Map([[0, this.pdfLayout[0].width]]);
+				await this.previewQueue.update(this.previewWindow);
 			} else {
 				for (let index = 0; index < pageCount; index += 1) {
 					this.status = `Rendering page ${index + 1} of ${pageCount}`;
@@ -325,6 +331,7 @@ export class DocumentSession {
 		}
 		const url = URL.createObjectURL(svgBlob(result.svg));
 		this.releasePreview(index);
+		this.previewErrors.delete(index);
 		this.previewUrls[index] = url;
 	}
 
@@ -338,6 +345,7 @@ export class DocumentSession {
 	private releasePreviews(): void {
 		this.previewQueue?.dispose();
 		this.previewQueue = undefined;
+		this.previewErrors.clear();
 		for (const url of this.previewUrls) {
 			if (url) URL.revokeObjectURL(url);
 		}

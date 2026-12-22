@@ -194,6 +194,41 @@ describe('document-scoped worker requests', () => {
 });
 
 describe('PDF preview window', () => {
+	it('clears only the recovered sheet error and keeps export failures separate', async () => {
+		const client = clientWith(vi.fn(async () => pdfSummary(3)));
+		client.renderPage = vi.fn(async index => svgResult(index));
+		const session = new DocumentSession({ createClient: () => client });
+		const stop = session.start();
+		try {
+			await session.load(file('paper.sdocx', Promise.resolve(new ArrayBuffer(1))));
+			vi.mocked(client.renderPage)
+				.mockRejectedValueOnce(new Error('First sheet failed'))
+				.mockRejectedValueOnce(new Error('Second sheet failed'));
+			const visible = new Map([[0, 2160], [1, 2160], [2, 2160]]);
+			session.setPreviewWindow(visible);
+			await vi.waitFor(() => expect(session.previewUrls[2]).toBeTruthy());
+			expect(session.error).toBe('');
+			expect(session.previewErrors.get(0)).toBe('First sheet failed');
+			expect(session.previewErrors.get(1)).toBe('Second sheet failed');
+
+			vi.mocked(client.exportPdf).mockRejectedValueOnce(new Error('Export failed'));
+			await session.downloadExport({ format: 'pdf', pageIndices: [0], pngScale: 1 });
+			const original = session.previewUrls[0];
+			vi.mocked(client.renderPage)
+				.mockResolvedValueOnce(svgResult(0))
+				.mockRejectedValueOnce(new Error('Still unavailable'));
+			session.setPreviewWindow(visible);
+			await vi.waitFor(() => expect(session.previewErrors.get(1)).toBe('Still unavailable'));
+			expect(session.previewUrls[0]).not.toBe(original);
+			expect(session.previewErrors.has(0)).toBe(false);
+			expect(session.error).toBe('Export failed');
+			session.setPreviewWindow(new Map());
+			expect(session.previewErrors.size).toBe(0);
+		} finally {
+			stop();
+		}
+	});
+
 	it('skips superseded renders and releases offscreen and replaced URLs', async () => {
 		const client = clientWith(vi.fn(async () => pdfSummary(100)));
 		const pending = deferred<SvgRenderResult>();
