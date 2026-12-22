@@ -136,12 +136,18 @@ one entry per physical output page. Ordinary exports preserve the requested
 order and repeats. Page-indexed PDF rendering errors use the output position.
 `InvalidPageIndex` identifies the requested visible index.
 
-For [retained PDF paper](pdf-paper-preservation.md), a single continuous canvas
+For [imported PDF paper](pdf-paper-preservation.md), SVG and replay embed
+the paper as a PNG below the page objects with the `render` feature.
+`RenderOptions::pdf_background_width` sets the target pixel width of the
+whole note page. It leaves the SVG viewport, text and stroke geometry unchanged.
+Use document PDF export to preserve the original PDF drawing commands.
+
+Page-list PDF exports keep one report per selected page. A single continuous canvas
 can produce several physical pages. All reports identify visible and source page
 zero. Each also carries `paper_page.index` and `paper_page.count` from the export
 plan. The browser checks that the sequence starts at zero, has no gaps or
 repeats, and contains every planned page. CLI warnings and download notices
-identify the physical PDF page. Ordinary reports omit `paper_page`.
+identify the physical PDF page. Page-list and ordinary reports omit `paper_page`.
 
 Parser inspection, document preview, export-dialog page preview and completed
 download reports have separate scopes. Preview results are guarded by document

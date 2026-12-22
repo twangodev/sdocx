@@ -39,6 +39,13 @@ function svgResult(page_index = 0): SvgRenderResult {
 	return { svg: '<svg/>', page_index, source_page_index: page_index, text_diagnostics: [], object_diagnostics: [], geometry_diagnostics: [], paint_diagnostics: [], background_diagnostics: [] };
 }
 
+function pdfSummary(pageCount: number): DocumentSummary {
+	const pages = Array.from({ length: pageCount }, () => ({
+		page: { width: 1080, height: 1397, background: { pdf_paper: [{ media_id: 0 }] } }
+	}));
+	return { pageCount, inspection: { layout: { pages } } };
+}
+
 function pdfResult(indices: number[]): PdfRenderResult {
 	return { bytes: new Uint8Array([37, 80, 68, 70]), pages: indices.map(index => ({
 		page_index: index, source_page_index: index, text_diagnostics: [], object_diagnostics: [], geometry_diagnostics: [], paint_diagnostics: [], background_diagnostics: []
@@ -186,7 +193,126 @@ describe('document-scoped worker requests', () => {
 	});
 });
 
+describe('PDF preview window', () => {
+	it('clears only the recovered sheet error and keeps export failures separate', async () => {
+		const client = clientWith(vi.fn(async () => pdfSummary(3)));
+		client.renderPage = vi.fn(async index => svgResult(index));
+		const session = new DocumentSession({ createClient: () => client });
+		const stop = session.start();
+		try {
+			await session.load(file('paper.sdocx', Promise.resolve(new ArrayBuffer(1))));
+			vi.mocked(client.renderPage)
+				.mockRejectedValueOnce(new Error('First sheet failed'))
+				.mockRejectedValueOnce(new Error('Second sheet failed'));
+			const visible = new Map([[0, 2160], [1, 2160], [2, 2160]]);
+			session.setPreviewWindow(visible);
+			await vi.waitFor(() => expect(session.previewUrls[2]).toBeTruthy());
+			expect(session.error).toBe('');
+			expect(session.previewErrors.get(0)).toBe('First sheet failed');
+			expect(session.previewErrors.get(1)).toBe('Second sheet failed');
+
+			vi.mocked(client.exportPdf).mockRejectedValueOnce(new Error('Export failed'));
+			await session.downloadExport({ format: 'pdf', pageIndices: [0], pngScale: 1 });
+			const original = session.previewUrls[0];
+			vi.mocked(client.renderPage)
+				.mockResolvedValueOnce(svgResult(0))
+				.mockRejectedValueOnce(new Error('Still unavailable'));
+			session.setPreviewWindow(visible);
+			await vi.waitFor(() => expect(session.previewErrors.get(1)).toBe('Still unavailable'));
+			expect(session.previewUrls[0]).not.toBe(original);
+			expect(session.previewErrors.has(0)).toBe(false);
+			expect(session.error).toBe('Export failed');
+			session.setPreviewWindow(new Map());
+			expect(session.previewErrors.size).toBe(0);
+		} finally {
+			stop();
+		}
+	});
+
+	it('skips superseded renders and releases offscreen and replaced URLs', async () => {
+		const client = clientWith(vi.fn(async () => pdfSummary(100)));
+		const pending = deferred<SvgRenderResult>();
+		client.renderPage = vi.fn(async index => index === 1 ? pending.promise : svgResult(index));
+		const revoke = vi.spyOn(URL, 'revokeObjectURL');
+		const session = new DocumentSession({ createClient: () => client });
+		const stop = session.start();
+		try {
+			await session.load(file('paper.sdocx', Promise.resolve(new ArrayBuffer(1))));
+			expect(client.renderPage).toHaveBeenCalledTimes(1);
+			const first = session.previewUrls[0];
+			session.setPreviewWindow(new Map([[1, 1080], [2, 1080]]));
+			session.setPreviewWindow(new Map([[99, 1080]]));
+			expect(revoke).toHaveBeenCalledWith(first);
+			expect(client.renderPage).toHaveBeenCalledTimes(2);
+			pending.resolve(svgResult(1));
+			await vi.waitFor(() => expect(session.previewUrls[99]).toBeTruthy());
+			expect(session.previewUrls.filter(Boolean)).toHaveLength(1);
+			expect(session.previewReports.map(page => page.page_index)).toEqual([0, 99]);
+			const last = session.previewUrls[99];
+			session.setPreviewWindow(new Map([[99, 2160]]));
+			await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith(last));
+			expect(session.previewReports).toHaveLength(2);
+			expect(vi.mocked(client.renderPage).mock.calls.map(([i, , , w]) => [i, w])).toEqual([
+				[0, 1080], [1, 1080], [99, 1080], [99, 2160]
+			]);
+			const replacement = session.previewUrls[99];
+			session.setPreviewWindow(new Map());
+			expect(revoke).toHaveBeenCalledWith(replacement);
+			expect(session.previewUrls.filter(Boolean)).toEqual([]);
+		} finally {
+			stop();
+		}
+	});
+
+	it('does not publish late PDF pages after a theme change or cancellation', async () => {
+		const client = clientWith(vi.fn(async () => pdfSummary(3)));
+		const pending = deferred<SvgRenderResult>();
+		client.renderPage = vi.fn(async (index, mode) =>
+			index === 1 && mode === 'auto' ? pending.promise : svgResult(index));
+		const session = new DocumentSession({ createClient: () => client });
+		const stop = session.start();
+		try {
+			await session.load(file('paper.sdocx', Promise.resolve(new ArrayBuffer(1))));
+			session.setPreviewWindow(new Map([[1, 1080]]));
+			await session.setColorMode('light');
+			const visible = session.previewUrls[1];
+			pending.resolve(svgResult(1));
+			await pending.promise;
+			expect(session.previewUrls[1]).toBe(visible);
+			const late = deferred<SvgRenderResult>();
+			vi.mocked(client.renderPage).mockReturnValueOnce(late.promise);
+			session.setPreviewWindow(new Map([[2, 1080]]));
+			session.cancel();
+			late.resolve(svgResult(2));
+			await late.promise;
+			expect(session.previewUrls).toEqual([]);
+			expect(session.previewReports).toEqual([]);
+		} finally {
+			stop();
+		}
+	});
+});
+
 describe('render report scopes', () => {
+	it('uses the requested PNG scale for PDF paper in single-page and ZIP exports', async () => {
+		const client = clientWith(vi.fn(async () => pdfSummary(2)));
+		client.renderPage = vi.fn(async index => svgResult(index));
+		vi.spyOn(files, 'svgToPng').mockResolvedValue(new Blob(['png']));
+		vi.spyOn(files, 'downloadBlob').mockImplementation(() => {});
+		const session = new DocumentSession({ createClient: () => client });
+		const stop = session.start();
+		try {
+			await session.load(file('paper.sdocx', Promise.resolve(new ArrayBuffer(1))));
+			vi.mocked(client.renderPage).mockClear();
+			await session.downloadExport({ format: 'png', pageIndices: [1], pngScale: 2 });
+			await session.downloadExport({ format: 'png', pageIndices: [0, 1], pngScale: 2 });
+			expect(vi.mocked(client.renderPage).mock.calls.map(([page, , , width]) => [page, width]))
+				.toEqual([[1, 2160], [0, 2160], [1, 2160]]);
+		} finally {
+			stop();
+		}
+	});
+
 	it('collects ZIP reports once per rendered page while reusing SVG for PNG output', async () => {
 		const client = clientWith(vi.fn(async () => ({ pageCount: 2, inspection: {} })));
 		client.renderPage = vi.fn(async index => ({ ...svgResult(index), object_diagnostics: [{ kind: 'ArchiveNotice', anchor_utf16: index }] }));
@@ -224,7 +350,7 @@ describe('render report scopes', () => {
 		for (const mode of ['dark', 'light', 'auto'] as const) {
 			session.colorMode = mode;
 			expect(await session.renderThumbnailSvg(source)).toBe('<svg/>');
-			expect(client.renderPage).toHaveBeenLastCalledWith(0, 'auto');
+			expect(client.renderPage).toHaveBeenLastCalledWith(0, 'auto', undefined, 384);
 		}
 		expect(session.previewReports).toEqual(viewerReports);
 		expect(session.exportReports).toEqual([]);

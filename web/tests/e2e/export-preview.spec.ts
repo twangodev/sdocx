@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '../fixtures/browser';
+import { test, expect, trackPreviewBlobs, type Page } from '../fixtures/browser';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { PDFDocument } from 'pdf-lib';
@@ -8,7 +8,6 @@ import { unzipSync } from 'fflate';
 
 declare global {
 	interface Window {
-		exportPreviewBlobs: Map<string, Blob>;
 		exportPreviewTest: { hold: boolean; fail: boolean; pending: (() => void)[]; delivered: number; revoked: string[] };
 		rangeValidationTest: {
 			pending: Record<string, { resolve: (indices: number[]) => void; reject: (message: string) => void }>;
@@ -18,15 +17,7 @@ declare global {
 }
 
 async function openDocument(page: Page) {
-	await page.addInitScript(() => {
-		const blobs = window.exportPreviewBlobs = new Map<string, Blob>();
-		const create = URL.createObjectURL;
-		URL.createObjectURL = blob => {
-			const url = create(blob);
-			if (blob instanceof Blob) blobs.set(url, blob);
-			return url;
-		};
-	});
+	await page.addInitScript(trackPreviewBlobs);
 	await page.route('https://rybbit.twango.dev/api/script.js', route => route.fulfill({ body: '' }));
 	await page.goto('/');
 	await page.locator('input[type=file]').setInputFiles({ name: 'preview.sdocx', mimeType: 'application/zip', buffer: pdfNote({ threePages: true }) });
@@ -37,7 +28,7 @@ async function openDocument(page: Page) {
 async function previewColor(page: Page) {
 	return page.getByRole('dialog').locator('img').evaluate(async (image: HTMLImageElement) => {
 		try {
-			const svg = await window.exportPreviewBlobs.get(image.src)?.text();
+			const svg = await window.previewBlobs.get(image.src)?.text();
 			if (!svg) return null;
 			return new DOMParser().parseFromString(svg, 'image/svg+xml').querySelector('rect')?.getAttribute('fill');
 		} catch { return null; }

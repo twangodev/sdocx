@@ -24,13 +24,26 @@ when notes are opened. Clearing site data removes saved notes; persistence is no
 backup or sync. Storage failures offer temporary viewing without claiming the
 note was saved.
 
+## Imported PDF paper
+
+When a note contains PDF paper, the viewer renders nearby sheets as you
+scroll. Hayro paints the PDF in the Rust worker. The viewer requests more
+pixels at higher zoom and keeps the handwriting in a separate SVG layer.
+Thumbnails use a small background. A 2× PNG download requests twice the
+stored page width, subject to the [render limits](../docs/pdf-paper-preservation.md).
+
+`DocumentSession.render_svg_with_pdf_width(pageIndex, colorMode, width, callback?)`
+returns the same SVG and diagnostics fields as `render_svg_detailed`. Width
+is measured in pixels across the whole note page.
+
 ## PDF export
 
 Open **Export document** to download a PDF of all pages by default. Choose
 Current page or a custom range such as `1–3, 5` for a subset. Selections are
 validated by the shared Rust parser and exported in document order. A continuous
 note with an embedded PDF background can span several pages in the downloaded
-PDF even when the viewer shows a single page.
+PDF even when the viewer shows a single page. Page-list imports keep the
+original PDF boxes, rotation and selectable text with the notes drawn on top.
 
 Multiple SVG/PNG pages download as a ZIP with original page numbers; JSON and the
 SVG + PNG + JSON bundle always include the whole document. PNG resolution

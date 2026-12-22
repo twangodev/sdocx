@@ -7,7 +7,7 @@ for (const backend of ['offscreen', 'document'] as const) {
 	for (const failure of ['construct', 'context', 'draw', 'encode', null] as const) {
 		it(`releases decoded bitmap with ${backend} canvas after ${failure ?? 'successful encoding'}`, async () => {
 			const expectedError = new Error(`${failure} failed`);
-			const bitmap = { width: 10, height: 20, close: vi.fn() };
+			const bitmap = { width: 20, height: 40, close: vi.fn() };
 			const png = new Blob(['png'], { type: 'image/png' });
 			const context = { drawImage: vi.fn(() => {
 				expect(bitmap.close).not.toHaveBeenCalled();
@@ -34,7 +34,7 @@ for (const backend of ['offscreen', 'document'] as const) {
 				if (failure === 'construct') throw expectedError;
 				return canvas;
 			}) });
-			const result = svgToPng('<svg/>', 2);
+			const result = svgToPng('<svg/>', 1);
 			if (failure) await expect(result).rejects.toThrow(failure === 'context'
 				? 'Canvas rendering is unavailable in this browser.' : expectedError);
 			else {
@@ -47,7 +47,7 @@ for (const backend of ['offscreen', 'document'] as const) {
 	}
 }
 
-it('retains the HTML image fallback and revokes its temporary URL', async () => {
+it.each([1, 2] as const)('draws the SVG at %i× and revokes its temporary URL', async (scale) => {
 	vi.stubGlobal('createImageBitmap', vi.fn().mockRejectedValue(new Error('SVG bitmap unsupported')));
 	vi.stubGlobal('OffscreenCanvas', undefined);
 	let image!: FallbackImage;
@@ -68,8 +68,9 @@ it('retains the HTML image fallback and revokes its temporary URL', async () => 
 		getContext: () => ({ drawImage }),
 		toBlob: (callback: BlobCallback) => callback(png)
 	}) });
-	await expect(svgToPng('<svg/>', 1)).resolves.toBe(png);
-	expect(drawImage).toHaveBeenCalledWith(image, 0, 0, 12, 24);
+	await expect(svgToPng('<svg/>', scale)).resolves.toBe(png);
+	expect(createImageBitmap).toHaveBeenCalledTimes(scale === 1 ? 1 : 0);
+	expect(drawImage).toHaveBeenCalledWith(image, 0, 0, 12 * scale, 24 * scale);
 	expect(revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:fallback');
 	expect(revokeUrl).toHaveBeenCalledBefore(drawImage);
 });

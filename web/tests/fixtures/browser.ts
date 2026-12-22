@@ -6,6 +6,22 @@ import { join } from 'node:path';
 export { expect } from '@playwright/test';
 export type { Locator, Page } from '@playwright/test';
 
+declare global {
+	interface Window {
+		previewBlobs: Map<string, Blob>;
+	}
+}
+
+export function trackPreviewBlobs() {
+	const blobs = window.previewBlobs = new Map<string, Blob>();
+	const create = URL.createObjectURL;
+	URL.createObjectURL = blob => {
+		const url = create(blob);
+		if (blob instanceof Blob) blobs.set(url, blob);
+		return url;
+	};
+}
+
 export const test = base.extend({
 	context: async (
 		{

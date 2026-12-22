@@ -1,3 +1,4 @@
+import { SvelteMap } from 'svelte/reactivity';
 import { svgBlob } from '../svg-image';
 import type { DebugRequest } from '$lib/debugger/model';
 import {
@@ -17,8 +18,10 @@ import {
 	type WorkerPhase
 } from './protocol';
 import { exportDetails, requiresWholeDocument, type ExportRequest } from './export-options';
-import { toInspectionView, type InspectionView } from './view-model';
+import { pdfPreviewLayout, toInspectionView, type InspectionView, type PreviewPage } from './view-model';
+import { THUMBNAIL_EDGE } from '../library/thumbnail';
 import { pageReport } from './render-reports';
+import { PdfPreviewQueue } from './pdf-preview-queue';
 import { pendingProgress, type ProcessingProgress, type WorkListener } from './progress';
 
 export interface RenderedPage {
@@ -39,6 +42,8 @@ export class DocumentSession {
 	details = $state<InspectionView | null>(null);
 	colorMode = $state<ColorMode>('auto');
 	previewUrls = $state<string[]>([]);
+	readonly previewErrors = new SvelteMap<number, string>();
+	pdfLayout = $state.raw<PreviewPage[]>([]);
 	previewReports = $state<PageRenderReport[]>([]);
 	previewColorMode = $state<ColorMode>('auto');
 	exportReports = $state<PageRenderReport[]>([]);
@@ -56,6 +61,8 @@ export class DocumentSession {
 	private client: ConverterClientPort | undefined;
 	private documentGeneration = 0;
 	private previewGeneration = 0;
+	private previewQueue?: PdfPreviewQueue;
+	private previewWindow?: ReadonlyMap<number, number>;
 	private readonly onResetView?: () => void;
 	private readonly onPageRendered?: (page: RenderedPage) => void;
 	private readonly createClient: (onProgress: ProgressListener) => ConverterClientPort;
@@ -126,6 +133,7 @@ export class DocumentSession {
 			const nextSummary = await this.requireClient().load(bytes, generation);
 			if (!this.isCurrentDocument(generation)) return;
 			this.summary = nextSummary;
+			this.pdfLayout = pdfPreviewLayout(nextSummary.inspection, nextSummary.pageCount);
 			this.details = toInspectionView(nextSummary.inspection);
 			this.status = `${nextSummary.pageCount} ${nextSummary.pageCount === 1 ? 'page' : 'pages'} ready`;
 			this.phase = 'ready';
@@ -176,9 +184,17 @@ export class DocumentSession {
 		await this.renderPreviews();
 	}
 
+	setPreviewWindow(pages: ReadonlyMap<number, number>): void {
+		for (const index of this.previewErrors.keys()) {
+			if (pages.get(index) !== this.previewWindow?.get(index)) this.previewErrors.delete(index);
+		}
+		this.previewWindow = pages;
+		void this.previewQueue?.update(pages);
+	}
+
 	async renderThumbnailSvg(file: File): Promise<string> {
 		if (this.activeFile !== file) throw new Error('Document replaced.');
-		const result = await this.renderCurrentPage(0, 'auto');
+		const result = await this.requestCurrentDocument(client => client.renderPage(0, 'auto', undefined, THUMBNAIL_EDGE));
 		return result.svg;
 	}
 
@@ -218,7 +234,7 @@ export class DocumentSession {
 		this.exportColorMode = colorMode;
 		await this.withExport(isCurrent, async () => {
 			const { blob, reports } = await buildDocumentExport({
-				client, format, pngScale, indices, pageCount, colorMode, stem, sourceName,
+				client, format, pngScale, indices, pageCount, colorMode, stem, sourceName, pdfLayout: this.pdfLayout,
 				assertCurrent, onProgress,
 				onStatus: (status) => { this.exportProgress = status; },
 				onWork: (progress) => { this.exportWork = progress; }
@@ -237,7 +253,6 @@ export class DocumentSession {
 		const onProgress = forwardProgressWhile(isCurrent, (progress) => { this.progress = progress; });
 		const pageCount = this.summary.pageCount;
 		const colorMode = this.colorMode;
-		const file = this.activeFile;
 		this.rendering = true;
 		this.phase = 'rendering';
 		this.progress = pendingProgress('preparing');
@@ -247,17 +262,26 @@ export class DocumentSession {
 		this.previewReports = [];
 		this.previewColorMode = colorMode;
 		try {
-			for (let index = 0; index < pageCount; index += 1) {
-				this.status = `Rendering page ${index + 1} of ${pageCount}`;
-				const result = await this.requireClient().renderPage(index, colorMode, onProgress);
-				if (!isCurrent()) return;
-				this.previewReports = [...this.previewReports, pageReport(result)];
-				if (file) this.onPageRendered?.({ file, pageIndex: index, svg: result.svg });
-				const url = URL.createObjectURL(svgBlob(result.svg));
-				this.previewUrls[index] = url;
-				this.previewUrls = [...this.previewUrls];
+			if (this.pdfLayout.length) {
+				this.previewQueue = new PdfPreviewQueue({
+					render: (index, width) => this.requireClient().renderPage(
+						index, colorMode, this.rendering ? onProgress : undefined, width
+					),
+					show: page => this.showPreview(page),
+					release: index => this.releasePreview(index),
+					fail: (index, cause) => { this.previewErrors.set(index, messageFrom(cause)); }
+				});
+				this.previewWindow ??= new Map([[0, this.pdfLayout[0].width]]);
+				await this.previewQueue.update(this.previewWindow);
+			} else {
+				for (let index = 0; index < pageCount; index += 1) {
+					this.status = `Rendering page ${index + 1} of ${pageCount}`;
+					const result = await this.requireClient().renderPage(index, colorMode, onProgress);
+					if (!isCurrent()) return;
+					this.showPreview(result);
+				}
 			}
-			this.status = `${pageCount} ${pageCount === 1 ? 'page' : 'pages'} rendered locally`;
+			if (isCurrent()) this.status = `${pageCount} ${pageCount === 1 ? 'page' : 'pages'} ready`;
 		} catch (cause) {
 			if (isCurrent()) this.error = messageFrom(cause);
 		} finally {
@@ -271,6 +295,7 @@ export class DocumentSession {
 
 	private resetWork(): void {
 		this.previewGeneration += 1;
+		this.previewWindow = undefined;
 		this.parsing = false;
 		this.rendering = false;
 		this.exporting = false;
@@ -287,11 +312,40 @@ export class DocumentSession {
 		this.exportReports = [];
 		this.activeFile = null;
 		this.summary = null;
+		this.pdfLayout = [];
 		this.details = null;
 		this.onResetView?.();
 	}
 
+	private showPreview(result: SvgRenderResult): void {
+		const index = result.page_index;
+		const report = pageReport(result);
+		const existing = this.previewQueue
+			? this.previewReports.findIndex(item => item.page_index === index)
+			: -1;
+		if (existing < 0) {
+			this.previewReports.push(report);
+			if (this.activeFile) this.onPageRendered?.({ file: this.activeFile, pageIndex: index, svg: result.svg });
+		} else {
+			this.previewReports[existing] = report;
+		}
+		const url = URL.createObjectURL(svgBlob(result.svg));
+		this.releasePreview(index);
+		this.previewErrors.delete(index);
+		this.previewUrls[index] = url;
+	}
+
+	private releasePreview(index: number): void {
+		const url = this.previewUrls[index];
+		if (!url) return;
+		URL.revokeObjectURL(url);
+		this.previewUrls[index] = '';
+	}
+
 	private releasePreviews(): void {
+		this.previewQueue?.dispose();
+		this.previewQueue = undefined;
+		this.previewErrors.clear();
 		for (const url of this.previewUrls) {
 			if (url) URL.revokeObjectURL(url);
 		}

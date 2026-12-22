@@ -91,7 +91,7 @@ impl DocumentSession {
         page_index: usize,
         color_mode: &str,
     ) -> Result<String, JsError> {
-        self.render_svg_output(page_index, color_mode, Some(2), None)
+        self.render_svg_with_options(page_index, &render_options(color_mode, Some(2))?, None)
             .map(|output| output.svg)
     }
 
@@ -102,6 +102,20 @@ impl DocumentSession {
         color_mode: &str,
     ) -> Result<JsValue, JsError> {
         self.render_svg_details(page_index, color_mode, None)
+    }
+
+    /// Rasterize PDF paper for a target page width without scaling the SVG ink.
+    #[cfg(target_arch = "wasm32")]
+    pub fn render_svg_with_pdf_width(
+        &self,
+        page_index: usize,
+        color_mode: &str,
+        width: u32,
+        callback: Option<js_sys::Function>,
+    ) -> Result<JsValue, JsError> {
+        let page =
+            self.render_svg_output(page_index, color_mode, Some(width), callback.as_ref())?;
+        serialize_for_js(&render_output::SvgOutput::new(page_index, page))
     }
 
     /// Add a TTF/OTF font for preview, replay, and PDF export.
@@ -254,18 +268,28 @@ impl DocumentSession {
         &self,
         page_index: usize,
         color_mode: &str,
-        marker2_output_scale: Option<u32>,
+        pdf_background_width: Option<u32>,
+        callback: Option<&js_sys::Function>,
+    ) -> Result<sdocx::RenderedPage, JsError> {
+        let mut options = render_options(color_mode, None)?;
+        options.pdf_background_width = pdf_background_width;
+        self.render_svg_with_options(page_index, &options, callback)
+    }
+
+    fn render_svg_with_options(
+        &self,
+        page_index: usize,
+        options: &sdocx::RenderOptions,
         callback: Option<&js_sys::Function>,
     ) -> Result<sdocx::RenderedPage, JsError> {
         let active = self.active()?;
-        let options = render_options(color_mode, marker2_output_scale)?;
         active
             .borrow_render_cache()?
             .render_layout_page_svg_with_progress(
                 &active.parsed.document,
                 &active.layout,
                 page_index,
-                &options,
+                options,
                 &active.fonts,
                 &mut progress::observer(callback),
             )
@@ -736,6 +760,40 @@ mod tests {
             cold_session.render_pdf_pages(&[2, 0, 2], "light").unwrap(),
             warm_pdf
         );
+    }
+
+    #[test]
+    fn switching_pdf_preview_sizes_keeps_the_session_page_and_export_geometry() {
+        let session = DocumentSession::new(include_bytes!(
+            "../../sdocx-cli/tests/fixtures/retained-paper.sdocx"
+        ))
+        .unwrap();
+        let active = session.active().unwrap();
+        let page = &active.layout.pages[0].page;
+        let original = session.render_pdf(Some(0), "light").unwrap();
+        for width in [192, 384, 192] {
+            let rendered = session
+                .render_svg_output(0, "light", Some(width), None)
+                .unwrap();
+            assert_eq!((rendered.width, rendered.height), (page.width, page.height));
+            assert!(rendered.background_diagnostics.is_empty());
+            let backgrounds = rendered
+                .svg
+                .split("data:image/png;base64,")
+                .skip(1)
+                .map(|image| {
+                    let header = base64::engine::general_purpose::STANDARD
+                        .decode(&image[..32])
+                        .unwrap();
+                    u32::from_be_bytes(header[16..20].try_into().unwrap())
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                backgrounds,
+                vec![width; page.background.pdf_paper.as_ref().unwrap().len()]
+            );
+        }
+        assert_eq!(session.render_pdf(Some(0), "light").unwrap(), original);
     }
 
     #[test]

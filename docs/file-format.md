@@ -370,12 +370,21 @@ Confirmed flexible page field-mask meanings from the Java writer:
 | 5 | `0x000020` | background ARGB color |
 | 6 | `0x000040` | background width |
 | 7 | `0x000080` | background rotation |
-| 8 | `0x000100` | PDF records: IDs plus a four-value rectangle |
+| 8 | `0x000100` | PDF placement count (`u16`) followed by 24 bytes per placement |
 | 9 | `0x000200` | template type |
 | 10 | `0x000400` | 49-byte canvas-cache metadata records |
 | 11 | `0x000800` | imported-data height |
 | 12 | `0x001000` | deprecated/unknown `u32` |
 | 18 | `0x040000` | [page-owned custom-object list](#page-custom-object-list) |
+
+Each bit-8 placement starts with an `i32` media binding and a zero-based
+`i32` PDF page index. The next four values are left, top, right and bottom
+in note coordinates. Page format 2034 and later stores `i32` coordinates.
+Earlier versions use `f32`. The decoder preserves the raw coordinate bytes
+when the format version is unknown. The media manifest resolves the binding
+to the PDF in `media/`. A value of `-1000` identifies external paper, as seen
+in the embedded note inside Samsung's Notes-compatible PDF export.
+See [PDF paper](pdf-paper-preservation.md) for placement and export behavior.
 
 Bit 10 is `CanvasCacheData`, confirmed by native
 `WPageLoadHandler::LoadHeader_CanvasCacheData`, `0xd3b44`, and the Java

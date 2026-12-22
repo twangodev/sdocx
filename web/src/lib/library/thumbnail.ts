@@ -1,10 +1,12 @@
 import { canvasToPng, loadImage, svgBlob } from '../svg-image';
 
+export const THUMBNAIL_EDGE = 384;
+
 export async function createThumbnail(svg: string): Promise<Blob> {
 	const url = URL.createObjectURL(svgBlob(svg));
 	try {
 		const image = await loadImage(url, 'Unable to render thumbnail.');
-		const scale = Math.min(1, 384 / Math.max(image.naturalWidth, image.naturalHeight));
+		const scale = Math.min(1, THUMBNAIL_EDGE / Math.max(image.naturalWidth, image.naturalHeight));
 		const canvas = document.createElement('canvas');
 		canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
 		canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));

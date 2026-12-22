@@ -1,8 +1,9 @@
-# PDF paper preservation constraints
+# Imported PDF paper
 
-Preserving PDF-backed paper includes its original vector paths, text operators,
-font resources and placement. A source PDF can also contain images; keeping
-those original resources does not introduce new rasterization.
+An imported note stores PDF pages as background placements. The CLI and
+browser draw each PDF page with Hayro for preview, SVG and PNG. Document PDF
+export keeps the original PDF drawing commands, text and images and places
+the note objects on top. Both routes use the saved note coordinates.
 
 ## Recovered contracts and codebase consequences
 
@@ -16,55 +17,85 @@ those original resources does not introduce new rasterization.
 | Preview, list export and continuous export have different selection and scaling paths. | Preview bitmap behavior does not define vector-export geometry or output-page topology. |
 | Native Standard export imports source PDF pages before painting note overlays. | Source content can remain in its PDF resource graph instead of being reshaped through the note's SVG text pipeline. |
 
-## Current Rust boundaries
+## Saved pages and visible pages
 
-The [page decoder](../crates/sdocx/src/decode/page.rs) retains all ordered signed records
-and version-dependent rectangles in `PageBackground.pdf_paper`, independently of
-raw `template_type`. `PageTemplateSource::CustomPdf` remains a first-record
-compatibility summary. Document metadata retains modern manifest bindings and
-uncompressed `media/` source bytes, including opaque PDFs. Source resolution does
-not open a PDF or certify its indices. Structural offsets require matching original
-page bytes, retained by opt-in detailed parsing or supplied separately.
+The [decoder](../crates/sdocx/src/decode/page.rs) retains the ordered
+[bit-8 records](file-format.md) in `PageBackground.pdf_paper`. The
+`CustomPdf` template summarizes the first record. The separate template
+type can be absent. The renderer resolves each signed media ID through the
+manifest and uses the record's zero-based PDF page index. The document owns
+the source bytes once, even if several sheets reference the same file.
 
-`PageBackground` participates in
-[trailing compatibility-page equality](../crates/sdocx/src/layout.rs). Complete
-saved paper identity therefore affects visible-page selection, not just paint.
-Its existing equality is exact; older floating rectangle encodings also have
-bit-level identity and invalid-value concerns. The native loader's filtering of
-bad bindings is distinct from preserving original saved records for inspection.
+The [layout](../crates/sdocx/src/layout.rs) keeps the stored records available
+for inspection. The page-list calibration has five stored pages and four
+visible sheets. Its last page is empty and resets to the document's default
+size and paper after a full-page PDF. The layout checks the saved flow height,
+padding, width, background and absence of body content before hiding that
+sheet. The ordinary trailing-page rule still compares saved backgrounds
+exactly, including the original bits of legacy floating-point rectangles.
 
-Layout pages clone the page model, while document resources are separate.
-Resource references carry placement identity without copying the PDF bytes into
-every page. Replay's background request uses the same Rust page renderer after
-removing strokes; there is no separate JavaScript placement implementation.
-The body-text preparation cache is not a paper-rendering cache. A source asset
-index alone does not identify immutable bytes when public document assets can
-be replaced.
+## Preview, replay and image export
 
-Ordinary PDF export consumes an SVG carrier plus retained Rust text operations.
-The bounded continuous-paper route instead renders canvas-free note scenes and
-grafts them over preserved source pages; see the supported class and remaining
-gaps in [rendering support](rendering-support.md). Source resources stay separate
-from the `FontBook` used to measure note text. SVG previews still report omitted
-paper through `UnsupportedPageTemplate`; unsupported PDF cases fail explicitly.
+The Rust feature `render` includes the [Hayro renderer](../crates/sdocx/src/render/pdf_background/raster.rs).
+The CLI and WASM packages enable it through `pdf`. Each valid record
+produces one embedded PNG at the saved rectangle, in record order. Hayro
+applies the effective crop and page rotation. The SVG renderer draws ink,
+text and objects above the paper. The debugger uses the same background for
+replay. The PDF image retains its colors under the viewer's dark theme.
 
-## Source placement and export limits
+`RenderOptions::pdf_background_width` sets the target width across the whole
+note page in pixels. The default is one pixel per note unit. A raster has a
+4,096-pixel edge limit. Placements on a single note page share an 8,388,608-pixel
+budget. These limits govern output resolution. PDF parsing and decoded source
+assets can require additional memory.
 
-The continuous-paper route admits contiguous, top-aligned, full-width integer
-paper records. It preserves supported source CropBox origins and quarter-turn
-rotations. The source UserUnit must be one. When several source PDFs contribute
-pages, each catalog must contain only its page tree. Repeated indices and page
-reordering are allowed. Unsupported document-level structure or unsupported
-body and ink geometry can make the export fail.
+`DocumentTextCache` keeps one parsed PDF and up to eight recent PNGs totaling
+at most 16 MiB. A hit requires the same source bytes, page index and output
+dimensions. `clear()` releases both paper and text data. The web viewer also
+releases offscreen preview URLs and requests sharper paper after zooming.
 
-Imported pages retain their physical boxes. Continuation pages use the native
-600-point width and integer-truncated height. The
-`PdfOptions::pdf_paper_fixed_axis_size` option normalizes saved page and stroke
-geometry. Original PDF boxes and body coordinates remain in their respective
-coordinate systems. The [admission checks](../crates/sdocx/src/pdf/paper/admission.rs)
-determine eligibility. The [paper planner](../crates/sdocx/src/pdf/paper/plan.rs)
-maps accepted records to output pages.
+Missing or ambiguous bindings, an external source such as `-1000`, unreadable
+PDFs, invalid page indices and unusable rectangles leave their placements
+empty. `BackgroundDiagnostic::PdfPaperOmitted` counts those placements. Other
+valid placements and the note objects still draw.
 
-SVG lacks a general representation for imported PDF text, shading and page
-resources. Source PDFs are preserved by the document PDF route. SVG previews
-report omitted paper through the template diagnostic.
+## Document PDF export
+
+The `pdf` feature adds source-preserving export. Use
+`render_document_pdf` or the layout PDF APIs for this route. Converting an
+already rendered SVG to PDF retains its embedded raster. That conversion
+rejects pages with omitted-paper diagnostics.
+
+[Page-list export](../crates/sdocx/src/pdf/paper/page_list.rs) accepts one
+modern integer placement covering each imported sheet. The width-scaled
+source height must match the note height to within one note unit. Ordinary
+pages can appear between imports. Selections can repeat or reorder pages,
+and reports retain the original visible indices. The exporter draws each
+imported sheet's objects on a transparent page, then places that overlay
+in the source CropBox using the inverse of the page's display transform.
+The original MediaBox, CropBox and quarter-turn rotation survive. DPI sets
+the size of ordinary pages. Imported sheets keep their original physical size.
+
+The [continuous canvas route](../crates/sdocx/src/pdf/paper/plan.rs) handles
+contiguous, top-aligned, full-width integer records on a single portrait
+canvas. It can split a canvas across multiple physical pages. Continuations
+use a 600-point width and integer-truncated height. The optional
+`PdfOptions::pdf_paper_fixed_axis_size` normalizes continuous page and stroke
+geometry. Page-list sheets require their stored width.
+
+Both routes use the same [source checks](../crates/sdocx/src/pdf/paper/admission.rs).
+The source UserUnit must be one. Combining multiple source documents requires
+page-tree-only catalogs. If the selected paper cannot be preserved, export
+returns an error. This produces a standard PDF without Samsung's editable
+Notes-compatible payload.
+
+## Calibration
+
+The [browser tests](../web/tests/e2e/pdf-import.spec.ts) use the
+[PDF import fixtures](https://huggingface.co/datasets/twangodev/sdocx-compatibility/tree/main/pdf-import).
+The four sheets cover portrait, landscape, 90° rotation and an offset crop.
+The tests compare printed color samples, 20 pen dots and four handwritten
+numbers against Samsung's exports. They also check the preserved source
+content streams and page boxes, ordered selection, zoom and 2× PNG downloads.
+These measurements cover this sample. They do not establish identical
+rendering across PDF readers or Samsung Notes versions.

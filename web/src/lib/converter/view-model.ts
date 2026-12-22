@@ -10,6 +10,27 @@ function array(value: unknown): unknown[] {
 	return Array.isArray(value) ? value : [];
 }
 
+export interface PreviewPage {
+	width: number;
+	height: number;
+	hasPdf: boolean;
+}
+
+export function pdfPreviewLayout(inspection: unknown, pageCount: number): PreviewPage[] {
+	const pages = array(record(record(inspection)?.layout)?.pages);
+	if (pages.length !== pageCount) return [];
+	const sizes: PreviewPage[] = [];
+	for (const entry of pages) {
+		const page = record(record(entry)?.page);
+		const width = page?.width, height = page?.height;
+		if (typeof width !== 'number' || !Number.isSafeInteger(width) || width <= 0 ||
+			typeof height !== 'number' || !Number.isSafeInteger(height) || height <= 0) return [];
+		const hasPdf = array(record(page?.background)?.pdf_paper).length > 0;
+		sizes.push({ width, height, hasPdf });
+	}
+	return sizes.some(page => page.hasPdf) ? sizes : [];
+}
+
 function textFromRichText(value: unknown): string | undefined {
 	const object = record(value);
 	return typeof object?.text === 'string' && object.text.trim() ? object.text.trim() : undefined;

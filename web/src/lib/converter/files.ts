@@ -28,7 +28,14 @@ export function downloadBlob(blob: Blob, filename: string): void {
 	}
 }
 
-async function imageFromBlob(blob: Blob): Promise<HTMLImageElement> {
+async function pngSource(blob: Blob, scale: 1 | 2): Promise<ImageBitmap | HTMLImageElement> {
+	if (scale === 1 && typeof createImageBitmap === 'function') {
+		try {
+			return await createImageBitmap(blob);
+		} catch {
+			// Some browsers decode SVG only through HTMLImageElement.
+		}
+	}
 	const url = URL.createObjectURL(blob);
 	try {
 		return await loadImage(url, 'The SVG page could not be rasterized.');
@@ -38,13 +45,7 @@ async function imageFromBlob(blob: Blob): Promise<HTMLImageElement> {
 }
 
 export async function svgToPng(svg: string, scale: 1 | 2): Promise<Blob> {
-	const blob = svgBlob(svg);
-	let source: ImageBitmap | HTMLImageElement;
-	try {
-		source = await createImageBitmap(blob);
-	} catch {
-		source = await imageFromBlob(blob);
-	}
+	const source = await pngSource(svgBlob(svg), scale);
 
 	try {
 		const width = Math.max(1, Math.round(source.width * scale));
