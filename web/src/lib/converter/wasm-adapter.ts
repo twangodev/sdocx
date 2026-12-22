@@ -1,5 +1,5 @@
 import type { DebugRequest } from '$lib/debugger/model';
-import type { ColorMode, DocumentSummary, PdfRenderResult, SvgRenderResult } from './protocol';
+import type { ColorMode, DocumentSummary, PdfRenderTarget, PdfRenderResult, SvgRenderResult } from './protocol';
 import { validatePdfResult, validateSvgResult } from './render-reports';
 import { readNativeProgress, type WorkListener } from './progress';
 
@@ -12,6 +12,7 @@ interface WasmDocumentSession {
 	resolve_pages(selection: string): Uint32Array;
 	render_pdf_pages_detailed?(pageIndices: Uint32Array, colorMode: ColorMode): unknown;
 	render_svg_detailed?(pageIndex: number, colorMode: ColorMode): unknown;
+	render_svg_viewport?(pageIndex: number, colorMode: ColorMode, pageWidth: number, edges: Uint32Array, onProgress?: NativeProgressCallback): unknown;
 	render_svg_with_pdf_width?(pageIndex: number, colorMode: ColorMode, width: number, onProgress?: NativeProgressCallback): unknown;
 	dispose?: () => void;
 	render_svg_detailed_with_progress?: (pageIndex: number, colorMode: ColorMode, onProgress: NativeProgressCallback) => unknown;
@@ -107,12 +108,17 @@ export class BrowserDocumentSession {
 		return normalizeInspection(callOrRead(this.inner.inspection, this.inner));
 	}
 
-	renderPage(pageIndex: number, colorMode: ColorMode, onProgress?: WorkListener, pdfBackgroundWidth?: number): SvgRenderResult {
+	renderPage(pageIndex: number, colorMode: ColorMode, onProgress?: WorkListener, pdfTarget?: PdfRenderTarget): SvgRenderResult {
 		this.assertActive();
-		if (pdfBackgroundWidth !== undefined) {
-			const render = requireWasmMethod(this.inner.render_svg_with_pdf_width, 'PDF background sizing');
+		if (pdfTarget !== undefined) {
 			const callback = onProgress && nativeProgressCallback(onProgress);
-			return validateSvgResult(render.call(this.inner, pageIndex, colorMode, pdfBackgroundWidth, callback), pageIndex);
+			if (typeof pdfTarget === 'object') {
+				const render = requireWasmMethod(this.inner.render_svg_viewport, 'PDF viewport rendering');
+				const { pageWidth, edges } = pdfTarget;
+				return validateSvgResult(render.call(this.inner, pageIndex, colorMode, pageWidth, Uint32Array.from(edges), callback), pageIndex);
+			}
+			const render = requireWasmMethod(this.inner.render_svg_with_pdf_width, 'PDF background sizing');
+			return validateSvgResult(render.call(this.inner, pageIndex, colorMode, pdfTarget, callback), pageIndex);
 		}
 		const result = onProgress
 			? requireWasmMethod(this.inner.render_svg_detailed_with_progress, 'live progress').call(

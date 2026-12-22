@@ -67,11 +67,18 @@ export interface DocumentSummary {
 	inspection: unknown;
 }
 
+export interface PdfViewport {
+	pageWidth: number;
+	edges: readonly [number, number, number, number];
+}
+
+export type PdfRenderTarget = number | PdfViewport;
+
 export type ConverterRequestPayload =
 	| { type: 'load'; bytes: ArrayBuffer }
 	| { type: 'inspect' }
 	| { type: 'debug'; request: DebugRequest }
-	| { type: 'renderPage'; pageIndex: number; colorMode: ColorMode; pdfBackgroundWidth?: number }
+	| { type: 'renderPage'; pageIndex: number; colorMode: ColorMode; pdfTarget?: PdfRenderTarget }
 	| { type: 'exportPdf'; pageIndices: number[]; colorMode: ColorMode }
 	| { type: 'resolvePages'; selection: string }
 	| { type: 'exportJson' }

@@ -25,7 +25,7 @@ it('reports an empty window when the final sheet leaves and resumes on reentry',
 	const page = { dataset: { pdfPreview: '0' }, clientWidth: 800 } as unknown as HTMLElement;
 	const surface = { querySelectorAll: () => [page] } as unknown as HTMLElement;
 	const update = vi.fn();
-	const stop = observePdfPages({} as HTMLElement, surface, [
+	const stop = observePdfPages(new EventTarget() as HTMLElement, surface, [
 		{ hasPdf: true, width: 1080, height: 1397 }
 	], update);
 	intersect([{ target: page, isIntersecting: true }]);

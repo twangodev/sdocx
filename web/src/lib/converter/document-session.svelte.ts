@@ -14,6 +14,7 @@ import {
 	type ColorMode,
 	type DocumentSummary,
 	type PageRenderReport,
+	type PdfRenderTarget,
 	type SvgRenderResult,
 	type WorkerPhase
 } from './protocol';
@@ -21,7 +22,7 @@ import { exportDetails, requiresWholeDocument, type ExportRequest } from './expo
 import { pdfPreviewLayout, toInspectionView, type InspectionView, type PreviewPage } from './view-model';
 import { THUMBNAIL_EDGE } from '../library/thumbnail';
 import { pageReport } from './render-reports';
-import { PdfPreviewQueue } from './pdf-preview-queue';
+import { PdfPreviewQueue, samePdfTarget } from './pdf-preview-queue';
 import { pendingProgress, type ProcessingProgress, type WorkListener } from './progress';
 
 export interface RenderedPage {
@@ -62,7 +63,7 @@ export class DocumentSession {
 	private documentGeneration = 0;
 	private previewGeneration = 0;
 	private previewQueue?: PdfPreviewQueue;
-	private previewWindow?: ReadonlyMap<number, number>;
+	private previewWindow?: ReadonlyMap<number, PdfRenderTarget>;
 	private readonly onResetView?: () => void;
 	private readonly onPageRendered?: (page: RenderedPage) => void;
 	private readonly createClient: (onProgress: ProgressListener) => ConverterClientPort;
@@ -184,9 +185,9 @@ export class DocumentSession {
 		await this.renderPreviews();
 	}
 
-	setPreviewWindow(pages: ReadonlyMap<number, number>): void {
+	setPreviewWindow(pages: ReadonlyMap<number, PdfRenderTarget>): void {
 		for (const index of this.previewErrors.keys()) {
-			if (pages.get(index) !== this.previewWindow?.get(index)) this.previewErrors.delete(index);
+			if (!samePdfTarget(pages.get(index), this.previewWindow?.get(index))) this.previewErrors.delete(index);
 		}
 		this.previewWindow = pages;
 		void this.previewQueue?.update(pages);
@@ -264,8 +265,8 @@ export class DocumentSession {
 		try {
 			if (this.pdfLayout.length) {
 				this.previewQueue = new PdfPreviewQueue({
-					render: (index, width) => this.requireClient().renderPage(
-						index, colorMode, this.rendering ? onProgress : undefined, width
+					render: (index, target) => this.requireClient().renderPage(
+						index, colorMode, this.rendering ? onProgress : undefined, target
 					),
 					show: page => this.showPreview(page),
 					release: index => this.releasePreview(index),

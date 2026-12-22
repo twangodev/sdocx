@@ -50,10 +50,25 @@ note page in pixels. The default is one pixel per note unit. A raster has a
 budget. These limits govern output resolution. PDF parsing and decoded source
 assets can require additional memory.
 
-`DocumentTextCache` keeps one parsed PDF and up to eight recent PNGs totaling
-at most 16 MiB. A hit requires the same source bytes, page index and output
-dimensions. `clear()` releases both paper and text data. The web viewer also
-releases offscreen preview URLs and requests sharper paper after zooming.
+`DocumentTextCache` keeps one parsed PDF and a 16 MiB cache of at most 40
+PNG regions, including at most eight whole pages. The cache key includes
+the source bytes, PDF page index, full resolution, pixel origin and region
+size. `clear()` releases both paper and text data.
+
+For high zoom, `DocumentTextCache::prepare_pdf_preview` prepares the vector
+scene with a whole-sheet image under the ink. `PdfPagePreview::render` takes
+a `PdfViewport` in output pixels. The [tile planner](../crates/sdocx/src/render/pdf_background/tiles.rs)
+intersects that viewport with each placement. Hayro paints directly into
+512-pixel tiles with one pixel of overlap at each interior edge. Tiles use
+the same crop, rotation, placement and cache code as full SVG images. Each
+placement's tiles follow its base image in the SVG, so later backgrounds
+and all note objects still paint over it.
+
+Each refresh has a separate 8,388,608-pixel limit and up to 32 tiles. The
+planner reduces resolution to fit that budget. If more than 32 placements
+intersect the viewport, the whole-sheet images remain visible. The browser
+worker keeps one prepared scene and reuses its ink across pans. The viewer
+releases offscreen preview URLs. Downloads do not include viewport tiles.
 
 Missing or ambiguous bindings, an external source such as `-1000`, unreadable
 PDFs, invalid page indices and unusable rectangles leave their placements
