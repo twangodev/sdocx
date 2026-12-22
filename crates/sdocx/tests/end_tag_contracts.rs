@@ -11,10 +11,14 @@ use sdocx::{
 use support::binary_records::utf16;
 
 fn fields() -> Vec<Vec<u8>> {
+    fields_with_core_times(-102, 101)
+}
+
+fn fields_with_core_times(created: i64, modified: i64) -> Vec<Vec<u8>> {
     let core = [
         5500_u32.to_le_bytes().to_vec(),
         utf16("N🖊"),
-        101_i64.to_le_bytes().to_vec(),
+        modified.to_le_bytes().to_vec(),
         0x102_u32.to_le_bytes().to_vec(),
         utf16("cover.png"),
         1080_u32.to_le_bytes().to_vec(),
@@ -24,7 +28,7 @@ fn fields() -> Vec<Vec<u8>> {
         4_i32.to_le_bytes().to_vec(),
         utf16("45.37"),
         4000_u32.to_le_bytes().to_vec(),
-        (-102_i64).to_le_bytes().to_vec(),
+        created.to_le_bytes().to_vec(),
         (-1_i32).to_le_bytes().to_vec(),
         2_u16.to_le_bytes().to_vec(),
     ]
@@ -142,6 +146,38 @@ fn decodes_variable_strings_and_distinct_raw_and_display_timestamps() {
     );
     assert_eq!(parsed.end_tag.unwrap().created_time, -102);
     assert_eq!(parsed.end_tag_source, Some(EndTagSource::ArchiveEntry));
+}
+
+#[test]
+fn document_times_use_milliseconds_without_changing_the_stored_tag() {
+    let mut groups = fields_with_core_times(1_797_962_400_123_456, 1_797_962_500_789_012);
+    let parsed = parse_bytes_detailed(&archive(&record(&groups[..1]))).unwrap();
+    assert_eq!(parsed.document.metadata.created_ms, Some(1_797_962_400_123));
+    assert_eq!(
+        parsed.document.metadata.modified_ms,
+        Some(1_797_962_500_789)
+    );
+    let tag = parsed.end_tag.unwrap();
+    assert_eq!(tag.created_time, 1_797_962_400_123_456);
+    assert_eq!(tag.modified_time, 1_797_962_500_789_012);
+
+    for (created, modified) in [
+        (1_797_962_400_100_999_i64, 1_797_962_500_800_i64),
+        (1_797_962_400_100, 1_797_962_500_800_001),
+    ] {
+        groups[5] = [created.to_le_bytes(), modified.to_le_bytes()].concat();
+        let parsed = parse_bytes_detailed(&archive(&record(&groups))).unwrap();
+        assert_eq!(parsed.document.metadata.created_ms, Some(1_797_962_400_100));
+        assert_eq!(
+            parsed.document.metadata.modified_ms,
+            Some(1_797_962_500_800)
+        );
+        let display = parsed.end_tag.unwrap().display_timestamps.unwrap();
+        assert_eq!(
+            (display.created_time, display.modified_time),
+            (created, modified)
+        );
+    }
 }
 
 #[test]
