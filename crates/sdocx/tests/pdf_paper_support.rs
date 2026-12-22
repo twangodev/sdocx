@@ -919,9 +919,7 @@ fn page_list_uses_the_saved_sheet_for_non_unit_pdf_coordinates() {
     assert!(page_has_crossing_stroke(&pdf, 1));
 }
 
-#[test]
-fn page_list_keeps_the_largest_compatible_set_of_source_catalogs() {
-    let mut note = mixed_page_list();
+fn append_independent_sheet(note: &mut Document, data: Vec<u8>) {
     let mut second = note.pages[0].clone();
     second.uuid = "second".into();
     second.background.pdf_paper.as_mut().unwrap()[0].media_id = 43;
@@ -930,6 +928,158 @@ fn page_list_keeps_the_largest_compatible_set_of_source_catalogs() {
         (42, "paper.pdf"),
         (43, "second.pdf"),
     ]));
+    note.metadata.archive_resources.push(ArchiveResource {
+        name: "media/second.pdf".into(),
+        archive_id: None,
+        content: ArchiveResourceContent::Opaque { data },
+    });
+}
+
+fn linked_page_list(link: impl FnOnce(&mut PdfDocument, ObjectId, ObjectId)) -> Document {
+    let mut note = mixed_page_list();
+    let mut source = PdfDocument::load_mem(&source_pdf_pages(0, 1, &[[612., 612.]; 3])).unwrap();
+    let pages = source.get_pages();
+    link(&mut source, pages[&1], pages[&2]);
+    let mut data = Vec::new();
+    source.save_to(&mut data).unwrap();
+    note.metadata.archive_resources[0].content = ArchiveResourceContent::Opaque { data };
+    note.pages[1].background = note.pages[0].background.clone();
+    let record = &mut note.pages[1].background.pdf_paper.as_mut().unwrap()[0];
+    record.page_index = 1;
+    record.rectangle = PdfPaperRectangle::Integer([0, 0, 900, 900]);
+    note
+}
+
+#[test]
+fn page_list_rasterizes_a_source_if_its_open_action_loses_the_target_page() {
+    let mut note = linked_page_list(|pdf, _, target| {
+        let action = pdf.add_object(dictionary! {
+            "Type" => "Action", "S" => "GoTo",
+            "D" => vec![target.into(), Object::Name(b"Fit".to_vec())],
+        });
+        pdf.catalog_mut().unwrap().set("OpenAction", action);
+    });
+    let output = export(&note, &[0, 1], 96.).unwrap();
+    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+    assert!(!pdf.catalog().unwrap().has(b"OpenAction"));
+    for (index, report) in output.pages.iter().enumerate() {
+        assert_eq!(
+            report.background_diagnostics,
+            [BackgroundDiagnostic::PdfPaperRasterized { record_count: 1 }]
+        );
+        let side = [1812, 900][index];
+        assert!(page_references_image_size(
+            &pdf,
+            index as u32 + 1,
+            side,
+            side
+        ));
+        assert!(page_has_crossing_stroke(&pdf, index as u32 + 1));
+    }
+
+    let mut full = note.pages[0].clone();
+    full.uuid = "full-target".into();
+    full.template = None;
+    full.background.pdf_paper.as_mut().unwrap()[0].page_index = 1;
+    note.pages.push(full);
+    let output = export(&note, &[1, 2, 0, 2], 96.).unwrap();
+    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+    let action = pdf
+        .catalog()
+        .unwrap()
+        .get(b"OpenAction")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let dest = pdf
+        .get_dictionary(action)
+        .unwrap()
+        .get(b"D")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(dest[0].as_reference().unwrap(), pdf.get_pages()[&2]);
+    assert_eq!(
+        output.pages[0].background_diagnostics,
+        [BackgroundDiagnostic::PdfPaperRasterized { record_count: 1 }]
+    );
+    assert!(
+        output.pages[1..]
+            .iter()
+            .all(|page| page.background_diagnostics.is_empty())
+    );
+}
+
+#[test]
+fn page_list_excludes_unmapped_named_destinations_before_comparing_catalogs() {
+    let mut note = linked_page_list(|pdf, _, target| {
+        let leaf = pdf.add_object(dictionary! {
+            "Names" => vec![
+                Object::string_literal("next"),
+                dictionary! { "D" => vec![target.into(), Object::Name(b"Fit".to_vec())] }.into()
+            ]
+        });
+        let tree = pdf.add_object(dictionary! { "Kids" => vec![leaf.into()] });
+        pdf.catalog_mut()
+            .unwrap()
+            .set("Names", dictionary! { "Dests" => tree });
+    });
+    append_independent_sheet(&mut note, source_pdf_pages(0, 1, &[[612., 612.]]));
+    let output = export(&note, &[0, 0, 1, 2], 96.).unwrap();
+    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+    for page in &output.pages[..3] {
+        assert_eq!(
+            page.background_diagnostics,
+            [BackgroundDiagnostic::PdfPaperRasterized { record_count: 1 }]
+        );
+    }
+    assert!(output.pages[3].background_diagnostics.is_empty());
+    assert!(page_references_image_size(&pdf, 4, 1, 1));
+}
+
+#[test]
+fn page_list_handles_page_links_to_omitted_source_pages() {
+    let note = linked_page_list(|pdf, first, target| {
+        let link = pdf.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Link", "P" => first,
+            "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+            "Dest" => vec![target.into(), Object::Name(b"Fit".to_vec())],
+        });
+        pdf.get_dictionary_mut(first)
+            .unwrap()
+            .set("Annots", vec![link.into()]);
+    });
+    let output = export(&note, &[0], 96.).unwrap();
+    assert_eq!(
+        output.pages[0].background_diagnostics,
+        [BackgroundDiagnostic::PdfPaperRasterized { record_count: 1 }]
+    );
+}
+
+#[test]
+fn page_list_rasterizes_paper_with_page_labels_that_cannot_be_renumbered() {
+    let note = linked_page_list(|pdf, _, _| {
+        pdf.catalog_mut().unwrap().set(
+            "PageLabels",
+            dictionary! {
+                "Nums" => vec![0.into(), dictionary! { "S" => "r" }.into()]
+            },
+        );
+    });
+    let output = export(&note, &[0], 96.).unwrap();
+    assert_eq!(
+        output.pages[0].background_diagnostics,
+        [BackgroundDiagnostic::PdfPaperRasterized { record_count: 1 }]
+    );
+    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+    assert!(!pdf.catalog().unwrap().has(b"PageLabels"));
+    assert!(page_references_image_size(&pdf, 1, 1812, 1812));
+    assert!(page_has_crossing_stroke(&pdf, 1));
+}
+
+#[test]
+fn page_list_keeps_the_largest_compatible_set_of_source_catalogs() {
+    let mut note = mixed_page_list();
     let mut source = PdfDocument::load_mem(&source_pdf_pages(0, 1, &[[612., 612.]])).unwrap();
     source
         .catalog_mut()
@@ -937,11 +1087,7 @@ fn page_list_keeps_the_largest_compatible_set_of_source_catalogs() {
         .set("PageMode", Object::Name(b"UseOutlines".to_vec()));
     let mut data = Vec::new();
     source.save_to(&mut data).unwrap();
-    note.metadata.archive_resources.push(ArchiveResource {
-        name: "media/second.pdf".into(),
-        archive_id: None,
-        content: ArchiveResourceContent::Opaque { data },
-    });
+    append_independent_sheet(&mut note, data);
     for selection in [[0, 2, 2], [2, 0, 0]] {
         let output = export(&note, &selection, 96.).unwrap();
         assert_eq!(

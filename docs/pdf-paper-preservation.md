@@ -85,10 +85,18 @@ The detailed PDF APIs return `BackgroundDiagnostic::PdfPaperRasterized`
 on each affected sheet, including repeated selections. The CLI and download
 dialog identify those sheets.
 
+Before copying a source PDF, the exporter checks its catalog and the links
+on the preserved pages. A destination must have a preserved output page.
+When a page appears more than once, its first preserved copy is the target.
+If a link has no target or the catalog cannot be copied safely, all selected
+backgrounds from that PDF use raster images. The images retain the printed
+appearance and lose interactive links.
+
 PDFs with page-tree-only catalogs can share an output document. A PDF with
 global catalog settings needs its own catalog. When these requirements
 conflict, page-list export preserves the compatible group with the most
-selected sheets and rasterizes the other backgrounds.
+selected sheets and rasterizes the other backgrounds. The limit of 10,000
+output sheets applies to selections containing PDF paper, including repeats.
 
 The [continuous canvas route](../crates/sdocx/src/pdf/paper/plan.rs) handles
 contiguous, top-aligned, full-width integer records on a single portrait

@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
+pub(super) use self::graph_import::can_preserve_source;
 use self::graph_import::{GraphCloner, SourceImport};
 #[cfg(test)]
 pub(super) use self::tagged_output::struct_parent_tree;
@@ -326,10 +327,7 @@ fn assemble_page_graph(inputs: ValidatedAssemblyInputs<'_>) -> Result<Document, 
                 .get_mut(first_source_key)
                 .expect("validated source has an import plan");
             let mut catalog = Dictionary::new();
-            for (key, value) in source_catalog.iter() {
-                if key == b"Type" || key == b"Pages" {
-                    continue;
-                }
+            for (key, value) in retained_catalog_entries(source_catalog) {
                 let mut cloner = source_import.cloner(&mut output, pages_root_id);
                 catalog.set(key.clone(), cloner.clone_object(value, None)?);
             }
@@ -428,6 +426,12 @@ fn finish_page_graph(
         return Err("assembled PDF exceeds 2,000,000 reachable and structural objects".into());
     }
     Ok(output)
+}
+
+fn retained_catalog_entries(catalog: &Dictionary) -> impl Iterator<Item = (&Vec<u8>, &Object)> {
+    catalog
+        .iter()
+        .filter(|(key, _)| !matches!(key.as_slice(), b"Type" | b"Pages"))
 }
 
 pub(super) fn catalog_is_page_tree_only(doc: &Document) -> Result<bool, String> {

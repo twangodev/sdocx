@@ -108,6 +108,7 @@ impl PreparedPdfPaperRecord {
         Ok(ImportedSourcePage {
             source_key: self.source_key,
             source_page_index: self.source_page_index,
+            source_page_id: self.source_page_id,
             geometry,
         })
     }
@@ -176,6 +177,7 @@ pub(super) struct AdmittedPaperRecord {
 pub(super) struct ImportedSourcePage {
     pub(super) source_key: String,
     pub(super) source_page_index: i32,
+    pub(super) source_page_id: ObjectId,
     pub(super) geometry: PageGeometry,
 }
 

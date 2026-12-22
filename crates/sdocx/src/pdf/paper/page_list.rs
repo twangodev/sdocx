@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::{
     ArchiveResourceResolver, DocumentMetadata, LayoutPage, Page, PageTemplateSource, PdfError,
@@ -8,8 +8,8 @@ use crate::{
 use super::Selection;
 use super::admission::{ImportedSourcePage, paper_records, prepare_pdf_paper_record};
 use super::assembly::{
-    assemble_validated_output_pages, catalog_is_page_tree_only, validate_assembly_inputs,
-    validate_output_count,
+    assemble_validated_output_pages, can_preserve_source, catalog_is_page_tree_only,
+    validate_assembly_inputs, validate_output_count,
 };
 use super::overlay::output_page;
 use super::source_pdf::ParsedPdf;
@@ -75,8 +75,13 @@ pub(super) fn admit<'a>(
             &mut sources,
         )?);
     }
-    retain_compatible_catalogs(&sources, &mut pages);
-    if pages.iter().all(|page| page.source.is_none()) {
+    retain_compatible_catalogs(&sources, &mut pages).map_err(PdfError::Conversion)?;
+    let preserved: HashSet<_> = pages
+        .iter()
+        .filter_map(|page| page.source.as_ref().map(|source| &source.source_key))
+        .collect();
+    sources.retain(|key, _| preserved.contains(key));
+    if sources.is_empty() {
         return Ok(Selection::Ordinary);
     }
     Ok(Selection::PageList(PageListPaper { sources, pages }))
@@ -128,22 +133,37 @@ fn fits_sheet(source: &ImportedSourcePage, note_size: [u32; 2]) -> bool {
     source.geometry.user_unit == 1.0 && (scaled_height - height).abs() < 1.0
 }
 
-fn retain_compatible_catalogs(sources: &BTreeMap<String, ParsedPdf>, pages: &mut [OverlayPage]) {
-    if sources.len() <= 1 {
-        return;
+fn retain_compatible_catalogs(
+    sources: &BTreeMap<String, ParsedPdf>,
+    pages: &mut [OverlayPage],
+) -> Result<(), String> {
+    let mut mapped = HashMap::new();
+    for source in pages.iter().filter_map(|page| page.source.as_ref()) {
+        mapped
+            .entry(&source.source_key)
+            .or_insert_with(HashSet::new)
+            .insert(source.source_page_id);
     }
+
     // Page-only catalogs can be combined. A document with global context
     // needs its own catalog, so keep the group with the most selected pages.
-    let groups = sources
-        .iter()
-        .map(|(key, pdf)| {
-            let shared = catalog_is_page_tree_only(&pdf.doc).unwrap_or(false);
-            (key, (!shared).then_some(key))
-        })
-        .collect::<BTreeMap<_, _>>();
+    let mut groups = BTreeMap::new();
+    for (key, pdf) in sources {
+        if let Some(ids) = mapped.get(key)
+            && can_preserve_source(pdf, ids)?
+        {
+            let shared = catalog_is_page_tree_only(&pdf.doc)?;
+            groups.insert(key, (!shared).then_some(key));
+        }
+    }
     let mut counts = BTreeMap::new();
-    for source in pages.iter().filter_map(|page| page.source.as_ref()) {
-        *counts.entry(groups[&source.source_key]).or_insert(0_usize) += 1;
+    for page in pages.iter_mut() {
+        let Some(source) = &page.source else { continue };
+        if let Some(&group) = groups.get(&source.source_key) {
+            *counts.entry(group).or_insert(0_usize) += 1;
+        } else {
+            page.source = None;
+        }
     }
     if let Some((keep, _)) = counts.into_iter().max_by_key(|(_, count)| *count) {
         for page in pages {
@@ -151,6 +171,7 @@ fn retain_compatible_catalogs(sources: &BTreeMap<String, ParsedPdf>, pages: &mut
                 .take_if(|source| groups[&source.source_key] != keep);
         }
     }
+    Ok(())
 }
 
 impl PageListPaper {

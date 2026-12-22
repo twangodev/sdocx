@@ -11,8 +11,8 @@ use super::admission::{
     PdfPaperAdmissionError, prepare_pdf_paper_records, rich_text_is_benign_blank,
 };
 use super::assembly::{
-    OutputPage, SourcePdf, assemble_output_pages, assemble_prepared_output_pages, form_number,
-    struct_parent_tree, supported_source_catalog,
+    OutputPage, SourcePdf, assemble_output_pages, assemble_prepared_output_pages,
+    can_preserve_source, form_number, struct_parent_tree, supported_source_catalog,
 };
 use super::overlay::{constrain_overlay_page_in_document, render_singlex_pdf_paper_plan};
 use super::plan::{SingleXOutputPage, SingleXPaperPlan, native_surface_height};
@@ -1593,6 +1593,41 @@ fn assembler_handles_annotation_array_aliases_and_reference_cycles() {
         .set("Annots", cycle_a);
     let error = assemble_annotated_page(&mut doc, 2).unwrap_err();
     assert!(error.contains("reference cycle"), "{error}");
+}
+
+#[test]
+fn preservation_checks_annotation_ownership_and_stops_at_page_boundaries() {
+    let mut source = ParsedPdf::new(Document::load_mem(&source_pdf()).unwrap());
+    let first = source.pages[&1];
+    let second = source.pages[&2];
+    let selected = [first].into();
+    let doc = &mut source.doc;
+    let shared_stamp = doc
+        .get_dictionary(first)
+        .unwrap()
+        .get(b"Annots")
+        .unwrap()
+        .as_array()
+        .unwrap()[0]
+        .as_reference()
+        .unwrap();
+    let metadata = doc.add_object(Stream::new(
+        dictionary! { "Type" => "Metadata", "Subtype" => "XML", "LinkedAnnotation" => shared_stamp },
+        Vec::new(),
+    ));
+    doc.catalog_mut().unwrap().set("Metadata", metadata);
+    doc.get_dictionary_mut(shared_stamp)
+        .unwrap()
+        .set("Metadata", metadata);
+    assert!(can_preserve_source(&source, &selected).unwrap());
+
+    source
+        .doc
+        .get_dictionary_mut(first)
+        .unwrap()
+        .remove(b"Annots");
+    assert!(!can_preserve_source(&source, &selected).unwrap());
+    assert!(can_preserve_source(&source, &[first, second].into()).unwrap());
 }
 
 #[test]
