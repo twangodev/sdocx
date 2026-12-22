@@ -137,7 +137,7 @@ order and repeats. Page-indexed PDF rendering errors use the output position.
 `InvalidPageIndex` identifies the requested visible index.
 
 For [imported PDF paper](pdf-paper-preservation.md), SVG and replay embed
-the paper as a PNG below the page objects when `pdf-render` is enabled.
+the paper as a PNG below the page objects with the `render` feature.
 `RenderOptions::pdf_background_width` sets the target pixel width of the
 whole note page. It leaves the SVG viewport, text and stroke geometry unchanged.
 Use document PDF export to preserve the original PDF drawing commands.

@@ -42,9 +42,8 @@ let layout = sdocx::layout_document(&doc);
 println!("{} visible page(s)", layout.pages.len());
 ```
 
-The optional `pdf-render` feature includes `render` and enables PDF paper in
-SVG and replay. Enable `pdf` for document PDF export. The two features can
-be used independently.
+Enable `render` for SVG and replay, including imported PDF backgrounds.
+The `pdf` feature includes `render` and adds document PDF export.
 
 ## JavaScript
 

@@ -36,8 +36,8 @@ exactly, including the original bits of legacy floating-point rectangles.
 
 ## Preview, replay and image export
 
-The Rust feature `pdf-render` enables the [Hayro renderer](../crates/sdocx/src/render/pdf_background/raster.rs)
-and includes `render`. The CLI and WASM packages enable it. Each valid record
+The Rust feature `render` includes the [Hayro renderer](../crates/sdocx/src/render/pdf_background/raster.rs).
+The CLI and WASM packages enable it through `pdf`. Each valid record
 produces one embedded PNG at the saved rectangle, in record order. Hayro
 applies the effective crop and page rotation. The SVG renderer draws ink,
 text and objects above the paper. The debugger uses the same background for
@@ -57,12 +57,11 @@ releases offscreen preview URLs and requests sharper paper after zooming.
 Missing or ambiguous bindings, an external source such as `-1000`, unreadable
 PDFs, invalid page indices and unusable rectangles leave their placements
 empty. `BackgroundDiagnostic::PdfPaperOmitted` counts those placements. Other
-valid placements and the note objects still draw. Builds with `render` alone
-report all PDF placements as omitted.
+valid placements and the note objects still draw.
 
 ## Document PDF export
 
-The independent `pdf` feature enables source-preserving export. Use
+The `pdf` feature adds source-preserving export. Use
 `render_document_pdf` or the layout PDF APIs for this route. Converting an
 already rendered SVG to PDF retains its embedded raster. That conversion
 rejects pages with omitted-paper diagnostics.
