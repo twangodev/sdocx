@@ -194,6 +194,63 @@ describe('document-scoped worker requests', () => {
 });
 
 describe('PDF preview window', () => {
+	it('inverts only PDF previews and resets the setting on document replacement', async () => {
+		const summary = { pageCount: 2, inspection: { layout: { pages: [
+			{ page: { width: 1080, height: 1397, background: { pdf_paper: [{ media_id: 0 }] } } },
+			{ page: { width: 1080, height: 1397, background: {} } }
+		] } } };
+		const client = clientWith(vi.fn(async () => summary));
+		client.renderPage = vi.fn(async index => svgResult(index));
+		vi.spyOn(files, 'svgToPng').mockResolvedValue(new Blob(['png']));
+		vi.spyOn(files, 'downloadBlob').mockImplementation(() => {});
+		const session = new DocumentSession({ createClient: () => client });
+		const stop = session.start();
+		try {
+			const source = file('mixed.sdocx', Promise.resolve(new ArrayBuffer(1)));
+			await session.load(source);
+			session.setPreviewWindow(new Map([[0, 1080], [1, 1080]]));
+			await vi.waitFor(() => expect(session.previewUrls[1]).toBeTruthy());
+			const ordinary = session.previewUrls[1];
+			const original = session.previewUrls[0];
+			session.togglePdfInversion();
+			await vi.waitFor(() => expect(session.previewUrls[0]).not.toBe(original));
+			expect(session.previewUrls[1]).toBe(ordinary);
+			expect(client.renderPage).toHaveBeenLastCalledWith(0, 'auto', undefined, { pageWidth: 1080, inverted: true });
+			expect(session.colorMode).toBe('auto');
+			await session.renderThumbnailSvg(source);
+			expect(client.renderPage).toHaveBeenLastCalledWith(0, 'auto', undefined, 384);
+			await session.renderExportPreview(0, 'light');
+			expect(client.renderPage).toHaveBeenLastCalledWith(0, 'light');
+			await session.downloadExport({ format: 'png', pageIndices: [0], pngScale: 2 });
+			expect(client.renderPage).toHaveBeenLastCalledWith(0, 'auto', expect.any(Function), 2160);
+			await session.load(file('next.sdocx', Promise.resolve(new ArrayBuffer(1))));
+			expect(session.invertPdfPaper).toBe(false);
+			expect(client.renderPage).toHaveBeenLastCalledWith(0, 'auto', expect.any(Function), 1080);
+		} finally {
+			stop();
+		}
+	});
+
+	it('clears a failed inversion when switching back to the displayed paper', async () => {
+		const client = clientWith(vi.fn(async () => pdfSummary(1)));
+		client.renderPage = vi.fn(async () => svgResult());
+		const session = new DocumentSession({ createClient: () => client });
+		const stop = session.start();
+		try {
+			await session.load(file('paper.sdocx', Promise.resolve(new ArrayBuffer(1))));
+			const original = session.previewUrls[0];
+			vi.mocked(client.renderPage).mockRejectedValueOnce(new Error('Inversion failed'));
+			session.togglePdfInversion();
+			await vi.waitFor(() => expect(session.previewErrors.get(0)).toBe('Inversion failed'));
+			session.togglePdfInversion();
+			expect(session.previewErrors.size).toBe(0);
+			expect(session.previewUrls[0]).toBe(original);
+			expect(client.renderPage).toHaveBeenCalledTimes(2);
+		} finally {
+			stop();
+		}
+	});
+
 	it('coalesces identical viewport requests and discards stale tiles during a pan', async () => {
 		const client = clientWith(vi.fn(async () => pdfSummary(1)));
 		client.renderPage = vi.fn(async () => svgResult());

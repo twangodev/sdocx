@@ -227,6 +227,8 @@
 					previewZoom: zoom.visibleZoom,
 					fitPage: zoom.visiblePageFit,
 					colorMode: session.colorMode,
+					hasPdfPaper: session.pdfLayout.length > 0,
+					invertPdfPaper: session.invertPdfPaper,
 					detailsOpen
 				},
 				activity: {
@@ -247,6 +249,7 @@
 				onFitWidth: zoom.fitWidth,
 				onFitPage: fitPreviewPage,
 				onColorMode: (nextMode) => void session.setColorMode(nextMode),
+				onTogglePdfInversion: () => session.togglePdfInversion(),
 				onExport: (request) => exportResult(session.downloadExport(request)),
 				onResolvePages: (selection) => session.resolvePages(selection),
 				onPreview: (page, mode, onProgress) => session.renderExportPreview(page, mode, onProgress),

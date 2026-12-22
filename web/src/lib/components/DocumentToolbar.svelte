@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Info, RefreshCw, ArrowLeft } from '@lucide/svelte';
+	import { Info, RefreshCw, ArrowLeft, Contrast } from '@lucide/svelte';
 	import type { ColorMode, PageRenderReport, SvgRenderResult } from '$converter/protocol';
 	import type { ProcessingProgress as WorkProgress, WorkListener } from '$converter/progress';
 	import ConverterToolbar from './ConverterToolbar.svelte';
@@ -22,6 +22,8 @@
 			previewZoom: number;
 			fitPage: boolean;
 			colorMode: ColorMode;
+			hasPdfPaper: boolean;
+			invertPdfPaper: boolean;
 			detailsOpen: boolean;
 		};
 		activity: {
@@ -43,6 +45,7 @@
 		onFitWidth: () => void;
 		onFitPage: () => void;
 		onColorMode: (mode: ColorMode) => void;
+		onTogglePdfInversion: () => void;
 		onExport: (request: ExportRequest) => Promise<string>;
 		onResolvePages: (selection: string) => Promise<number[]>;
 		onPreview: (page: number, colorMode: ColorMode, onProgress?: WorkListener) => Promise<SvgRenderResult>;
@@ -110,6 +113,18 @@
 				<span class="motion-fade-in max-w-36 truncate font-mono text-[9px] text-muted max-[620px]:hidden">
 					{model.activity.exportProgress}
 				</span>
+			{/if}
+			{#if model.viewer.hasPdfPaper}
+				<IconButton
+					label="Invert PDF paper"
+					tooltip="Invert PDF paper in the viewer only"
+					active={model.viewer.invertPdfPaper}
+					aria-pressed={model.viewer.invertPdfPaper}
+					disabled={model.activity.rendering}
+					onclick={actions.onTogglePdfInversion}
+				>
+					<Contrast size={13} strokeWidth={1.5} />
+				</IconButton>
 			{/if}
 			<ColorModeSwitch value={model.viewer.colorMode} disabled={model.activity.rendering} onChange={actions.onColorMode} />
 			<span class="mx-0.5 h-4 w-px bg-subtle" aria-hidden="true"></span>

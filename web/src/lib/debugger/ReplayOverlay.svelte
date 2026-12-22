@@ -26,7 +26,7 @@
 	let requested = $state(false);
 	let error = $state('');
 	const partial = $derived(frame.partial);
-	const vectorKey = $derived(requested ? `${sourcePage}:${session.colorMode}` : '');
+	const vectorKey = $derived(requested ? `${sourcePage}:${session.colorMode}:${session.invertPdfPaper}` : '');
 	$effect(() => {
 		if (partial) requested = true;
 	});
@@ -43,7 +43,7 @@
 			root = undefined;
 			error = '';
 			target.replaceChildren();
-			void session.debug({ kind: 'replay-svg', page, colorMode }).then(value => {
+			void session.debug({ kind: 'replay-svg', page, colorMode, invertPdfPaper: session.invertPdfPaper }).then(value => {
 				if (cancelled) return;
 				const { svg } = value as { svg: string };
 				const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');

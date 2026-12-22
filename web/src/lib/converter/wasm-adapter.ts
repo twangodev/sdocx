@@ -12,8 +12,8 @@ interface WasmDocumentSession {
 	resolve_pages(selection: string): Uint32Array;
 	render_pdf_pages_detailed?(pageIndices: Uint32Array, colorMode: ColorMode): unknown;
 	render_svg_detailed?(pageIndex: number, colorMode: ColorMode): unknown;
-	render_svg_viewport?(pageIndex: number, colorMode: ColorMode, pageWidth: number, edges: Uint32Array, onProgress?: NativeProgressCallback): unknown;
-	render_svg_with_pdf_width?(pageIndex: number, colorMode: ColorMode, width: number, onProgress?: NativeProgressCallback): unknown;
+	render_svg_viewport?(pageIndex: number, colorMode: ColorMode, pageWidth: number, edges: Uint32Array, onProgress?: NativeProgressCallback, inverted?: boolean): unknown;
+	render_svg_with_pdf_width?(pageIndex: number, colorMode: ColorMode, width: number, onProgress?: NativeProgressCallback, inverted?: boolean): unknown;
 	dispose?: () => void;
 	render_svg_detailed_with_progress?: (pageIndex: number, colorMode: ColorMode, onProgress: NativeProgressCallback) => unknown;
 	render_pdf_pages_detailed_with_progress?: (pageIndices: Uint32Array, colorMode: ColorMode, onProgress: NativeProgressCallback) => unknown;
@@ -112,13 +112,13 @@ export class BrowserDocumentSession {
 		this.assertActive();
 		if (pdfTarget !== undefined) {
 			const callback = onProgress && nativeProgressCallback(onProgress);
-			if (typeof pdfTarget === 'object') {
+			const { pageWidth, edges, inverted } = typeof pdfTarget === 'number' ? { pageWidth: pdfTarget } : pdfTarget;
+			if (edges) {
 				const render = requireWasmMethod(this.inner.render_svg_viewport, 'PDF viewport rendering');
-				const { pageWidth, edges } = pdfTarget;
-				return validateSvgResult(render.call(this.inner, pageIndex, colorMode, pageWidth, Uint32Array.from(edges), callback), pageIndex);
+				return validateSvgResult(render.call(this.inner, pageIndex, colorMode, pageWidth, Uint32Array.from(edges), callback, inverted), pageIndex);
 			}
 			const render = requireWasmMethod(this.inner.render_svg_with_pdf_width, 'PDF background sizing');
-			return validateSvgResult(render.call(this.inner, pageIndex, colorMode, pdfTarget, callback), pageIndex);
+			return validateSvgResult(render.call(this.inner, pageIndex, colorMode, pageWidth, callback, inverted), pageIndex);
 		}
 		const result = onProgress
 			? requireWasmMethod(this.inner.render_svg_detailed_with_progress, 'live progress').call(

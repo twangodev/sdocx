@@ -67,12 +67,13 @@ export interface DocumentSummary {
 	inspection: unknown;
 }
 
-export interface PdfViewport {
+export interface PdfPreviewTarget {
 	pageWidth: number;
-	edges: readonly [number, number, number, number];
+	edges?: readonly [number, number, number, number];
+	inverted?: boolean;
 }
 
-export type PdfRenderTarget = number | PdfViewport;
+export type PdfRenderTarget = number | PdfPreviewTarget;
 
 export type ConverterRequestPayload =
 	| { type: 'load'; bytes: ArrayBuffer }
