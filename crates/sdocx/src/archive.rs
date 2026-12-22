@@ -37,6 +37,9 @@ use crate::{
     parse_stored_page_bytes_with_limits,
 };
 
+/// `TimeManager.INITIAL_TIME` from Samsung Notes 4.4.45.37, expressed in microseconds.
+const DOCUMENT_TIMESTAMP_CUTOFF_US: i64 = 1_464_416_139_847_000;
+
 /// Length of the ZIP portion, excluding Samsung's appended end tag.
 pub fn archive_zip_length(bytes: &[u8]) -> Result<u64> {
     Ok(ArchiveTail::read(&mut Cursor::new(bytes))?.archive_length)
@@ -455,18 +458,29 @@ fn parse_optional_end_tag(
     }
 }
 
+/// Converts a stored creation or modification time to Unix milliseconds.
+///
+/// Like Samsung Notes' `TimeManager.convertSdkTimeToAppTime`, this treats values
+/// at or above [the cutoff](DOCUMENT_TIMESTAMP_CUTOFF_US) as microseconds and
+/// smaller values as milliseconds.
+fn document_timestamp_ms(value: i64) -> i64 {
+    if value < DOCUMENT_TIMESTAMP_CUTOFF_US {
+        value
+    } else {
+        value / 1_000
+    }
+}
+
 fn apply_end_tag_metadata(tag: &StoredEndTag, metadata: &mut DocumentMetadata) {
     metadata.page_mode = Some(tag.page_mode);
     metadata.orientation = tag.new_orientation;
     metadata.format_version = u16::try_from(tag.format_version).ok().map(FormatVersion);
-    metadata.created_ms = Some(
-        tag.display_timestamps
-            .map_or(tag.created_time, |times| times.created_time),
-    );
-    metadata.modified_ms = Some(
-        tag.display_timestamps
-            .map_or(tag.modified_time, |times| times.modified_time),
-    );
+    let (created, modified) = match tag.display_timestamps {
+        Some(times) => (times.created_time, times.modified_time),
+        None => (tag.created_time, tag.modified_time),
+    };
+    metadata.created_ms = Some(document_timestamp_ms(created));
+    metadata.modified_ms = Some(document_timestamp_ms(modified));
 }
 
 fn read_note<R: Read + Seek>(
@@ -512,8 +526,12 @@ fn apply_note_metadata(header: &StoredNoteHeader, metadata: &mut DocumentMetadat
             .map(FormatVersion);
     }
     metadata.dark_mode_compatibility = Some(header.inverts_background_color());
-    metadata.created_ms.get_or_insert(header.created_time_raw);
-    metadata.modified_ms.get_or_insert(header.modified_time_raw);
+    metadata
+        .created_ms
+        .get_or_insert_with(|| document_timestamp_ms(header.created_time_raw));
+    metadata
+        .modified_ms
+        .get_or_insert_with(|| document_timestamp_ms(header.modified_time_raw));
 }
 
 #[cfg(test)]

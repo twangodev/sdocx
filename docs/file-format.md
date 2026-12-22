@@ -950,6 +950,18 @@ optional utf16_u32 application_custom_data
 ASCII "Document for S-Pen SDK"         # exactly 22 bytes
 ```
 
+Samsung Notes exports can store display timestamps in either Unix milliseconds
+or microseconds. In 4.4.45.37, `ImportSdocXTask.updateDocumentTimeEntity` calls
+`TimeManager.convertSdkTimeToAppTime` separately for each display timestamp on
+first import. `SpenWordDocument` uses the same conversion for the core dates.
+The app divides values at or above `1_464_416_139_847_000` (`INITIAL_TIME × 1,000`)
+by 1,000 with integer division and leaves smaller values unchanged.
+
+The SDK applies this rule to `DocumentMetadata.created_ms` and `modified_ms`.
+It prefers the display pair, falls back to the core pair when the extension
+is absent, and uses the `note.note` header when neither end tag is usable.
+The stored end tag and note header retain the original integers.
+
 These EndTag strings are counted inline values. For the `u16` fields, native
 `ReadString2` treats `0xffff` as 65,535 units rather than null; zero means empty.
 Generic Java nullable-string helpers and the current Rust sentinel handling

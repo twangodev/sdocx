@@ -27,6 +27,17 @@ fn text_object() -> Vec<u8> {
 }
 
 fn note(properties: &[u8], fields: &[u8], id: &str, fixed_extra: &[u8]) -> Vec<u8> {
+    note_with_times(properties, fields, id, fixed_extra, -101, 102)
+}
+
+fn note_with_times(
+    properties: &[u8],
+    fields: &[u8],
+    id: &str,
+    fixed_extra: &[u8],
+    created: i64,
+    modified: i64,
+) -> Vec<u8> {
     let mut bytes = vec![0; 4];
     bytes.push(properties.len() as u8);
     bytes.extend(properties);
@@ -35,8 +46,8 @@ fn note(properties: &[u8], fields: &[u8], id: &str, fixed_extra: &[u8]) -> Vec<u
     bytes.extend(5500_u32.to_le_bytes());
     bytes.extend(utf16(id));
     bytes.extend(12_u32.to_le_bytes());
-    bytes.extend((-101_i64).to_le_bytes());
-    bytes.extend(102_i64.to_le_bytes());
+    bytes.extend(created.to_le_bytes());
+    bytes.extend(modified.to_le_bytes());
     for value in [2000_u32, 3000, 11, 12, 4000] {
         bytes.extend(value.to_le_bytes());
     }
@@ -166,6 +177,23 @@ fn archive_metadata_uses_structured_note_fields_and_retains_end_tag_precedence()
     );
     assert_eq!(parsed.document.metadata.created_ms, Some(901));
     assert_eq!(parsed.document.metadata.modified_ms, Some(902));
+}
+
+#[test]
+fn note_header_fallback_normalizes_microseconds_only_in_document_metadata() {
+    let created = 1_787_680_973_768_593;
+    let modified = 1_787_681_127_064_078;
+    let bytes = note_with_times(&[8], &[1], "note", &[], created, modified);
+    let page = support::page(&[vec![]], 0, &[]);
+    let parsed = sdocx::parse_bytes_detailed(&archive(&bytes, &page, None)).unwrap();
+    assert_eq!(parsed.document.metadata.created_ms, Some(1_787_680_973_768));
+    assert_eq!(
+        parsed.document.metadata.modified_ms,
+        Some(1_787_681_127_064)
+    );
+    let header = parsed.note.unwrap().header;
+    assert_eq!(header.created_time_raw, created);
+    assert_eq!(header.modified_time_raw, modified);
 }
 
 #[test]
