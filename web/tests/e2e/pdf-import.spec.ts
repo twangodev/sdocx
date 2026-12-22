@@ -162,8 +162,9 @@ test('thumbnail and 2× paper change only the embedded raster', async ({ calibra
 	const result = await calibration.evaluate(async ({ session }) => {
 		const sizes = [];
 		const layers: string[] = [];
+		let progressEvents = 0;
 		for (const width of [384, 1080, 2160]) {
-			const { svg } = session.render_svg_with_pdf_width(0, 'light', width);
+			const { svg } = session.render_svg_with_pdf_width(0, 'light', width, () => progressEvents++);
 			const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
 			const paper = root.querySelector('image')!;
 			const image = new Image();
@@ -173,8 +174,16 @@ test('thumbnail and 2× paper change only the embedded raster', async ({ calibra
 			paper.removeAttribute('href');
 			layers.push(root.outerHTML);
 		}
-		return { sizes, identical: layers.every(layer => layer === layers[0]) };
+		const defaultPage = session.render_svg_detailed(0, 'light');
+		const originalSize = session.render_svg_with_pdf_width(0, 'light', 1080);
+		return {
+			sizes, progressEvents,
+			identical: layers.every(layer => layer === layers[0]),
+			sameReport: JSON.stringify(defaultPage) === JSON.stringify(originalSize)
+		};
 	});
+	expect(result.progressEvents).toBeGreaterThan(0);
+	expect(result.sameReport).toBe(true);
 	expect(result.sizes).toEqual([[384, 496], [1080, 1397], [2160, 2794]]);
 	expect(result.identical).toBe(true);
 });

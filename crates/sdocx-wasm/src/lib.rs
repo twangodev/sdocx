@@ -79,7 +79,7 @@ impl DocumentSession {
 
     /// Render one visible page as a standalone SVG document.
     pub fn render_svg(&self, page_index: usize, color_mode: &str) -> Result<String, JsError> {
-        self.render_svg_output(page_index, &render_options(color_mode, None)?, None)
+        self.render_svg_output(page_index, color_mode, None, None)
             .map(|output| output.svg)
     }
 
@@ -91,7 +91,7 @@ impl DocumentSession {
         page_index: usize,
         color_mode: &str,
     ) -> Result<String, JsError> {
-        self.render_svg_output(page_index, &render_options(color_mode, Some(2))?, None)
+        self.render_svg_with_options(page_index, &render_options(color_mode, Some(2))?, None)
             .map(|output| output.svg)
     }
 
@@ -101,10 +101,11 @@ impl DocumentSession {
         page_index: usize,
         color_mode: &str,
     ) -> Result<JsValue, JsError> {
-        self.render_svg_details(page_index, &render_options(color_mode, None)?, None)
+        self.render_svg_details(page_index, color_mode, None)
     }
 
     /// Rasterize PDF paper for a target page width without scaling the SVG ink.
+    #[cfg(target_arch = "wasm32")]
     pub fn render_svg_with_pdf_width(
         &self,
         page_index: usize,
@@ -112,9 +113,9 @@ impl DocumentSession {
         width: u32,
         callback: Option<js_sys::Function>,
     ) -> Result<JsValue, JsError> {
-        let mut options = render_options(color_mode, None)?;
-        options.pdf_background_width = Some(width);
-        self.render_svg_details(page_index, &options, callback.as_ref())
+        let page =
+            self.render_svg_output(page_index, color_mode, Some(width), callback.as_ref())?;
+        serialize_for_js(&render_output::SvgOutput::new(page_index, page))
     }
 
     /// Add a TTF/OTF font for preview, replay, and PDF export.
@@ -187,11 +188,7 @@ impl DocumentSession {
         color_mode: &str,
         callback: &js_sys::Function,
     ) -> Result<JsValue, JsError> {
-        self.render_svg_details(
-            page_index,
-            &render_options(color_mode, None)?,
-            Some(callback),
-        )
+        self.render_svg_details(page_index, color_mode, Some(callback))
     }
 
     /// Export the same detailed PDF reports with live scene and page-writing counters.
@@ -260,14 +257,26 @@ impl DocumentSession {
     fn render_svg_details(
         &self,
         page_index: usize,
-        options: &sdocx::RenderOptions,
+        color_mode: &str,
         callback: Option<&js_sys::Function>,
     ) -> Result<JsValue, JsError> {
-        let page = self.render_svg_output(page_index, options, callback)?;
+        let page = self.render_svg_output(page_index, color_mode, None, callback)?;
         serialize_for_js(&render_output::SvgOutput::new(page_index, page))
     }
 
     fn render_svg_output(
+        &self,
+        page_index: usize,
+        color_mode: &str,
+        pdf_background_width: Option<u32>,
+        callback: Option<&js_sys::Function>,
+    ) -> Result<sdocx::RenderedPage, JsError> {
+        let mut options = render_options(color_mode, None)?;
+        options.pdf_background_width = pdf_background_width;
+        self.render_svg_with_options(page_index, &options, callback)
+    }
+
+    fn render_svg_with_options(
         &self,
         page_index: usize,
         options: &sdocx::RenderOptions,
@@ -754,6 +763,40 @@ mod tests {
     }
 
     #[test]
+    fn switching_pdf_preview_sizes_keeps_the_session_page_and_export_geometry() {
+        let session = DocumentSession::new(include_bytes!(
+            "../../sdocx-cli/tests/fixtures/retained-paper.sdocx"
+        ))
+        .unwrap();
+        let active = session.active().unwrap();
+        let page = &active.layout.pages[0].page;
+        let original = session.render_pdf(Some(0), "light").unwrap();
+        for width in [192, 384, 192] {
+            let rendered = session
+                .render_svg_output(0, "light", Some(width), None)
+                .unwrap();
+            assert_eq!((rendered.width, rendered.height), (page.width, page.height));
+            assert!(rendered.background_diagnostics.is_empty());
+            let backgrounds = rendered
+                .svg
+                .split("data:image/png;base64,")
+                .skip(1)
+                .map(|image| {
+                    let header = base64::engine::general_purpose::STANDARD
+                        .decode(&image[..32])
+                        .unwrap();
+                    u32::from_be_bytes(header[16..20].try_into().unwrap())
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                backgrounds,
+                vec![width; page.background.pdf_paper.as_ref().unwrap().len()]
+            );
+        }
+        assert_eq!(session.render_pdf(Some(0), "light").unwrap(), original);
+    }
+
+    #[test]
     fn svg_reports_preserve_core_diagnostics_and_visible_page_identity() {
         let session = diagnostic_session();
         let active = session.active().unwrap();
@@ -778,7 +821,7 @@ mod tests {
             }]
         );
         assert_eq!(expected.source_page_index, 2);
-        let page = session.render_svg_output(0, &options, None).unwrap();
+        let page = session.render_svg_output(0, "light", None, None).unwrap();
         assert_eq!(page, expected);
         assert_eq!(session.render_svg(0, "light").unwrap(), expected.svg);
         let output = crate::render_output::SvgOutput::new(0, page);
