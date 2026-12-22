@@ -42,8 +42,10 @@ Open **Export document** to download a PDF of all pages by default. Choose
 Current page or a custom range such as `1–3, 5` for a subset. Selections are
 validated by the shared Rust parser and exported in document order. A continuous
 note with an embedded PDF background can span several pages in the downloaded
-PDF even when the viewer shows a single page. Page-list imports keep the
-original PDF boxes, rotation and selectable text with the notes drawn on top.
+PDF even when the viewer shows a single page. Compatible page-list sheets keep
+the original PDF boxes, rotation and selectable text. The download dialog
+identifies any sheet that uses a raster background under the vector ink.
+Missing or unreadable paper stops PDF export.
 
 Multiple SVG/PNG pages download as a ZIP with original page numbers; JSON and the
 SVG + PNG + JSON bundle always include the whole document. PNG resolution

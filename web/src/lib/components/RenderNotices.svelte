@@ -29,7 +29,15 @@
 									<li class="break-words">{diagnosticLabel(issue.kind)} · {diagnosticObjectLocation(issue)}</li>
 								{/each}
 								{#each report.background_diagnostics as issue}
-									<li>{issue.kind === 'pdf_paper_omitted' ? 'Imported PDF background is not shown in this preview.' : diagnosticLabel(issue.kind)}</li>
+									<li>
+										{#if issue.kind === 'pdf_paper_omitted'}
+											The imported PDF background is missing.
+										{:else if issue.kind === 'pdf_paper_rasterized'}
+											The imported PDF background was saved as an image. Its text cannot be selected.
+										{:else}
+											{diagnosticLabel(issue.kind)}
+										{/if}
+									</li>
 								{/each}
 								{#each report.paint_diagnostics as issue}
 									<li class="break-words">{issue.role} · {diagnosticLabel(issue.kind)} · {diagnosticObjectLocation(issue)}</li>

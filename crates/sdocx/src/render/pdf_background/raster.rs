@@ -46,6 +46,7 @@ impl PdfBackgroundCache {
         let width = options.pdf_background_width.unwrap_or(page.width).max(1);
         let scale = f64::from(width) / f64::from(page.width);
         let pixel_budget = MAX_PAGE_PIXELS / records.len();
+        let viewport = crate::render::Viewport::for_page(page.width, 0.0, page.height);
         let resolver = metadata.archive_resource_resolver();
         let mut images = Vec::new();
         for placements in records.chunk_by(|a, b| a.media_id == b.media_id) {
@@ -55,6 +56,9 @@ impl PdfBackgroundCache {
             let cache = RenderCache::new();
             images.extend(placements.iter().filter_map(|record| {
                 let bbox = destination(record.rectangle)?;
+                if !viewport.intersects(bbox) {
+                    return None;
+                }
                 let size = raster_size(bbox, scale, pixel_budget);
                 let index = usize::try_from(record.page_index).ok()?;
                 let png =

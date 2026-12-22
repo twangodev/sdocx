@@ -86,7 +86,7 @@ use text::{StyledText, TextContext, sanitize_hyperlink_target};
 #[cfg(test)]
 use vector::{Scene, Svg};
 
-/// A page background retained in the document but omitted from SVG rendering.
+/// A change in how a saved background appears in the output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
@@ -94,6 +94,8 @@ use vector::{Scene, Svg};
 pub enum BackgroundDiagnostic {
     /// Number of saved PDF placements that could not be painted.
     PdfPaperOmitted { record_count: usize },
+    /// PDF export embedded these placements as images under the note objects.
+    PdfPaperRasterized { record_count: usize },
 }
 
 /// One visible page rendered as a standalone Svg document.
@@ -121,7 +123,7 @@ pub struct RenderedPage {
     /// Shape and line fill or outline components omitted during rendering.
     #[cfg_attr(feature = "serde", serde(default))]
     pub paint_diagnostics: Vec<PaintDiagnostic>,
-    /// Retained page backgrounds that the SVG renderer cannot draw.
+    /// Saved backgrounds omitted or rasterized during rendering.
     #[cfg_attr(feature = "serde", serde(default))]
     pub background_diagnostics: Vec<BackgroundDiagnostic>,
 }
@@ -254,7 +256,9 @@ enum PageRenderMode {
     Svg,
     Replay,
     #[cfg(feature = "pdf")]
-    RetainedPdf,
+    RetainedPdf {
+        preserve_paper: bool,
+    },
 }
 
 impl DocumentTextCache {
@@ -375,7 +379,9 @@ impl DocumentTextCache {
                     *request,
                     options,
                     fonts,
-                    PageRenderMode::RetainedPdf,
+                    PageRenderMode::RetainedPdf {
+                        preserve_paper: request.preserve_pdf_paper,
+                    },
                     observer,
                 );
                 observer(Progress::pending(ProgressStage::Finalizing));

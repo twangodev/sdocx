@@ -85,6 +85,8 @@ impl PageSlice {
 pub(crate) struct PageSceneRequest<'a> {
     layout_page: &'a LayoutPage,
     slice: Option<PageSlice>,
+    #[cfg(feature = "pdf")]
+    pub(super) preserve_pdf_paper: bool,
 }
 
 impl<'a> PageSceneRequest<'a> {
@@ -92,6 +94,16 @@ impl<'a> PageSceneRequest<'a> {
         Self {
             layout_page,
             slice: None,
+            #[cfg(feature = "pdf")]
+            preserve_pdf_paper: false,
+        }
+    }
+
+    #[cfg(feature = "pdf")]
+    pub(crate) fn paper_overlay(layout_page: &'a LayoutPage) -> Self {
+        Self {
+            preserve_pdf_paper: true,
+            ..Self::full_page(layout_page)
         }
     }
 
@@ -104,6 +116,7 @@ impl<'a> PageSceneRequest<'a> {
     ) -> Result<Self, PageSliceError> {
         Ok(Self {
             layout_page,
+            preserve_pdf_paper: false,
             slice: Some(PageSlice::new_for_page(
                 layout_page,
                 y,

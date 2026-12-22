@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { unzipSync } from 'fflate';
-import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, type PDFPage } from 'pdf-lib';
+import { unzipSync, zipSync } from 'fflate';
+import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream, type PDFPage } from 'pdf-lib';
 import { expect, trackPreviewBlobs, type Page } from '../fixtures/browser';
 import { readImportFile, test, type Measurements } from '../fixtures/pdf-import';
 
@@ -216,12 +216,39 @@ test('export preserves selected PDF sheets in order, including repeated pages', 
 	})));
 });
 
-async function importNote(page: Page) {
+async function importNote(page: Page, bytes = readImportFile('page-list.sdocx')) {
 	await page.locator('input[type=file]').setInputFiles({
-		name: 'paper.sdocx', mimeType: 'application/zip', buffer: Buffer.from(readImportFile('page-list.sdocx'))
+		name: 'paper.sdocx', mimeType: 'application/zip', buffer: Buffer.from(bytes)
 	});
 	await expect(page.getByRole('button', { name: 'Export document', exact: true })).toBeEnabled();
 }
+
+test('PDF download identifies the rasterized sheet and keeps its ink aligned', async ({ page, calibration }) => {
+	const files = unzipSync(readImportFile('page-list.sdocx'));
+	const name = Object.keys(files).find(name => name.endsWith('.pdf'))!;
+	const source = await PDFDocument.load(files[name]);
+	source.getPage(2).node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
+	files[name] = new Uint8Array(await source.save());
+	await importNote(page, zipSync(files));
+	await page.getByRole('button', { name: 'Export document', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	const download = page.waitForEvent('download');
+	await dialog.getByRole('button', { name: 'Download PDF', exact: true }).click();
+	const bytes = new Uint8Array(await readFile(await (await download).path()));
+	await dialog.getByText(/Download rendering .*1 notice/).click();
+	const notice = dialog.locator('[data-render-notices][open]');
+	await expect(notice).toContainText('Page 3');
+	await expect(notice).toContainText('Its text cannot be selected.');
+	const output = await PDFDocument.load(bytes);
+	expect(output.getPage(2).getSize()).toEqual({ width: 810, height: 625.5 });
+	for (const index of [0, 1, 3]) {
+		expect(contentHashes(output.getPage(index))).toEqual(expect.arrayContaining(contentHashes(source.getPage(index))));
+	}
+	const rendered = await calibration.evaluate(({ pdf }, { bytes, sizes }) => pdf(bytes, sizes), { bytes, sizes });
+	expectPaper(rendered);
+	const reference = await calibration.evaluate(({ pdf }, data) => pdf(data), readImportFile('page-list.pdf'));
+	expectInk(rendered, reference);
+});
 
 test('2× PNG download contains the four papers with aligned ink', async ({ page, calibration }) => {
 	await importNote(page);

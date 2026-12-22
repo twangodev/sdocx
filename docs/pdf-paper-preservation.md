@@ -2,8 +2,9 @@
 
 An imported note stores PDF pages as background placements. The CLI and
 browser draw each PDF page with Hayro for preview, SVG and PNG. Document PDF
-export keeps the original PDF drawing commands, text and images and places
-the note objects on top. Both routes use the saved note coordinates.
+export keeps the original PDF drawing commands, text and images on compatible
+sheets. When a page-list placement needs a raster background, the exporter
+still draws the note objects separately. Both routes use the saved note coordinates.
 
 ## Recovered contracts and codebase consequences
 
@@ -66,7 +67,7 @@ The `pdf` feature adds source-preserving export. Use
 already rendered SVG to PDF retains its embedded raster. That conversion
 rejects pages with omitted-paper diagnostics.
 
-[Page-list export](../crates/sdocx/src/pdf/paper/page_list.rs) accepts one
+[Page-list export](../crates/sdocx/src/pdf/paper/page_list.rs) preserves one
 modern integer placement covering each imported sheet. The width-scaled
 source height must match the note height to within one note unit. Ordinary
 pages can appear between imports. Selections can repeat or reorder pages,
@@ -74,7 +75,28 @@ and reports retain the original visible indices. The exporter draws each
 imported sheet's objects on a transparent page, then places that overlay
 in the source CropBox using the inverse of the page's display transform.
 The original MediaBox, CropBox and quarter-turn rotation survive. DPI sets
-the size of ordinary pages. Imported sheets keep their original physical size.
+the size of ordinary pages. Preserved sheets keep their original physical size.
+
+Insets, multiple placements, legacy rectangles, mismatched aspect ratios
+and non-unit PDF coordinates use the same Hayro images as SVG export. The
+output sheet uses the note dimensions at the requested DPI. Handwriting
+stays vector. Text in the rasterized background loses selection and search.
+The detailed PDF APIs return `BackgroundDiagnostic::PdfPaperRasterized`
+on each affected sheet, including repeated selections. The CLI and download
+dialog identify those sheets.
+
+Before copying a source PDF, the exporter checks its catalog and the links
+on the preserved pages. A destination must have a preserved output page.
+When a page appears more than once, its first preserved copy is the target.
+If a link has no target or the catalog cannot be copied safely, all selected
+backgrounds from that PDF use raster images. The images retain the printed
+appearance and lose interactive links.
+
+PDFs with page-tree-only catalogs can share an output document. A PDF with
+global catalog settings needs its own catalog. When these requirements
+conflict, page-list export preserves the compatible group with the most
+selected sheets and rasterizes the other backgrounds. The limit of 10,000
+output sheets applies to selections containing PDF paper, including repeats.
 
 The [continuous canvas route](../crates/sdocx/src/pdf/paper/plan.rs) handles
 contiguous, top-aligned, full-width integer records on a single portrait
@@ -83,11 +105,11 @@ use a 600-point width and integer-truncated height. The optional
 `PdfOptions::pdf_paper_fixed_axis_size` normalizes continuous page and stroke
 geometry. Page-list sheets require their stored width.
 
-Both routes use the same [source checks](../crates/sdocx/src/pdf/paper/admission.rs).
-The source UserUnit must be one. Combining multiple source documents requires
-page-tree-only catalogs. If the selected paper cannot be preserved, export
-returns an error. This produces a standard PDF without Samsung's editable
-Notes-compatible payload.
+Both routes require [authoritative bindings and readable source pages](../crates/sdocx/src/pdf/paper/admission.rs).
+Export fails if a placement is missing, unusable or conflicts with another
+background setting. Continuous canvases still require a supported page
+plan, unit scale and compatible catalogs. The output is a standard PDF
+without Samsung's editable Notes-compatible payload.
 
 ## Calibration
 

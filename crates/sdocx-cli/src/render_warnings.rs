@@ -103,6 +103,10 @@ impl<'a> PageWarnings<'a> {
                     out,
                     "Warning [PdfPaperOmitted] {page} (source page {source_page_number}): imported PDF background is omitted from this output",
                 )?,
+                BackgroundDiagnostic::PdfPaperRasterized { .. } => writeln!(
+                    out,
+                    "Warning [PdfPaperRasterized] {page} (source page {source_page_number}): imported PDF background was saved as an image. Its text cannot be selected.",
+                )?,
                 _ => writeln!(
                     out,
                     "Warning [{diagnostic:?}] {page} (source page {source_page_number})",
@@ -153,6 +157,23 @@ impl fmt::Display for SourceOffset {
 mod tests {
     use super::*;
     use sdocx::{ObjectDiagnosticKind, PdfPaperPage};
+
+    #[test]
+    fn rasterized_paper_warns_once_for_a_repeated_sheet() {
+        let mut page = PdfPageDiagnostics::new(2, 4);
+        page.background_diagnostics
+            .push(BackgroundDiagnostic::PdfPaperRasterized { record_count: 2 });
+        let mut warnings = Vec::new();
+        write_render_warnings(
+            [&page, &page].into_iter().map(PageWarnings::from_pdf),
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(warnings).unwrap(),
+            "Warning [PdfPaperRasterized] visible page 3 (source page 5): imported PDF background was saved as an image. Its text cannot be selected.\n"
+        );
+    }
 
     #[test]
     fn warnings_on_a_continuation_identify_the_downloaded_pdf_page() {

@@ -348,8 +348,23 @@ pub fn render_layout_pages_pdf_detailed_with_cache_and_progress(
         }
     };
 
-    let scenes =
-        cache.render_layout_page_scenes(document, &selected_pages, render_options, fonts, observer);
+    let scenes = match &paper {
+        Some(paper) => cache.render_layout_page_scene_requests(
+            document,
+            &paper.scene_requests(&selected_pages),
+            render_options,
+            fonts,
+            observer,
+        ),
+        None => cache.render_layout_page_scenes(
+            document,
+            &selected_pages,
+            render_options,
+            fonts,
+            observer,
+        ),
+    };
+    paper::reject_omitted(scenes.iter().map(|scene| &scene.page))?;
     let bytes = render_scenes_pdf_with_progress(&scenes, &pdf_options, observer)?;
     let bytes = match paper {
         Some(paper) => paper.assemble(&bytes, pdf_options.dpi)?,

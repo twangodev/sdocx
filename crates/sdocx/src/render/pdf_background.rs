@@ -25,12 +25,22 @@ impl DocumentTextCache {
         if records.is_empty() {
             return PdfBackground::default();
         }
-        if !matches!(mode, PageRenderMode::Svg | PageRenderMode::Replay) {
-            return PdfBackground {
-                has_source: true,
-                ..Default::default()
-            };
-        }
+        let pdf_export = match mode {
+            PageRenderMode::Svg | PageRenderMode::Replay => false,
+            #[cfg(feature = "pdf")]
+            PageRenderMode::RetainedPdf {
+                preserve_paper: true,
+            } => {
+                return PdfBackground {
+                    has_source: true,
+                    ..Default::default()
+                };
+            }
+            #[cfg(feature = "pdf")]
+            PageRenderMode::RetainedPdf {
+                preserve_paper: false,
+            } => true,
+        };
 
         let images = self
             .pdf_backgrounds
@@ -40,6 +50,10 @@ impl DocumentTextCache {
         if missing > 0 {
             diagnostics.push(BackgroundDiagnostic::PdfPaperOmitted {
                 record_count: missing,
+            });
+        } else if pdf_export {
+            diagnostics.push(BackgroundDiagnostic::PdfPaperRasterized {
+                record_count: records.len(),
             });
         }
         PdfBackground {

@@ -88,6 +88,32 @@ pub(super) struct PreparedPdfPaperRecords {
     pub(super) records: Vec<PreparedPdfPaperRecord>,
 }
 
+impl PreparedPdfPaperRecord {
+    pub(super) fn into_source_page(
+        self,
+        sources: &std::collections::BTreeMap<String, ParsedPdf>,
+    ) -> Result<ImportedSourcePage, &'static str> {
+        if self.inferred {
+            return Err("PDF-paper media binding must be authoritative");
+        }
+        let source = sources
+            .get(&self.source_key)
+            .ok_or("resolved PDF-paper source is missing")?;
+        let page = source
+            .doc
+            .get_dictionary(self.source_page_id)
+            .map_err(|_| "source page dictionary is invalid")?;
+        let geometry =
+            page_geometry(&source.doc, page).map_err(|_| "source page geometry is unsupported")?;
+        Ok(ImportedSourcePage {
+            source_key: self.source_key,
+            source_page_index: self.source_page_index,
+            source_page_id: self.source_page_id,
+            geometry,
+        })
+    }
+}
+
 impl PdfPaperAdmissionError {
     pub(super) fn index(&self) -> usize {
         use PdfPaperAdmissionError::*;
@@ -151,6 +177,7 @@ pub(super) struct AdmittedPaperRecord {
 pub(super) struct ImportedSourcePage {
     pub(super) source_key: String,
     pub(super) source_page_index: i32,
+    pub(super) source_page_id: ObjectId,
     pub(super) geometry: PageGeometry,
 }
 
@@ -386,14 +413,6 @@ pub(super) fn admit_sources(
         sources: parsed_sources,
         records: prepared_records,
     } = prepare_pdf_paper_records(metadata, records)?;
-    for (record_index, record) in prepared_records.iter().enumerate() {
-        if record.inferred {
-            return Err(reject(
-                record_index,
-                "PDF-paper media binding must be authoritative",
-            ));
-        }
-    }
     if parsed_sources.len() > 1 {
         for source in parsed_sources.values() {
             if !catalog_is_page_tree_only(&source.doc).unwrap_or(false) {
@@ -406,28 +425,19 @@ pub(super) fn admit_sources(
     }
     let mut admitted_records = Vec::with_capacity(prepared_records.len());
     for (record_index, record) in prepared_records.into_iter().enumerate() {
-        let source = parsed_sources
-            .get(&record.source_key)
-            .ok_or_else(|| reject(record_index, "resolved PDF-paper source is missing"))?;
-        let source_page = source
-            .doc
-            .get_dictionary(record.source_page_id)
-            .map_err(|_| reject(record_index, "source page dictionary is invalid"))?;
-        let geometry = page_geometry(&source.doc, source_page)
-            .map_err(|_| reject(record_index, "source page geometry is unsupported"))?;
-        if geometry.user_unit != 1.0 {
+        let saved_rectangle = record.saved_rectangle;
+        let source = record
+            .into_source_page(&parsed_sources)
+            .map_err(|reason| reject(record_index, reason))?;
+        if source.geometry.user_unit != 1.0 {
             return Err(reject(
                 record_index,
                 "source pages with UserUnit other than 1 are not supported",
             ));
         }
         admitted_records.push(AdmittedPaperRecord {
-            saved_rectangle: record.saved_rectangle,
-            source: ImportedSourcePage {
-                source_key: record.source_key,
-                source_page_index: record.source_page_index,
-                geometry,
-            },
+            saved_rectangle,
+            source,
         });
     }
 
@@ -512,79 +522,85 @@ pub(super) fn prepare_pdf_paper_records(
 ) -> Result<PreparedPdfPaperRecords, PdfPaperAdmissionError> {
     let resolver = metadata.archive_resource_resolver();
     let mut sources = std::collections::BTreeMap::new();
-    let mut prepared = Vec::with_capacity(records.len());
-    for (record_index, record) in records.iter().enumerate() {
-        if record.media_id == -1000 {
-            return Err(PdfPaperAdmissionError::ExternalPdfUnavailable { record_index });
-        }
-        let media_id = u32::try_from(record.media_id).map_err(|_| {
-            PdfPaperAdmissionError::NegativeBinding {
-                record_index,
-                media_id: record.media_id,
-            }
+    let records = records
+        .iter()
+        .enumerate()
+        .map(|(index, record)| prepare_pdf_paper_record(&resolver, &mut sources, index, record))
+        .collect::<Result<_, _>>()?;
+    Ok(PreparedPdfPaperRecords { sources, records })
+}
+
+pub(super) fn prepare_pdf_paper_record(
+    resolver: &crate::ArchiveResourceResolver<'_>,
+    sources: &mut std::collections::BTreeMap<String, ParsedPdf>,
+    record_index: usize,
+    record: &PdfPaperRecord,
+) -> Result<PreparedPdfPaperRecord, PdfPaperAdmissionError> {
+    if record.media_id == -1000 {
+        return Err(PdfPaperAdmissionError::ExternalPdfUnavailable { record_index });
+    }
+    let media_id =
+        u32::try_from(record.media_id).map_err(|_| PdfPaperAdmissionError::NegativeBinding {
+            record_index,
+            media_id: record.media_id,
         })?;
-        let resolved =
-            resolver
-                .resolve(media_id)
-                .map_err(|source| PdfPaperAdmissionError::Binding {
-                    record_index,
-                    media_id,
-                    source,
-                })?;
-        let resource_name = resolved.resource.name.clone();
-        if !sources.contains_key(&resource_name) {
-            if resolved.data.len() > 1024 * 1024 * 1024 {
-                return Err(PdfPaperAdmissionError::SourceTooLarge {
-                    record_index,
-                    resource: resource_name,
-                });
-            }
-            let doc = Document::load_mem(resolved.data).map_err(|error| {
-                PdfPaperAdmissionError::InvalidPdf {
-                    record_index,
-                    resource: resource_name.clone(),
-                    message: error.to_string(),
-                }
-            })?;
-            let source = ParsedPdf::new(doc);
-            if source.pages.is_empty() {
-                return Err(PdfPaperAdmissionError::EmptyPdf {
-                    record_index,
-                    resource: resource_name,
-                });
-            }
-            sources.insert(resource_name.clone(), source);
-        }
-        if record.page_index < 0 {
-            return Err(PdfPaperAdmissionError::NegativePageIndex {
+    let resolved =
+        resolver
+            .resolve(media_id)
+            .map_err(|source| PdfPaperAdmissionError::Binding {
                 record_index,
-                page_index: record.page_index,
-            });
-        }
-        let source = sources
-            .get(&resource_name)
-            .expect("source inserted or already cached");
-        let page_number = u32::try_from(record.page_index)
-            .ok()
-            .and_then(|index| index.checked_add(1));
-        let Some(&source_page_id) = page_number.and_then(|number| source.pages.get(&number)) else {
-            return Err(PdfPaperAdmissionError::PageIndexOutOfRange {
+                media_id,
+                source,
+            })?;
+    let resource_name = resolved.resource.name.clone();
+    if !sources.contains_key(&resource_name) {
+        if resolved.data.len() > 1024 * 1024 * 1024 {
+            return Err(PdfPaperAdmissionError::SourceTooLarge {
                 record_index,
                 resource: resource_name,
-                page_index: record.page_index,
-                page_count: source.pages.len(),
             });
-        };
-        prepared.push(PreparedPdfPaperRecord {
-            source_key: resource_name,
-            source_page_index: record.page_index,
-            source_page_id,
-            saved_rectangle: record.rectangle,
-            inferred: resolved.inferred,
+        }
+        let doc = Document::load_mem(resolved.data).map_err(|error| {
+            PdfPaperAdmissionError::InvalidPdf {
+                record_index,
+                resource: resource_name.clone(),
+                message: error.to_string(),
+            }
+        })?;
+        let source = ParsedPdf::new(doc);
+        if source.pages.is_empty() {
+            return Err(PdfPaperAdmissionError::EmptyPdf {
+                record_index,
+                resource: resource_name,
+            });
+        }
+        sources.insert(resource_name.clone(), source);
+    }
+    if record.page_index < 0 {
+        return Err(PdfPaperAdmissionError::NegativePageIndex {
+            record_index,
+            page_index: record.page_index,
         });
     }
-    Ok(PreparedPdfPaperRecords {
-        sources,
-        records: prepared,
+    let source = sources
+        .get(&resource_name)
+        .expect("source inserted or already cached");
+    let page_number = u32::try_from(record.page_index)
+        .ok()
+        .and_then(|index| index.checked_add(1));
+    let Some(&source_page_id) = page_number.and_then(|number| source.pages.get(&number)) else {
+        return Err(PdfPaperAdmissionError::PageIndexOutOfRange {
+            record_index,
+            resource: resource_name,
+            page_index: record.page_index,
+            page_count: source.pages.len(),
+        });
+    };
+    Ok(PreparedPdfPaperRecord {
+        source_key: resource_name,
+        source_page_index: record.page_index,
+        source_page_id,
+        saved_rectangle: record.rectangle,
+        inferred: resolved.inferred,
     })
 }

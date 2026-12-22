@@ -5,7 +5,75 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
 use super::super::source_pdf::{ParsedPdf, deref, inherited_optional};
-use super::ValidatedAssemblyPage;
+use super::{ValidatedAssemblyPage, retained_catalog_entries, supported_source_catalog};
+
+const INHERITED_PAGE_KEYS: [&[u8]; 4] = [b"MediaBox", b"CropBox", b"Rotate", b"Resources"];
+
+fn retained_page_entries(page: &Dictionary) -> impl Iterator<Item = (&Vec<u8>, &Object)> {
+    page.iter().filter(|(key, _)| key.as_slice() != b"Parent")
+}
+
+/// A raster sheet has no source page identity in the output. Check the
+/// catalog and page fields that the importer will copy before drawing ink.
+pub(in crate::pdf::paper) fn can_preserve_source(
+    source: &ParsedPdf,
+    mapped: &HashSet<ObjectId>,
+) -> Result<bool, String> {
+    let doc = &source.doc;
+    let Ok(catalog) = supported_source_catalog(doc) else {
+        return Ok(false);
+    };
+    if mapped == &source.page_ids {
+        return Ok(true);
+    }
+    let mut pending: Vec<_> = retained_catalog_entries(catalog)
+        .map(|(_, value)| value)
+        .collect();
+    let mut unavailable_annotations = unselected_annotations(source, |id| mapped.contains(id));
+    for &id in mapped {
+        let page = doc.get_dictionary(id).map_err(|e| e.to_string())?;
+        pending.extend(retained_page_entries(page).map(|(_, value)| value));
+        for key in INHERITED_PAGE_KEYS {
+            if !page.has(key)
+                && let Some(value) = inherited_optional(doc, page, key)?
+            {
+                pending.push(value);
+            }
+        }
+        if !unavailable_annotations.is_empty()
+            && let Ok(annots) = page.get(b"Annots")
+        {
+            let mut ids = Vec::new();
+            collect_annotation_ids(doc, annots, &mut ids);
+            for id in ids {
+                unavailable_annotations.remove(&id);
+            }
+        }
+    }
+    let mut visited = HashSet::new();
+    while let Some(object) = pending.pop() {
+        match object {
+            Object::Reference(id) if mapped.contains(id) => {}
+            Object::Reference(id)
+                if source.page_ids.contains(id) || unavailable_annotations.contains(id) =>
+            {
+                return Ok(false);
+            }
+            Object::Reference(id) if visited.insert(*id) => {
+                pending.push(
+                    doc.objects
+                        .get(id)
+                        .ok_or_else(|| format!("missing PDF object {id:?}"))?,
+                );
+            }
+            Object::Array(items) => pending.extend(items),
+            Object::Dictionary(dict) => pending.extend(dict.iter().map(|(_, value)| value)),
+            Object::Stream(stream) => pending.extend(stream.dict.iter().map(|(_, value)| value)),
+            _ => {}
+        }
+    }
+    Ok(true)
+}
 
 pub(super) struct SourceImport<'a> {
     source: &'a ParsedPdf,
@@ -81,20 +149,26 @@ pub(super) fn reserve_source_imports<'a>(
         let source = import.source;
         let plan = &mut import.annotations;
         plan.sensitive = annotation_sensitive_objects(source, &plan.canonical);
-        for page_id in source.pages.values() {
-            if import.page_remap.contains_key(page_id) {
-                continue;
-            }
-            if let Ok(page) = source.doc.get_dictionary(*page_id)
-                && let Ok(annots) = page.get(b"Annots")
-            {
-                let mut ids = Vec::new();
-                collect_annotation_ids(&source.doc, annots, &mut ids);
-                plan.unselected.extend(ids);
-            }
-        }
+        plan.unselected = unselected_annotations(source, |id| import.page_remap.contains_key(id));
     }
     Ok(imports)
+}
+
+fn unselected_annotations(
+    source: &ParsedPdf,
+    selected: impl Fn(&ObjectId) -> bool,
+) -> HashSet<ObjectId> {
+    let mut unselected = HashSet::new();
+    for page_id in source.pages.values().filter(|id| !selected(id)) {
+        if let Ok(page) = source.doc.get_dictionary(*page_id)
+            && let Ok(annots) = page.get(b"Annots")
+        {
+            let mut ids = Vec::new();
+            collect_annotation_ids(&source.doc, annots, &mut ids);
+            unselected.extend(ids);
+        }
+    }
+    unselected
 }
 
 fn is_annotation_dictionary(doc: &Document, dict: &Dictionary) -> bool {
@@ -212,10 +286,7 @@ impl<'a> GraphCloner<'a> {
         target_page: ObjectId,
     ) -> Result<Dictionary, String> {
         let mut result = Dictionary::new();
-        for (key, value) in page.iter() {
-            if key == b"Parent" {
-                continue;
-            }
+        for (key, value) in retained_page_entries(page) {
             if key == b"Annots" {
                 let annotations = self.clone_annotation_list(value, target_page, 0)?;
                 result.set(key.clone(), annotations);
@@ -223,7 +294,7 @@ impl<'a> GraphCloner<'a> {
                 result.set(key.clone(), self.clone_object(value, Some(target_page))?);
             }
         }
-        for key in [b"MediaBox" as &[u8], b"CropBox", b"Rotate", b"Resources"] {
+        for key in INHERITED_PAGE_KEYS {
             if result.has(key) {
                 continue;
             }
