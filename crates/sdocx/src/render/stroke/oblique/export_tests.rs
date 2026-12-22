@@ -90,6 +90,35 @@ fn descendant_oblique_keeps_the_context_free_fallback() {
 
 #[cfg(feature = "pdf")]
 #[test]
+fn oversized_oblique_pdf_mesh_reaches_the_triangle_limit_without_expanding_svg_paths() {
+    let mut stroke = oblique_saved_stroke(false);
+    stroke.points[1].x = 4096.0;
+    stroke.rendering.as_mut().unwrap().properties.compressed = false;
+    let mut page = page_with_uncolored_stroke();
+    page.objects = vec![stroke.into()];
+    let document = document(page);
+    let layout = layout_document(&document);
+    let scenes = render::DocumentTextCache::default().render_layout_page_scenes(
+        &document,
+        &[&layout.pages[0]],
+        &RenderOptions::default(),
+        &crate::fonts::FontBook::default(),
+        &mut |_| {},
+    );
+    let scene = &scenes[0];
+    assert_eq!(scene.ink.len(), 1);
+    assert!(scene.page.svg.contains("sdocx-native-ink-0"));
+    assert!(!scene.page.svg.contains("linearGradient"));
+    assert!(!scene.page.svg.contains("<path"));
+    let error = crate::pdf::render_native_scene_pdf_for_test(scene, &crate::PdfOptions::default())
+        .unwrap_err();
+    assert!(
+        matches!(error, crate::PdfError::Conversion(reason) if reason.contains("triangle budget"))
+    );
+}
+
+#[cfg(feature = "pdf")]
+#[test]
 fn public_oblique_pdf_lowers_the_saved_mesh_without_raster_images() {
     for selected_v1 in [false, true] {
         let mut page = page_with_uncolored_stroke();

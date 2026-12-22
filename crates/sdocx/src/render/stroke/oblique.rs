@@ -42,6 +42,30 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
         return false;
     }
 
+    let field_bounds = Rectangle::new()
+        .x(x)
+        .y(y)
+        .width(width)
+        .height(height)
+        .fill(Paint::BLACK);
+    #[cfg(feature = "pdf")]
+    if svg.retains_native_paint() {
+        if paint.opacity == 0.0 {
+            return true;
+        }
+        let Ok(id) = svg
+            .native_ink()
+            .register(mesh, [color.r, color.g, color.b], paint.opacity)
+        else {
+            return false;
+        };
+        // The PDF painter replaces this group with the registered mesh.
+        // One rectangle keeps its bounds and ID alive through SVG parsing.
+        let group = Group::new().native_ink_id(id).opacity(paint.opacity);
+        svg.scope(group, |svg| svg.push(field_bounds));
+        return true;
+    }
+
     let filter = svg.definition::<Filter>();
     let matrix = ColorMatrix::color_with_red_as_alpha(color);
     let mut definitions = Definitions::new().add(
@@ -74,46 +98,13 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
         }
     }
 
-    #[cfg(feature = "pdf")]
-    if svg.retains_native_paint() && paint.opacity == 0.0 {
-        // A fully transparent field has no PDF-visible contribution; omit it
-        // before the usvg tree can prune its carrier ID.
-        return true;
-    }
-
-    #[cfg(feature = "pdf")]
-    let native_ink_id = if svg.retains_native_paint() {
-        match svg
-            .native_ink()
-            .register(mesh, [color.r, color.g, color.b], paint.opacity)
-        {
-            Ok(id) => Some(id),
-            Err(_) => return false,
-        }
-    } else {
-        None
-    };
-
     svg.scope(definitions, |_| {});
     let outer_group = Group::new().filtered(&filter).opacity(paint.opacity);
-    #[cfg(feature = "pdf")]
-    let outer_group = if let Some(id) = native_ink_id {
-        outer_group.native_ink_id(id)
-    } else {
-        outer_group
-    };
     svg.scope(outer_group, |svg| {
         svg.scope(Group::new().isolated(), |svg| {
             // Keep the black field first: it is the opaque destination for
             // max/lighten coverage, not a translucent accumulation.
-            svg.push(
-                Rectangle::new()
-                    .x(x)
-                    .y(y)
-                    .width(width)
-                    .height(height)
-                    .fill(Paint::BLACK),
-            );
+            svg.push(field_bounds);
             for (index, field) in &fields {
                 if matches!(field, Field::Empty) {
                     continue;
