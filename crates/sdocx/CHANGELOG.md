@@ -1,5 +1,53 @@
 # Changelog
 
+## [2.0.0](https://github.com/twangodev/sdocx/compare/sdocx-v1.2.1...sdocx-v2.0.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* **sdk:** Error::Zip now contains sdocx::ArchiveError. Use ArchiveError::kind() to classify failures and handle errors from direct zip calls in your own error type.
+
+### Features
+
+* **pdf:** keep vector ink over raster paper on nonstandard page-list sheets ([a79f451](https://github.com/twangodev/sdocx/commit/a79f45155a8e5129581ac2e5a62786930015291b))
+* **pdf:** place page-list ink over preserved source PDF pages ([fbc99d9](https://github.com/twangodev/sdocx/commit/fbc99d9a397e48dacb698cdab6a67b1b4b4afa40))
+* **pdf:** preserve source pages and overlay note ink on PDF export ([2a1a1f1](https://github.com/twangodev/sdocx/commit/2a1a1f1af1b35148d72ddb7e9c6535cd877a6f48))
+* **render:** draw imported PDF backgrounds with Hayro under vector ink ([b24b684](https://github.com/twangodev/sdocx/commit/b24b68409dbb3e274ca76bf402bbd231dbae5069))
+* **render:** invert PDF previews and adapt neutral ink without changing PDF exports ([3046e60](https://github.com/twangodev/sdocx/commit/3046e601bb84d2ba3f892b5d87175f5af91363bf))
+* **render:** paint imported PDF pages with Hayro below vector ink ([4fa2492](https://github.com/twangodev/sdocx/commit/4fa2492e98e2e5445ac9d45167cc4a0fac6ce78a))
+* **render:** refine visible PDF regions inside the prepared SVG scene ([63e9b3c](https://github.com/twangodev/sdocx/commit/63e9b3c4adefe3e518fde8b091a994f796788039))
+* **replay:** expose lazy stored-order replay geometry on Page ([d56a1de](https://github.com/twangodev/sdocx/commit/d56a1deda532430cabf45e80175cd0bcc689b891))
+
+
+### Bug Fixes
+
+* **layout:** omit empty PDF tail sheets after blank text sections ([b9be80b](https://github.com/twangodev/sdocx/commit/b9be80be94cfb9876bb03256b2322230f1028f29))
+* **layout:** omit the default blank sheet after full-page PDF imports ([75d807e](https://github.com/twangodev/sdocx/commit/75d807ee147ee229717b5bdfc9693a3c418515b9))
+* **layout:** show only the imported PDF sheets in page-list notes ([e5e0ad3](https://github.com/twangodev/sdocx/commit/e5e0ad35f4b4b3553ed81336b1f0bb61ff0db810))
+* **parser:** normalize Samsung Notes document timestamps to milliseconds ([6d4fb1f](https://github.com/twangodev/sdocx/commit/6d4fb1f63cc9db249998aea809d70c18de1362e2))
+* **parser:** normalize Samsung Notes document timestamps to milliseconds ([7923442](https://github.com/twangodev/sdocx/commit/7923442aa3e40fe40cde849fa514835c0cd5b923))
+* **pdf:** bound page-list selection before streaming each sheet's placements ([7c43d66](https://github.com/twangodev/sdocx/commit/7c43d6624db63909da4fcb33f7e7164a3ba3f2b1))
+* **pdf:** carry oblique ink meshes without expanding them into SVG paths ([9c63f21](https://github.com/twangodev/sdocx/commit/9c63f21cfdb907046bbdfbed0a22546385ef9f8f))
+* **pdf:** export dense calligraphy and omit empty trailing PDF sheets ([8ae7553](https://github.com/twangodev/sdocx/commit/8ae7553fb519c4bd7e33294304a799a920e7b458))
+* **pdf:** export dense oblique strokes as bounded vector contours ([3225e52](https://github.com/twangodev/sdocx/commit/3225e52714c2790dbd4ece626e0ea77f1c6dcdd1))
+* **pdf:** handle retained-paper downloads and consolidate regression tests ([a89528e](https://github.com/twangodev/sdocx/commit/a89528e1d5978c9eeffddc4f461ab1cf063a0e7c))
+* **pdf:** report each output page in retained-paper exports ([3ddfd90](https://github.com/twangodev/sdocx/commit/3ddfd90fb2ca68938197b9d52fab15a040facd3d))
+* **pdf:** retain paper with inline producer metadata and compress ink overlays ([93ffe5a](https://github.com/twangodev/sdocx/commit/93ffe5ac410890c1f0c939bc46202f1f24ef4059))
+* **pdf:** verify page and catalog destinations before preserving a source ([0f9e35d](https://github.com/twangodev/sdocx/commit/0f9e35dab74b3ee5ff862966fd68f2ac4a7f20f3))
+* **replay:** leave rejected Calligraphy groups to the fallback ([47da414](https://github.com/twangodev/sdocx/commit/47da41452f30ea66709ca92de4ebc707aa0a8747))
+* **replay:** match Fountain stamp cutoffs to rendered scale and fallback ([f99b521](https://github.com/twangodev/sdocx/commit/f99b5212aae00871e5880255ee405c373b1de622))
+* **replay:** retain timeline positions for strokes without paint ([f1d9960](https://github.com/twangodev/sdocx/commit/f1d99606121a79c9d0e39c98ed06681b4cfaadfd))
+* **sdk:** keep the ZIP reader out of the public error API ([#51](https://github.com/twangodev/sdocx/issues/51)) ([26d595a](https://github.com/twangodev/sdocx/commit/26d595a7198ce6d1a4479ff6d58c1b8f49fb1de4))
+* **zip:** preserve decoded page and media names with zip 9 ([1f9b326](https://github.com/twangodev/sdocx/commit/1f9b3263ba313f47d58e54ddb5bdd5c523c93182))
+
+
+### Performance Improvements
+
+* **ink:** allocate Fountain colors only for rainbow replay ([4063305](https://github.com/twangodev/sdocx/commit/4063305925fbe60df2da6f596e7597d70080a8e1))
+* **render:** reuse Hayro resources for consecutive pages from the same PDF ([9e2a05d](https://github.com/twangodev/sdocx/commit/9e2a05de2ca49563278de435d76e26d5253cb8cb))
+* **render:** skip off-page mesh triangles and PDF ink disks ([82b20eb](https://github.com/twangodev/sdocx/commit/82b20eb28d4fb8dc9846f9220e58596cd23d119e))
+* **text:** reuse font positioning and bounded cluster shapes across runs ([308228e](https://github.com/twangodev/sdocx/commit/308228ea4eb13d0f5b9f22e92c34fc1a57ade923))
+
 ## [1.2.1](https://github.com/twangodev/sdocx/compare/sdocx-v1.2.0...sdocx-v1.2.1) (2026-12-13)
 
 

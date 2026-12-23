@@ -1,5 +1,35 @@
 # Changelog
 
+## [1.2.0](https://github.com/twangodev/sdocx/compare/sdocx-cli-v1.1.1...sdocx-cli-v1.2.0) (2026-12-23)
+
+
+### Features
+
+* **export:** identify rasterized sheets in CLI and browser downloads ([04f4804](https://github.com/twangodev/sdocx/commit/04f4804d0b15e65f23694d955f812e4bfa715a50))
+* **pdf:** place page-list ink over preserved source PDF pages ([fbc99d9](https://github.com/twangodev/sdocx/commit/fbc99d9a397e48dacb698cdab6a67b1b4b4afa40))
+* **pdf:** preserve source pages and overlay note ink on PDF export ([2a1a1f1](https://github.com/twangodev/sdocx/commit/2a1a1f1af1b35148d72ddb7e9c6535cd877a6f48))
+* **render:** draw imported PDF backgrounds with Hayro under vector ink ([b24b684](https://github.com/twangodev/sdocx/commit/b24b68409dbb3e274ca76bf402bbd231dbae5069))
+* **render:** paint imported PDF pages with Hayro below vector ink ([4fa2492](https://github.com/twangodev/sdocx/commit/4fa2492e98e2e5445ac9d45167cc4a0fac6ce78a))
+
+
+### Bug Fixes
+
+* **pdf:** handle retained-paper downloads and consolidate regression tests ([a89528e](https://github.com/twangodev/sdocx/commit/a89528e1d5978c9eeffddc4f461ab1cf063a0e7c))
+* **pdf:** report each output page in retained-paper exports ([3ddfd90](https://github.com/twangodev/sdocx/commit/3ddfd90fb2ca68938197b9d52fab15a040facd3d))
+
+
+### Performance Improvements
+
+* **cli:** write one rendered page at a time ([1cf0683](https://github.com/twangodev/sdocx/commit/1cf0683216d34492fa37b4c3563e363841cd2951))
+* **text:** reuse font positioning and bounded cluster shapes across runs ([308228e](https://github.com/twangodev/sdocx/commit/308228ea4eb13d0f5b9f22e92c34fc1a57ade923))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * sdocx bumped from 1.2.1 to 2.0.0
+
 ## [1.1.1](https://github.com/twangodev/sdocx/compare/sdocx-cli-v1.1.0...sdocx-cli-v1.1.1) (2026-12-13)
 
 
