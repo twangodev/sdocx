@@ -28,7 +28,7 @@ use self::media::media_archive_id;
 use self::resource::{MediaArchiveEntry, read_media_resources};
 use self::tail::{ArchiveReader, ArchiveTail, is_protected_document};
 use crate::decode::{FormulaResources, decode_text_images, parse_page};
-use crate::error::{Error, Result, check_limit};
+use crate::error::{ArchiveError, Error, Result, check_limit};
 use crate::report::{DiagnosticCode, ParseWarnings};
 use crate::{
     Document, DocumentMetadata, FormatVersion, Page, ParseLimits, ParseOptions, ParsedDocument,
@@ -98,7 +98,7 @@ fn parse_archive_from_reader<R: Read + Seek>(
     let mut archive = match zip::ZipArchive::new(ArchiveReader::new(reader, tail.archive_length)?) {
         Ok(archive) => archive,
         Err(_) if protected_marker => return Err(Error::ProtectedDocument),
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(ArchiveError(error).into()),
     };
     let ArchiveEntries {
         mut page_entries,
@@ -190,7 +190,8 @@ fn parse_archive_from_reader<R: Read + Seek>(
         Some(page_entries.len()),
     ));
     for (page_index, (name, zip_index)) in page_entries.iter().enumerate() {
-        let buf = read_zip_entry(archive.by_index(*zip_index)?, &options.limits)?;
+        let entry = archive.by_index(*zip_index).map_err(ArchiveError)?;
+        let buf = read_zip_entry(entry, &options.limits)?;
         let stored_page = parse_stored_page_bytes_with_limits(&buf, &options.limits)?;
         if let Some(verifier) = &mut integrity {
             verifier.verify_page(&buf, &stored_page, name, &options.limits)?;
@@ -363,7 +364,7 @@ fn index_archive_entries<R: Read + Seek>(
     let mut media_entries = Vec::new();
     let mut total_size = 0_u64;
     for zip_index in 0..archive.len() {
-        let entry = archive.by_index(zip_index)?;
+        let entry = archive.by_index(zip_index).map_err(ArchiveError)?;
         let size = entry.size();
         check_limit("archive entry size", limits.max_entry_size, size)?;
         total_size = total_size.checked_add(size).ok_or(Error::LimitExceeded {
@@ -377,7 +378,7 @@ fn index_archive_entries<R: Read + Seek>(
             total_size,
         )?;
 
-        let name = entry.name()?;
+        let name = entry.name().map_err(ArchiveError)?;
         if name.ends_with(".page") {
             page_entries.push((name.to_string(), zip_index));
         }
@@ -403,7 +404,7 @@ fn read_optional_entry<R: Read + Seek>(
     match archive.by_name(name) {
         Ok(entry) => read_zip_entry(entry, limits).map(Some),
         Err(zip::result::ZipError::FileNotFound) => Ok(None),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(ArchiveError(error).into()),
     }
 }
 
@@ -421,7 +422,7 @@ fn read_zip_entry<R: Read>(
     let actual_size = u64::try_from(data.len()).unwrap_or(u64::MAX);
     check_limit("archive entry size", limits.max_entry_size, actual_size)?;
     if actual_size != declared_size {
-        let name = entry.name()?;
+        let name = entry.name().map_err(ArchiveError)?;
         return Err(Error::Format(format!(
             "archive entry {name}: decoded size {actual_size} differs from declared size {declared_size}"
         )));
