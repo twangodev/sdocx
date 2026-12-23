@@ -31,9 +31,12 @@ The [layout](../crates/sdocx/src/layout.rs) keeps the stored records available
 for inspection. The page-list calibration has five stored pages and four
 visible sheets. Its last page is empty and resets to the document's default
 size and paper after a full-page PDF. The layout checks the saved flow height,
-padding, width, background and absence of body content before hiding that
-sheet. The ordinary trailing-page rule still compares saved backgrounds
-exactly, including the original bits of legacy floating-point rectangles.
+padding, width, background and absence of visible body content before hiding
+that sheet. A body consisting of line feeds can qualify when the saved
+sections on the earlier sheets cover every character in order and the
+formatting adds no visible content. The ordinary trailing-page rule still
+compares saved backgrounds exactly, including the original bits of legacy
+floating-point rectangles.
 
 ## Preview, replay and image export
 
@@ -105,8 +108,10 @@ on each affected sheet, including repeated selections. The CLI and download
 dialog identify those sheets.
 
 Before copying a source PDF, the exporter checks its catalog and the links
-on the preserved pages. A destination must have a preserved output page.
-When a page appears more than once, its first preserved copy is the target.
+on the preserved pages. An inline catalog `/Info` dictionary containing only
+a `/Producer` string can be copied safely. A destination must have a
+preserved output page. When a page appears more than once, its first
+preserved copy is the target.
 If a link has no target or the catalog cannot be copied safely, all selected
 backgrounds from that PDF use raster images. The images retain the printed
 appearance and lose interactive links.
