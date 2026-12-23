@@ -46,6 +46,28 @@ jobs:
       - uses: taiki-e/install-action@cargo-hack
       - run: cargo hack check --rust-version --workspace --all-targets --all-features
 
+  sdk-api:
+    name: Rust SDK API compatibility
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+      # Release Please updates versions after merge. Allow additions on ordinary
+      # PRs and compare against their actual base, including for stacked PRs.
+      - name: Compare parser and full SDK APIs with the PR base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          cargo semver-checks -p sdocx --baseline-rev "$BASE_SHA" --release-type minor --default-features
+          cargo semver-checks -p sdocx --baseline-rev "$BASE_SHA" --release-type minor --all-features
+
   test:
     name: Test (${{ matrix.os }})
     needs: [fmt, clippy, msrv]
