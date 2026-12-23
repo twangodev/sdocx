@@ -47,6 +47,24 @@ println!("{} visible page(s)", layout.pages.len());
 Enable `render` for SVG and replay, including imported PDF backgrounds.
 The `pdf` feature includes `render` and adds document PDF export.
 
+### Migrating archive errors to Rust SDK 2.0
+
+`Error::Zip(_)` still matches archive failures. Its payload is now
+`sdocx::ArchiveError`. Use `kind()` to inspect the failure without depending
+on a specific version of the `zip` crate.
+
+```rust
+use sdocx::{ArchiveErrorKind, Error};
+
+fn missing_entry(error: &Error) -> bool {
+    matches!(error, Error::Zip(e) if e.kind() == ArchiveErrorKind::MissingEntry)
+}
+```
+
+The original error remains available through `std::error::Error::source`.
+If your code also reads ZIP files directly, handle those errors in your
+own error type. They no longer convert into `sdocx::Error` via `?`.
+
 ## JavaScript
 
 ```js

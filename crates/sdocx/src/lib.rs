@@ -52,7 +52,7 @@ pub use archive::{
     parse_media_manifest_bytes, parse_media_manifest_bytes_with_limits,
 };
 pub use decode::*;
-pub use error::{Error, Result};
+pub use error::{ArchiveError, ArchiveErrorKind, Error, Result};
 #[cfg(feature = "render")]
 pub use ink::{
     CoverageMesh, CoverageTriangle, CoverageVertex, Crayon2HostGrid, Crayon2HostMaterial,

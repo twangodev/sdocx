@@ -5,7 +5,9 @@ use super::media::{
     MediaBindings, MediaResolver, index_unique_values, parse_media_manifest_bytes_with_limits,
 };
 use super::read_zip_entry;
-use crate::{DocumentMetadata, Error, MediaAsset, ParseLimits, Progress, ProgressStage};
+use crate::{
+    ArchiveError, DocumentMetadata, Error, MediaAsset, ParseLimits, Progress, ProgressStage,
+};
 
 /// A retained file from the archive's `media/` directory, independent of rendering support.
 #[derive(Debug, Clone)]
@@ -210,7 +212,8 @@ fn parse_media_resources<R: Read + Seek>(
         archive_id,
     } in entries
     {
-        let data = read_zip_entry(archive.by_index(zip_index)?, limits)?;
+        let entry = archive.by_index(zip_index).map_err(ArchiveError)?;
+        let data = read_zip_entry(entry, limits)?;
         let lower = name.to_ascii_lowercase();
         let mime_type = image_mime_type(&lower);
         let content = if let Some(mime_type) = mime_type {
