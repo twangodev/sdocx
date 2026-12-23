@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.3.0](https://github.com/twangodev/sdocx/compare/sdocx-wasm-v1.2.1...sdocx-wasm-v1.3.0) (2026-12-23)
+
+
+### Features
+
+* **pdf:** place page-list ink over preserved source PDF pages ([fbc99d9](https://github.com/twangodev/sdocx/commit/fbc99d9a397e48dacb698cdab6a67b1b4b4afa40))
+* **pdf:** preserve source pages and overlay note ink on PDF export ([2a1a1f1](https://github.com/twangodev/sdocx/commit/2a1a1f1af1b35148d72ddb7e9c6535cd877a6f48))
+* **render:** invert PDF previews and adapt neutral ink without changing PDF exports ([3046e60](https://github.com/twangodev/sdocx/commit/3046e601bb84d2ba3f892b5d87175f5af91363bf))
+* **render:** paint imported PDF pages with Hayro below vector ink ([4fa2492](https://github.com/twangodev/sdocx/commit/4fa2492e98e2e5445ac9d45167cc4a0fac6ce78a))
+* **viewer:** render nearby PDF sheets at the requested resolution ([3b3e6e7](https://github.com/twangodev/sdocx/commit/3b3e6e7fbbce828e3fa66d12167e880c5d7d4f5e))
+* **viewer:** request visible paper tiles after zooming and panning ([9ff624c](https://github.com/twangodev/sdocx/commit/9ff624c92a61591d50bd31d6f1b7da261f745a4a))
+* **web:** size PDF paper for thumbnails and high-resolution PNG exports ([7562db5](https://github.com/twangodev/sdocx/commit/7562db580c0a60ea0e37fe5ed9910e3a59ad88ad))
+
+
+### Bug Fixes
+
+* **pdf:** handle retained-paper downloads and consolidate regression tests ([a89528e](https://github.com/twangodev/sdocx/commit/a89528e1d5978c9eeffddc4f461ab1cf063a0e7c))
+* **pdf:** report each output page in retained-paper exports ([3ddfd90](https://github.com/twangodev/sdocx/commit/3ddfd90fb2ca68938197b9d52fab15a040facd3d))
+* **zip:** preserve decoded page and media names with zip 9 ([1f9b326](https://github.com/twangodev/sdocx/commit/1f9b3263ba313f47d58e54ddb5bdd5c523c93182))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * sdocx bumped from 1.2.1 to 2.0.0
+
 ## [1.2.1](https://github.com/twangodev/sdocx/compare/sdocx-wasm-v1.2.0...sdocx-wasm-v1.2.1) (2026-12-13)
 
 
