@@ -11,6 +11,7 @@ mod source_identity;
 mod text_slice;
 
 use body_text::BodyTextInspection;
+pub(crate) use body_text::rich_text_is_benign_blank;
 pub use page_selection::{PageSelectionError, parse_page_selection};
 use source_identity::SourceSnapshot;
 pub(crate) use source_identity::same_text_source;
@@ -184,9 +185,32 @@ fn default_sheet_after_pdf(document: &Document, previous: &Page, last: &Page) ->
                 color_argb: previous.background.color_argb,
                 ..Default::default()
             }
-        && document.metadata.note_text.as_ref().is_none_or(|body| {
-            body.text.is_empty() && body.object_spans.is_empty() && body.paragraphs.is_empty()
-        })
+        && document
+            .metadata
+            .note_text
+            .as_ref()
+            .is_none_or(|body| blank_body_before_pdf_tail(body, document.pages.len() - 1))
+}
+
+fn blank_body_before_pdf_tail(body: &crate::RichTextBox, visible_pages: usize) -> bool {
+    // Empty PDF imports can store placeholder sections with negative offsets.
+    if body.text.is_empty() {
+        return body.object_spans.is_empty() && body.paragraphs.is_empty();
+    }
+    // Notes can also store blank lines on imported sheets. Only omit the
+    // default sheet when the earlier sheets account for the entire body.
+    if body.text_sections.len() != visible_pages || !rich_text_is_benign_blank(body) {
+        return false;
+    }
+    let mut end = 0;
+    for section in &body.text_sections {
+        if section.start_utf16 != end {
+            return false;
+        }
+        // The blank check bounds every section and permits only LF text.
+        end += section.length_utf16;
+    }
+    usize::try_from(end) == Ok(body.text.len())
 }
 
 fn is_blank_storage_page(page: &Page) -> bool {

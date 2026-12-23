@@ -2,6 +2,7 @@
 
 use lopdf::{Document, ObjectId};
 
+pub(super) use crate::layout::rich_text_is_benign_blank;
 use crate::render::ContinuousBodyQuerySnapshot;
 use crate::{
     ArchiveResourceError, DocumentMetadata, DocumentOrientation, LayoutDocument, LayoutPage,
@@ -445,74 +446,6 @@ pub(super) fn admit_sources(
         parsed_sources,
         records: admitted_records,
     })
-}
-
-pub(super) fn rich_text_is_benign_blank(text: &crate::RichTextBox) -> bool {
-    // Native controls establish empty and LF-only text as not visible. Spaces,
-    // tabs, CR, and other Unicode whitespace are deliberately not generalized
-    // from that result: they may still affect native line measurement/cuts.
-    // Widget HasVisibleText scans source UTF-16, independent of foreground,
-    // font size or margins. Its paragraph fallback additionally admits bullets;
-    // keep paragraph kinds restricted to Alignment and ParsingState below.
-    let utf16_len = text.text.encode_utf16().count();
-    text.text.chars().all(|character| character == '\n')
-        && text.object_spans.is_empty()
-        && text.runs.is_empty()
-        && text.text_area_type.is_none()
-        && text.bbox == crate::BoundingBox::default()
-        && text.rotation_degrees.is_none()
-        && text.highlight_color.is_none()
-        && !text.underline
-        && text
-            .font_size
-            .is_none_or(|size| size.is_finite() && size > 0.0)
-        && text.text_sections.iter().all(|section| {
-            section.start_utf16 >= 0
-                && section.length_utf16 >= 0
-                && section
-                    .start_utf16
-                    .checked_add(section.length_utf16)
-                    .and_then(|end| usize::try_from(end).ok())
-                    .is_some_and(|end| end <= utf16_len)
-        })
-        && text.margins.is_none_or(|margins| {
-            margins
-                .iter()
-                .all(|value| value.is_finite() && *value >= 0.0)
-        })
-        && text.gravity.is_none_or(|gravity| gravity == 0)
-        && text.spans.iter().all(|span| match span.kind {
-            crate::RichTextSpanType::FontSize => {
-                matches!(span.payload.len(), 4 | 8)
-                    && span
-                        .font_size_value()
-                        .is_some_and(|size| size.is_finite() && size > 0.0)
-            }
-            crate::RichTextSpanType::ForegroundColor => matches!(span.payload.len(), 4 | 8),
-            _ => false,
-        })
-        && text.spans.iter().all(|span| {
-            span.start_utf16 <= span.end_utf16
-                && usize::try_from(span.end_utf16).is_ok_and(|end| end <= utf16_len)
-        })
-        && text
-            .paragraphs
-            .iter()
-            .all(|paragraph| match paragraph.kind {
-                crate::RichTextParagraphType::Alignment => {
-                    matches!(
-                        paragraph.alignment(),
-                        Some(
-                            crate::ParagraphAlignment::Left
-                                | crate::ParagraphAlignment::Right
-                                | crate::ParagraphAlignment::Center
-                                | crate::ParagraphAlignment::Both
-                        )
-                    )
-                }
-                crate::RichTextParagraphType::ParsingState => paragraph.is_parsed().is_some(),
-                _ => false,
-            })
 }
 
 /// Resolve saved PDF records in order and parse each bound source once.

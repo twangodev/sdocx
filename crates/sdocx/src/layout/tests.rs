@@ -949,6 +949,9 @@ fn list_mode_recognizes_the_default_blank_sheet_after_pdf_paper() {
     let mut typed = document.clone();
     typed.metadata.note_text = Some(body_with_sections("last", &[(0, 0), (0, 4)]));
     keeps_both(&typed);
+    let mut empty = document.clone();
+    empty.metadata.note_text = Some(body_with_sections("", &[(-1, 1), (0, 0)]));
+    assert!(layout_document(&empty).omitted_trailing_blank_page);
     let mut different_paper = document.clone();
     different_paper.pages[1].background.image_id = Some(7);
     keeps_both(&different_paper);
@@ -962,6 +965,74 @@ fn list_mode_recognizes_the_default_blank_sheet_after_pdf_paper() {
     partial_pdf.pages[0].background.pdf_paper.as_mut().unwrap()[0].rectangle =
         crate::PdfPaperRectangle::Integer([0, 0, 1080, 800]);
     keeps_both(&partial_pdf);
+}
+
+#[test]
+fn list_mode_omits_default_pdf_tail_with_blank_lines_on_the_imported_sheets() {
+    let mut document = capture_document(&"\n".repeat(17), &[(0, 17), (17, 0)]);
+    let body = document.metadata.note_text.as_mut().unwrap();
+    body.paragraphs = (0..18)
+        .map(|index| RichTextParagraph {
+            kind: RichTextParagraphType::ParsingState,
+            start_paragraph: index,
+            end_paragraph: index + 1,
+            payload: vec![0; 8],
+        })
+        .collect();
+    for (index, page) in document.pages.iter_mut().enumerate() {
+        page.height = 1397;
+        page.background.pdf_paper = Some(vec![crate::PdfPaperRecord {
+            media_id: 0,
+            page_index: index as i32,
+            rectangle: crate::PdfPaperRectangle::Integer([0, 0, 1080, 1397]),
+        }]);
+    }
+    let mut tail = blank_page(2);
+    tail.background.image_mode = Some(2);
+    tail.background.width = Some(1080);
+    document.pages.push(tail);
+    document.metadata.default_page_dimensions = Some((1080, 1527));
+    document.metadata.flow_dimensions = Some((1080, 4369));
+    document.metadata.flow_page_padding = Some((0, 24));
+
+    let layout = layout_document(&document);
+    assert!(layout.omitted_trailing_blank_page);
+    assert_eq!(layout.stored_page_count, 3);
+    assert_eq!(layout.pages.len(), 2);
+    assert_eq!(
+        layout.pages[0].body_text_capture(&document).unwrap().text,
+        "\n".repeat(17)
+    );
+    assert!(layout.pages[1].body_text_slice().is_none());
+
+    let keeps_tail = |body: RichTextBox| {
+        let mut changed = document.clone();
+        changed.metadata.note_text = Some(body);
+        assert_eq!(layout_document(&changed).pages.len(), 3);
+    };
+    let original = document.metadata.note_text.as_ref().unwrap();
+    let mut typed = original.clone();
+    typed.text.replace_range(..1, "x");
+    keeps_tail(typed);
+    let mut bullet = original.clone();
+    bullet.paragraphs[0].kind = RichTextParagraphType::Bullet;
+    bullet.paragraphs[0].payload = [1_u32, 1, 0, 1]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    keeps_tail(bullet);
+    let mut gap = original.clone();
+    gap.text_sections[0].length_utf16 = 16;
+    keeps_tail(gap);
+    let mut assigned_tail = original.clone();
+    assigned_tail.text_sections.push(RichTextSection {
+        start_utf16: 17,
+        length_utf16: 0,
+    });
+    keeps_tail(assigned_tail);
+    let mut embedded = document;
+    add_capture_object(&mut embedded);
+    assert_eq!(layout_document(&embedded).pages.len(), 3);
 }
 
 #[test]
