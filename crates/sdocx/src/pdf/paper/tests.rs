@@ -1897,6 +1897,41 @@ fn assembler_remaps_single_source_catalog_destinations_for_reordered_duplicates(
 }
 
 #[test]
+fn source_catalog_retains_inline_producer_but_rejects_other_info_entries() {
+    let mut source = Document::load_mem(&source_without_resources()).unwrap();
+    let mut info = dictionary! { "Producer" => Object::string_literal("MuPDF") };
+    source.catalog_mut().unwrap().set("Info", info.clone());
+    let mut bytes = Vec::new();
+    source.save_to(&mut bytes).unwrap();
+    let paper = SourcePdf {
+        key: "paper",
+        bytes: &bytes,
+    };
+    let overlay = sdk_noop_overlay_pdf();
+    let out = assemble_output_pages(&[paper], &[imported_spec(0, &overlay)]).unwrap();
+    let out = Document::load_mem(&out).unwrap();
+    assert_eq!(
+        out.catalog()
+            .unwrap()
+            .get(b"Info")
+            .unwrap()
+            .as_dict()
+            .unwrap(),
+        &info
+    );
+
+    let page = source.get_pages()[&1];
+    info.set("Other", page);
+    source.catalog_mut().unwrap().set("Info", info);
+    assert!(supported_source_catalog(&source).is_err());
+    source
+        .catalog_mut()
+        .unwrap()
+        .set("Info", dictionary! { "Producer" => page });
+    assert!(supported_source_catalog(&source).is_err());
+}
+
+#[test]
 fn catalog_admission_rejects_unsupported_name_and_open_action_contexts() {
     let source = Document::load_mem(&source_with_catalog_destinations()).unwrap();
     let mut unsupported_names = source.clone();

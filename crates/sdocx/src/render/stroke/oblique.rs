@@ -3,6 +3,8 @@
 //! The identity inverse scale used by the producer is a canonical coordinate
 //! profile. SVG zoom and PDF raster scale can change the coverage seen at a
 //! device pixel; this adapter does not claim device-grid parity.
+#[cfg(feature = "pdf")]
+use crate::render::vector::ReplayPath;
 use crate::render::vector::{
     Blend, ColorMatrix, ColorValue, Data, Definitions, Filter, Gradient, Group, LinearGradient,
     Paint, Path, Rectangle, ReplayPart, Scene, Stop, Styled, SvgFilter,
@@ -51,6 +53,19 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
     #[cfg(feature = "pdf")]
     if svg.retains_native_paint() {
         if paint.opacity == 0.0 {
+            return true;
+        }
+        if mesh.triangles.len() > crate::pdf::MAX_FIELD_TRIANGLES {
+            let Some(path) = silhouette(svg, mesh) else {
+                return false;
+            };
+            if !path.is_empty() {
+                svg.push(
+                    path.finish()
+                        .fill(Paint::from_hex(&paint.color))
+                        .fill_opacity(paint.opacity),
+                );
+            }
             return true;
         }
         let Ok(id) = svg
@@ -147,6 +162,38 @@ pub(super) fn render(svg: &mut Scene, paint: &PreparedStroke<'_>, replay: bool) 
         });
     });
     true
+}
+
+/// A dense nib sweep can exceed the PDF mask compiler's budget. Its 50%
+/// contour is the union of the triangles clipped at half coverage. Their
+/// consistent winding lets a single nonzero fill handle overlaps, including
+/// translucent self-crossings. Discard the complete path on budget failure.
+#[cfg(feature = "pdf")]
+fn silhouette(svg: &Scene, mesh: &CoverageMesh) -> Option<ReplayPath> {
+    use std::fmt::Write;
+
+    let mut path = ReplayPath::default();
+    let mut contours = path.bounded_contours(false);
+    let mut part = String::new();
+    for triangle in &mesh.triangles {
+        if !valid_triangle(triangle) {
+            return None;
+        }
+        if zero_area(triangle) || !svg.intersects_page(triangle_bounds(triangle)) {
+            continue;
+        }
+        let Some(points) = crate::pdf::half_coverage_polygon(triangle).ok()? else {
+            continue;
+        };
+        part.clear();
+        for (index, [x, y]) in points.into_iter().enumerate() {
+            let op = if index == 0 { 'M' } else { 'L' };
+            write!(part, "{op}{},{}", x as f32, y as f32).ok()?;
+        }
+        part.push('Z');
+        contours.append(&part)?;
+    }
+    Some(path)
 }
 
 #[derive(Clone, Copy)]

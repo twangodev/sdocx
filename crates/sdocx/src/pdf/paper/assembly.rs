@@ -486,6 +486,14 @@ pub(super) fn supported_source_catalog(doc: &Document) -> Result<&Dictionary, St
         match key.as_slice() {
             b"Type" | b"Pages" | b"Version" | b"OCProperties" | b"Metadata" | b"OutputIntents"
             | b"Lang" | b"ViewerPreferences" | b"MarkInfo" => {}
+            // MuPDF can put the producer string directly in a catalog /Info
+            // dictionary. This literal has no page references to remap.
+            b"Info" => {
+                let info = value.as_dict().map_err(|e| e.to_string())?;
+                if info.len() != 1 || !matches!(info.get(b"Producer"), Ok(Object::String(..))) {
+                    return Err("unsupported source PDF catalog /Info dictionary".into());
+                }
+            }
             b"Names" => validate_catalog_names(doc, value)?,
             b"OpenAction" => validate_catalog_open_action(doc, value)?,
             b"PageMode" => {
@@ -730,7 +738,11 @@ pub(super) fn add_overlay_form(
     if let Some(group) = group {
         form.set("Group", group);
     }
-    let form_id = target.add_object(Stream::new(form, content));
+    // contents_bytes decoded the SDK's page streams. Recompress the new
+    // overlay Form, which can contain large compound ink paths.
+    let mut overlay_form = Stream::new(form, content);
+    overlay_form.compress().map_err(|e| e.to_string())?;
+    let form_id = target.add_object(overlay_form);
     let mut resources = match page.get(b"Resources") {
         Ok(value) => obj_dict(target, value)?.clone(),
         Err(_) => Dictionary::new(),

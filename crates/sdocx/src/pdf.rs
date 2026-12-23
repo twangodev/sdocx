@@ -29,6 +29,7 @@ mod font_identity_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use ink_field::{MAX_FIELD_TRIANGLES, half_coverage_polygon};
 pub use usvg::fontdb;
 
 pub(crate) fn validate_radial_ink(
