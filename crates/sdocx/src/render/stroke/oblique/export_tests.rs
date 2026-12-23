@@ -111,7 +111,7 @@ fn descendant_oblique_keeps_the_context_free_fallback() {
 
 #[cfg(feature = "pdf")]
 #[test]
-fn oversized_oblique_pdf_mesh_reaches_the_triangle_limit_without_expanding_svg_paths() {
+fn oversized_oblique_pdf_mesh_uses_one_vector_silhouette() {
     let mut stroke = oblique_saved_stroke(false);
     stroke.points[1].x = 4096.0;
     stroke.rendering.as_mut().unwrap().properties.compressed = false;
@@ -127,15 +127,45 @@ fn oversized_oblique_pdf_mesh_reaches_the_triangle_limit_without_expanding_svg_p
         &mut |_| {},
     );
     let scene = &scenes[0];
-    assert_eq!(scene.ink.len(), 1);
-    assert!(scene.page.svg.contains("sdocx-native-ink-0"));
+    assert!(scene.ink.is_empty());
+    assert!(!scene.page.svg.contains("sdocx-native-ink"));
     assert!(!scene.page.svg.contains("linearGradient"));
-    assert!(!scene.page.svg.contains("<path"));
-    let error = crate::pdf::render_native_scene_pdf_for_test(scene, &crate::PdfOptions::default())
-        .unwrap_err();
+    assert_eq!(scene.page.svg.matches("<path").count(), 1);
+    let svg = roxmltree::Document::parse(&scene.page.svg).unwrap();
+    let path = svg.descendants().find(|n| n.has_tag_name("path")).unwrap();
+    assert_eq!(path.attribute("fill"), Some("#112233"));
+    let opacity: f64 = path.attribute("fill-opacity").unwrap().parse().unwrap();
+    assert!((opacity - 128.0 / 255.0).abs() < 1e-6);
+    let bytes =
+        crate::pdf::render_native_scene_pdf_for_test(scene, &crate::PdfOptions::default()).unwrap();
+    let output = lopdf::Document::load_mem(&bytes).unwrap();
+    assert_eq!(output.get_pages().len(), 1);
     assert!(
-        matches!(error, crate::PdfError::Conversion(reason) if reason.contains("triangle budget"))
+        output
+            .objects
+            .values()
+            .filter_map(pdf_object_dictionary)
+            .all(
+                |dict| dict.get(b"Subtype").and_then(lopdf::Object::as_name).ok() != Some(b"Image")
+            )
     );
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn fully_clipped_oblique_silhouette_does_not_fall_back_to_the_centerline() {
+    let mut stroke = oblique_saved_stroke(false);
+    stroke.points[1].x = 4096.0;
+    stroke.rendering.as_mut().unwrap().properties.compressed = false;
+    let paint = crate::prepare_stroke_for_page(&stroke, false);
+    assert!(
+        paint.coverage_mesh.as_ref().unwrap().triangles.len() > crate::pdf::MAX_FIELD_TRIANGLES
+    );
+    let mut scene = render::vector::Scene::for_page(300, 100., 300);
+    scene.retain_native_paint();
+    assert!(super::render(&mut scene, &paint, false));
+    assert!(scene.native_ink().is_empty());
+    assert!(!scene.finish().contains("<path"));
 }
 
 #[cfg(feature = "pdf")]

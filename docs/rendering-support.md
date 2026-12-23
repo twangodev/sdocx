@@ -84,7 +84,7 @@ dispatch, not complete version coverage or visual parity.
 | Pencil and crayon | Pencil, Pencil2, ColoredPencil and Crayon2 use generic strokes in normal document rendering. Pencil3 V3 requires its specific texture/context profile. Separate Pencil2 and ColoredPencil canvas APIs take prior pixels and caller-supplied paint state. |
 | Highlighters | Marker2, Marker3 V5 and Marker4 V7/V8 have bounded routes. StraightHighlighter selects Marker4; StraightMarker can select Marker3 V5. Appearance depends on the display scale, paper and blend group. |
 | Textured brushes | Ordinary BrushPen strokes use the generic route. The explicit GLV10 sampler and canvas painter require supported source, display dimensions and paint inputs. |
-| Calligraphic nibs | MontblancCalligraphyPen V1 and Oblique V1/V4 have bounded default routes. Oblique V2/V3 and unsupported settings use generic strokes. |
+| Calligraphic nibs | MontblancCalligraphyPen V1 and Oblique V1/V4 have bounded default routes. For Oblique meshes above 16,384 triangles, document PDF export uses a single vector fill at the 50% coverage contour. This approximates the soft nib edges. If the path exceeds 8 MiB, export uses the generic stroke. Oblique V2/V3 and unsupported settings use generic strokes. |
 | Other paint and effects | MagicPen V1 has a bounded route. WaterColorBrush, OilBrush3, Smudge, Beautify and TapePen use generic document drawing. The separate WaterColor canvas and TapePen pattern APIs do not reproduce full document composition. |
 | Editing tools and plugins | Eraser, SelectPen and LaserPen lack verified persistent paint. Several effect families require plugins absent from the registry sample. |
 

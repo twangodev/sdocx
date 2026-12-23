@@ -199,7 +199,7 @@ impl<'a> PdfInkField<'a> {
 
 const MARKER_WIDTH: u32 = 8;
 const MARKER_HEIGHT: u32 = 1;
-const MAX_FIELD_TRIANGLES: usize = 16_384;
+pub(crate) const MAX_FIELD_TRIANGLES: usize = 16_384;
 const MAX_COVERAGE_LEVELS: usize = 255;
 const MAX_CONTOUR_WORK: usize = 100_000_000;
 const MAX_BBOX_COMPARISONS: usize = 10_000_000;
@@ -361,19 +361,29 @@ pub(super) fn emit_marker(
 #[derive(Clone, Copy)]
 struct Triangle([[f64; 3]; 3]);
 
+impl From<&crate::CoverageTriangle> for Triangle {
+    fn from(triangle: &crate::CoverageTriangle) -> Self {
+        Self(
+            triangle
+                .vertices
+                .map(|v| [v.x.into(), v.y.into(), v.coverage.into()]),
+        )
+    }
+}
+
+pub(crate) fn half_coverage_polygon(
+    triangle: &crate::CoverageTriangle,
+) -> Result<Option<Vec<[f64; 2]>>, String> {
+    clip_triangle(triangle.into(), 0.5)
+}
+
 fn triangles(mesh: &CoverageMesh) -> Result<Vec<Triangle>, String> {
     mesh.triangles
         .iter()
+        .map(Triangle::from)
         .map(|triangle| {
-            let vertices = triangle.vertices.map(|vertex| {
-                [
-                    f64::from(vertex.x),
-                    f64::from(vertex.y),
-                    f64::from(vertex.coverage),
-                ]
-            });
-            if vertices.iter().flatten().all(|value| value.is_finite()) {
-                Ok(Triangle(vertices))
+            if triangle.0.iter().flatten().all(|value| value.is_finite()) {
+                Ok(triangle)
             } else {
                 Err("native ink mesh contains non-finite vertices".into())
             }
@@ -416,7 +426,7 @@ fn edge_intersection(a: [f64; 3], b: [f64; 3], level: f64) -> [f64; 2] {
 }
 
 fn clip_triangle(triangle: Triangle, level: f64) -> Result<Option<Vec<[f64; 2]>>, String> {
-    let input = triangle.0.to_vec();
+    let input = triangle.0;
     let mut output = Vec::with_capacity(4);
     for index in 0..input.len() {
         let a = input[index];
