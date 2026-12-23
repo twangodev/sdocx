@@ -1,12 +1,13 @@
 //! Saved Marker3 V5 centerline stamps, measured against the pinned native
 //! ObjectStroke redraw. The mask and composite shaders remain separate.
 use super::path::{P, Quad};
-use crate::{Point, Stroke};
+use crate::{Point, Stroke, StrokeRendering};
 
 const PEN: &str = "com.samsung.android.sdk.pen.pen.preload.Marker3";
 const STRAIGHT_PEN: &str = "com.samsung.android.sdk.pen.pen.preload.StraightMarker";
 const SPACING: f32 = 1.0;
 const ALTERNATE_BELOW: f32 = 20.0;
+const MAX_INPUT_SAMPLES: usize = 100_000;
 const MAX_PAGE_STAMPS: usize = 65_536;
 
 pub(crate) struct Ink {
@@ -25,6 +26,54 @@ pub(crate) fn prepare(s: &Stroke) -> Option<Ink> {
     prepare_bounded(s, usize::MAX)
 }
 
+fn supports_page_samples(s: &Stroke, rendering: &StrokeRendering) -> bool {
+    // The captured Drawing caller requires at least two source events.
+    let [start, .., end] = s.points.as_slice() else {
+        return false;
+    };
+    let properties = &rendering.properties;
+    if !properties.stylus_channels && !properties.millisecond_timestamps {
+        return matches!(rendering.tool_type_raw, 1..=3);
+    }
+
+    // The handwriting worksheet records V5 pen swipes with pressure, tilt
+    // and orientation. Pressure varies along each swipe but the tip does not.
+    let count = s.points.len();
+    if rendering.pen_name.as_deref() != Some(PEN)
+        || rendering.advanced_settings.as_deref() != Some("5;")
+        || !properties.compressed
+        || !properties.top_layer_pen
+        || !properties.binary_added
+        || s.pen_width < 1.
+        || rendering.style.pen_size != Some(s.pen_width)
+        || rendering.style.first_unparsed_field.is_some()
+        || !rendering.style.trailing_data.is_empty()
+        || !properties.stylus_channels
+        || !properties.millisecond_timestamps
+        || rendering.style.gradient_colors_argb.is_some()
+        || count > MAX_INPUT_SAMPLES
+        || s.timestamps.len() != count
+        || [&s.pressures, &s.tilts, &s.orientations]
+            .iter()
+            .any(|values| values.len() != count || values.iter().any(|v| !v.is_finite()))
+    {
+        return false;
+    }
+    match rendering.tool_type_raw {
+        2 => true,
+        // The straight marker on the worksheet has tool 0, uniform pressure
+        // and collinear coordinates, even though its straighten flag is clear.
+        0 => {
+            start != end
+                && s.pressures.windows(2).all(|pair| pair[0] == pair[1])
+                && s.points.iter().all(|p| {
+                    (p.x - start.x) * (end.y - start.y) == (p.y - start.y) * (end.x - start.x)
+                })
+        }
+        _ => false,
+    }
+}
+
 /// Saved V5 source geometry admitted for canonical-page rendering only.
 pub(crate) fn prepare_for_page(s: &Stroke) -> Option<Ink> {
     let rendering = s.rendering.as_ref()?;
@@ -32,15 +81,14 @@ pub(crate) fn prepare_for_page(s: &Stroke) -> Option<Ink> {
     let style = &rendering.style;
     let argb = style.color_argb?;
     if (rendering.tool_type_raw == 1
-        && !style.pen_size.is_some_and(|size| (4.0..=9.0).contains(&size)))
+        && !style
+            .pen_size
+            .is_some_and(|size| (4.0..=9.0).contains(&size)))
         || !matches!(rendering.pen_name.as_deref(), Some(PEN | STRAIGHT_PEN))
         || !matches!(rendering.advanced_settings.as_deref(), Some("" | "5;"))
-        || !matches!(rendering.tool_type_raw, 1..=3)
         || properties.replay_only
-        || properties.stylus_channels
         || properties.eraser
         || properties.fixed_width
-        || properties.millisecond_timestamps
         || properties.alpha_lock
         || properties.fixed_opacity
         || properties.rainbow_effect
@@ -50,9 +98,7 @@ pub(crate) fn prepare_for_page(s: &Stroke) -> Option<Ink> {
         || !matches!(style.stroke_type_raw, None | Some(0))
         || !matches!(style.line_type_raw, None | Some(0))
         || !matches!(style.color_type_raw, None | Some(0))
-        // The captured Drawing caller rejects fewer than two source events
-        // before selecting the Marker3 V5 drawable.
-        || s.points.len() < 2
+        || !supports_page_samples(s, rendering)
     {
         return None;
     }
@@ -75,9 +121,9 @@ fn prepare_bounded(s: &Stroke, max_stamps: usize) -> Option<Ink> {
         || r.properties.eraser
         || r.properties.rainbow_effect
         || r.properties.straighten
-        || !matches!(r.tool_type_raw, 1..=3)
+        || !matches!(r.tool_type_raw, 0..=3)
         || s.points.is_empty()
-        || s.points.len() > 100_000
+        || s.points.len() > MAX_INPUT_SAMPLES
         || !reject_below.is_finite()
         || reject_below < 0.0
         || !saved_size.is_finite()
@@ -100,8 +146,11 @@ fn prepare_bounded(s: &Stroke, max_stamps: usize) -> Option<Ink> {
     let size = saved_size.trunc();
     // Captured RTV1 zero-width controls emit no coverage; intermediate sizes
     // extrapolate from the integer-width conversion.
-    let radius = if size == 0.0 {
-        0.0
+    let radius = if size == 0.0 || r.properties.stylus_channels {
+        // The saved stylus swipes have effective diameters 38 and 18 for
+        // sizes 38.724 and 18. A single filled path uses the middle of the
+        // one-unit coverage fringe rather than its outer edge.
+        f64::from(size * 0.5)
     } else {
         f64::from(size.mul_add(0.5, 0.5))
     };
@@ -237,6 +286,20 @@ mod tests {
         source
     }
 
+    fn stylus_stroke(samples: &[[f64; 2]], width: f32, tool: u16) -> Stroke {
+        let mut source = page_stroke(samples, width, tool);
+        let rendering = source.rendering.as_mut().unwrap();
+        rendering.properties.top_layer_pen = true;
+        rendering.properties.stylus_channels = true;
+        rendering.properties.millisecond_timestamps = true;
+        rendering.style.color_argb = Some(0x7325_2525);
+        source.pressures = vec![0.5; samples.len()];
+        source.tilts = vec![0.7; samples.len()];
+        source.orientations = vec![0.2; samples.len()];
+        source.timestamps = (0..samples.len() as i64).collect();
+        source
+    }
+
     type RenderingEdit = fn(&mut StrokeRendering);
 
     fn assert_rejected_rendering_edits(source: &Stroke, edits: &[(&str, RenderingEdit)]) {
@@ -314,6 +377,104 @@ mod tests {
             assert_eq!(preview.support, crate::InkSupport::Approximate, "{pen}");
             assert!(preview.sample_ends.is_none(), "{pen}");
         }
+    }
+
+    #[test]
+    fn saved_stylus_swipes_use_a_constant_tip_and_the_saved_opacity() {
+        use crate::ink::{InkRenderContext::CanonicalPage, prepare_stroke_for_context};
+
+        let mut swipe = stylus_stroke(TURN, 38.724, 2);
+        swipe.pressures = vec![0.01, 0.25, 0.1];
+        let mut line = stylus_stroke(&[[0., 0.], [6., 0.], [20., 0.]], 18., 0);
+        line.rendering.as_mut().unwrap().style.initial_tolerance = None;
+        for (source, radius, ends) in [(swipe, 19., [1, 6, 25]), (line, 9., [1, 4, 22])] {
+            let page = prepare_stroke_for_context(&source, false, CanonicalPage);
+            assert_eq!(page.support, crate::InkSupport::Approximate);
+            assert_eq!(page.opacity, f64::from(115.0_f32 / 255.));
+            assert_eq!(page.sample_ends.as_deref(), Some(ends.as_slice()));
+            let radii = page.dot_radii.as_ref().unwrap();
+            assert_eq!(radii.len(), page.points.len());
+            assert!(radii.iter().all(|&r| r == radius));
+            assert_eq!(page.points.first(), source.points.first());
+            assert_eq!(page.points.last(), source.points.last());
+        }
+    }
+
+    #[test]
+    fn inverted_pdf_replay_preserves_chromatic_marker_ink() {
+        let mut source = stylus_stroke(TURN, 18., 2);
+        let argb = 0x7312_3456;
+        source.rendering.as_mut().unwrap().style.color_argb = Some(argb);
+        source.color = Some(crate::theme::argb_rgb(argb));
+        let page = crate::Page {
+            uuid: String::new(),
+            width: 100,
+            height: 100,
+            content_bbox: BoundingBox::default(),
+            background_color: None,
+            template: None,
+            background: crate::PageBackground {
+                pdf_paper: Some(vec![crate::PdfPaperRecord {
+                    media_id: 7,
+                    page_index: 0,
+                    rectangle: crate::PdfPaperRectangle::Integer([0, 0, 100, 100]),
+                }]),
+                ..Default::default()
+            },
+            objects: Vec::new(),
+        };
+        let options = crate::RenderOptions {
+            invert_pdf_paper: true,
+            ..Default::default()
+        };
+        let theme =
+            crate::RenderTheme::for_rendered_page(&page, &Default::default(), &options, &[]);
+        let replay = crate::prepare_stroke_for_page_with_theme(&source, theme, &options);
+        let dark = crate::prepare_stroke_for_page(&source, true);
+        assert!(theme.is_dark());
+        assert_eq!(replay.color, "#123456");
+        assert_ne!(dark.color, replay.color);
+        assert!(replay.dot_radii.is_some());
+        assert_eq!(replay.dot_radii, dark.dot_radii);
+    }
+
+    #[test]
+    fn saved_stylus_route_requires_complete_samples_and_a_known_tool() {
+        let mut source = stylus_stroke(TURN, 8., 2);
+        assert_rejected_rendering_edits(
+            &source,
+            &[
+                ("curved tool zero", |r| r.tool_type_raw = 0),
+                ("finger", |r| r.tool_type_raw = 1),
+                ("implicit version", |r| {
+                    r.advanced_settings = Some("".into())
+                }),
+                ("other pen", |r| r.pen_name = Some(STRAIGHT_PEN.into())),
+                ("uncompressed", |r| r.properties.compressed = false),
+                ("mismatched size", |r| r.style.pen_size = Some(4.)),
+                ("missing tilt flag", |r| {
+                    r.properties.stylus_channels = false
+                }),
+                ("missing time flag", |r| {
+                    r.properties.millisecond_timestamps = false
+                }),
+                ("underlay", |r| r.properties.top_layer_pen = false),
+                ("gradient", |r| r.style.gradient_colors_argb = Some(vec![0])),
+            ],
+        );
+        assert!(prepare_for_page(&stylus_stroke(TURN, 0.75, 2)).is_none());
+        source.tilts[0] = f64::NAN;
+        assert!(prepare_for_page(&source).is_none());
+        source.tilts.clear();
+        assert!(prepare_for_page(&source).is_none());
+
+        let mut line = stylus_stroke(&[[0., 0.], [20., 0.]], 18., 0);
+        line.pressures[0] = 0.1;
+        assert!(prepare_for_page(&line).is_none());
+        line.pressures[0] = 0.5;
+        line.timestamps.clear();
+        assert!(prepare_for_page(&line).is_none());
+        assert!(prepare_for_page(&page_stroke(TURN, 8., 0)).is_none());
     }
 
     #[test]

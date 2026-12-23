@@ -1,7 +1,7 @@
 //! Stroke colors and pressure-sensitive widths shared by inspection and rendering.
 
 use crate::theme::{RenderTheme, argb_rgb};
-use crate::{Color, Stroke};
+use crate::{Color, Stroke, StrokeRendering, StrokeStyle};
 
 // Pressure channel on v4.4.x files can be present but all-zero; treat as absent.
 const PRESSURE_PRESENT_EPSILON: f64 = 0.01;
@@ -14,6 +14,65 @@ pub struct StrokePaint {
     pub width: f64,
     /// One width per point-to-point segment; absent for a constant-width polyline.
     pub segment_widths: Option<Vec<f64>>,
+}
+
+/// Common saved stylus profile on the Pen and Pencil worksheet. Fixed width,
+/// fixed opacity and broken-line modes are admitted separately by each tool.
+pub(crate) fn saved_handwriting<'a>(
+    stroke: &'a Stroke,
+    name: &str,
+    version: &str,
+) -> Option<&'a StrokeRendering> {
+    let saved = stroke.rendering.as_ref()?;
+    let flags = saved.properties;
+    let style = &saved.style;
+    let size = style.pen_size?;
+    if saved.pen_name.as_deref() != Some(name)
+        || saved.advanced_settings.as_deref() != Some(version)
+        || saved.tool_type_raw != 2
+        || saved
+            .metadata
+            .as_ref()?
+            .rotation_degrees
+            .is_some_and(|v| v != 0.)
+        || !flags.compressed
+        || !flags.stylus_channels
+        || !flags.millisecond_timestamps
+        || !flags.binary_added
+        || flags.generated
+        || flags.replay_only
+        || flags.eraser
+        || flags.top_layer_pen
+        || flags.alpha_lock
+        || flags.rainbow_effect
+        || flags.straighten
+        || flags.reveal_mode
+        || style.stroke_type_raw.unwrap_or_default() != 0
+        || style.color_type_raw.unwrap_or_default() != 0
+        || style.color_argb.is_some_and(|argb| argb >> 24 != 255)
+        || stroke.pen_width != size
+        || !style
+            .initial_tolerance
+            .is_some_and(|v| v.is_finite() && v >= 0.)
+    {
+        return None;
+    }
+    // Do not silently drop pattern, gradient, dash offset or unknown fields.
+    let supported = StrokeStyle {
+        pen_name_id: style.pen_name_id,
+        advanced_pen_setting_id: style.advanced_pen_setting_id,
+        pen_size: Some(size),
+        color_argb: style.color_argb,
+        fixed_width: Some(size),
+        size_level: style.size_level,
+        initial_tolerance: style.initial_tolerance,
+        particle_density: Some(1),
+        line_type_raw: style.line_type_raw,
+        stroke_type_raw: style.stroke_type_raw,
+        color_type_raw: style.color_type_raw,
+        ..Default::default()
+    };
+    (*style == supported).then_some(saved)
 }
 
 pub(crate) fn stroke_source_color(stroke: &Stroke) -> Option<Color> {

@@ -2,7 +2,8 @@
 //!
 //! The geometry sampler covers captured RTV4 records. The device-raster child
 //! module adds a bounded shader/blend hypothesis used by the explicit pixel
-//! canvas API. Normal document dispatch remains generic.
+//! canvas API. The saved V15 page approximation shares the curve sampler and
+//! textures, with separate admission, grain placement and pressure response.
 //!
 //! Scope is intentionally narrow: tool 2, source 0, stroke type 0, curve path,
 //! finite point channels, captured inverse-scale profiles, and native alpha state.
@@ -12,9 +13,11 @@ use std::fmt;
 
 use super::path::{P, Quad};
 mod source;
+mod v15;
 #[allow(unused_imports)]
 pub(crate) use source::plan_stroke;
 pub(crate) use source::prepare_stroke;
+pub(crate) use v15::plan_page;
 
 const MAX_SOURCE_POINTS: usize = 16_384;
 const MAX_RECORDS: usize = 16_384;
@@ -378,6 +381,18 @@ pub fn sample_with_inverse_scale(
             "native alpha base differs from the observed effective pen size",
         ));
     }
+    sample_curve(input, alpha, inverse_scale, |_, _| {})
+}
+
+// Only called after the version-specific input checks. The optional record
+// boundaries let page replay reveal paint at the corresponding source event.
+fn sample_curve(
+    input: &SavedInput,
+    alpha: AlphaState,
+    inverse_scale: f32,
+    mut end_sample: impl FnMut(usize, usize),
+) -> Result<Vec<SampledRecord>, SamplerError> {
+    let base_radius = alpha.base;
     let mut out = Vec::new();
     let mut tilt_ring = ChannelRing::<70>::new();
     let mut orientation_ring = ChannelRing::<50>::new();
@@ -432,6 +447,7 @@ pub fn sample_with_inverse_scale(
         residual = f32sub(distance, length);
         current_radius = target_radius;
         current_alpha = target_alpha;
+        end_sample(i, out.len());
     }
 
     // endPen's final quadratic runs from the carried midpoint through the last
@@ -500,6 +516,7 @@ pub fn sample_with_inverse_scale(
             inverse_scale,
         )?;
     }
+    end_sample(input.points.len() - 1, out.len());
     Ok(out)
 }
 

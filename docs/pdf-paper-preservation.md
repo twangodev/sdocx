@@ -101,8 +101,9 @@ the size of ordinary pages. Preserved sheets keep their original physical size.
 
 Insets, multiple placements, legacy rectangles, mismatched aspect ratios
 and non-unit PDF coordinates use the same Hayro images as SVG export. The
-output sheet uses the note dimensions at the requested DPI. Handwriting
-stays vector. Text in the rasterized background loses selection and search.
+output sheet uses the note dimensions at the requested DPI. Vector paths and
+textured strokes stay separate from the paper. Text in the rasterized
+background loses selection and search.
 The detailed PDF APIs return `BackgroundDiagnostic::PdfPaperRasterized`
 on each affected sheet, including repeated selections. The CLI and download
 dialog identify those sheets.

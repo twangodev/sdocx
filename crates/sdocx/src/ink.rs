@@ -55,7 +55,7 @@ pub(crate) use magicpen_glv1::{
 };
 pub(crate) use magicpen_glv1_vector::write_source_contour_path as write_magicpen_source_contour_path;
 pub use paint::{StrokePaint, stroke_paint};
-pub(crate) use paint::{normalized_stroke_width, stroke_source_color};
+pub(crate) use paint::{normalized_stroke_width, saved_handwriting, stroke_source_color};
 
 #[cfg(test)]
 mod fountain_v14_composite_tests;
@@ -140,7 +140,7 @@ const fn pen(name: &'static str, library: &'static str, bundled: bool) -> PenPro
 )]
 #[non_exhaustive]
 pub enum InkSupport {
-    /// Preserved legacy pressure approximation; no native parity claim.
+    /// Generic or calibrated approximation without a native parity claim.
     Approximate,
     /// Native geometry reconstructed and checked against the APK; backend
     /// antialiasing still differs from Samsung's GPU shader.
@@ -494,6 +494,11 @@ fn prepare_stroke_inner<'a>(
         }
     } else if let Some(ink) = context.and_then(|_| marker3::prepare_for_page(stroke)) {
         presentation.opacity = ink.opacity;
+        // The stylus tip is fitted to the exported worksheet. Only the
+        // original non-stylus records have native geometry controls.
+        if rendering.is_some_and(|r| r.properties.stylus_channels) {
+            presentation.support = InkSupport::Approximate;
+        }
         PreparedGeometry::SampledDisks {
             points: ink.points,
             sample_ends: ink.sample_ends,

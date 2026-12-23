@@ -43,8 +43,8 @@ never rewritten.
 
 Selection uses an SVG overlay on the existing viewer. Partial replay lazily
 requests an annotated page SVG from the shared Rust renderer. `ReplaySvg`
-reveals stamp groups or serialized path prefixes using the prepared
-`sample_ends`; the browser does not recalculate pen geometry, shading or opacity.
+reveals stamp groups, texture images or path prefixes at saved sample
+boundaries. The browser reuses the prepared geometry, shading and opacity.
 Non-stroke content and blend groups retain the renderer's paint order.
 
 Timeline changes reuse the same SVG DOM. A page or color-mode change loads a new
@@ -63,7 +63,8 @@ entry, under the existing 250 MiB input and 256 MiB entry limits. The previous
 entry is released before expanding another. The debugger loads stroke data for
 one replay page at a time; optional record metadata is requested on demand.
 The annotated SVG is retained when seeking to the end, until its page or color
-mode changes or the sidebar closes. Replay allocates no Canvas or ink tiles.
+mode changes or the sidebar closes. Replay reuses embedded texture images
+without allocating a separate canvas.
 Large documents still require memory for the SVG DOM and can make seeks costly;
 reusing nodes does not establish a frame-rate guarantee.
 

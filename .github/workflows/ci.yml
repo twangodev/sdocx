@@ -236,7 +236,9 @@ jobs:
       - name: Run browser tests
         env:
           SDOCX_CORPUS_DIR: ${{ runner.temp }}/sdocx-corpus
-        run: bun run test:e2e
+        run: |
+          node ../crates/sdocx-wasm/tests/handwriting.mjs build/wasm/sdocx_wasm.js
+          bun run test:e2e
 
   deploy-web:
     name: Deploy web

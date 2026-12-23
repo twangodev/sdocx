@@ -58,7 +58,7 @@ validated by the shared Rust parser and exported in document order. A continuous
 note with an embedded PDF background can span several pages in the downloaded
 PDF even when the viewer shows a single page. Compatible page-list sheets keep
 the original PDF boxes, rotation and selectable text. The download dialog
-identifies any sheet that uses a raster background under the vector ink.
+identifies any sheet that uses a raster background beneath the ink.
 Missing or unreadable paper stops PDF export.
 
 Multiple SVG/PNG pages download as a ZIP with original page numbers; JSON and the
@@ -70,7 +70,8 @@ export; closing it during export does not cancel the task. The worker calls the 
 sdocx-cli note.sdocx -o note.pdf
 ```
 
-Handwritten strokes and shapes stay vector; embedded photos remain raster.
+Most strokes and shapes stay vector. Textured pencil and calligraphy brush marks use
+transparent images, and embedded photos remain raster.
 Export uses the document color mode and runs entirely locally. The WASM build
 bundles [Roboto and Roboto Mono](../crates/sdocx/assets/fonts/README.md), and PDF
 export embeds subsets of the fonts it uses. Characters outside the bundled

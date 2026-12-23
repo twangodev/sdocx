@@ -14,9 +14,12 @@ mod montblanc;
 mod oblique;
 mod old_pencil;
 mod paint;
+mod pen;
 mod pencil3;
 mod replay;
 mod simplebrush;
+mod tape;
+mod textured;
 
 #[cfg(all(test, feature = "serde", feature = "pdf"))]
 mod pencil2_tests;
@@ -181,11 +184,14 @@ impl StrokeRequest<'_> {
         if fountain::try_render_profile(svg, self) == Handled
             || chinesebrush::try_render(svg, self) == Handled
             || old_pencil::try_render(svg, self) == Handled
+            || tape::try_render(svg, self) == Handled
+            || textured::try_render(svg, self) == Handled
             || pencil3::try_render(svg, self) == Handled
             || airbrush::try_render(svg, self) == Handled
             || montblanc::try_render(svg, self) == Handled
             || simplebrush::try_render(svg, self) == Handled
             || inkpen2::try_render_vector(svg, self) == Handled
+            || pen::try_render(svg, self) == Handled
             || magicpen::try_render(svg, self) == Handled
             || inkpen::try_render(svg, self) == Handled
             || calligraphy::try_render(svg, self, calligraphy) == Handled
@@ -216,6 +222,8 @@ struct RenderBudgets {
     marker4_v7_remaining_stamps: Cell<usize>,
     old_pencil_remaining_stamps: Cell<usize>,
     old_pencil_remaining_points: Cell<usize>,
+    texture_remaining_work: Cell<usize>,
+    tape_remaining_work: Cell<usize>,
     simplebrush_remaining_stamps: Cell<usize>,
     simplebrush_long_remaining_stamps: Cell<usize>,
     montblanc_remaining_patches: Cell<usize>,
@@ -241,9 +249,42 @@ impl RenderBudgets {
             marker4_v7_remaining_stamps: Cell::new(32_768),
             old_pencil_remaining_stamps: Cell::new(512),
             old_pencil_remaining_points: Cell::new(8_192),
+            texture_remaining_work: Cell::new(textured::MAX_PAGE_WORK),
+            tape_remaining_work: Cell::new(32_768),
             simplebrush_remaining_stamps: Cell::new(32_768),
             simplebrush_long_remaining_stamps: Cell::new(4_096),
             montblanc_remaining_patches: Cell::new(32_768),
         }
     }
+}
+
+#[cfg(test)]
+fn saved_pen(line: u16) -> Stroke {
+    use crate::Point;
+    // Borrow only the common object header from a synthetic saved stroke.
+    let source = crate::parse_bytes(include_bytes!(
+        "../../tests/assets/chinesebrush/synthetic_v3.sdocx"
+    ))
+    .unwrap();
+    let mut stroke = crate::render::tests::inkpen2_color_stroke(0xff00_0000, None);
+    let saved = stroke.rendering.as_mut().unwrap();
+    saved.metadata = source.pages[0]
+        .strokes()
+        .next()
+        .unwrap()
+        .rendering
+        .as_ref()
+        .unwrap()
+        .metadata
+        .clone();
+    saved.properties.millisecond_timestamps = true;
+    saved.properties.fixed_width = line != 0;
+    saved.style.initial_tolerance = Some(0.33);
+    saved.style.particle_density = Some(1);
+    saved.style.fixed_width = saved.style.pen_size;
+    saved.style.line_type_raw = Some(line);
+    saved.style.color_argb = None;
+    stroke.points = vec![Point { x: 10.0, y: 20.0 }, Point { x: 90.0, y: 20.0 }];
+    stroke.pressures = vec![0.05, 0.9];
+    stroke
 }

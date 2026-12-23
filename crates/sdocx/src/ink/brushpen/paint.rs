@@ -1,6 +1,6 @@
 //! Conditional host-Mesa BrushPen V1 paint model joined to a captured native caller.
 //! The public canvas supplies explicit textures and uniforms to this host model;
-//! normal document dispatch and Android-device pixel parity are outside its scope.
+//! saved pages use the calibrated unit-scale approximation below.
 
 use crate::ink::host_rgba8::sample_unorm8_half_rtz;
 
@@ -40,6 +40,88 @@ struct ScreenQuad {
     origin: [f32; 2],
     s_gradient: [f32; 2],
     t_gradient: [f32; 2],
+}
+
+// Seven 48×48 stamp masks in tile order followed by the 321×228 paper
+// grain. These are the same red channels used by the native frame controls.
+// Expand once to the upload layout expected by the explicit RGBA8 painter.
+#[cfg(feature = "render")]
+static TEXTURES: std::sync::LazyLock<(Vec<u8>, Vec<u8>)> = std::sync::LazyLock::new(|| {
+    let channels: &[u8; 7 * 48 * 48 + 321 * 228] = include_bytes!("assets/mask-and-grain.r8");
+    let (tiles, grain) = channels.split_at(7 * 48 * 48);
+    let mut atlas = vec![0; 144 * 144];
+    for (index, tile) in tiles.as_chunks::<{ 48 * 48 }>().0.iter().enumerate() {
+        let left = index % 3 * 48;
+        let top = index / 3 * 48;
+        for (y, row) in tile.as_chunks::<48>().0.iter().enumerate() {
+            let begin = (top + y) * 144 + left;
+            atlas[begin..begin + 48].copy_from_slice(row);
+        }
+    }
+    let rgba = |red: &[u8]| red.iter().flat_map(|&r| [r, 0, 0, 0]).collect();
+    (rgba(&atlas), rgba(grain))
+});
+
+/// Paint a page-space crop at one pixel per note unit. The caller budgets
+/// stamp work. Even crop edges keep the shader's 2×2 derivatives aligned to
+/// the same grid for full strokes and individual replay batches.
+#[cfg(feature = "render")]
+pub(crate) fn paint_page(
+    records: &[[f32; 11]],
+    origin: [f32; 2],
+    crop: [i32; 4],
+) -> Option<Vec<[u8; 4]>> {
+    let [x0, y0, x1, y1] = crop;
+    let width = usize::try_from(x1.checked_sub(x0)?).ok()?;
+    let height = usize::try_from(y1.checked_sub(y0)?).ok()?;
+    let count = width.checked_mul(height)?;
+    if count == 0 || count > 4 * 1024 * 1024 || crop.iter().any(|v| v & 1 != 0) {
+        return None;
+    }
+
+    let (atlas, grain) = &*TEXTURES;
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(count).ok()?;
+    pixels.resize(count, [0; 4]);
+    let sx = 2. / width as f32;
+    let sy = -2. / height as f32;
+    let tx = -1. - sx * x0 as f32;
+    let ty = 1. - sy * y0 as f32;
+    paint(
+        records,
+        Rgba8 {
+            width: 144,
+            height: 144,
+            bytes: atlas,
+        },
+        Rgba8 {
+            width: 321,
+            height: 228,
+            bytes: grain,
+        },
+        Context {
+            width,
+            height,
+            projection: [
+                sx, 0., 0., 0., 0., sy, 0., 0., 0., 0., -1., 0., tx, ty, 0., 1.,
+            ],
+            rgb: [0.; 3],
+            grain_period: [321., -228.],
+            grain_offset: [origin[0] - x0 as f32, y1 as f32 - origin[1]],
+            num_tiles: 3.,
+        },
+        pixels.as_flattened_mut(),
+    )
+    .ok()?;
+    // Convert bottom-origin GL rows to the page's top-origin image order.
+    let (top, bottom) = pixels.split_at_mut(count / 2);
+    for (a, b) in top
+        .chunks_exact_mut(width)
+        .zip(bottom.rchunks_exact_mut(width))
+    {
+        a.swap_with_slice(b);
+    }
+    Some(pixels)
 }
 
 /// Paint captured 11-float RTV1 records over an existing bottom-left premultiplied RGBA8 target.
@@ -323,6 +405,29 @@ fn clamp01(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "render")]
+    #[test]
+    fn page_mask_keeps_texture_and_derivative_alignment_across_crops() {
+        let record = [15.25, 10.5, 5., 0.255, 0.2, -0.4, 1., 0., 0., 0., 0.];
+        let render = |crop| paint_page(&[record], [15.25, 10.5], crop);
+        let full = render([0, 0, 32, 32]).unwrap();
+        let crop = render([8, 2, 24, 18]).unwrap();
+        assert!(full[10 * 32 + 15][3] > 0);
+        assert_eq!(full[21 * 32 + 15][3], 0);
+        for (y, row) in crop.as_chunks::<16>().0.iter().enumerate() {
+            let offset = (y + 2) * 32 + 8;
+            assert_eq!(row, &full[offset..offset + 16]);
+        }
+        for invalid in [
+            [1, 0, 16, 16],
+            [4, 0, 4, 8],
+            [0, 0, 4096, 4096],
+            [0, 0, -4, 6],
+        ] {
+            assert!(render(invalid).is_none());
+        }
+    }
+
     #[test]
     fn invalid_projection_or_late_record_leaves_destination_unchanged() {
         let bytes = [255; 4];
@@ -385,29 +490,6 @@ mod native_canvas_tests {
         let mut decoded = Vec::new();
         ZlibDecoder::new(bytes).read_to_end(&mut decoded).unwrap();
         decoded
-    }
-
-    fn rgba_texture(red: &[u8]) -> Vec<u8> {
-        red.iter().flat_map(|&r| [r, 0, 0, 0]).collect()
-    }
-
-    fn native_textures() -> (Vec<u8>, Vec<u8>) {
-        let channels = inflate(include_bytes!(
-            "../../../tests/fixtures/native/ink_brush/brushpen-mask-and-grain.r8.zlib"
-        ));
-        let (tiles, grain) = channels.split_at(7 * 48 * 48);
-        let mut atlas = vec![0; 144 * 144];
-        let (tiles, _) = tiles.as_chunks::<{ 48 * 48 }>();
-        for (index, tile) in tiles.iter().enumerate() {
-            let left = index % 3 * 48;
-            let top = index / 3 * 48;
-            let (rows, _) = tile.as_chunks::<48>();
-            for (y, row) in rows.iter().enumerate() {
-                let begin = (top + y) * 144 + left;
-                atlas[begin..begin + 48].copy_from_slice(row);
-            }
-        }
-        (rgba_texture(&atlas), rgba_texture(grain))
     }
 
     fn paint_native_frame(
@@ -492,8 +574,8 @@ mod native_canvas_tests {
         style.pen_size = Some(16.0);
         style.color_argb = Some(0xff2379d1);
 
-        let (atlas, grain) = native_textures();
-        let frame = paint_native_frame(&stroke, [35, 121, 209], &atlas, &grain);
+        let (atlas, grain) = &*super::TEXTURES;
+        let frame = paint_native_frame(&stroke, [35, 121, 209], atlas, grain);
         // Native host capture from be5dc219:tools/brushpen-color-pressure/receipt.json.
         assert_eq!(
             format!("{:x}", Sha256::digest(frame)),
@@ -503,7 +585,7 @@ mod native_canvas_tests {
 
     #[test]
     fn serialized_strokes_paint_native_rgba_frames() {
-        let (atlas, grain) = native_textures();
+        let (atlas, grain) = &*super::TEXTURES;
         for (payload, expected, tolerance) in [
             (
                 include_bytes!("../../../tests/fixtures/native/ink_brush/brushpen-v10.bin")
@@ -527,7 +609,7 @@ mod native_canvas_tests {
             ),
         ] {
             let stroke = serialized_stroke(payload);
-            let actual = paint_native_frame(&stroke, [0; 3], &atlas, &grain);
+            let actual = paint_native_frame(&stroke, [0; 3], atlas, grain);
             let expected = inflate(expected);
             assert_eq!(actual.len(), expected.len());
             let total_error: usize = actual

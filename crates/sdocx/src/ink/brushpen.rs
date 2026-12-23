@@ -1,7 +1,9 @@
 //! BrushPen GLV10 motion sampling and RTV1 instance packing.
 
+mod page;
 #[cfg(any(feature = "render", all(test, feature = "serde")))]
 pub(crate) mod paint;
+pub(crate) use page::plan_page;
 
 use super::path::{Cubic, P, Quad};
 
@@ -674,6 +676,16 @@ pub fn sample_brushpen_glv10_host(
     screen_width: i32,
     screen_height: i32,
 ) -> Option<Vec<[f32; 11]>> {
+    sample_host(stroke, screen_width, screen_height, MAX_SAMPLES, |_, _| {})
+}
+
+fn sample_host(
+    stroke: &crate::Stroke,
+    screen_width: i32,
+    screen_height: i32,
+    max_records: usize,
+    end_sample: impl FnMut(usize, usize),
+) -> Option<Vec<[f32; 11]>> {
     if !(1..=16384).contains(&screen_width) || !(1..=16384).contains(&screen_height) {
         return None;
     }
@@ -745,6 +757,8 @@ pub fn sample_brushpen_glv10_host(
         &orientations,
         &tilts,
         2,
+        max_records,
+        end_sample,
     )?;
     Some(
         sampled_instances(GL_VERSION, &samples)?
@@ -1048,6 +1062,8 @@ fn sample_motion_events(
     // ObjectStroke flag against its false baseline byte-for-byte; keep the
     // source input explicit without inventing an opacity transition here.
     _fixed_opacity_enabled: bool,
+    max_records: usize,
+    mut end_sample: impl FnMut(usize, usize),
 ) -> Option<Vec<AddPointInput>> {
     if gl_version != GL_VERSION
         || points.len() != times.len()
@@ -1129,9 +1145,10 @@ fn sample_motion_events(
                 },
                 pattern_start: samples.len(),
             },
-            MAX_SAMPLES.checked_sub(samples.len())?,
+            max_records.checked_sub(samples.len())?,
         )?;
         samples.extend(segment);
+        end_sample(transition.event_index, samples.len());
         prior_opacity = opacity_target;
         previous_width = width;
     }
@@ -1158,7 +1175,7 @@ fn sample_motion_events(
             target,
             tilt,
             samples.len(),
-            MAX_SAMPLES.checked_sub(samples.len())?,
+            max_records.checked_sub(samples.len())?,
         )?;
         samples.extend(terminal);
     }
@@ -1185,6 +1202,8 @@ fn sample_object_stroke_wrapper(
     orientations: &[f32],
     tilts: &[f32],
     tool_type: i32,
+    max_records: usize,
+    end_sample: impl FnMut(usize, usize),
 ) -> Option<Vec<AddPointInput>> {
     if points.len() < 2
         || points.len() != times.len()
@@ -1223,6 +1242,8 @@ fn sample_object_stroke_wrapper(
         tool_type,
         curve_enabled,
         fixed_opacity_enabled,
+        max_records,
+        end_sample,
     )
 }
 
