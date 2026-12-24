@@ -1,3 +1,5 @@
+mod oblique;
+
 use super::super::{StrokeRequest, fountain, handwriting::HandwritingPlan, pen};
 use super::{Coverage, MAX_STROKE_WORK, Tile, WorkBudget, coverage, crop::PixelBounds};
 use crate::ink::{
@@ -80,6 +82,10 @@ impl BitmapBatch {
                     fountain::standard_stamps(request, &mut budget)?
                 };
                 let mask = radial_coverage(&records, self.frame, &mut budget)?;
+                self.composite(mask, color, page)
+            }
+            (RenderPass::Base, "ObliquePen") => {
+                let (color, mask) = oblique::coverage(request, self.frame, &mut budget)?;
                 self.composite(mask, color, page)
             }
             _ => None,

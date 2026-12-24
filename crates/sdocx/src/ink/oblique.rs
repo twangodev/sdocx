@@ -9,6 +9,7 @@ pub(super) const DEFAULT_K: f32 = f32::from_bits(0x3f35_04f3);
 const MAX_INPUT_POINTS: usize = 65_536;
 const MAX_PATH_SAMPLES: usize = 1_000_000;
 const MAX_OUTPUT_TRIANGLES: usize = 1_000_000;
+const FRINGE_TRIANGLES_PER_SAMPLE: usize = 8;
 
 pub(super) struct PreparedObliqueInk {
     pub(super) mesh: CoverageMesh,
@@ -98,21 +99,64 @@ pub(crate) fn prepare_oblique_mesh(
     tolerance: f32,
     inverse_scale: [f32; 2],
 ) -> Option<CoverageMesh> {
-    if points.len() > MAX_INPUT_POINTS {
+    let mut triangles_left = MAX_OUTPUT_TRIANGLES;
+    prepare_limited_mesh(
+        points,
+        size,
+        curve_enabled,
+        tool_type,
+        tolerance,
+        inverse_scale,
+        &mut triangles_left,
+    )
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn prepare_oblique_pdf_mesh(
+    saved: &super::handwriting::SavedStylus<'_>,
+    triangles_left: &mut usize,
+) -> Option<CoverageMesh> {
+    let rendering = saved.stroke.rendering.as_ref()?;
+    prepare_limited_mesh(
+        &saved.stroke.points,
+        oblique_native_size(saved.size)?,
+        rendering.properties.compressed,
+        u32::from(rendering.tool_type_raw),
+        saved.tolerance,
+        [1.; 2],
+        triangles_left,
+    )
+}
+
+fn prepare_limited_mesh(
+    points: &[Point],
+    size: f32,
+    curve_enabled: bool,
+    tool_type: u32,
+    tolerance: f32,
+    inverse_scale: [f32; 2],
+    triangles_left: &mut usize,
+) -> Option<CoverageMesh> {
+    if points.len() > MAX_INPUT_POINTS
+        || !(FRINGE_TRIANGLES_PER_SAMPLE..=MAX_OUTPUT_TRIANGLES).contains(triangles_left)
+    {
         return None;
     }
     let input_points = points.iter().copied().map(P::from).collect::<Vec<_>>();
-    prepare(ObliqueInput {
-        points: &input_points,
-        size,
-        curve_enabled,
-        tool_type: if tool_type <= 4 { tool_type } else { 0 },
-        tolerance,
-        runtime: ObliqueRuntime {
-            k: DEFAULT_K,
-            inverse_scale,
+    prepare_bounded(
+        ObliqueInput {
+            points: &input_points,
+            size,
+            curve_enabled,
+            tool_type: if tool_type <= 4 { tool_type } else { 0 },
+            tolerance,
+            runtime: ObliqueRuntime {
+                k: DEFAULT_K,
+                inverse_scale,
+            },
         },
-    })
+        triangles_left,
+    )
 }
 
 fn prepare_oblique_v1_mesh(
@@ -265,9 +309,9 @@ fn repeat_count(width: f32, length: f32) -> Option<usize> {
     (count <= MAX_PATH_SAMPLES).then_some(count)
 }
 
-fn reserve_samples(used: &mut usize, count: usize) -> Option<()> {
-    *used = used.checked_add(count)?;
-    (*used <= MAX_PATH_SAMPLES).then_some(())
+fn reserve_samples(remaining: &mut usize, count: usize) -> Option<()> {
+    *remaining = remaining.checked_sub(count)?;
+    Some(())
 }
 
 fn quadratic_samples(
@@ -276,7 +320,7 @@ fn quadratic_samples(
     end: P,
     width: f32,
     terminal: bool,
-    used: &mut usize,
+    remaining: &mut usize,
 ) -> Option<Vec<P>> {
     let path = Quad::new(start, control, end);
     // SmPath::getPosTan returns false for a zero-length path. The native
@@ -284,13 +328,13 @@ fn quadratic_samples(
     // those failed samples; it does not evaluate a NaN parameter or emit the
     // requested repeat count.
     if path.length == 0.0 {
-        reserve_samples(used, 1)?;
+        reserve_samples(remaining, 1)?;
         return Some(vec![start]);
     }
     let count = repeat_count(width, path.length)?;
     let step = path.length / count as f32;
     let samples = if terminal { count + 1 } else { count };
-    reserve_samples(used, samples + 1)?;
+    reserve_samples(remaining, samples + 1)?;
     let mut distance = 0.0_f32;
     let mut out = Vec::with_capacity(samples + 1);
     for _ in 0..samples {
@@ -301,17 +345,17 @@ fn quadratic_samples(
     Some(out)
 }
 
-fn line_samples(start: P, end: P, width: f32, used: &mut usize) -> Option<Vec<P>> {
+fn line_samples(start: P, end: P, width: f32, remaining: &mut usize) -> Option<Vec<P>> {
     let delta = end.sub(start);
     let length = delta.len();
     // The native no-curve loop skips getPosTan samples when SmPath reports a
     // zero-length line, then unconditionally draws the original endpoint.
     if length == 0.0 {
-        reserve_samples(used, 1)?;
+        reserve_samples(remaining, 1)?;
         return Some(vec![end]);
     }
     let count = repeat_count(width, length)?;
-    reserve_samples(used, count + 1)?;
+    reserve_samples(remaining, count + 1)?;
     let step = length / count as f32;
     let scale = 32767.0_f32 * f32::from_bits(0x3800_00fd);
     let mut distance = 0.0_f32;
@@ -325,15 +369,15 @@ fn line_samples(start: P, end: P, width: f32, used: &mut usize) -> Option<Vec<P>
     Some(out)
 }
 
-fn cubic_samples(path: &Cubic, end: P, width: f32, used: &mut usize) -> Option<Vec<P>> {
+fn cubic_samples(path: &Cubic, end: P, width: f32, remaining: &mut usize) -> Option<Vec<P>> {
     // endPen's zero-length terminal cubic takes its endpoint fallback instead
     // of calling getPosTan (which has no subdivision records to search).
     if path.is_empty() {
-        reserve_samples(used, 1)?;
+        reserve_samples(remaining, 1)?;
         return Some(vec![end]);
     }
     let count = repeat_count(width, path.length)?;
-    reserve_samples(used, count.checked_add(3)?)?;
+    reserve_samples(remaining, count.checked_add(2)?)?;
     let step = path.length / count as f32;
     let mut distance = 0.0_f32;
     let mut out = Vec::with_capacity(count + 2);
@@ -345,17 +389,20 @@ fn cubic_samples(path: &Cubic, end: P, width: f32, used: &mut usize) -> Option<V
     Some(out)
 }
 
-fn saved_redraw_paths(input: ObliqueInput<'_>) -> Option<(Vec<Vec<P>>, Vec<P>)> {
+fn saved_redraw_paths(
+    input: ObliqueInput<'_>,
+    max_triangles: usize,
+) -> Option<(Vec<Vec<P>>, Vec<P>)> {
     let source = input.points;
     let width = input.size;
     if source.len() < 2 || source.len() > MAX_INPUT_POINTS {
         return None;
     }
-    let mut used_samples = 0;
+    let mut samples_left = (max_triangles / FRINGE_TRIANGLES_PER_SAMPLE).min(MAX_PATH_SAMPLES);
     if !input.curve_enabled {
         let saved = source
             .windows(2)
-            .map(|pair| line_samples(pair[0], pair[1], width, &mut used_samples))
+            .map(|pair| line_samples(pair[0], pair[1], width, &mut samples_left))
             .collect::<Option<Vec<_>>>()?;
         return Some((saved, vec![*source.last()?]));
     }
@@ -395,7 +442,7 @@ fn saved_redraw_paths(input: ObliqueInput<'_>) -> Option<(Vec<Vec<P>>, Vec<P>)> 
             continue;
         }
         let midpoint = control.mid(current);
-        let points = quadratic_samples(start, control, midpoint, width, false, &mut used_samples)?;
+        let points = quadratic_samples(start, control, midpoint, width, false, &mut samples_left)?;
         // Nondegenerate quadratics retain their last successful interior
         // sample as the next path's start. A zero-length native path has no
         // successful getPosTan sample, so its single fallback endpoint is the
@@ -418,12 +465,12 @@ fn saved_redraw_paths(input: ObliqueInput<'_>) -> Option<(Vec<Vec<P>>, Vec<P>)> 
         if path.length == 0.0 {
             Some((saved, vec![end]))
         } else {
-            Some((saved, cubic_samples(&path, end, width, &mut used_samples)?))
+            Some((saved, cubic_samples(&path, end, width, &mut samples_left)?))
         }
     } else {
         Some((
             saved,
-            quadratic_samples(start, control, end, width, true, &mut used_samples)?,
+            quadratic_samples(start, control, end, width, true, &mut samples_left)?,
         ))
     }
 }
@@ -535,6 +582,7 @@ fn make_triangles(c: &[[f32; 3]; 8]) -> Vec<[f32; 3]> {
 
 fn append_segment(
     triangles: &mut Vec<CoverageTriangle>,
+    triangles_left: &mut usize,
     size: u32,
     runtime: ObliqueRuntime,
     previous: P,
@@ -552,9 +600,7 @@ fn append_segment(
         return None;
     }
     let added = vertices.len() / 3;
-    if triangles.len().checked_add(added)? > MAX_OUTPUT_TRIANGLES {
-        return None;
-    }
+    *triangles_left = triangles_left.checked_sub(added)?;
     for chunk in vertices.as_chunks::<3>().0 {
         triangles.push(CoverageTriangle {
             vertices: chunk.map(|[x, y, coverage]| CoverageVertex { x, y, coverage }),
@@ -615,6 +661,7 @@ pub(super) fn prepare_addpoint_stream_with_boundaries(
         return None;
     }
     let mut triangles = Vec::new();
+    let mut triangles_left = MAX_OUTPUT_TRIANGLES;
     let mut sample_ends = Vec::with_capacity(sample_end_callbacks.len());
     let mut boundary_index = 0;
     let mut terminal_start = (terminal_start_callback == 0).then_some(0);
@@ -630,7 +677,14 @@ pub(super) fn prepare_addpoint_stream_with_boundaries(
         {
             return None;
         }
-        append_segment(&mut triangles, size, runtime, previous, current)?;
+        append_segment(
+            &mut triangles,
+            &mut triangles_left,
+            size,
+            runtime,
+            previous,
+            current,
+        )?;
         let callback_end = index + 1;
         if callback_end == terminal_start_callback {
             terminal_start = Some(triangles.len());
@@ -650,7 +704,13 @@ pub(super) fn prepare_addpoint_stream_with_boundaries(
 /// Inputs outside the measured finite numeric domain or the documented
 /// allocation budget are rejected as `None` rather than producing partial
 /// geometry.
+#[cfg(test)]
 fn prepare(input: ObliqueInput<'_>) -> Option<CoverageMesh> {
+    let mut triangles_left = MAX_OUTPUT_TRIANGLES;
+    prepare_bounded(input, &mut triangles_left)
+}
+
+fn prepare_bounded(input: ObliqueInput<'_>, triangles_left: &mut usize) -> Option<CoverageMesh> {
     if input.points.len() < 2
         || input.points.len() > MAX_INPUT_POINTS
         || input
@@ -673,16 +733,28 @@ fn prepare(input: ObliqueInput<'_>) -> Option<CoverageMesh> {
     // finite nonnegative f32 range, Rust's saturating float-to-u32 cast has
     // the same truncation result. The same value is later stored as RT size.
     let stored_size = input.size as u32;
-    let (saved_paths, terminal) = saved_redraw_paths(input)?;
+    let (saved_paths, terminal) = saved_redraw_paths(input, *triangles_left)?;
     let mut triangles = Vec::new();
     let mut sample_ends = Vec::with_capacity(saved_paths.len());
-    for path in &saved_paths {
-        if let Some(&first) = path.first() {
-            append_segment(&mut triangles, stored_size, input.runtime, first, first)?;
-            for pair in path.windows(2) {
-                append_segment(&mut triangles, stored_size, input.runtime, pair[0], pair[1])?;
-            }
+    let mut append_path = |triangles: &mut Vec<CoverageTriangle>, path: &[P]| {
+        let Some(mut previous) = path.first().copied() else {
+            return Some(());
+        };
+        for &current in path {
+            append_segment(
+                triangles,
+                triangles_left,
+                stored_size,
+                input.runtime,
+                previous,
+                current,
+            )?;
+            previous = current;
         }
+        Some(())
+    };
+    for path in &saved_paths {
+        append_path(&mut triangles, path)?;
         sample_ends.push(triangles.len());
     }
     let terminal_start = triangles.len();
@@ -692,16 +764,14 @@ fn prepare(input: ObliqueInput<'_>) -> Option<CoverageMesh> {
         // emits only the final point, so AddPoint connects those two points.
         append_segment(
             &mut triangles,
+            triangles_left,
             stored_size,
             input.runtime,
             input.points[0],
             terminal[0],
         )?;
-    } else if let Some(&first) = terminal.first() {
-        append_segment(&mut triangles, stored_size, input.runtime, first, first)?;
-        for pair in terminal.windows(2) {
-            append_segment(&mut triangles, stored_size, input.runtime, pair[0], pair[1])?;
-        }
+    } else {
+        append_path(&mut triangles, &terminal)?;
     }
     Some(coverage_mesh(triangles, sample_ends, terminal_start))
 }
@@ -894,12 +964,12 @@ mod tests {
     #[test]
     fn zero_length_cubic_uses_native_terminal_endpoint_fallback() {
         let point = P { x: 17.0, y: 23.0 };
-        let mut used = 0;
+        let mut remaining = 1;
         let path = Cubic::new([point; 4]);
-        let samples = cubic_samples(&path, point, 4.0, &mut used).unwrap();
+        let samples = cubic_samples(&path, point, 4.0, &mut remaining).unwrap();
         assert_eq!(samples.len(), 1);
         assert_eq!(samples[0].x.to_bits(), point.x.to_bits());
         assert_eq!(samples[0].y.to_bits(), point.y.to_bits());
-        assert_eq!(used, 1);
+        assert_eq!(remaining, 0);
     }
 }
