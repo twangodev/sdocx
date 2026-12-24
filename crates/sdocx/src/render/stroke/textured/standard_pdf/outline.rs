@@ -1,3 +1,5 @@
+mod ellipse;
+
 use super::{Coverage, PixelBounds, WorkBudget};
 use crate::decode::shape::{NativePathCommand as Command, visit_path};
 use crate::{BoundingBox, Color, NativeLine, NativeShape, PageElement, ShapePaint, ShapeStyle};
@@ -105,7 +107,8 @@ struct SavedOutline {
 }
 
 enum Geometry {
-    ClosedShape,
+    Polygon,
+    Ellipse,
     StraightLine,
 }
 
@@ -116,7 +119,11 @@ impl SavedOutline {
                 &shape.metadata,
                 &shape.path_data,
                 &shape.style,
-                Geometry::ClosedShape,
+                if shape.shape_type == 1 {
+                    Geometry::Ellipse
+                } else {
+                    Geometry::Polygon
+                },
             ),
             PageElement::Line(line) if is_straight_line(line) => (
                 &line.metadata,
@@ -149,11 +156,16 @@ impl SavedOutline {
         if !self.contains(centerline.bounds()) {
             return None;
         }
-        let stroke = Stroke {
-            width: self.width,
-            ..Stroke::default()
+        let outline = match self.geometry {
+            Geometry::Ellipse => ellipse::stroke(&centerline, self.width)?,
+            Geometry::StraightLine | Geometry::Polygon => {
+                let stroke = Stroke {
+                    width: self.width,
+                    ..Stroke::default()
+                };
+                centerline.stroke(&stroke, 1.)?
+            }
         };
-        let outline = centerline.stroke(&stroke, 1.)?;
         self.contains(outline.compute_tight_bounds()?)
             .then_some(outline)
     }
@@ -174,19 +186,25 @@ impl Geometry {
             return None;
         };
         let sides = match (self, rest) {
-            (Self::ClosedShape, [sides @ .., Command::Close]) if sides.len() >= 2 => sides,
+            (Self::Polygon, [sides @ .., Command::Close]) if sides.len() >= 2 => sides,
+            (Self::Ellipse, [sides @ .., Command::Close]) if sides.len() >= 4 => sides,
             (Self::StraightLine, [Command::Line(_)]) => rest,
             _ => return None,
         };
         let mut builder = PathBuilder::new();
         builder.move_to(*x as f32, *y as f32);
         for side in sides {
-            let Command::Line([x, y]) = *side else {
-                return None;
-            };
-            builder.line_to(x as f32, y as f32);
+            match (self, *side) {
+                (Self::Ellipse, Command::Quadratic([[cx, cy], [x, y]])) => {
+                    builder.quad_to(cx as f32, cy as f32, x as f32, y as f32);
+                }
+                (Self::Polygon | Self::StraightLine, Command::Line([x, y])) => {
+                    builder.line_to(x as f32, y as f32);
+                }
+                _ => return None,
+            }
         }
-        if matches!(self, Self::ClosedShape) {
+        if !matches!(self, Self::StraightLine) {
             builder.close();
         }
         builder.finish()

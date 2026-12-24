@@ -281,3 +281,65 @@ fn oversized_command_streams_do_not_consume_the_handwriting_budget() {
     assert!(coverage(&element, frame, &mut WorkBudget::new(&page)).is_none());
     assert_eq!(page.get(), 100_000);
 }
+
+fn ellipse(vertical_radius: f64) -> NativeShape {
+    use std::f64::consts::{FRAC_PI_4, FRAC_PI_8};
+    let (x, y, horizontal_radius) = (49.75, 38.25, 31.);
+    let mut shape = diamond();
+    shape.shape_type = 1;
+    shape.style.width = 3.;
+    let bounds = |pad: f64| BoundingBox {
+        x_min: x - horizontal_radius - pad,
+        x_max: x + horizontal_radius + pad,
+        y_min: y - vertical_radius - pad,
+        y_max: y + vertical_radius + pad,
+    };
+    shape.geometry_bbox = bounds(0.);
+    shape.drawn_bbox = bounds(1.5);
+    shape.metadata.bbox = shape.drawn_bbox;
+    let arcs = std::array::from_fn::<_, 8, _>(|i| {
+        let angle = (i + 1) as f64 * FRAC_PI_4;
+        let middle = angle - FRAC_PI_8;
+        [
+            x + horizontal_radius * middle.cos() / FRAC_PI_8.cos(),
+            y + vertical_radius * middle.sin() / FRAC_PI_8.cos(),
+            x + horizontal_radius * angle.cos(),
+            y + vertical_radius * angle.sin(),
+        ]
+    });
+    let start = [x + horizontal_radius, y];
+    let mut commands = vec![(1, start.as_slice())];
+    commands.extend(arcs.iter().map(|arc| (3, arc.as_slice())));
+    commands.push((6, &[]));
+    shape.path_data = path(&commands);
+    shape
+}
+
+#[test]
+fn circles_and_ellipses_match_the_native_quadratic_outline_masks() {
+    for (radius, digest) in [
+        (
+            31.,
+            "8419bec50f147ac4fcd24e9483bcc15eb16e21d58e032ae0a6a64fb507aa3d17",
+        ),
+        (
+            23.,
+            "6f463c7f8af1da655dd01c6a3ded1e83f93ec1c171cb0620322f1543b5e96caa",
+        ),
+    ] {
+        let mask = paint(PageElement::Shape(ellipse(radius))).unwrap();
+        assert_eq!(alpha_digest(&mask), digest, "vertical radius {radius}");
+    }
+}
+
+#[test]
+fn a_cusp_or_missing_ellipse_arc_keeps_the_vector_path() {
+    let mut shape = ellipse(23.);
+    shape.path_data[22..30].copy_from_slice(&50_f64.to_le_bytes());
+    assert!(paint(PageElement::Shape(shape)).is_none());
+    let mut open = ellipse(31.);
+    open.path_data.truncate(open.path_data.len() - 34);
+    open.path_data.push(6);
+    open.path_data[0] = 9;
+    assert!(paint(PageElement::Shape(open)).is_none());
+}
