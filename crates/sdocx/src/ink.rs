@@ -63,6 +63,8 @@ mod fountain_v14_composite_tests;
 #[cfg(test)]
 pub(crate) use oblique::prepare_oblique_mesh;
 #[cfg(test)]
+pub(crate) mod test_strokes;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 use tests::{disk_stream_sha256, float_stream_sha256};

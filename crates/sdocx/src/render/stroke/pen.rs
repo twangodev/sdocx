@@ -224,9 +224,9 @@ fn variable_disks(
 
 #[cfg(test)]
 mod tests {
-    use super::super::saved_pen;
     use super::*;
     use crate::InkSupport;
+    use crate::ink::test_strokes::saved_pen;
     use crate::render::tests::render_objects;
     use crate::render::{
         RenderOptions, prepare_stroke_for_page, prepare_stroke_for_page_with_theme,

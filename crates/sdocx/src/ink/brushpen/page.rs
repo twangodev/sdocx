@@ -125,38 +125,14 @@ impl PagePlan<'_> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
-    use crate::{Point, StrokeStyle};
-
-    pub(crate) fn brush() -> Stroke {
-        let mut stroke = super::super::tests::serialized_stroke(include_bytes!(
-            "../../../tests/fixtures/native/ink_brush/brushpen-v10.bin"
-        ));
-        let saved = stroke.rendering.as_mut().unwrap();
-        saved.properties.compressed = true;
-        saved.style = StrokeStyle {
-            pen_size: Some(20.066_402),
-            fixed_width: Some(20.066_402),
-            initial_tolerance: Some(0.647_529_66),
-            particle_density: Some(1),
-            ..StrokeStyle::default()
-        };
-        stroke.pen_width = saved.style.pen_size.unwrap();
-        stroke.color = None;
-        stroke.points = [10., 30., 30., 30.25, 50., 50.]
-            .map(|x| Point { x, y: 12. })
-            .into();
-        stroke.timestamps = vec![0, 8, 14, 16, 23, 30];
-        stroke.pressures = vec![0.15; 6];
-        stroke.tilts = vec![0.6; 6];
-        stroke.orientations = vec![-1.6; 6];
-        stroke
-    }
+    use crate::Point;
+    use crate::ink::test_strokes::saved_brush;
 
     #[test]
     fn page_preserves_host_records_and_skipped_source_events() {
-        let stroke = brush();
+        let stroke = saved_brush();
         let plan = plan_page(SavedStylus::from_stroke(&stroke).unwrap()).unwrap();
         assert_eq!(plan.color, Color { r: 0, g: 0, b: 0 });
         let bounds = plan.bounds;
@@ -194,7 +170,7 @@ pub(super) mod tests {
             |s| s.points.resize(MAX_POINTS + 1, Point { x: 0., y: 0. }),
         ];
         for change in changes {
-            let mut source = brush();
+            let mut source = saved_brush();
             change(&mut source);
             assert!(
                 SavedStylus::from_stroke(&source)

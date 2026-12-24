@@ -168,9 +168,10 @@ fn scaled_page_height(source_height: u32, scale: f32, fixed_axis_size: u32) -> O
 mod tests {
     use super::*;
     use crate::LayoutDocument;
+    use crate::ink::test_strokes::{object_metadata, saved_brush, saved_pen};
     use crate::{
-        DocumentMetadata, ObjectMetadata, PageObject, PdfPaperRecord, PdfPaperRectangle,
-        StrokeProperties, StrokeRendering, StrokeStyle,
+        DocumentMetadata, PageObject, PdfPaperRecord, PdfPaperRectangle, StrokeProperties,
+        StrokeRendering, StrokeStyle,
     };
 
     fn bbox(x_min: f64, y_min: f64, x_max: f64, y_max: f64) -> BoundingBox {
@@ -179,33 +180,6 @@ mod tests {
             y_min,
             x_max,
             y_max,
-        }
-    }
-
-    fn object_metadata(bbox: BoundingBox) -> ObjectMetadata {
-        ObjectMetadata {
-            format_version: 0,
-            uuid: "stroke".to_owned(),
-            modified_time_raw: 0,
-            bbox,
-            replay_timestamp_raw: 0,
-            resize_mode_raw: 0,
-            rotatable: false,
-            selectable: true,
-            movable: true,
-            visible: true,
-            replayable: true,
-            out_of_canvas_enabled: false,
-            template: false,
-            flip_enabled: false,
-            float_drawn_rect: false,
-            locked: false,
-            removable: true,
-            rotation_degrees: None,
-            property_mask: Vec::new(),
-            field_mask: Vec::new(),
-            fixed_trailing_data: Vec::new(),
-            flexible_trailing_data: Vec::new(),
         }
     }
 
@@ -290,10 +264,11 @@ mod tests {
     #[test]
     fn fixed_axis_scaling_preserves_saved_brush_profiles() {
         let (mut document, mut layout) = scaled_fixture();
-        let brush = crate::ink::brushpen::test_page_stroke();
-        let diameter = brush.pen_width;
+        let tools = [saved_brush(), saved_pen(1)];
         for page in [&mut document.pages[0], &mut layout.pages[0].page] {
-            page.objects.push(brush.clone().into());
+            for stroke in &tools {
+                page.objects.push(stroke.clone().into());
+            }
         }
         for axis in [906, 3_624] {
             let inputs = normalize_for_fixed_axis(&document, &layout.pages[0], axis).unwrap();
@@ -301,24 +276,29 @@ mod tests {
                 let mut strokes = page.strokes();
                 let ordinary = strokes.next().unwrap();
                 assert_eq!(ordinary.rendering.as_ref().unwrap().style.fixed_width, None);
-                let scaled = strokes.next().unwrap();
-                assert_eq!(scaled.pen_width, diameter * inputs.profile.scale);
-                assert_eq!(
-                    scaled.rendering.as_ref().unwrap().style.fixed_width,
-                    Some(scaled.pen_width)
-                );
-                assert_eq!(
-                    crate::prepare_stroke_for_page(scaled, false).width,
-                    f64::from(scaled.pen_width)
-                );
+                for source in &tools {
+                    let scaled = strokes.next().unwrap();
+                    assert_eq!(scaled.pen_width, source.pen_width * inputs.profile.scale);
+                    assert_eq!(
+                        scaled.rendering.as_ref().unwrap().style.fixed_width,
+                        Some(scaled.pen_width)
+                    );
+                    assert_eq!(
+                        crate::prepare_stroke_for_page(scaled, false).width,
+                        f64::from(scaled.pen_width)
+                    );
+                }
             }
         }
         for page in [&document.pages[0], &layout.pages[0].page] {
-            let original = page.strokes().nth(1).unwrap();
-            assert_eq!(
-                original.rendering.as_ref().unwrap().style.fixed_width,
-                Some(diameter)
-            );
+            let mut strokes = page.strokes().skip(1);
+            for source in &tools {
+                let original = strokes.next().unwrap();
+                assert_eq!(
+                    original.rendering.as_ref().unwrap().style.fixed_width,
+                    Some(source.pen_width)
+                );
+            }
         }
     }
 

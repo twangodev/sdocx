@@ -481,7 +481,7 @@ mod tests {
 
 #[cfg(all(test, feature = "render"))]
 mod native_canvas_tests {
-    use super::super::tests::serialized_stroke;
+    use crate::ink::test_strokes::{BRUSH_PAYLOAD, serialized_brush};
     use flate2::read::ZlibDecoder;
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -559,8 +559,7 @@ mod native_canvas_tests {
 
     #[test]
     fn colored_pressure_stroke_matches_native_rgba_frame() {
-        let payload = include_bytes!("../../../tests/fixtures/native/ink_brush/brushpen-v10.bin");
-        let mut stroke = serialized_stroke(payload);
+        let mut stroke = serialized_brush(BRUSH_PAYLOAD);
         stroke.pen_width = 16.0;
         stroke.points[2] = stroke.points[0];
         for (pressure, captured) in stroke
@@ -588,8 +587,7 @@ mod native_canvas_tests {
         let (atlas, grain) = &*super::TEXTURES;
         for (payload, expected, tolerance) in [
             (
-                include_bytes!("../../../tests/fixtures/native/ink_brush/brushpen-v10.bin")
-                    .as_slice(),
+                BRUSH_PAYLOAD,
                 include_bytes!(
                     "../../../tests/fixtures/native/ink_brush/brushpen-v10-frame.rgba.zlib"
                 )
@@ -608,7 +606,7 @@ mod native_canvas_tests {
                 0,
             ),
         ] {
-            let stroke = serialized_stroke(payload);
+            let stroke = serialized_brush(payload);
             let actual = paint_native_frame(&stroke, [0; 3], atlas, grain);
             let expected = inflate(expected);
             assert_eq!(actual.len(), expected.len());

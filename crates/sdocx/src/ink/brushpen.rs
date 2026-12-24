@@ -3,8 +3,6 @@
 mod page;
 #[cfg(any(feature = "render", all(test, feature = "serde")))]
 pub(crate) mod paint;
-#[cfg(test)]
-pub(crate) use page::tests::brush as test_page_stroke;
 pub(crate) use page::{PagePlan, plan_page};
 
 use super::path::{Cubic, P, Quad};
@@ -1184,23 +1182,12 @@ fn sample_motion_events(
 mod tests {
     use super::*;
     use crate::ink::float_stream_sha256;
+    use crate::ink::test_strokes::{BRUSH_PAYLOAD, serialized_brush};
 
     fn native_geometry(stroke: &crate::Stroke, width: i32, height: i32) -> String {
         let records = sample_brushpen_glv10_host(stroke, width, height).unwrap();
         float_stream_sha256(records.into_iter().flatten())
     }
-
-    pub(super) fn serialized_stroke(payload: &[u8]) -> crate::Stroke {
-        let mut stroke =
-            crate::decode::decode_stroke(payload, &crate::ParseLimits::default()).unwrap();
-        let rendering = stroke.rendering.as_mut().unwrap();
-        rendering.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.BrushPen".into());
-        rendering.advanced_settings = Some("10;".into());
-        stroke
-    }
-
-    const NATIVE_PAYLOAD: &[u8] =
-        include_bytes!("../../tests/fixtures/native/ink_brush/brushpen-v10.bin");
 
     #[test]
     fn make_draw_point_uses_literal_prior_weight_in_fused_blend() {
@@ -1377,7 +1364,7 @@ mod tests {
 
     #[test]
     fn serialized_glv10_geometry_uses_native_screen_limits() {
-        let stroke = serialized_stroke(NATIVE_PAYLOAD);
+        let stroke = serialized_brush(BRUSH_PAYLOAD);
         for (width, height, expected) in [
             (
                 1080,
@@ -1430,7 +1417,7 @@ mod tests {
 
     #[test]
     fn serialized_glv10_geometry_observes_curve_state_and_size() {
-        let mut stroke = serialized_stroke(NATIVE_PAYLOAD);
+        let mut stroke = serialized_brush(BRUSH_PAYLOAD);
         stroke.rendering.as_mut().unwrap().properties.compressed = false;
         assert_eq!(
             native_geometry(&stroke, 1920, 1080),
@@ -1463,7 +1450,7 @@ mod tests {
 
     #[test]
     fn serialized_channel_changes_match_native_geometry() {
-        let source = serialized_stroke(NATIVE_PAYLOAD);
+        let source = serialized_brush(BRUSH_PAYLOAD);
         let mut stroke = source.clone();
         stroke.pressures[1] = 0.4;
         stroke.pressures[2] = 0.8;
@@ -1495,7 +1482,7 @@ mod tests {
 
     #[test]
     fn uncurved_strokes_preserve_native_direction_at_the_movement_threshold() {
-        let mut stroke = serialized_stroke(NATIVE_PAYLOAD);
+        let mut stroke = serialized_brush(BRUSH_PAYLOAD);
         stroke.rendering.as_mut().unwrap().properties.compressed = false;
         let threshold = 1.0_f32 / 4096.0;
         for (x, expected) in [
@@ -1529,7 +1516,7 @@ mod tests {
 
     #[test]
     fn a_two_event_stylus_stroke_draws_one_segment_and_no_terminal_stamps() {
-        let mut stroke = serialized_stroke(NATIVE_PAYLOAD);
+        let mut stroke = serialized_brush(BRUSH_PAYLOAD);
         stroke.points = [0., 24.].map(|x| crate::Point { x, y: 20. }).into();
         stroke.pressures = vec![0.5; 2];
         stroke.orientations = vec![0.; 2];
@@ -1559,7 +1546,7 @@ mod tests {
 
     #[test]
     fn public_sampler_checks_screen_limits_and_source_channels() {
-        let mut public_stroke = serialized_stroke(NATIVE_PAYLOAD);
+        let mut public_stroke = serialized_brush(BRUSH_PAYLOAD);
         let records = sample_brushpen_glv10_host(&public_stroke, 1920, 1080).unwrap();
         for (w, h) in [(0, 1080), (1920, -1), (16385, 1080), (1920, 16385)] {
             assert!(crate::sample_brushpen_glv10_host(&public_stroke, w, h).is_none());

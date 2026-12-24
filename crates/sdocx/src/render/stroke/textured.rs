@@ -336,6 +336,7 @@ mod tests {
     use super::super::handwriting::HandwritingPlan;
     use super::*;
     use crate::Stroke;
+    use crate::ink::test_strokes::{saved_brush, saved_pen};
     use crate::render::tests::render_objects;
 
     fn pencil_plan(stroke: &Stroke) -> Option<pencil2::PagePlan<'_>> {
@@ -348,7 +349,7 @@ mod tests {
     }
 
     fn pencil(line: u16) -> Stroke {
-        let mut stroke = super::super::saved_pen(line);
+        let mut stroke = saved_pen(line);
         let saved = stroke.rendering.as_mut().unwrap();
         saved.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.Pencil2".into());
         saved.advanced_settings = Some("15;".into());
@@ -401,7 +402,7 @@ mod tests {
 
         let options = crate::RenderOptions::default();
         let page = StrokeRenderer::new(RenderTheme::for_canvas(false), [100, 100], None, &options);
-        let brush = brushpen::test_page_stroke();
+        let brush = saved_brush();
         let render = |count: usize, replay: bool| {
             let mut scene = Scene::new(Svg::new().width(100).height(100));
             for index in 0..count {
@@ -445,7 +446,7 @@ mod tests {
 
     #[test]
     fn a_different_brush_version_cannot_use_the_calibrated_texture() {
-        let mut stroke = brushpen::test_page_stroke();
+        let mut stroke = saved_brush();
         stroke.rendering.as_mut().unwrap().advanced_settings = Some("11;".into());
         assert!(HandwritingPlan::prepare(&stroke, RenderTheme::for_canvas(false)).is_none());
         for replay in [false, true] {
@@ -455,7 +456,7 @@ mod tests {
 
     #[test]
     fn brush_texture_survives_page_rendering_and_completed_replay() {
-        let stroke = brushpen::test_page_stroke();
+        let stroke = saved_brush();
         let paint = crate::prepare_stroke_for_page(&stroke, false);
         assert_eq!(paint.width, f64::from(stroke.pen_width));
         assert!(paint.segment_widths.is_none());

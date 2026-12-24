@@ -136,11 +136,12 @@ fn segment(a: Point, b: Point, rx: f64, ry: f64) -> Data {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ink::test_strokes::saved_pen;
     use crate::render::vector::{Scene, Svg};
 
     #[test]
     fn vertical_nib_preserves_repeated_and_short_sample_cutoffs() {
-        let mut stroke = crate::render::stroke::saved_pen(0);
+        let mut stroke = saved_pen(0);
         stroke.pen_width = 54.;
         stroke.points = [(10., 20.), (10., 20.), (11., 20.), (50., 60.), (49., 60.)]
             .map(|(x, y)| Point { x, y })
@@ -175,7 +176,7 @@ mod tests {
 
     #[test]
     fn an_entirely_filtered_loop_has_no_pattern_but_a_short_terminal_segment_does() {
-        let mut stroke = crate::render::stroke::saved_pen(0);
+        let mut stroke = saved_pen(0);
         stroke.pen_width = 54.;
         stroke.points[1].x = stroke.points[0].x + 1.;
         assert!(Strip::new(&stroke, 2.).is_some());
@@ -186,7 +187,7 @@ mod tests {
 
     #[test]
     fn invalid_geometry_falls_back_before_paint() {
-        let mut stroke = crate::render::stroke::saved_pen(0);
+        let mut stroke = saved_pen(0);
         stroke.pen_width = 54.;
         stroke.points[1] = stroke.points[0];
         assert!(Strip::new(&stroke, 0.).is_none());

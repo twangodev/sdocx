@@ -1,3 +1,4 @@
+use crate::ink::test_strokes::saved_pen;
 use crate::render::{
     RenderOptions, render_document_svg,
     tests::{document, marker, page_with_uncolored_stroke},
@@ -8,7 +9,7 @@ use crate::{Color, Point};
 fn straight_marker3_reveals_a_single_translucent_line_from_the_first_cap() {
     use crate::render::tests::{rasterize_svg, render_objects};
 
-    let mut stroke = super::super::saved_pen(0);
+    let mut stroke = saved_pen(0);
     let saved = stroke.rendering.as_mut().unwrap();
     saved.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.Marker3".into());
     saved.advanced_settings = Some("5;".into());

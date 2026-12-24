@@ -156,6 +156,7 @@ fn solid_bounds(stroke: &Stroke, saved: &StrokeRendering) -> Option<BoundingBox>
 mod tests {
     use super::super::handwriting::prepare_replay;
     use super::*;
+    use crate::ink::test_strokes::saved_pen;
     const TAPE_PEN: &str = "com.samsung.android.sdk.pen.pen.preload.TapePen";
     use crate::render::tests::render_objects;
     use crate::render::{
@@ -164,7 +165,7 @@ mod tests {
     use crate::{Point, StrokeStyle};
 
     fn solid_tape() -> Stroke {
-        let mut stroke = super::super::saved_pen(0);
+        let mut stroke = saved_pen(0);
         let saved = stroke.rendering.as_mut().unwrap();
         saved.pen_name = Some(TAPE_PEN.into());
         saved.advanced_settings = Some("1;".into());
@@ -189,7 +190,7 @@ mod tests {
 
     #[test]
     fn crosses_are_clipped_to_the_saved_strip_and_reveal_with_its_samples() {
-        let mut stroke = super::super::saved_pen(0);
+        let mut stroke = saved_pen(0);
         let saved = stroke.rendering.as_mut().unwrap();
         saved.pen_name = Some(TAPE_PEN.into());
         saved.advanced_settings = Some("1;".into());
