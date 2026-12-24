@@ -31,9 +31,11 @@ sdocx-cli note.sdocx -o note.pdf --pages "1-3, 5"
 ```
 
 For notes written over an imported PDF, the CLI and browser use Hayro to
-draw the paper under vector ink in SVG. PDF export keeps the original
-pages, including selectable text, for [supported layouts](docs/pdf-paper-preservation.md).
-If a sheet needs a raster background, the exporter keeps the ink as vectors
+draw the paper beneath the ink in SVG. Most strokes use vector paths.
+Textured pencil and calligraphy brush strokes use small transparent images.
+PDF export keeps the original pages and selectable text for
+[supported layouts](docs/pdf-paper-preservation.md).
+If a sheet needs a raster background, the exporter keeps the ink separate
 and warns which sheet lost selectable background text.
 
 ## Rust

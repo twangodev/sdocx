@@ -6,6 +6,7 @@ mod chinesebrush;
 mod crayon2;
 mod defaultpen;
 pub(super) mod fountain;
+mod handwriting;
 pub(super) mod inkpen;
 mod inkpen2;
 mod magicpen;
@@ -14,9 +15,12 @@ mod montblanc;
 mod oblique;
 mod old_pencil;
 mod paint;
+mod pen;
 mod pencil3;
 mod replay;
 mod simplebrush;
+mod tape;
+mod textured;
 
 #[cfg(all(test, feature = "serde", feature = "pdf"))]
 mod pencil2_tests;
@@ -186,6 +190,7 @@ impl StrokeRequest<'_> {
             || montblanc::try_render(svg, self) == Handled
             || simplebrush::try_render(svg, self) == Handled
             || inkpen2::try_render_vector(svg, self) == Handled
+            || handwriting::try_render(svg, self) == Handled
             || magicpen::try_render(svg, self) == Handled
             || inkpen::try_render(svg, self) == Handled
             || calligraphy::try_render(svg, self, calligraphy) == Handled
@@ -216,6 +221,8 @@ struct RenderBudgets {
     marker4_v7_remaining_stamps: Cell<usize>,
     old_pencil_remaining_stamps: Cell<usize>,
     old_pencil_remaining_points: Cell<usize>,
+    textures: textured::Budget,
+    tape_remaining_work: Cell<usize>,
     simplebrush_remaining_stamps: Cell<usize>,
     simplebrush_long_remaining_stamps: Cell<usize>,
     montblanc_remaining_patches: Cell<usize>,
@@ -241,6 +248,8 @@ impl RenderBudgets {
             marker4_v7_remaining_stamps: Cell::new(32_768),
             old_pencil_remaining_stamps: Cell::new(512),
             old_pencil_remaining_points: Cell::new(8_192),
+            textures: textured::Budget::default(),
+            tape_remaining_work: Cell::new(32_768),
             simplebrush_remaining_stamps: Cell::new(32_768),
             simplebrush_long_remaining_stamps: Cell::new(4_096),
             montblanc_remaining_patches: Cell::new(32_768),

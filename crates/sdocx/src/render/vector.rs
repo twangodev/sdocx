@@ -9,7 +9,7 @@ mod font;
 mod path;
 mod values;
 pub(super) use crate::theme::color_hex;
-pub(super) use path::{BoundedContours, Data, ReplayPath, coordinate, polyline};
+pub(super) use path::{BoundedContours, Data, ReplayPath, coordinate, polyline, polyline_is_point};
 pub(super) use values::*;
 
 pub(super) struct Node {
@@ -652,6 +652,13 @@ impl Group {
     pub fn replay_stroke(mut self, index: StrokeIndex) -> Self {
         self.0.attr("data-replay-stroke", index.0);
         self
+    }
+    /// Show these incremental marks only before their replacement is visible.
+    /// A standalone SVG starts in the completed state.
+    pub fn replay_until(mut self, replacement: ReplayPart) -> Self {
+        self.0.attr("data-replay-until", replacement.0);
+        self.0.style("display", "none");
+        self.replay_part(Some(ReplayPart(1)))
     }
     pub fn filtered(mut self, id: &Definition<Filter>) -> Self {
         self.0.attr("filter", id.url());

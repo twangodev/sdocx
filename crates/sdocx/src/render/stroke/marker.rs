@@ -87,16 +87,19 @@ pub(super) fn try_render_prepared(
     let marker3_output_scale = page.options.marker3_output_scale;
     if matches!(paint.profile, Some("Marker3" | "StraightMarker"))
         && stroke.rendering.as_ref().is_some_and(|rendering| {
-            (rendering.tool_type_raw == 2
-                || (rendering.tool_type_raw == 1
-                    && matches!(
-                        marker3_output_scale,
-                        Some(
-                            Marker3OutputScale::One
-                                | Marker3OutputScale::Two
-                                | Marker3OutputScale::Four
-                        )
-                    )))
+            // Stylus disks already represent the middle of the coverage
+            // fringe. The scale profile expects the original outer radius.
+            !rendering.properties.stylus_channels
+                && (rendering.tool_type_raw == 2
+                    || (rendering.tool_type_raw == 1
+                        && matches!(
+                            marker3_output_scale,
+                            Some(
+                                Marker3OutputScale::One
+                                    | Marker3OutputScale::Two
+                                    | Marker3OutputScale::Four
+                            )
+                        )))
                 && matches!(
                     rendering.pen_name.as_deref(),
                     Some(

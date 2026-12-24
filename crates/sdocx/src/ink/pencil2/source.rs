@@ -44,6 +44,21 @@ pub(crate) fn plan_stroke(stroke: &Stroke, inverse_scale: f32) -> Result<usize, 
             "public RGB differs from source ARGB",
         ));
     }
+    validate_channels(stroke)?;
+    // Match the sampler's validation before checking its record budget.
+    if inverse_scale != 1.0 && inverse_scale != 0.5 {
+        return Err(SamplerError::Unsupported("uncaptured inverse scale"));
+    }
+    if size <= 0.0 {
+        return Err(SamplerError::Invalid("nonfinite or nonpositive geometry"));
+    }
+    super::plan_records(stroke.points.len(), |i| super::P {
+        x: stroke.points[i].x as f32,
+        y: stroke.points[i].y as f32,
+    })
+}
+
+pub(super) fn validate_channels(stroke: &Stroke) -> Result<(), SamplerError> {
     if stroke.points.len() > super::MAX_SOURCE_POINTS {
         return Err(SamplerError::WorkLimit);
     }
@@ -88,17 +103,7 @@ pub(crate) fn plan_stroke(stroke: &Stroke, inverse_scale: f32) -> Result<usize, 
             finite(value)?;
         }
     }
-    // Match the sampler's validation before checking its record budget.
-    if inverse_scale != 1.0 && inverse_scale != 0.5 {
-        return Err(SamplerError::Unsupported("uncaptured inverse scale"));
-    }
-    if size <= 0.0 {
-        return Err(SamplerError::Invalid("nonfinite or nonpositive geometry"));
-    }
-    super::plan_records(count, |i| super::P {
-        x: stroke.points[i].x as f32,
-        y: stroke.points[i].y as f32,
-    })
+    Ok(())
 }
 
 pub(crate) fn prepare_stroke(
@@ -109,6 +114,22 @@ pub(crate) fn prepare_stroke(
     let style = &stroke.rendering.as_ref().unwrap().style;
     let color = style.color_argb.unwrap();
     let size = style.pen_size.unwrap();
+    let (input, alpha) = curve_input(stroke, 14, color, size);
+    let records = if inverse_scale == 1. {
+        sample(&input, alpha)?
+    } else {
+        sample_with_inverse_scale(&input, alpha, inverse_scale)?
+    };
+    debug_assert_eq!(planned, records.len());
+    Ok(records)
+}
+
+pub(super) fn curve_input(
+    stroke: &Stroke,
+    advanced_version: u8,
+    color: u32,
+    size: f32,
+) -> (SavedInput, AlphaState) {
     let channels = |values: &[f64]| values.iter().map(|&value| value as f32).collect();
     let alpha = AlphaState {
         alpha_byte: (color >> 24) as u8,
@@ -117,7 +138,7 @@ pub(crate) fn prepare_stroke(
         size_level: 1,
     };
     let input = SavedInput {
-        advanced_version: 14,
+        advanced_version,
         tool_type: 2,
         source: 0,
         stroke_type: 0,
@@ -138,13 +159,7 @@ pub(crate) fn prepare_stroke(
         orientation: channels(&stroke.orientations),
         timestamps: stroke.timestamps.clone(),
     };
-    let records = if inverse_scale == 1. {
-        sample(&input, alpha)?
-    } else {
-        sample_with_inverse_scale(&input, alpha, inverse_scale)?
-    };
-    debug_assert_eq!(planned, records.len());
-    Ok(records)
+    (input, alpha)
 }
 
 #[cfg(test)]

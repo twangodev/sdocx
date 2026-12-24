@@ -1,6 +1,6 @@
 //! Conditional host-Mesa BrushPen V1 paint model joined to a captured native caller.
 //! The public canvas supplies explicit textures and uniforms to this host model;
-//! normal document dispatch and Android-device pixel parity are outside its scope.
+//! saved pages use the calibrated unit-scale approximation below.
 
 use crate::ink::host_rgba8::sample_unorm8_half_rtz;
 
@@ -40,6 +40,98 @@ struct ScreenQuad {
     origin: [f32; 2],
     s_gradient: [f32; 2],
     t_gradient: [f32; 2],
+}
+
+const MASK_COUNT: usize = 7;
+const MASK_SIDE: usize = 48;
+const MASK_PIXELS: usize = MASK_SIDE * MASK_SIDE;
+const ATLAS_COLUMNS: usize = 3;
+const ATLAS_SIDE: usize = ATLAS_COLUMNS * MASK_SIDE;
+const GRAIN_WIDTH: usize = 321;
+const GRAIN_HEIGHT: usize = 228;
+const MASK_BYTES: usize = MASK_COUNT * MASK_PIXELS;
+const CHANNEL_BYTES: usize = MASK_BYTES + GRAIN_WIDTH * GRAIN_HEIGHT;
+const _: () = assert!(MASK_COUNT <= ATLAS_COLUMNS * ATLAS_COLUMNS);
+
+// The uncompressed bytes of the former brushpen-mask-and-grain.r8.zlib
+// fixture contain one red channel per stamp in tile order, then paper grain.
+// Expand once to the RGBA8 upload layout used by the native frame controls.
+static TEXTURES: std::sync::LazyLock<(Vec<u8>, Vec<u8>)> = std::sync::LazyLock::new(|| {
+    let channels: &[u8; CHANNEL_BYTES] = include_bytes!("assets/mask-and-grain.r8");
+    let (tiles, grain) = channels.split_at(MASK_BYTES);
+    let mut atlas = vec![0; ATLAS_SIDE * ATLAS_SIDE];
+    for (index, tile) in tiles.as_chunks::<MASK_PIXELS>().0.iter().enumerate() {
+        let left = index % ATLAS_COLUMNS * MASK_SIDE;
+        let top = index / ATLAS_COLUMNS * MASK_SIDE;
+        for (y, row) in tile.as_chunks::<MASK_SIDE>().0.iter().enumerate() {
+            let begin = (top + y) * ATLAS_SIDE + left;
+            atlas[begin..begin + MASK_SIDE].copy_from_slice(row);
+        }
+    }
+    let rgba = |red: &[u8]| red.iter().flat_map(|&r| [r, 0, 0, 0]).collect();
+    (rgba(&atlas), rgba(grain))
+});
+
+/// Paint a page-space crop at one pixel per note unit. The caller budgets
+/// stamp work. Even crop edges keep the shader's 2×2 derivatives aligned to
+/// the same grid for full strokes and individual replay batches.
+#[cfg(feature = "render")]
+pub(crate) fn paint_page(
+    records: &[[f32; 11]],
+    origin: [f32; 2],
+    crop: [i32; 4],
+) -> Option<Vec<[u8; 4]>> {
+    let [x0, y0, x1, y1] = crop;
+    let width = usize::try_from(x1.checked_sub(x0)?).ok()?;
+    let height = usize::try_from(y1.checked_sub(y0)?).ok()?;
+    let count = width.checked_mul(height)?;
+    if count == 0 || count > 4 * 1024 * 1024 || crop.iter().any(|v| v & 1 != 0) {
+        return None;
+    }
+
+    let (atlas, grain) = &*TEXTURES;
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(count).ok()?;
+    pixels.resize(count, [0; 4]);
+    let sx = 2. / width as f32;
+    let sy = -2. / height as f32;
+    let tx = -1. - sx * x0 as f32;
+    let ty = 1. - sy * y0 as f32;
+    paint(
+        records,
+        Rgba8 {
+            width: ATLAS_SIDE,
+            height: ATLAS_SIDE,
+            bytes: atlas,
+        },
+        Rgba8 {
+            width: GRAIN_WIDTH,
+            height: GRAIN_HEIGHT,
+            bytes: grain,
+        },
+        Context {
+            width,
+            height,
+            projection: [
+                sx, 0., 0., 0., 0., sy, 0., 0., 0., 0., -1., 0., tx, ty, 0., 1.,
+            ],
+            rgb: [0.; 3],
+            grain_period: [GRAIN_WIDTH as f32, -(GRAIN_HEIGHT as f32)],
+            grain_offset: [origin[0] - x0 as f32, y1 as f32 - origin[1]],
+            num_tiles: ATLAS_COLUMNS as f32,
+        },
+        pixels.as_flattened_mut(),
+    )
+    .ok()?;
+    // Convert bottom-origin GL rows to the page's top-origin image order.
+    let (top, bottom) = pixels.split_at_mut(count / 2);
+    for (a, b) in top
+        .chunks_exact_mut(width)
+        .zip(bottom.rchunks_exact_mut(width))
+    {
+        a.swap_with_slice(b);
+    }
+    Some(pixels)
 }
 
 /// Paint captured 11-float RTV1 records over an existing bottom-left premultiplied RGBA8 target.
@@ -323,6 +415,29 @@ fn clamp01(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "render")]
+    #[test]
+    fn page_mask_keeps_texture_and_derivative_alignment_across_crops() {
+        let record = [15.25, 10.5, 5., 0.255, 0.2, -0.4, 1., 0., 0., 0., 0.];
+        let render = |crop| paint_page(&[record], [15.25, 10.5], crop);
+        let full = render([0, 0, 32, 32]).unwrap();
+        let crop = render([8, 2, 24, 18]).unwrap();
+        assert!(full[10 * 32 + 15][3] > 0);
+        assert_eq!(full[21 * 32 + 15][3], 0);
+        for (y, row) in crop.as_chunks::<16>().0.iter().enumerate() {
+            let offset = (y + 2) * 32 + 8;
+            assert_eq!(row, &full[offset..offset + 16]);
+        }
+        for invalid in [
+            [1, 0, 16, 16],
+            [4, 0, 4, 8],
+            [0, 0, 4096, 4096],
+            [0, 0, -4, 6],
+        ] {
+            assert!(render(invalid).is_none());
+        }
+    }
+
     #[test]
     fn invalid_projection_or_late_record_leaves_destination_unchanged() {
         let bytes = [255; 4];
@@ -376,7 +491,7 @@ mod tests {
 
 #[cfg(all(test, feature = "render"))]
 mod native_canvas_tests {
-    use super::super::tests::serialized_stroke;
+    use crate::ink::test_strokes::{BRUSH_FRAME_ZLIB, BRUSH_PAYLOAD, serialized_brush};
     use flate2::read::ZlibDecoder;
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -385,29 +500,6 @@ mod native_canvas_tests {
         let mut decoded = Vec::new();
         ZlibDecoder::new(bytes).read_to_end(&mut decoded).unwrap();
         decoded
-    }
-
-    fn rgba_texture(red: &[u8]) -> Vec<u8> {
-        red.iter().flat_map(|&r| [r, 0, 0, 0]).collect()
-    }
-
-    fn native_textures() -> (Vec<u8>, Vec<u8>) {
-        let channels = inflate(include_bytes!(
-            "../../../tests/fixtures/native/ink_brush/brushpen-mask-and-grain.r8.zlib"
-        ));
-        let (tiles, grain) = channels.split_at(7 * 48 * 48);
-        let mut atlas = vec![0; 144 * 144];
-        let (tiles, _) = tiles.as_chunks::<{ 48 * 48 }>();
-        for (index, tile) in tiles.iter().enumerate() {
-            let left = index % 3 * 48;
-            let top = index / 3 * 48;
-            let (rows, _) = tile.as_chunks::<48>();
-            for (y, row) in rows.iter().enumerate() {
-                let begin = (top + y) * 144 + left;
-                atlas[begin..begin + 48].copy_from_slice(row);
-            }
-        }
-        (rgba_texture(&atlas), rgba_texture(grain))
     }
 
     fn paint_native_frame(
@@ -477,8 +569,7 @@ mod native_canvas_tests {
 
     #[test]
     fn colored_pressure_stroke_matches_native_rgba_frame() {
-        let payload = include_bytes!("../../../tests/fixtures/native/ink_brush/brushpen-v10.bin");
-        let mut stroke = serialized_stroke(payload);
+        let mut stroke = serialized_brush(BRUSH_PAYLOAD);
         stroke.pen_width = 16.0;
         stroke.points[2] = stroke.points[0];
         for (pressure, captured) in stroke
@@ -492,8 +583,8 @@ mod native_canvas_tests {
         style.pen_size = Some(16.0);
         style.color_argb = Some(0xff2379d1);
 
-        let (atlas, grain) = native_textures();
-        let frame = paint_native_frame(&stroke, [35, 121, 209], &atlas, &grain);
+        let (atlas, grain) = &*super::TEXTURES;
+        let frame = paint_native_frame(&stroke, [35, 121, 209], atlas, grain);
         // Native host capture from be5dc219:tools/brushpen-color-pressure/receipt.json.
         assert_eq!(
             format!("{:x}", Sha256::digest(frame)),
@@ -503,17 +594,9 @@ mod native_canvas_tests {
 
     #[test]
     fn serialized_strokes_paint_native_rgba_frames() {
-        let (atlas, grain) = native_textures();
+        let (atlas, grain) = &*super::TEXTURES;
         for (payload, expected, tolerance) in [
-            (
-                include_bytes!("../../../tests/fixtures/native/ink_brush/brushpen-v10.bin")
-                    .as_slice(),
-                include_bytes!(
-                    "../../../tests/fixtures/native/ink_brush/brushpen-v10-frame.rgba.zlib"
-                )
-                .as_slice(),
-                1,
-            ),
+            (BRUSH_PAYLOAD, BRUSH_FRAME_ZLIB, 1),
             (
                 include_bytes!("../../../tests/assets/brushpen-independent/payload.bin").as_slice(),
                 include_bytes!("../../../tests/assets/brushpen-independent/frame.rgba.zlib")
@@ -526,8 +609,8 @@ mod native_canvas_tests {
                 0,
             ),
         ] {
-            let stroke = serialized_stroke(payload);
-            let actual = paint_native_frame(&stroke, [0; 3], &atlas, &grain);
+            let stroke = serialized_brush(payload);
+            let actual = paint_native_frame(&stroke, [0; 3], atlas, grain);
             let expected = inflate(expected);
             assert_eq!(actual.len(), expected.len());
             let total_error: usize = actual

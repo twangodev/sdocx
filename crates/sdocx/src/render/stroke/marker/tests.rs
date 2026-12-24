@@ -1,8 +1,48 @@
+use crate::ink::test_strokes::saved_pen;
 use crate::render::{
     RenderOptions, render_document_svg,
     tests::{document, marker, page_with_uncolored_stroke},
 };
 use crate::{Color, Point};
+
+#[test]
+fn straight_marker3_reveals_a_single_translucent_line_from_the_first_cap() {
+    use crate::render::tests::{rasterize_svg, render_objects};
+
+    let mut stroke = saved_pen(0);
+    let saved = stroke.rendering.as_mut().unwrap();
+    saved.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.Marker3".into());
+    saved.advanced_settings = Some("5;".into());
+    saved.properties.top_layer_pen = true;
+    saved.tool_type_raw = 0;
+    saved.style.color_argb = Some(0x8000_00ff);
+    stroke.pressures.fill(0.5);
+    let geometry = crate::prepare_stroke_for_page(&stroke, false);
+    let initial_points = geometry.sample_ends.unwrap()[0];
+    let preview = rasterize_svg(&render_objects(vec![stroke.clone().into()], false));
+    let replay = render_objects(vec![stroke.into()], true);
+    assert_eq!(preview.data(), rasterize_svg(&replay).data());
+    let tree = roxmltree::Document::parse(&replay).unwrap();
+    let line = tree
+        .descendants()
+        .find(|n| n.has_tag_name("polyline"))
+        .unwrap();
+    assert_eq!(line.attribute("stroke"), Some("#0000ff"));
+    let points = line.attribute("points").unwrap();
+    let cutoffs = line.attribute("data-replay-lengths").unwrap();
+    let end: usize = cutoffs
+        .split(',')
+        .nth(initial_points - 1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let first = rasterize_svg(&replay.replace(points, &points[..end]));
+    assert!(first.pixel(50, 20).unwrap().red() > 240);
+    for x in [10, 50, 90] {
+        assert!((124..=128).contains(&preview.pixel(x, 20).unwrap().red()));
+    }
+    assert_eq!(first.pixel(10, 20), preview.pixel(10, 20));
+}
 
 #[test]
 fn marker2_empty_setting_matches_explicit_v2_public_exports() {

@@ -1,6 +1,8 @@
+use crate::ink::test_strokes::serialized_brush;
+
 #[test]
 fn independent_serialized_brushpen_native() {
-    let stroke = super::tests::serialized_stroke(include_bytes!(
+    let stroke = serialized_brush(include_bytes!(
         "../../../tests/assets/brushpen-independent/payload.bin"
     ));
     let records = crate::sample_brushpen_glv10_host(&stroke, 1920, 1080).unwrap();
@@ -15,7 +17,7 @@ fn independent_serialized_brushpen_native() {
 }
 #[test]
 fn third_serialized_brushpen_native() {
-    let stroke = super::tests::serialized_stroke(include_bytes!(
+    let stroke = serialized_brush(include_bytes!(
         "../../../tests/assets/brushpen-third/payload.bin"
     ));
     let point_bytes: Vec<u8> = stroke

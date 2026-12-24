@@ -24,7 +24,7 @@ that the object has semantic content or a renderer.
 | Native ID | Object | Semantic decoding or inspection | Rendering |
 | --- | --- | --- | --- |
 | 0 | None | Stored/common metadata | No dedicated renderer |
-| 1 | Stroke | Sample channels, properties and pen resources | Page vectors; supported reconstructions or generic approximation |
+| 1 | Stroke | Sample channels, properties and pen resources | Page vectors and bounded texture images for supported strokes, with generic fallback |
 | 2 | TextBox | Rich text, styles, paragraphs and object spans | Page text and supported embedded content |
 | 3 | Image | Geometry, media references, supported crop fields and fill-effect transparency | Page and text-flow images with quantized fill alpha; bounded page-image nine-patch geometry; native PNG decode/draw and crop-edge clamp controls verified; partial-source alpha rounding and other effects remain partial |
 | 4 | Container | Common metadata and ordered children | Nested page objects; supported parent visibility and root selection |
@@ -71,22 +71,28 @@ decoded and retained. A retained channel is not necessarily used by a pen's
 drawing route. The [pen registry](../crates/sdocx/src/ink.rs) identifies names and
 libraries, not a renderer for every registered pen.
 
-Coverage is incomplete. The pinned APK registry has 44 names: 11 have bounded
-default page-rendering routes, 5 require explicit profiles, 13 bundled names
-still use generic strokes, 11 refer to unbundled plugins, and 4 are editing or
-transient tools whose persistent paint is not established. These counts describe
-dispatch, not complete version coverage or visual parity.
+Of the 44 names in the pinned APK registry, 15 have a dedicated page renderer
+enabled by default for at least one saved profile. Another 9 require explicit
+profiles, 5 bundled names use only generic strokes, 11 refer to unbundled plugins,
+and 4 are editing or transient tools whose persistent paint is unknown.
+
+The [handwriting worksheet](https://huggingface.co/datasets/twangodev/sdocx-compatibility/tree/main/tool-calibration)
+pairs a saved note with Samsung Notes’ PDF export. Pen, Pencil, Calligraphy brush,
+Marker pen and Tape use settings measured on these two sheets. The pencil and brush samples
+cover one size and color each. Other sizes, colors and input devices need further
+calibration. Unsupported settings and strokes that exceed the rendering
+budget retain the generic approximation.
 
 | Pen family | Saved-page drawing and fallback |
 | --- | --- |
-| Ballpoint and ink | DefaultPen and InkPen V1 have bounded default routes. InkPen V4 and InkPen2 V9 require explicit display profiles. The InkPen2 V1 approximation requires its output-scale opt-in. |
+| Ballpoint and ink | DefaultPen and InkPen V1 have bounded default routes. Saved InkPen2 V9 stylus strokes with millisecond timestamps use the saved diameter. Variable strokes can taper with writing speed using a 1080-unit display reference. Fixed-width dashes and dots use round caps. Explicit InkPen2 V9 profiles run first and require the millisecond timestamp flag to be clear. InkPen V4 and StraightInkPen2 need a display profile. InkPen2 V1 also needs an output scale or grid. |
 | Fountain and Montblanc | Fountain V14 and saved AS18/V16 have bounded default routes. V17 rainbow is experimental. Montblanc uses generic drawing by default; its explicit 1× and 2× profiles require a supported fresh drawable at the selected output scale. Replay and sliced output fall back. |
-| Pencil and crayon | Pencil, Pencil2, ColoredPencil and Crayon2 use generic strokes in normal document rendering. Pencil3 V3 requires its specific texture/context profile. Separate Pencil2 and ColoredPencil canvas APIs take prior pixels and caller-supplied paint state. |
-| Highlighters | Marker2, Marker3 V5 and Marker4 V7/V8 have bounded routes. StraightHighlighter selects Marker4; StraightMarker can select Marker3 V5. Appearance depends on the display scale, paper and blend group. |
-| Textured brushes | Ordinary BrushPen strokes use the generic route. The explicit GLV10 sampler and canvas painter require supported source, display dimensions and paint inputs. |
+| Pencil and crayon | Saved Pencil2 V15 uses transparent images at one pixel per page unit, with grain anchored to the first point, pressure-sensitive or fixed opacity, and fixed-opacity dashes and dots. Pencil2 V14 retains its separate canvas API. Pencil, Crayon2 and Pencil3 V3 need explicit profiles. ColoredPencil uses generic page strokes. |
+| Highlighters | Marker2, Marker3 V5 and Marker4 V7/V8 have bounded routes. Marker3 V5 stylus strokes use a constant round tip and apply saved opacity once per stroke. Straight and sparse swipes use round-capped paths. Denser freehand swipes use sampled disks. StraightHighlighter selects Marker4. StraightMarker can select Marker3 V5. Legacy Marker geometry needs a display profile. |
+| Textured brushes | AirBrushPen, Brush and ChineseBrush need explicit profiles. Saved BrushPen V10 stylus strokes use a 1920 × 1080 motion profile and transparent grain images anchored at the first point. The actual device dimensions are unknown. |
 | Calligraphic nibs | MontblancCalligraphyPen V1 and Oblique V1/V4 have bounded default routes. For Oblique meshes above 16,384 triangles, document PDF export uses a single vector fill at the 50% coverage contour. This approximates the soft nib edges. If the path exceeds 8 MiB, export uses the generic stroke. Oblique V2/V3 and unsupported settings use generic strokes. |
-| Other paint and effects | MagicPen V1 has a bounded route. WaterColorBrush, OilBrush3, Smudge, Beautify and TapePen use generic document drawing. The separate WaterColor canvas and TapePen pattern APIs do not reproduce full document composition. |
-| Editing tools and plugins | Eraser, SelectPen and LaserPen lack verified persistent paint. Several effect families require plugins absent from the registry sample. |
+| Other paint and effects | MagicPen V1 has a bounded route. Opaque, solid, horizontal TapePen V1 strips use the saved width with flat ends. Untinted V1 tape with pattern 1 at scale 4 uses staggered crosses clipped to the path of an upright elliptical tip. Other patterns, WaterColorBrush, OilBrush3, Smudge and Beautify use generic drawing. Separate WaterColor canvas and TapePen pattern APIs remain available. |
+| Editing tools and plugins | Eraser, SelectPen, SelectPen2 and LaserPen lack verified persistent paint. Several effect families require plugins absent from the registry sample. |
 
 An explicit host raster profile describes particular inputs and drawing state.
 Matching a sampled geometry or isolated RGBA frame does not establish overall
@@ -122,21 +128,21 @@ extending its guarantees.
 | Images | Media resolution, placement, rotation, original-placement cropping and in-bounds source-pixel crop geometry; exact source-pixel crop for simple unrotated RGB8/RGBA8 PNGs, preserving sBIT/sRGB metadata and using displayed bounds even when original placement is stored; field 17 original bounds use native integer conversion | Empty and inverted crop rectangles use the native inactive-crop path. The native nonuniform-alpha upscale control confirms crop-edge-clamped sampling; exact source-row copying improves the paired crop-edge result. The PDF pair reduced MuPDF alpha error from 1,006 to 137 (maximum error 31 to 1); PDFium remained at 203. The real fixture 03 crop reduces page-3 changed pixels from 0.0822% to 0.0118% and crop-interior RGB error from 3.33 to 1.92 bytes; its other pages are unchanged. This does not establish full sampler or rounding parity. Other image inputs retain the geometry path; native filtering, out-of-bounds crops, border/original references, fill transforms, tiling and active nine-patch remain incomplete. Nonrectangular inherited image paths produce diagnostics; the traced native effect route uses a rectangle. See image findings and image-filled vector shapes. |
 | GIF image sources | No typed GIF asset admission or animation renderer | Native animation opens the current main file; reader replacement has separate loader/restart gates. |
 | Page paper | Solid color and supported built-in ruled/dotted templates | Image/URI-backed and rotated paper are rejected by [template admission](../crates/sdocx/src/model/page_background.rs); other templates are retained without drawing. |
-| Imported PDF | Hayro raster backgrounds with vector ink in SVG and replay. Document PDF export retains supported source pages and overlays ink. | [Page-list calibration](pdf-paper-preservation.md) covers portrait, landscape, a quarter turn, and an offset crop. Missing or unsupported placements produce preview diagnostics. |
+| Imported PDF | Hayro raster backgrounds beneath vector and textured ink in SVG and replay. Document PDF export retains supported source pages and overlays ink. | [Page-list calibration](pdf-paper-preservation.md) covers portrait, landscape, a quarter turn, and an offset crop. Missing or unsupported placements produce preview diagnostics. |
 | Page custom objects | No typed custom-list decoding or rendering | Separate from layer objects and their diagnostics. Sticky notes can bind nested `.sdocx` source; original page/archive bytes remain required. |
 | Physical layers and visibility | Saved current layer; hidden recognized objects/subtrees omitted | Inactive layers remain structurally available; no captured multilayer appearance comparison. |
 | Object order and containers | Stored order within Base/Top/Masking root passes; selected containers recurse in place | Child render IDs do not reselect root passes. Saved child rotation is not applied again through a parent transform. Full mixed-container pixel parity remains unverified. |
 | Root intersection filtering | No native geometric selection filter | Native collector behavior is traced, but comparing stored bounding boxes alone does not implement it. |
 | Light/dark treatment | Shared modes, native lightness reversal, local contrast and alpha-preserving paint | Native Context-to-Pen dispatch is verified for three explicit host-selected themes. Android theme discovery is unverified; paper/contrast selection remains export policy. See [themes](render-themes.md). |
 | Highlighter blending | Whole Top batch uses Darken on light paper and Lighten on dark paper | Capture-route selection/shader math has static evidence; native Standard list PDF uses Darken. SDK shares its SVG policy with PDF; native pixel parity is not claimed. |
-| Tape visibility/reveal | Saved note preference and per-stroke reveal flag retained | Generic pen approximation does not implement native presentation controls or destination attenuation. |
+| Tape visibility/reveal | Saved note preference and per-stroke reveal flag retained | Native presentation controls and destination attenuation remain unsupported. |
 
 ## Output and verification
 
 | Output | Implemented contract | Limits |
 | --- | --- | --- |
-| SVG preview/export | Typed Rust elements, validated numeric/path values, escaped content, vector ink and embedded fonts | Supported geometry and text transport do not imply complete native appearance. |
-| Replay | Reveals the same generated vector geometry at saved sample boundaries | No pen geometry in the UI; no native live prediction or all-layer replay-state guarantee. |
+| SVG preview/export | Typed Rust elements, validated numeric/path values, escaped content, vector ink, bounded texture images and embedded fonts | Supported geometry and text transport do not imply complete native appearance. |
+| Replay | Reveals vector paths and textured marks at saved sample boundaries. Completed textures share the preview image. | [Texture replay](web-debugger.md) can group or skip intermediate frames to bound work. Prepared stroke metadata gives nominal widths and bounds. It omits paint effects and does not track remaining page budgets. Live prediction and complete layer state remain unsupported. |
 | Document PDF | Shared scene plus retained selected fonts/glyphs/XY, vector masks/shadings/clips and selectable logical source with authoritative outer PDF text replacements; embedded image resolver/constructor rejections become export errors | Inherits rendering gaps; source images remain images; deferred image decoding and universal PDF accessibility are not certified. |
 | Arbitrary SVG to PDF | Compatibility conversion through the SVG importer | Can reshape text and rasterize imported filter effects; lacks the document exporter's private retained-glyph guarantee. |
 

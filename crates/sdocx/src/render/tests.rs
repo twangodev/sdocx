@@ -11,15 +11,14 @@ mod text_markup;
 mod themes;
 
 use super::{RenderOptions, render_document_svg, render_layout_page_replay_svg};
+pub(super) use crate::ink::test_strokes::inkpen2_color_stroke;
 use crate::{
     BoundingBox, Color, Document, DocumentMetadata, Page, Point, RichTextBox, Stroke,
     layout_document,
 };
 #[cfg(feature = "serde")]
 pub(super) use stroke_fixtures::fountain_color_stroke;
-pub(super) use stroke_fixtures::{
-    inkpen_v1_stroke, inkpen2_color_stroke, marker, oblique_saved_stroke,
-};
+pub(super) use stroke_fixtures::{inkpen_v1_stroke, marker, oblique_saved_stroke};
 
 pub(super) fn assert_empty_replay_stroke(svg: &str) {
     let tree = roxmltree::Document::parse(svg).unwrap();
@@ -119,6 +118,14 @@ pub(super) fn render_objects(objects: Vec<crate::PageObject>, replay: bool) -> S
             .svg
             .clone()
     }
+}
+
+pub(super) fn rasterize_svg(svg: &str) -> resvg::tiny_skia::Pixmap {
+    let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
+    let size = tree.size().to_int_size();
+    let mut pixels = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
+    resvg::render(&tree, Default::default(), &mut pixels.as_mut());
+    pixels
 }
 
 #[cfg(feature = "pdf")]

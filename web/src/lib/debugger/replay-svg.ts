@@ -20,7 +20,10 @@ class StrokeReveal {
 		if (count === this.count) return;
 		this.count = count;
 		for (const node of this.parts) {
-			node.style.display = Number(node.dataset.replayPart) <= count ? '' : 'none';
+			const { replayPart, replayUntil } = node.dataset;
+			const visible = Number(replayPart) <= count &&
+				(replayUntil === undefined || count < Number(replayUntil));
+			node.style.display = visible ? '' : 'none';
 		}
 		for (const { node, attribute, value, lengths } of this.paths) {
 			const end = count >= lengths.length ? value.length : (lengths[count - 1] ?? 0);

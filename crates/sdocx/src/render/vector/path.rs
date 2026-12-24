@@ -184,6 +184,17 @@ impl BoundedContours<'_> {
     }
 }
 
+const POLYLINE_DECIMALS: usize = 2;
+
+/// A closed loop still has extent. Only a path whose entire centerline
+/// rounds to one SVG coordinate needs an explicit tap.
+pub fn polyline_is_point(bounds: crate::BoundingBox) -> bool {
+    let coincident = |min: f64, max: f64| {
+        min == max || coordinate(min, POLYLINE_DECIMALS) == coordinate(max, POLYLINE_DECIMALS)
+    };
+    coincident(bounds.x_min, bounds.x_max) && coincident(bounds.y_min, bounds.y_max)
+}
+
 pub fn polyline(points: &[crate::Point], replay: bool) -> Polyline {
     let mut node = Polyline::new();
     let mut value = String::new();
@@ -192,7 +203,10 @@ pub fn polyline(points: &[crate::Point], replay: bool) -> Polyline {
         if !value.is_empty() {
             value.push(' ');
         }
-        let (Some(x), Some(y)) = (decimal(point.x, 2), decimal(point.y, 2)) else {
+        let (Some(x), Some(y)) = (
+            decimal(point.x, POLYLINE_DECIMALS),
+            decimal(point.y, POLYLINE_DECIMALS),
+        ) else {
             node.0.valid = false;
             break;
         };

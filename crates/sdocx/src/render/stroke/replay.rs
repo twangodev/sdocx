@@ -1,6 +1,6 @@
 //! Prepare the geometry and sample boundaries consumed by page replay.
 
-use super::{fountain, inkpen, inkpen2, magicpen, pencil3};
+use super::{fountain, handwriting, inkpen, inkpen2, magicpen, pencil3};
 use crate::ink::{normalized_stroke_width, stroke_source_color};
 use crate::model::ObjectPlacement;
 use crate::render::{RenderOptions, RenderTheme};
@@ -48,6 +48,7 @@ pub fn prepare_stroke_for_page(stroke: &Stroke, dark_mode: bool) -> crate::Prepa
     }
     let theme = RenderTheme::for_canvas(dark_mode);
     fountain::prepare_replay(stroke, theme, None)
+        .or_else(|| handwriting::prepare_replay(stroke, theme, None))
         .unwrap_or_else(|| prepare_saved_replay(stroke, dark_mode))
 }
 
@@ -82,10 +83,28 @@ pub fn prepare_stroke_for_page_with_theme<'a>(
     if stroke.points.len() <= 1 {
         return empty_saved_stroke_paint(stroke, theme);
     }
+    prepare_themed_stroke(stroke, theme, options, None)
+}
+
+fn prepare_themed_stroke<'a>(
+    stroke: &'a Stroke,
+    theme: RenderTheme,
+    options: &RenderOptions,
+    page_width: Option<u32>,
+) -> crate::PreparedStroke<'a> {
     fountain::prepare_replay(stroke, theme, Some(options))
         .or_else(|| inkpen::prepare_themed_replay(stroke, theme, options))
         .or_else(|| inkpen2::prepare_replay(stroke, theme, options))
-        .unwrap_or_else(|| prepare_saved_replay(stroke, theme.is_dark()))
+        .or_else(|| handwriting::prepare_replay(stroke, theme, page_width))
+        .unwrap_or_else(|| {
+            let mut paint = prepare_saved_replay(stroke, theme.is_dark());
+            // Inverted PDF paper preserves chromatic marker ink even though
+            // its canvas is dark. Match the theme used by the page renderer.
+            if paint.profile == Some("Marker3") && paint.sample_ends.is_some() {
+                super::apply_context_stroke_theme(stroke, theme, &mut paint);
+            }
+            paint
+        })
 }
 
 /// Prepare replay metadata for an actual rendered page viewport. This applies
@@ -107,7 +126,7 @@ pub fn prepare_stroke_for_viewport_with_theme<'a>(
         return prepared;
     }
     pencil3::prepare_replay(stroke, theme, viewport, options.pencil3_profile)
-        .unwrap_or_else(|| prepare_stroke_for_page_with_theme(stroke, theme, options))
+        .unwrap_or_else(|| prepare_themed_stroke(stroke, theme, options, Some(viewport[0])))
 }
 
 #[cfg(test)]

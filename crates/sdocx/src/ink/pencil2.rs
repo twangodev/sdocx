@@ -2,7 +2,8 @@
 //!
 //! The geometry sampler covers captured RTV4 records. The device-raster child
 //! module adds a bounded shader/blend hypothesis used by the explicit pixel
-//! canvas API. Normal document dispatch remains generic.
+//! canvas API. The saved V15 page approximation shares the curve sampler and
+//! textures, with separate admission, grain placement and pressure response.
 //!
 //! Scope is intentionally narrow: tool 2, source 0, stroke type 0, curve path,
 //! finite point channels, captured inverse-scale profiles, and native alpha state.
@@ -12,10 +13,16 @@ use std::fmt;
 
 use super::path::{P, Quad};
 mod source;
+mod v15;
 #[allow(unused_imports)]
 pub(crate) use source::plan_stroke;
 pub(crate) use source::prepare_stroke;
+pub(crate) use v15::{PagePlan, plan_page};
 
+// Preserve the source-space step for admission and its rounded f32
+// representation in the native sampler.
+const STAMP_SPACING: f64 = 0.4;
+const SAMPLER_SPACING: f32 = STAMP_SPACING as f32;
 const MAX_SOURCE_POINTS: usize = 16_384;
 const MAX_RECORDS: usize = 16_384;
 
@@ -267,7 +274,7 @@ impl<F: Fn(usize) -> P> GeometryPaths<F> {
 }
 
 fn advance_spacing(distance: f32, terminal: bool) -> Result<f32, SamplerError> {
-    let next = f32add(distance, 0.4);
+    let next = f32add(distance, SAMPLER_SPACING);
     if next <= distance {
         return Err(SamplerError::Invalid(if terminal {
             "terminal spacing failed to advance"
@@ -311,7 +318,7 @@ fn terminal_action(length: f32, empty: bool) -> TerminalAction {
 // The source points must already be validated and f32-representable.
 fn plan_records<F: Fn(usize) -> P>(len: usize, point: F) -> Result<usize, SamplerError> {
     let mut paths = GeometryPaths::new(len, point);
-    let mut residual = 0.4f32;
+    let mut residual = SAMPLER_SPACING;
     let mut records = 0usize;
     while let Some((_, [a, b, c])) = paths.next() {
         let length = Quad::length_only(a, b, c);
@@ -378,13 +385,25 @@ pub fn sample_with_inverse_scale(
             "native alpha base differs from the observed effective pen size",
         ));
     }
+    sample_curve(input, alpha, inverse_scale, |_, _| {})
+}
+
+// Only called after the version-specific input checks. The optional record
+// boundaries let page replay reveal paint at the corresponding source event.
+fn sample_curve(
+    input: &SavedInput,
+    alpha: AlphaState,
+    inverse_scale: f32,
+    mut end_sample: impl FnMut(usize, usize),
+) -> Result<Vec<SampledRecord>, SamplerError> {
+    let base_radius = alpha.base;
     let mut out = Vec::new();
     let mut tilt_ring = ChannelRing::<70>::new();
     let mut orientation_ring = ChannelRing::<50>::new();
     tilt_ring.initialize(finite_tilt(input.tilt[0]));
     orientation_ring.initialize(finite_orientation(input.orientation[0]));
 
-    let spacing = 0.4f32;
+    let spacing = SAMPLER_SPACING;
     let mut residual = spacing; // startPen resets +92 to +88.
     let mut current_radius = base_radius; // startPen copies data_manager[0] to +248.
     let mut current_alpha = 0.0f32; // startPen clears +252.
@@ -432,6 +451,7 @@ pub fn sample_with_inverse_scale(
         residual = f32sub(distance, length);
         current_radius = target_radius;
         current_alpha = target_alpha;
+        end_sample(i, out.len());
     }
 
     // endPen's final quadratic runs from the carried midpoint through the last
@@ -500,6 +520,7 @@ pub fn sample_with_inverse_scale(
             inverse_scale,
         )?;
     }
+    end_sample(input.points.len() - 1, out.len());
     Ok(out)
 }
 

@@ -348,9 +348,9 @@ pub struct RenderOptions {
     /// Opt into scale-aware V1 coverage at a tested uniform output scale (1 through 8).
     #[cfg_attr(feature = "serde", serde(default))]
     pub inkpen_v1_output_scale: Option<u32>,
-    /// Explicit InkPen2 V9 paint profile. `None` preserves fallback behavior;
-    /// `Some` opts into fresh state and identity page transform; the profile
-    /// explicitly selects its enhanced-antialiasing paint route.
+    /// With `None`, supported saved InkPen2 V9 stylus strokes use the calibrated
+    /// pen width. `Some` first tries the explicit display profile with fresh
+    /// state, an identity page transform and the selected antialiasing mode.
     #[cfg_attr(feature = "serde", serde(default))]
     pub inkpen2_profile: Option<InkPen2RenderProfile>,
     /// Opt into the bounded V1 approximation at a known output scale.
