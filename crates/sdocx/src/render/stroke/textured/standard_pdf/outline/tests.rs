@@ -282,7 +282,17 @@ fn oversized_command_streams_do_not_consume_the_handwriting_budget() {
     assert_eq!(page.get(), 100_000);
 }
 
-fn ellipse(vertical_radius: f64) -> NativeShape {
+fn quadratic_path(start: [f64; 2], arcs: &[[[f64; 2]; 2]]) -> Vec<u8> {
+    let mut commands = vec![(1, start.as_slice())];
+    commands.extend(arcs.iter().map(|arc| (3, arc.as_flattened())));
+    commands.push((6, &[]));
+    path(&commands)
+}
+
+fn ellipse_with_arcs(
+    vertical_radius: f64,
+    edit: impl FnOnce(&mut Vec<[[f64; 2]; 2]>),
+) -> NativeShape {
     use std::f64::consts::{FRAC_PI_4, FRAC_PI_8};
     let (x, y, horizontal_radius) = (49.75, 38.25, 31.);
     let mut shape = diamond();
@@ -297,21 +307,24 @@ fn ellipse(vertical_radius: f64) -> NativeShape {
     shape.geometry_bbox = bounds(0.);
     shape.drawn_bbox = bounds(1.5);
     shape.metadata.bbox = shape.drawn_bbox;
-    let arcs = std::array::from_fn::<_, 8, _>(|i| {
-        let angle = (i + 1) as f64 * FRAC_PI_4;
-        let middle = angle - FRAC_PI_8;
-        [
-            x + horizontal_radius * middle.cos() / FRAC_PI_8.cos(),
-            y + vertical_radius * middle.sin() / FRAC_PI_8.cos(),
-            x + horizontal_radius * angle.cos(),
-            y + vertical_radius * angle.sin(),
-        ]
-    });
-    let start = [x + horizontal_radius, y];
-    let mut commands = vec![(1, start.as_slice())];
-    commands.extend(arcs.iter().map(|arc| (3, arc.as_slice())));
-    commands.push((6, &[]));
-    shape.path_data = path(&commands);
+    let mut arcs: Vec<_> = (0..8)
+        .map(|i| {
+            let angle = (i + 1) as f64 * FRAC_PI_4;
+            let middle = angle - FRAC_PI_8;
+            [
+                [
+                    x + horizontal_radius * middle.cos() / FRAC_PI_8.cos(),
+                    y + vertical_radius * middle.sin() / FRAC_PI_8.cos(),
+                ],
+                [
+                    x + horizontal_radius * angle.cos(),
+                    y + vertical_radius * angle.sin(),
+                ],
+            ]
+        })
+        .collect();
+    edit(&mut arcs);
+    shape.path_data = quadratic_path([x + horizontal_radius, y], &arcs);
     shape
 }
 
@@ -327,19 +340,78 @@ fn circles_and_ellipses_match_the_native_quadratic_outline_masks() {
             "6f463c7f8af1da655dd01c6a3ded1e83f93ec1c171cb0620322f1543b5e96caa",
         ),
     ] {
-        let mask = paint(PageElement::Shape(ellipse(radius))).unwrap();
+        let mask = paint(PageElement::Shape(ellipse_with_arcs(radius, |_| {}))).unwrap();
         assert_eq!(alpha_digest(&mask), digest, "vertical radius {radius}");
     }
 }
 
 #[test]
-fn a_cusp_or_missing_ellipse_arc_keeps_the_vector_path() {
-    let mut shape = ellipse(23.);
-    shape.path_data[22..30].copy_from_slice(&50_f64.to_le_bytes());
-    assert!(paint(PageElement::Shape(shape)).is_none());
-    let mut open = ellipse(31.);
-    open.path_data.truncate(open.path_data.len() - 34);
-    open.path_data.push(6);
-    open.path_data[0] = 9;
-    assert!(paint(PageElement::Shape(open)).is_none());
+fn a_smooth_join_reuses_the_previous_inner_endpoint() {
+    let shape = ellipse_with_arcs(31., |arcs| {
+        let [control, _] = &mut arcs[2];
+        control[1] += 0.25;
+    });
+    let mask = paint(PageElement::Shape(shape)).unwrap();
+    assert_eq!(
+        alpha_digest(&mask),
+        "e5338ad8241bd9648ff6075d25287285a4a98b82319f61e5d9434b39a569ecef"
+    );
+}
+
+#[test]
+fn a_full_samsung_turn_closes_with_a_short_tangent_line() {
+    let closing_lines = |shape: &NativeShape| {
+        SavedOutline::from_element(&PageElement::Shape(shape.clone()))
+            .unwrap()
+            .stroke()
+            .unwrap()
+            .segments()
+            .filter(|s| matches!(s, tiny_skia::PathSegment::LineTo(_)))
+            .count()
+    };
+    let mut shape = ellipse_with_arcs(23., |_| {});
+    assert_eq!(closing_lines(&shape), 0);
+    let [x, y, right, bottom] = shape.geometry_bbox.f32_edges();
+    let points = crate::decode::shape::model_arc::expand([x, y, right, bottom, 0., 360.]).unwrap();
+    assert_ne!(points[0], *points.last().unwrap());
+    let points: Vec<_> = points.iter().map(|p| p.map(f64::from)).collect();
+    shape.path_data = quadratic_path(points[0], points[1..].as_chunks::<2>().0);
+    assert_eq!(closing_lines(&shape), 2);
+    let (_, page) = mixed_page(shape);
+    assert_eq!(page.svg.matches("<image").count(), 1);
+    assert!(page.geometry_diagnostics.is_empty());
+}
+
+#[test]
+fn a_short_perpendicular_seam_or_missing_arc_requires_vector_joins() {
+    let corner = ellipse_with_arcs(31., |arcs| {
+        let [_, end] = arcs.last_mut().unwrap();
+        end[0] -= 0.01;
+    });
+    let open = ellipse_with_arcs(31., |arcs| {
+        arcs.pop();
+    });
+    for shape in [corner, open] {
+        assert!(paint(PageElement::Shape(shape)).is_none());
+    }
+}
+
+#[test]
+fn an_internal_cusp_requires_the_vector_fallback_even_with_smooth_joins() {
+    let mut shape = ellipse_with_arcs(31., |_| {});
+    shape.metadata.bbox = BoundingBox::from_f32_edges([-8., -4., 108., 64.]);
+    shape.drawn_bbox = shape.metadata.bbox;
+    shape.style.width = 4.;
+    shape.path_data = quadratic_path(
+        [50., 50.],
+        &[
+            [[100., 50.], [50., 50.3125]],
+            [[20., 50.5], [20., 25.]],
+            [[20., 10.], [10., 10.]],
+            [[0., 10.], [0., 25.]],
+            [[0., 50.], [50., 50.]],
+        ],
+    );
+    let outline = SavedOutline::from_element(&PageElement::Shape(shape)).unwrap();
+    assert!(outline.stroke().is_none());
 }
