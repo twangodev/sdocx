@@ -22,6 +22,7 @@ const MAX_STROKE_WORK: usize = 4 * 1024 * 1024;
 const MAX_REPLAY_FRAGMENTS: usize = 256;
 // Account for PNG headers, base64 and SVG nodes even on very small replay dabs.
 const IMAGE_COST: usize = 512;
+const BRUSH_SAMPLE_COST: usize = 8;
 
 pub(super) struct Budget {
     paint: Cell<usize>,
@@ -299,10 +300,15 @@ impl<'a> TexturePlan<'a> {
                 )
             }
             Self::Brush(plan) => {
-                paint.try_charge(plan.sampling_work)?;
+                paint.try_charge(plan.stroke.points.len() * BRUSH_SAMPLE_COST)?;
+                let limit =
+                    (paint.remaining / BRUSH_SAMPLE_COST).min(brushpen::PagePlan::MAX_RECORDS);
                 let color = theme.foreground_color(plan.color);
                 let first = plan.stroke.points[0];
-                let ink = plan.sample()?;
+                let sampled = plan.sample(limit);
+                let used = sampled.as_ref().map_or(limit, |ink| ink.records.len());
+                paint.try_charge(used * BRUSH_SAMPLE_COST)?;
+                let ink = sampled?;
                 draw(
                     Texture {
                         stamps: Stamps::Brush(&ink.records),
