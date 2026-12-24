@@ -1,6 +1,4 @@
 //! Saved Marker4 V7/V8: midpoint sampling and a rounded rectangular tip.
-//! Traced from GLV7/RTV3 and GLV8/RTV4 in Samsung Notes 4.4.45.37. The vector tip
-//! approximates the native 200px mask's filtering, not its exact GPU coverage.
 use super::{
     RectStamp,
     path::{P, Quad},
@@ -105,6 +103,12 @@ pub(super) fn prepare(s: &Stroke) -> Option<Ink> {
     prepare_with_route(s, SamplingRoute::Saved)
 }
 
+fn finger_tip_angle(first_tangent_radians: f32) -> f64 {
+    const SAMPLES: usize = 10;
+    let total: f32 = [first_tangent_radians; SAMPLES].into_iter().sum();
+    f64::from(total / SAMPLES as f32)
+}
+
 fn prepare_with_route(s: &Stroke, route: SamplingRoute) -> Option<Ink> {
     let r = s.rendering.as_ref()?;
     // Drawing reads the saved Model style size, then Pen::SetSize clamps it.
@@ -114,6 +118,13 @@ fn prepare_with_route(s: &Stroke, route: SamplingRoute) -> Option<Ink> {
         return None;
     }
     let size = requested_size.clamp(0.4, 800.0);
+    let tolerance = match route {
+        SamplingRoute::Saved => r.style.initial_tolerance.unwrap_or(0.),
+        SamplingRoute::V7FingerHost => 2.,
+    };
+    if !tolerance.is_finite() || tolerance < 0. {
+        return None;
+    }
     let v7 = matches!(route, SamplingRoute::Saved) && r.advanced_settings.as_deref() == Some("7;");
     if v7
         && (r.tool_type_raw != 2
@@ -151,6 +162,7 @@ fn prepare_with_route(s: &Stroke, route: SamplingRoute) -> Option<Ink> {
     {
         return None;
     }
+    let is_shape = matches!(route, SamplingRoute::Saved) && r.is_shape();
     let mut previous = P::from(s.points[0]);
     let mut midpoint = previous;
     let mut residual = 1.;
@@ -162,8 +174,8 @@ fn prepare_with_route(s: &Stroke, route: SamplingRoute) -> Option<Ink> {
         let p = P::from(point);
         let last = i + 1 == s.points.len();
         let distance = p.sub(previous).len();
-        if !last {
-            if distance < 2. {
+        if !last && !is_shape {
+            if distance < tolerance {
                 sample_ends[i] = points.len();
                 continue;
             }
@@ -182,11 +194,9 @@ fn prepare_with_route(s: &Stroke, route: SamplingRoute) -> Option<Ink> {
         let mut d = residual;
         while q.length > 0. && d <= q.length {
             let at = q.at(d);
-            // Tool 0 locks the angle from the first sampled tangent. Native
-            // repeats that lookup ten times before advancing the distance.
             if r.tool_type_raw == 0 && angle.is_none() {
-                let direction = q.tangent(d);
-                angle = Some(direction.y.atan2(direction.x) as f64);
+                let direction = q.normalized_tangent(d);
+                angle = Some(finger_tip_angle(direction.y.atan2(direction.x)));
             }
             points.push(Point {
                 x: at.x as f64,
@@ -253,6 +263,20 @@ fn prepare_with_route(s: &Stroke, route: SamplingRoute) -> Option<Ink> {
 mod tests {
     use super::*;
     use crate::{BoundingBox, Color, StrokeProperties, StrokeRendering, StrokeStyle};
+
+    #[test]
+    fn saved_highlighter_uses_the_model_color_default_only_with_object_metadata() {
+        let mut s = stroke();
+        s.color = None;
+        s.rendering.as_mut().unwrap().style.color_argb = None;
+        assert_eq!(crate::ink::stroke_source_color(&s), None);
+        let base = crate::ink::test_strokes::object_metadata(s.bbox);
+        s.rendering.as_mut().unwrap().metadata = Some(Box::new(base));
+        assert_eq!(
+            crate::ink::stroke_source_color(&s),
+            Some(Color { r: 0, g: 0, b: 0 })
+        );
+    }
 
     fn stroke() -> Stroke {
         Stroke {
@@ -360,6 +384,95 @@ mod tests {
         assert_eq!(v8.points, finger.points);
         assert_eq!(v8.sample_ends, finger.sample_ends);
         assert_eq!(v8.stamp.angle, finger.stamp.angle);
+    }
+
+    fn unit_step_turn(version: &str, tool: u16) -> Stroke {
+        let mut source = stroke();
+        let rendering = source.rendering.as_mut().unwrap();
+        rendering.advanced_settings = Some(version.into());
+        rendering.tool_type_raw = tool;
+        source.points = [(20., 20.), (21., 20.), (21., 21.), (21., 22.)]
+            .map(|(x, y)| Point { x, y })
+            .into();
+        source.pressures = vec![0.25; 4];
+        source.timestamps = vec![0, 4, 8, 12];
+        source
+    }
+
+    #[test]
+    fn saved_stylus_tolerance_never_skips_the_endpoint() {
+        for version in ["7;", "8;"] {
+            let mut source = unit_step_turn(version, 2);
+            for (tolerance, ends, x, y) in [
+                (None, [0, 0, 1, 3], 20.957_108_f32, 20.25_f32),
+                (Some(1.), [0, 0, 1, 3], 20.957_108, 20.25),
+                (Some(1.01), [0, 0, 0, 3], 20.668_085, 20.702_398),
+                (Some(10.), [0, 0, 0, 3], 20.2, 20.4),
+            ] {
+                source.rendering.as_mut().unwrap().style.initial_tolerance = tolerance;
+                let ink = prepare(&source).unwrap();
+                assert_eq!(ink.sample_ends, ends);
+                assert_eq!(ink.points[0].x, f64::from(x));
+                assert_eq!(ink.points[0].y, f64::from(y));
+                assert_eq!(ink.points.last(), source.points.last());
+            }
+        }
+    }
+
+    #[test]
+    fn finger_tip_preserves_rounding_when_averaging_the_first_tangent() {
+        assert_eq!(finger_tip_angle(1.107_148_8), f64::from(1.107_148_9_f32));
+    }
+
+    #[test]
+    fn v8_finger_applies_saved_tolerance_before_alternating_short_moves() {
+        let mut source = unit_step_turn("8;", 0);
+        for (tolerance, angle) in [(1., 0.968_563_74), (1.01, 1.107_148_9)] {
+            source.rendering.as_mut().unwrap().style.initial_tolerance = Some(tolerance);
+            let ink = prepare(&source).unwrap();
+            assert!((ink.stamp.angle - angle).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn saved_stylus_shapes_keep_turns_below_the_movement_threshold() {
+        for version in ["7;", "8;"] {
+            let mut source = unit_step_turn(version, 2);
+            let expected = prepare(&source).unwrap();
+            let rendering = source.rendering.as_mut().unwrap();
+            rendering.style.initial_tolerance = Some(10.);
+            rendering.metadata = Some(crate::ink::test_strokes::shape_metadata(source.bbox));
+            let shape = prepare(&source).unwrap();
+            assert_eq!(shape.points, expected.points);
+            assert_eq!(shape.sample_ends, expected.sample_ends);
+        }
+    }
+
+    #[test]
+    fn v8_shape_bypasses_both_tolerance_and_finger_alternation() {
+        let mut source = unit_step_turn("8;", 0);
+        let rendering = source.rendering.as_mut().unwrap();
+        rendering.style.initial_tolerance = Some(10.);
+        rendering.metadata = Some(crate::ink::test_strokes::shape_metadata(source.bbox));
+        let shape = prepare(&source).unwrap();
+        assert_eq!(shape.sample_ends, [0, 0, 1, 3]);
+        assert!((shape.stamp.angle - 1.178_096_8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn v7_finger_host_ignores_saved_tolerance_and_shape_overrides() {
+        let mut source = turning_stroke(0, 4.01);
+        let expected = prepare_v7_finger(&source).unwrap();
+        source.rendering.as_mut().unwrap().style.initial_tolerance = Some(40.);
+        let with_tolerance = prepare_v7_finger(&source).unwrap();
+        source.rendering.as_mut().unwrap().metadata =
+            Some(crate::ink::test_strokes::shape_metadata(source.bbox));
+        let with_shape = prepare_v7_finger(&source).unwrap();
+        for host in [with_tolerance, with_shape] {
+            assert_eq!(host.sample_ends, expected.sample_ends);
+            assert_eq!(host.points, expected.points);
+            assert_eq!(host.stamp.angle, expected.stamp.angle);
+        }
     }
 
     #[test]
