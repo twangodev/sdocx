@@ -197,6 +197,8 @@ fn native_gradient_ink(size: f32, rgb: [u8; 3], expected_hash: &str) -> crate::P
         size,
         curve_enabled: true,
         is_shape: false,
+        fixed_width: None,
+        dash: None,
         runtime: Runtime {
             inverse_scale: [1., 1.],
             spacing: 1.,

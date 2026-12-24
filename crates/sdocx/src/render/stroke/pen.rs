@@ -2,25 +2,15 @@
 //! InkPen2 host profile has its own stamp reconstruction and takes precedence.
 
 use super::{StrokeDispatch, StrokeRequest};
-use crate::ink::handwriting::{LineStyle, SavedStylus};
+use crate::ink::handwriting::{DashPattern, REFERENCE_SHORT_SIDE, SavedStylus};
 use crate::ink::{PreparedGeometry, inkpen2};
 use crate::render::RenderTheme;
 use crate::render::vector::{self, LineCap, LineJoin, Paint, Scene, Styled};
-use crate::{BoundingBox, PreparedStroke, Stroke};
+use crate::{BoundingBox, PreparedStroke};
 
 const MAX_STAMPS: usize = 32_768;
 const MAX_STAMPS_PER_SAMPLE: usize = 8;
-
-struct DashPattern {
-    painted_length: f32,
-    gap_length: f32,
-}
-
-impl DashPattern {
-    fn period(&self) -> f32 {
-        self.painted_length + self.gap_length
-    }
-}
+const MIN_DASH_STAMP_BUDGET: usize = 64;
 
 pub(super) struct PenPlan<'a> {
     pub(super) paint: PreparedStroke<'a>,
@@ -42,7 +32,7 @@ impl PenPlan<'_> {
                 .line_cap(LineCap::Round)
                 .line_join(LineJoin::Round);
             if let Some(pattern) = dash {
-                line = line.stroke_dash(&[pattern.painted_length, pattern.gap_length], 0.0);
+                line = line.stroke_dash(&[pattern.painted, pattern.period - pattern.painted], 0.0);
             }
             svg.push(line);
         });
@@ -50,12 +40,21 @@ impl PenPlan<'_> {
     }
 }
 
-pub(super) fn prepare(saved: SavedStylus<'_>, theme: RenderTheme) -> Option<PenPlan<'_>> {
+struct PenPath {
+    bounds: BoundingBox,
+    length: f64,
+    dash: Option<DashPattern>,
+}
+
+fn path(saved: &SavedStylus<'_>) -> Option<PenPath> {
     let stroke = saved.stroke;
     let size = saved.size;
-    let argb = saved.color_argb.unwrap_or(0xff00_0000);
+    let argb = saved.color_argb;
     let count = stroke.points.len();
-    if saved.fixed_opacity
+    if argb >> 24 != 255
+        || saved
+            .fixed_width
+            .is_some_and(|width| !(0.4..=800.).contains(&width))
         || !(0.4..=800.0).contains(&size)
         || !(2..=65_536).contains(&count)
         || stroke.timestamps.len() != count
@@ -66,20 +65,7 @@ pub(super) fn prepare(saved: SavedStylus<'_>, theme: RenderTheme) -> Option<PenP
         return None;
     }
 
-    // The worksheet's fixed-width lines repeat about every 5.25 and 2.125
-    // diameters. Round caps complete each dot from a short positive dash.
-    let dash = match saved.line {
-        LineStyle::Solid => None,
-        LineStyle::Dashed if saved.fixed_width => Some(DashPattern {
-            painted_length: 2.625 * size,
-            gap_length: 2.625 * size,
-        }),
-        LineStyle::Dotted if saved.fixed_width => Some(DashPattern {
-            painted_length: 0.125 * size,
-            gap_length: 2.0 * size,
-        }),
-        _ => return None,
-    };
+    let dash = saved.dash_pattern([0.1, 2.]);
 
     // Bound the full path length including excursions off the page. A few
     // distant samples must not expand into an unbounded number of marks.
@@ -104,10 +90,26 @@ pub(super) fn prepare(saved: SavedStylus<'_>, theme: RenderTheme) -> Option<PenP
     }
     if dash
         .as_ref()
-        .is_some_and(|pattern| length > 4096.0 * f64::from(pattern.period()))
+        .is_some_and(|pattern| length > 4096.0 * f64::from(pattern.period))
     {
         return None;
     }
+    Some(PenPath {
+        bounds,
+        length,
+        dash,
+    })
+}
+
+pub(super) fn prepare(saved: SavedStylus<'_>, theme: RenderTheme) -> Option<PenPlan<'_>> {
+    let PenPath {
+        bounds,
+        length,
+        dash,
+    } = path(&saved)?;
+    let stroke = saved.stroke;
+    let size = saved.fixed_width.unwrap_or(saved.size);
+    let count = stroke.points.len();
     // The saved diameter is also the fallback for very sparse samples or
     // strokes outside the calibrated speed model. Pressure does not scale it.
     let radius = f64::from(size) / 2.0;
@@ -119,14 +121,19 @@ pub(super) fn prepare(saved: SavedStylus<'_>, theme: RenderTheme) -> Option<PenP
     };
     let mut paint = PreparedStroke::saved_polyline(
         stroke,
-        theme.stroke_foreground(stroke, argb),
+        theme.stroke_foreground(stroke, saved.color_argb),
         painted_bounds,
     );
-    let budget = (count * MAX_STAMPS_PER_SAMPLE).min(MAX_STAMPS);
-    if !saved.fixed_width
-        && size >= 2.
-        && length < budget as f64
-        && let Some(disks) = variable_disks(stroke, saved.tolerance, argb, budget)
+    paint.width = f64::from(size);
+    let source_budget = (count * MAX_STAMPS_PER_SAMPLE).min(MAX_STAMPS);
+    let stamp_budget = match dash {
+        Some(_) => Some(source_budget.max(MIN_DASH_STAMP_BUDGET)),
+        None if saved.fixed_width.is_none() && length < source_budget as f64 => Some(source_budget),
+        None => None,
+    };
+    if size >= 1.
+        && let Some(limit) = stamp_budget
+        && let Some(disks) = sampled_disks(&saved, dash, limit)
     {
         paint.replace_geometry(disks);
     } else if vector::polyline_is_point(bounds) {
@@ -143,15 +150,12 @@ pub(super) fn prepare(saved: SavedStylus<'_>, theme: RenderTheme) -> Option<PenP
     Some(PenPlan { paint, dash })
 }
 
-/// Samsung's variable-width Pen uses a five-event speed history. On the
-/// handwriting worksheet the V9 sampler reproduces the shading taper with
-/// the saved tolerance, millisecond timestamps and a 1080-unit reference.
-fn variable_disks(
-    stroke: &Stroke,
-    tolerance: f32,
-    argb: u32,
+fn sample(
+    saved: &SavedStylus<'_>,
+    dash: Option<DashPattern>,
     budget: usize,
-) -> Option<PreparedGeometry<'_>> {
+) -> Option<inkpen2::Output> {
+    let stroke = saved.stroke;
     if !stroke.timestamps.is_sorted() {
         return None;
     }
@@ -167,8 +171,8 @@ fn variable_disks(
         .map(|p| inkpen2::source_point(p.x as f32, p.y as f32))
         .collect();
     let pressures: Vec<_> = stroke.pressures.iter().map(|&p| p as f32).collect();
-    let [_, red, green, blue] = argb.to_be_bytes();
-    let output = inkpen2::redraw_bounded(
+    let [_, red, green, blue] = saved.color_argb.to_be_bytes();
+    inkpen2::redraw_bounded(
         inkpen2::Input {
             points: &points,
             times: &times,
@@ -179,25 +183,34 @@ fn variable_disks(
             size: stroke.pen_width,
             curve_enabled: true,
             is_shape: false,
+            fixed_width: saved.fixed_width,
+            dash,
             runtime: inkpen2::Runtime {
                 inverse_scale: [1., 1.],
                 spacing: 1.,
-                tolerance,
+                tolerance: saved.tolerance,
                 tool_threshold: 20.,
-                resolution_min: 1080,
+                resolution_min: REFERENCE_SHORT_SIDE,
                 initial_alternation: false,
                 initial_time: times[0],
             },
         },
         budget,
-    )?;
-    // Keep the cheaper polyline when the Pen never narrows. The sampled
-    // extents include half a unit of antialiasing outside the tip.
-    if output
-        .vertices
-        .iter()
-        .all(|r| r[2] == stroke.pen_width * 0.5 + 0.5)
-    {
+    )
+}
+
+fn sampled_disks<'a>(
+    saved: &SavedStylus<'a>,
+    dash: Option<DashPattern>,
+    budget: usize,
+) -> Option<PreparedGeometry<'a>> {
+    let stroke = saved.stroke;
+    let output = sample(saved, dash, budget)?;
+    const ANTIALIAS_FRINGE: f32 = 0.5;
+    let full_extent = stroke.pen_width * 0.5 + ANTIALIAS_FRINGE;
+    let full_width =
+        |&[_, _, extent, _, _, coverage, ..]: &[f32; 9]| coverage == 1. && extent == full_extent;
+    if dash.is_none() && output.vertices.iter().all(full_width) {
         return None;
     }
     let mut sample_ends = output.sample_ends;
@@ -205,13 +218,14 @@ fn variable_disks(
     let (points, radii) = output
         .vertices
         .into_iter()
-        .map(|[x, y, radius, ..]| {
+        .map(|[x, y, extent, _, _, coverage, ..]| {
+            let tip_radius = (extent - ANTIALIAS_FRINGE) * coverage;
             (
                 crate::Point {
                     x: x.into(),
                     y: y.into(),
                 },
-                f64::from(radius - 0.5),
+                f64::from(tip_radius),
             )
         })
         .unzip();
@@ -226,7 +240,7 @@ fn variable_disks(
 mod tests {
     use super::*;
     use crate::InkSupport;
-    use crate::ink::test_strokes::saved_pen;
+    use crate::ink::test_strokes::{saved_pen, stylus_sweep};
     use crate::render::tests::render_objects;
     use crate::render::{
         RenderOptions, prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
@@ -338,15 +352,106 @@ mod tests {
         stroke.timestamps.push(120);
         stroke.tilts.push(0.);
         stroke.orientations.push(0.);
-        let svg = render_objects(vec![stroke.into()], true);
-        assert!(svg.contains("stroke-dasharray"));
-        assert!(svg.contains("90.00 20.00"));
+        let paint = prepare_stroke_for_page(&stroke, false);
+        assert_eq!(paint.sample_ends.unwrap(), [0, 5, 15]);
+        assert_eq!(paint.points[7].x as f32, 69.971_07);
+        assert_eq!(paint.points[14].x as f32, 11.239_126);
     }
 
     #[test]
-    fn round_caps_and_dash_periods_survive_svg_replay() {
-        for (line, intervals) in [(0, None), (1, Some("10.5 10.5")), (2, Some("0.5 8"))] {
+    fn pen_gaps_follow_the_saved_size_level_and_do_not_force_an_end_cap() {
+        for (line, level, count, first_ends, last_x) in [
+            (1, 20, 44, [0, 2, 7, 12, 12], 90.),
+            (1, 21, 44, [0, 2, 7, 11, 11], 83.4),
+            (1, 71, 46, [0, 2, 7, 10, 10], 89.744),
+            (2, 21, 10, [0, 1, 1, 2, 2], 86.6),
+        ] {
+            let stroke = stylus_sweep(saved_pen(line), level);
+            let paint = prepare_stroke_for_page(&stroke, false);
+            assert_eq!(paint.points.len(), count);
+            assert_eq!(paint.sample_ends.unwrap()[..5], first_ends);
+            assert!(paint.dot_radii.unwrap().iter().all(|&r| r == 2.));
+            assert!((paint.points.last().unwrap().x - last_x).abs() < 0.000_1);
+        }
+    }
+
+    #[test]
+    fn sparse_and_variable_broken_lines_keep_native_centers_and_widths() {
+        let mut stroke = saved_pen(2);
+        for offset in [None, Some(5.), Some(-5.)] {
+            let saved = stroke.rendering.as_mut().unwrap();
+            saved.style.fixed_width = Some(6.);
+            saved.style.dash_offset = offset;
+            let paint = prepare_stroke_for_page(&stroke, false);
+            assert_eq!(paint.width, 6.);
+            assert_eq!(paint.points.len(), 10);
+            assert!((paint.points[0].x - 10.8997).abs() < 0.0001);
+            assert!((paint.points[9].x - 86.728).abs() < 0.0001);
+            assert_eq!(paint.dot_radii.unwrap(), [3.; 10]);
+        }
+        let mut stroke = stylus_sweep(saved_pen(2), 30);
+        stroke.rendering.as_mut().unwrap().properties.fixed_width = false;
+        let paint = prepare_stroke_for_page(&stroke, false);
+        let radii = paint.dot_radii.unwrap();
+        assert_eq!(radii.len(), 10);
+        assert!((radii[0] - 1.8182).abs() < 0.0001);
+        assert!((radii[9] - 1.6753).abs() < 0.0001);
+        assert!((paint.points[9].x - 86.6).abs() < 0.0001);
+    }
+
+    #[test]
+    fn sparse_dashes_spend_the_preview_budget_on_marks_instead_of_gaps() {
+        let mut stroke = saved_pen(1);
+        stroke.pen_width = 1.;
+        let saved = stroke.rendering.as_mut().unwrap();
+        saved.style.pen_size = Some(1.);
+        saved.style.fixed_width = Some(1.);
+        saved.style.size_level = Some(30);
+
+        let paint = prepare_stroke_for_page(&stroke, false);
+        assert_eq!(paint.dot_radii.unwrap(), [0.5; 46]);
+        assert_eq!(paint.sample_ends.unwrap(), [0, 46]);
+    }
+
+    #[test]
+    fn a_long_two_point_dash_keeps_the_full_polyline_when_the_stamp_budget_runs_out() {
+        let mut stroke = saved_pen(1);
+        stroke.points[1].x = 30_010.;
+        let paint = prepare_stroke_for_page(&stroke, false);
+        assert_eq!(paint.points.as_ref(), stroke.points.as_slice());
+        assert!(paint.dot_radii.is_none());
+        let svg = render_objects(vec![stroke.into()], true);
+        let tree = roxmltree::Document::parse(&svg).unwrap();
+        assert!(tree.descendants().any(|node| {
+            node.has_tag_name("polyline") && node.has_attribute("stroke-dasharray")
+        }));
+    }
+
+    #[test]
+    fn subpixel_pen_taps_recover_the_tip_width_from_coverage() {
+        for line in [0, 1, 2] {
+            for (fixed_width, expected_radius) in [(false, 0.227_272_72_f32), (true, 0.5)] {
+                let mut stroke = saved_pen(line);
+                stroke.points[1] = stroke.points[0];
+                stroke.pen_width = 1.;
+                let saved = stroke.rendering.as_mut().unwrap();
+                saved.style.pen_size = Some(1.);
+                saved.style.fixed_width = Some(1.);
+                saved.properties.fixed_width = fixed_width;
+
+                let paint = prepare_stroke_for_page(&stroke, false);
+                assert_eq!(paint.dot_radii.unwrap(), [f64::from(expected_radius)]);
+                assert_eq!(paint.sample_ends.unwrap(), [0, 1]);
+            }
+        }
+    }
+
+    #[test]
+    fn compact_lines_keep_round_caps_and_native_intervals_in_svg_replay() {
+        for (line, intervals) in [(0, None), (1, Some([12., 12.])), (2, Some([0.4, 8.]))] {
             let mut stroke = saved_pen(line);
+            let width = if line == 0 { 4. } else { 0.75 };
+            stroke.rendering.as_mut().unwrap().style.fixed_width = Some(width);
             stroke.rendering.as_mut().unwrap().style.color_argb = Some(0xff12_3456);
             for replay in [false, true] {
                 let svg = render_objects(vec![stroke.clone().into()], replay);
@@ -355,11 +460,30 @@ mod tests {
                     .descendants()
                     .find(|n| n.has_tag_name("polyline"))
                     .unwrap();
-                assert_eq!(path.attribute("stroke-width"), Some("4"));
+                assert_eq!(
+                    path.attribute("stroke-width")
+                        .unwrap()
+                        .parse::<f32>()
+                        .unwrap(),
+                    width
+                );
                 assert_eq!(path.attribute("stroke"), Some("#123456"));
                 assert_eq!(path.attribute("stroke-linecap"), Some("round"));
                 assert_eq!(path.attribute("stroke-linejoin"), Some("round"));
-                assert_eq!(path.attribute("stroke-dasharray"), intervals);
+                let dash = path.attribute("stroke-dasharray");
+                if let Some(expected) = intervals {
+                    let actual: Vec<f32> = dash
+                        .unwrap()
+                        .split_whitespace()
+                        .map(|v| v.parse().unwrap())
+                        .collect();
+                    assert_eq!(actual.len(), 2);
+                    for (value, expected) in actual.into_iter().zip(expected) {
+                        assert!((value - expected).abs() < 1e-6);
+                    }
+                } else {
+                    assert!(dash.is_none());
+                }
                 assert_eq!(path.has_attribute("data-replay-lengths"), replay);
             }
         }
@@ -373,11 +497,10 @@ mod tests {
             |s| s.metadata = None,
             |s| s.properties.millisecond_timestamps = false,
             |s| s.properties.rainbow_effect = true,
-            |s| s.properties.fixed_width = false,
             |s| s.style.line_type_raw = Some(3),
-            |s| s.style.dash_offset = Some(1.0),
+            |s| s.style.dash_offset = Some(f32::INFINITY),
             |s| s.style.color_argb = Some(0x8012_3456),
-            |s| s.style.fixed_width = Some(10.0),
+            |s| s.style.fixed_width = Some(-1.),
         ];
         for change in changes {
             let mut stroke = saved_pen(2);

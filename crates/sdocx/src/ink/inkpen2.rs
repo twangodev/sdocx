@@ -1,4 +1,5 @@
 //! Bounded numeric reconstruction of explicitly selected InkPen2 V9 saved redraw.
+use super::handwriting::DashPattern;
 use super::path::{P, Quad};
 
 pub(crate) fn source_point(x: f32, y: f32) -> P {
@@ -49,6 +50,8 @@ pub(crate) struct Input<'a> {
     pub size: f32,
     pub curve_enabled: bool,
     pub is_shape: bool,
+    pub fixed_width: Option<f32>,
+    pub dash: Option<DashPattern>,
     pub runtime: Runtime,
 }
 
@@ -150,6 +153,7 @@ struct Core<'a> {
     control: P,
     last: P,
     residual: f32,
+    traveled: f32,
     radius: f32,
     no_emission: bool,
     alternation: bool,
@@ -177,6 +181,7 @@ impl<'a> Core<'a> {
         if !p.x.is_finite() || !p.y.is_finite() || !radius.is_finite() || sx <= 0. || sy <= 0. {
             return None;
         }
+        let radius = self.input.fixed_width.map_or(radius, |width| width * 0.5);
         let r = radius.max(MIN_RADIUS);
         let a = r / sx;
         let b = r / sy;
@@ -206,6 +211,20 @@ impl<'a> Core<'a> {
         self.output.vertices.push(vertex);
         self.no_emission = false;
         Some(())
+    }
+
+    fn skip_dash_gap(&self, distance: &mut f32) -> Option<bool> {
+        let Some(step) = self.input.dash.and_then(|pattern| {
+            pattern.gap_step(*distance, self.traveled, self.input.runtime.spacing)
+        }) else {
+            return Some(false);
+        };
+        let next = *distance + step;
+        if next <= *distance {
+            return None;
+        }
+        *distance = next;
+        Some(true)
     }
 
     fn movement(&mut self, path: &Path, time: i64) -> Option<()> {
@@ -254,6 +273,9 @@ impl<'a> Core<'a> {
         let mut radius = old;
         let mut n = 0;
         while distance <= length {
+            if self.skip_dash_gap(&mut distance)? {
+                continue;
+            }
             if let Some(p) = path.at(distance) {
                 let rgb = if let Some(rainbow) = self.input.rainbow {
                     rainbow.color_at(distance, self.input.rgb, self.rainbow_offset)?
@@ -278,6 +300,7 @@ impl<'a> Core<'a> {
                 return None;
             }
         }
+        self.traveled += length;
         self.residual = distance - length;
         self.previous_time = time;
         Some(())
@@ -372,6 +395,9 @@ impl<'a> Core<'a> {
             let mut d = self.residual;
             let mut n = 0;
             while d <= terminal.length() {
+                if self.skip_dash_gap(&mut d)? {
+                    continue;
+                }
                 if let Some(p) = terminal.at(d) {
                     self.add_point(p, self.radius, self.current_rgb)?;
                 }
@@ -381,7 +407,9 @@ impl<'a> Core<'a> {
                     return None;
                 }
             }
-            self.add_point(*self.input.points.last()?, self.radius, self.current_rgb)?;
+            if self.input.dash.is_none() {
+                self.add_point(*self.input.points.last()?, self.radius, self.current_rgb)?;
+            }
         }
         let end = self.output.vertices.len();
         self.output.terminal = start..end;
@@ -478,6 +506,7 @@ fn redraw_with_callback(
         control: first,
         last: first,
         residual: input.runtime.spacing,
+        traveled: 0.,
         radius,
         no_emission: true,
         alternation: input.runtime.initial_alternation,
@@ -717,6 +746,8 @@ mod tests {
                 size: 4.,
                 curve_enabled: false,
                 is_shape: true,
+                fixed_width: None,
+                dash: None,
                 runtime: Runtime {
                     inverse_scale: [1., 1.],
                     spacing: 1.,
@@ -758,6 +789,8 @@ mod tests {
             size: 4.0,
             curve_enabled: true,
             is_shape: false,
+            fixed_width: None,
+            dash: None,
             runtime: Runtime {
                 inverse_scale: [1.0, 1.0],
                 spacing: 1.0,
@@ -822,6 +855,8 @@ mod tests {
             size: 4.0,
             curve_enabled: true,
             is_shape: false,
+            fixed_width: None,
+            dash: None,
             runtime: Runtime {
                 inverse_scale: [1.0, 1.0],
                 spacing: 1.0,
@@ -1298,6 +1333,8 @@ mod tests {
                 size: f32::from_bits(case.size),
                 curve_enabled: case.curve,
                 is_shape: false,
+                fixed_width: None,
+                dash: None,
                 runtime: Runtime {
                     inverse_scale: [1.0, 1.0],
                     spacing: 1.0,

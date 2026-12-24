@@ -29,6 +29,7 @@ pub(crate) fn plan_page(saved: SavedStylus<'_>) -> Option<PagePlan<'_>> {
     let input = BrushInput::from_stroke(stroke)?;
     let n = stroke.points.len();
     if saved.line != LineStyle::Solid
+        || saved.color_argb >> 24 != 255
         || saved.size_level.is_some()
         || !(0.4..=64.).contains(&saved.size)
         || !(3..=MAX_POINTS).contains(&n)
@@ -83,7 +84,7 @@ pub(crate) fn plan_page(saved: SavedStylus<'_>) -> Option<PagePlan<'_>> {
     let record_limit = (n + (length * 8.).ceil() as usize + 128).min(MAX_RECORDS);
     let color = stroke
         .color
-        .unwrap_or_else(|| crate::theme::argb_rgb(saved.color_argb.unwrap_or(0xff00_0000)));
+        .unwrap_or_else(|| crate::theme::argb_rgb(saved.color_argb));
     Some(PagePlan {
         stroke,
         input,

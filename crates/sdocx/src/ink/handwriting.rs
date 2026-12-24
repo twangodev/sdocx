@@ -22,6 +22,19 @@ impl LineStyle {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DashPattern {
+    pub painted: f32,
+    pub period: f32,
+}
+
+impl DashPattern {
+    pub fn gap_step(self, distance: f32, traveled: f32, spacing: f32) -> Option<f32> {
+        let phase = ((distance + traveled) - spacing) % self.period;
+        (phase >= self.painted).then(|| (self.period - phase).max(0.01))
+    }
+}
+
 /// Shared Pen, Pencil and Brush Pen inputs. Each tool further restricts the
 /// supported line styles, width modes and opacity settings.
 pub(crate) struct SavedStylus<'a> {
@@ -29,25 +42,40 @@ pub(crate) struct SavedStylus<'a> {
     pub size: f32,
     pub tolerance: f32,
     pub line: LineStyle,
-    pub color_argb: Option<u32>,
+    pub color_argb: u32,
     pub size_level: Option<i32>,
-    pub fixed_width: bool,
+    pub fixed_width: Option<f32>,
     pub fixed_opacity: bool,
 }
 
 impl<'a> SavedStylus<'a> {
+    pub fn dash_pattern(&self, dots: [f32; 2]) -> Option<DashPattern> {
+        let [on, off] = match self.line {
+            LineStyle::Solid => return None,
+            LineStyle::Dashed => match self.size_level {
+                Some(21..=70) => [2.6, 2.6],
+                Some(71..=100) => [2.3, 2.3],
+                _ => [3., 3.],
+            },
+            LineStyle::Dotted => dots,
+        };
+        let painted = on * self.size;
+        Some(DashPattern {
+            painted,
+            period: off.mul_add(self.size, painted),
+        })
+    }
+
     pub(crate) fn from_stroke(stroke: &'a Stroke) -> Option<Self> {
         let saved = stroke.rendering.as_ref()?;
         let flags = saved.properties;
         let style = &saved.style;
         let size = style.pen_size?;
-        let tolerance = style.initial_tolerance?;
+        let color_argb = style.color_argb.unwrap_or(0xff00_0000);
+        let tolerance = style.initial_tolerance.unwrap_or(0.);
+        let rotation = saved.metadata.as_ref()?.rotation_degrees.unwrap_or(0.);
         if saved.tool_type_raw != 2
-            || saved
-                .metadata
-                .as_ref()?
-                .rotation_degrees
-                .is_some_and(|v| v != 0.)
+            || rotation != 0.
             || !flags.compressed
             || !flags.stylus_channels
             || !flags.millisecond_timestamps
@@ -62,20 +90,30 @@ impl<'a> SavedStylus<'a> {
             || flags.reveal_mode
             || style.stroke_type_raw.unwrap_or_default() != 0
             || style.color_type_raw.unwrap_or_default() != 0
-            || style.color_argb.is_some_and(|argb| argb >> 24 != 255)
             || stroke.pen_width != size
             || !tolerance.is_finite()
             || tolerance < 0.
         {
             return None;
         }
-        // Do not silently drop pattern, gradient, dash offset or unknown fields.
+        if let Some(offset) = style.dash_offset
+            && (!offset.is_finite() || !matches!(super::saved_pen_name(stroke), Some("InkPen2")))
+        {
+            return None;
+        }
+        if style
+            .fixed_width
+            .is_some_and(|width| !width.is_finite() || width < 0.)
+        {
+            return None;
+        }
         let supported = StrokeStyle {
             pen_name_id: style.pen_name_id,
             advanced_pen_setting_id: style.advanced_pen_setting_id,
             pen_size: Some(size),
             color_argb: style.color_argb,
-            fixed_width: Some(size),
+            fixed_width: style.fixed_width,
+            dash_offset: style.dash_offset,
             size_level: style.size_level,
             initial_tolerance: style.initial_tolerance,
             particle_density: Some(1),
@@ -92,9 +130,13 @@ impl<'a> SavedStylus<'a> {
             size,
             tolerance,
             line: LineStyle::decode(style.line_type_raw)?,
-            color_argb: style.color_argb,
+            color_argb,
             size_level: style.size_level,
-            fixed_width: flags.fixed_width,
+            fixed_width: if flags.fixed_width {
+                Some(style.fixed_width?)
+            } else {
+                None
+            },
             fixed_opacity: flags.fixed_opacity,
         })
     }
