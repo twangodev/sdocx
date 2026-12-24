@@ -9,8 +9,8 @@ the route preserves content with geometry or appearance that does not reproduce
 the native feature. Native evidence may establish a serialized field, an isolated
 arithmetic kernel, a bounded producer, or a real-document comparison; these are
 different guarantees. Successful parsing and an empty diagnostic report do not
-certify visual parity. Chromium preview and vector SVG/PDF are the supported
-rendering target. Bounded Fountain V14/V16 witnesses also render in Firefox.
+certify visual parity. The supported targets are Chromium preview, SVG and
+PDF. Bounded Fountain V14/V16 witnesses also render in Firefox.
 
 ## Object types and locations
 
@@ -77,22 +77,39 @@ profiles, 5 bundled names use only generic strokes, 11 refer to unbundled plugin
 and 4 are editing or transient tools whose persistent paint is unknown.
 
 The [handwriting worksheet](https://huggingface.co/datasets/twangodev/sdocx-compatibility/tree/main/tool-calibration)
-pairs a saved note with Samsung Notes’ PDF export. Pen, Pencil, Calligraphy brush,
-Marker pen and Tape use settings measured on these two sheets. The pencil and brush samples
-cover one size and color each. Other sizes, colors and input devices need further
-calibration. Unsupported settings and strokes that exceed the rendering
-budget retain the generic approximation.
+pairs two saved pages with Samsung Notes’ PDF export. The calibration compares
+stamp positions and replay boundaries with ARM64 routines from Samsung Notes
+4.4.48.15. It checks the Pencil and Calligraphy brush textures against the APK
+and the finished ink against the PDF's separate opacity masks. The worksheet
+covers one size and color for each of those two tools. Appearance on other
+display profiles, GPUs and PDF readers can differ.
+
+Full-page document PDF export groups supported strokes into transparent images
+at one pixel per page unit. Each image uses the rounded outer bounds of the
+paint pass, including any margin around the visible marks. Base ink, top-layer
+highlights and masking tape stay separate. Intervening artwork ends the current
+batch so text, images and ink keep their saved order. A stale bounding box,
+unknown profile, page slice or exhausted work budget uses the existing
+per-stroke renderer. SVG preview and replay keep separate strokes.
+
+The PDF profiles cover InkPen2 V9, FountainPen AS18/V16, ObliquePen V4,
+Pencil2 V15, BrushPen V10, Marker3 V5, Marker4 V8 and TapePen V1 under the
+conditions below. Base ink uses the whole layer's projection even when a
+stroke fits inside a small buffer. Rounding a position in the smaller frame
+can pick a neighboring texel. The 1/256-pixel vertex grid, edge gradients
+over 2 × 2 pixels and color rounding are estimates from exported masks.
+The explicit host canvas APIs keep their own sampling and blending rules.
 
 | Pen family | Saved-page drawing and fallback |
 | --- | --- |
 | Ballpoint and ink | DefaultPen and InkPen V1 have bounded default routes. Saved InkPen2 V9 stylus strokes with millisecond timestamps use the saved diameter. Variable strokes can taper with writing speed using a 1080-unit display reference. Fixed-width dashes and dots use round caps. Explicit InkPen2 V9 profiles run first and require the millisecond timestamp flag to be clear. InkPen V4 and StraightInkPen2 need a display profile. InkPen2 V1 also needs an output scale or grid. |
 | Fountain and Montblanc | Fountain V14 and saved AS18/V16 have bounded default routes. V17 rainbow is experimental. Montblanc uses generic drawing by default; its explicit 1× and 2× profiles require a supported fresh drawable at the selected output scale. Replay and sliced output fall back. |
-| Pencil and crayon | Saved Pencil2 V15 uses transparent images at one pixel per page unit, with grain anchored to the first point, pressure-sensitive or fixed opacity, and fixed-opacity dashes and dots. Pencil2 V14 retains its separate canvas API. Pencil, Crayon2 and Pencil3 V3 need explicit profiles. ColoredPencil uses generic page strokes. |
-| Highlighters | Marker2, Marker3 V5 and Marker4 V7/V8 have bounded routes. Marker3 V5 stylus strokes use a constant round tip and apply saved opacity once per stroke. Straight and sparse swipes use round-capped paths. Denser freehand swipes use sampled disks. StraightHighlighter selects Marker4. StraightMarker can select Marker3 V5. Legacy Marker geometry needs a display profile. |
-| Textured brushes | AirBrushPen, Brush and ChineseBrush need explicit profiles. Saved BrushPen V10 stylus strokes use a 1920 × 1080 motion profile and transparent grain images anchored at the first point. The actual device dimensions are unknown. |
-| Calligraphic nibs | MontblancCalligraphyPen V1 and Oblique V1/V4 have bounded default routes. For Oblique meshes above 16,384 triangles, document PDF export uses a single vector fill at the 50% coverage contour. This approximates the soft nib edges. If the path exceeds 8 MiB, export uses the generic stroke. Oblique V2/V3 and unsupported settings use generic strokes. |
-| Other paint and effects | MagicPen V1 has a bounded route. Opaque, solid, horizontal TapePen V1 strips use the saved width with flat ends. Untinted V1 tape with pattern 1 at scale 4 uses staggered crosses clipped to the path of an upright elliptical tip. Other patterns, WaterColorBrush, OilBrush3, Smudge and Beautify use generic drawing. Separate WaterColor canvas and TapePen pattern APIs remain available. |
-| Editing tools and plugins | Eraser, SelectPen, SelectPen2 and LaserPen lack verified persistent paint. Several effect families require plugins absent from the registry sample. |
+| Pencil and crayon | Saved Pencil2 V15 anchors the grain at the first point and applies saved alpha through the pressure curve. Fixed and variable opacity, dashes and dots use the saved movement tolerance and line settings. Pencil2 V14 retains its separate canvas API. Pencil, Crayon2 and Pencil3 V3 need explicit profiles. ColoredPencil uses generic page strokes. |
+| Highlighters | Marker2, Marker3 V5 and Marker4 V7/V8 have bounded routes. The PDF batch uses a round tip for Marker3 and the rounded chisel mask for Marker4. Within a stroke, the strongest stamp determines coverage. Separate strokes can darken an overlap. StraightHighlighter selects Marker4. StraightMarker can select Marker3 V5. Legacy Marker geometry needs a display profile. |
+| Textured brushes | AirBrushPen, Brush and ChineseBrush need explicit profiles. Saved BrushPen V10 uses a 1920 × 1080 motion profile, seven tip masks and grain anchored at the first point. Missing tilt or orientation channels default to zero. Fixed width centers the tip on the path and freezes the final step on the tail. The fixed opacity flag alone has no effect. Preview and replay use the captured host derivatives. The PDF profile shares a slope across each 2 × 2 pixel group. The actual device dimensions are unknown. |
+| Calligraphic nibs | MontblancCalligraphyPen V1 and Oblique V1/V4 have bounded default routes. The Oblique V4 PDF batch interpolates coverage across nib triangles. The vector fallback above 16,384 triangles uses the 50% coverage contour, then generic drawing if the path exceeds 8 MiB. Oblique V2/V3 and unsupported settings use generic strokes. |
+| Other paint and effects | MagicPen V1 has a bounded route. Supported TapePen V1 strokes use an upright elliptical tip. The PDF batch adds an offset shadow to solid tape and to untinted pattern 1 at scale 4. Other patterns, WaterColorBrush, OilBrush3, Smudge and Beautify use generic drawing. Separate WaterColor canvas and TapePen pattern APIs remain available. |
+| Editing tools and plugins | The worksheet's area eraser example stores surviving FountainPen fragments. Rendering uses those fragments directly. Separate persistent paint for Eraser, SelectPen, SelectPen2 and LaserPen remains unverified. Several effect families require plugins absent from the registry sample. |
 
 An explicit host raster profile describes particular inputs and drawing state.
 Matching a sampled geometry or isolated RGBA frame does not establish overall
