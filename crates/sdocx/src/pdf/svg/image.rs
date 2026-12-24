@@ -1,4 +1,4 @@
-use krilla::geom::{Rect, Size};
+use krilla::geom::{Rect, Size, Transform};
 use krilla::paint::FillRule;
 use krilla::surface::Surface;
 use usvg::ImageKind;
@@ -47,20 +47,47 @@ pub(in crate::pdf) fn draw_bitmap_ink(
     let size = Size::from_wh(image.size().width(), image.size().height())
         .ok_or("invalid ink layer dimensions")?;
     let bitmap = raster_image(image.kind())?.ok_or("retained ink layer needs a raster image")?;
-    surface.draw_image(bitmap, bitmap_size(size, surface.ctm()).unwrap_or(size));
+    if let Some((to_points, extent)) = bitmap_in_points(size, surface.ctm()) {
+        surface.push_transform(&to_points);
+        surface.draw_image(bitmap, extent);
+        surface.pop();
+    } else {
+        surface.draw_image(bitmap, size);
+    }
     Ok(())
 }
 
-fn bitmap_size(size: Size, matrix: krilla::geom::Transform) -> Option<Size> {
+fn bitmap_in_points(size: Size, matrix: Transform) -> Option<(Transform, Size)> {
     if matrix.kx() != 0. || matrix.ky() != 0. || matrix.sx() <= 0. || matrix.sy() <= 0. {
         return None;
     }
-    let span = |position: f32, extent: f32, scale: f32| {
-        let end = (position / scale).round() + extent;
-        (end * scale - position) / scale
+    let right = scaled_bitmap_edge(matrix.tx(), size.width(), matrix.sx());
+    let bottom = scaled_bitmap_edge(matrix.ty(), size.height(), matrix.sy());
+    let width = right - matrix.tx();
+    let height = bottom - matrix.ty();
+
+    let anchored_top = bottom - height;
+    let top_correction = if anchored_top + height == bottom {
+        (anchored_top - matrix.ty()) / matrix.sy()
+    } else {
+        0.
     };
-    Size::from_wh(
-        span(matrix.tx(), size.width(), matrix.sx()),
-        span(matrix.ty(), size.height(), matrix.sy()),
-    )
+    let to_points = Transform::from_row(
+        matrix.sx().recip(),
+        0.,
+        0.,
+        matrix.sy().recip(),
+        0.,
+        top_correction,
+    );
+    let extent = Size::from_wh(
+        width / (matrix.sx() * to_points.sx()),
+        height / (matrix.sy() * to_points.sy()),
+    )?;
+    Some((to_points, extent))
+}
+
+fn scaled_bitmap_edge(start: f32, extent: f32, scale: f32) -> f32 {
+    let first_pixel = (start / scale).round();
+    (first_pixel + extent) * scale
 }
