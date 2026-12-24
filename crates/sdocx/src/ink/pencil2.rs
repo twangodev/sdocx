@@ -1,11 +1,3 @@
-//!
-//! The geometry sampler covers captured RTV4 records. The device-raster child
-//! module adds a bounded shader/blend hypothesis used by the explicit pixel
-//!
-//! Scope is intentionally narrow: tool 2, source 0, stroke type 0, curve path,
-//! finite point channels, captured inverse-scale profiles, and native alpha state.
-//! This samples RTV4 records; it does not render the shader or claim pixel parity.
-
 use std::fmt;
 
 use super::handwriting::DashPattern;
@@ -124,29 +116,20 @@ fn finite_orientation(t: f32) -> f32 {
     if t.is_finite() { t } else { 0.0 }
 }
 
-#[derive(Clone, Debug)]
 struct ChannelRing<const N: usize> {
     values: [f32; N],
     cursor: usize,
-    initialized: bool,
 }
+
 impl<const N: usize> ChannelRing<N> {
-    fn new() -> Self {
+    fn new(first: f32) -> Self {
         Self {
-            values: [0.0; N],
+            values: [first; N],
             cursor: 0,
-            initialized: false,
         }
     }
-    fn initialize(&mut self, first: f32) {
-        self.values.fill(first);
-        self.cursor = 0;
-        self.initialized = true;
-    }
+
     fn push_and_mean(&mut self, value: f32) -> f32 {
-        if !self.initialized {
-            self.initialize(value);
-        }
         self.values[self.cursor] = value;
         self.cursor = (self.cursor + 1) % N;
         let mut sum = 0.0f32;
@@ -419,11 +402,9 @@ fn sample_curve(
 ) -> Result<Vec<SampledRecord>, SamplerError> {
     let base_radius = input.effective_size;
     let mut out = Vec::new();
-    let mut tilt_ring = ChannelRing::<70>::new();
-    let mut orientation_ring = ChannelRing::<50>::new();
-    tilt_ring.initialize(finite_tilt(input.tilt[0]));
+    let mut tilt_ring = ChannelRing::<70>::new(finite_tilt(input.tilt[0]));
     let mut mean_orientation = finite_orientation(input.orientation[0]);
-    orientation_ring.initialize(mean_orientation);
+    let mut orientation_ring = ChannelRing::<50>::new(mean_orientation);
 
     let mut cursor = StampCursor::new(dash);
     let mut current_radius = base_radius;
@@ -468,7 +449,8 @@ fn sample_curve(
                 radius,
                 alpha,
                 [mean_orientation, tilt],
-                [tile, input.color_argb],
+                tile,
+                input.color_argb,
                 inverse_scale,
             ));
             tile = (tile + 1) % 3;
@@ -513,21 +495,19 @@ fn stamp_record(
     radius: f32,
     alpha: f32,
     orientation_and_draw_factor: [f32; 2],
-    tile_and_color: [u32; 2],
+    tile: u32,
+    color: u32,
     inverse_scale: f32,
 ) -> SampledRecord {
-    let [tile, color] = tile_and_color;
     let [orientation, draw_factor] = orientation_and_draw_factor;
-    // The source-confirmed AddPoint writer: x/y center unchanged, extents use
-    // radius/inverse-scale with 0.5 padding, then transformed back to canvas space.
-    let stamp_radius = radius * 0.5; // drawPoint passes half the pen-width state to RTV4.
-    let a = stamp_radius / inverse_scale;
-    let b = stamp_radius / inverse_scale;
-    let t = a.min(b);
-    let k = if t < 0.5 { 0.5 / t } else { 1.0 }.max(1.0);
-    let extent_x = ((a * k) + 0.5) * inverse_scale;
-    let extent_y = ((b * k) + 0.5) * inverse_scale;
-    let alpha_by_width = 1.0 / k;
+    let radius_in_pixels = radius * 0.5 / inverse_scale;
+    let width_scale = if radius_in_pixels < 0.5 {
+        0.5 / radius_in_pixels
+    } else {
+        1.
+    }
+    .max(1.);
+    let extent = (radius_in_pixels * width_scale + 0.5) * inverse_scale;
     let (sine, cosine) = orientation.sin_cos();
     let rgb = [
         ((color >> 16) & 0xff) as f32 / 255.0,
@@ -537,16 +517,16 @@ fn stamp_record(
     let mut lanes = [0.0; 14];
     lanes[0] = point.x;
     lanes[1] = point.y;
-    lanes[2] = extent_x;
-    lanes[3] = extent_y;
+    lanes[2] = extent;
+    lanes[3] = extent;
     lanes[4] = alpha;
     lanes[5] = draw_factor; // V14 drawPoint adjusted mean tilt, passed as AddPoint s2.
     lanes[6] = tile as f32;
     lanes[7] = -sine;
     lanes[8] = cosine;
-    let min_extent = extent_x.min(extent_y) / inverse_scale;
-    lanes[9] = ((min_extent - 1.0) / min_extent) * 0.5;
-    lanes[10] = alpha_by_width;
+    let extent_in_pixels = extent / inverse_scale;
+    lanes[9] = ((extent_in_pixels - 1.0) / extent_in_pixels) * 0.5;
+    lanes[10] = 1. / width_scale;
     lanes[11..14].copy_from_slice(&rgb);
     SampledRecord { lanes }
 }
@@ -570,6 +550,18 @@ mod tests {
             format!("{:x}", Sha256::digest(record_bytes(&records))),
             expected
         );
+    }
+
+    #[test]
+    fn orientation_wraps_only_across_opposite_signs_more_than_half_a_turn_apart() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        let mean = |first, next| ChannelRing::<2>::new(first).push_orientation(next, first);
+        for sign in [-1., 1.] {
+            assert_eq!(mean(sign * 2., -sign * 2.), sign * PI);
+            assert_eq!(mean(sign * FRAC_PI_2, -sign * FRAC_PI_2), 0.);
+            assert_eq!(mean(sign * 4., sign * 0.25), sign * 2.125);
+        }
     }
 
     #[test]

@@ -128,7 +128,7 @@ pub(super) fn curve_input(
     color: u32,
     size: f32,
 ) -> (SavedInput, AlphaState) {
-    let channels = |values: &[f64]| {
+    let angles = |values: &[f64]| {
         if values.is_empty() {
             vec![0.; stroke.points.len()]
         } else {
@@ -158,9 +158,9 @@ pub(super) fn curve_input(
                 y: p.y as f32,
             })
             .collect(),
-        pressure: channels(&stroke.pressures),
-        tilt: channels(&stroke.tilts),
-        orientation: channels(&stroke.orientations),
+        pressure: stroke.pressures.iter().map(|&value| value as f32).collect(),
+        tilt: angles(&stroke.tilts),
+        orientation: angles(&stroke.orientations),
         timestamps: stroke.timestamps.clone(),
     };
     (input, alpha)

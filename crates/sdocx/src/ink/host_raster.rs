@@ -1,8 +1,43 @@
-//! Triangle varying planes for the captured Mesa llvmpipe host profile.
-//! See `host_pipeline_original` in the Pencil2 expanded-viewport fixture for
-//! the captured setup and FMA IR.
-
 use crate::InkRasterError;
+use crate::ink::host_rgba8;
+
+#[derive(Clone, Copy)]
+pub(crate) enum RasterProfile {
+    Mesa,
+    SavedPage,
+}
+
+impl RasterProfile {
+    pub(crate) fn vertex(self, value: f32) -> f32 {
+        match self {
+            Self::Mesa => value,
+            Self::SavedPage => (value * 256.).round_ties_even() / 256.,
+        }
+    }
+
+    pub(crate) fn blend(self, dst: [u8; 4], src: [u8; 4]) -> [u8; 4] {
+        match self {
+            Self::Mesa => host_rgba8::over(dst, host_rgba8::premultiply(src)),
+            Self::SavedPage => host_rgba8::over_straight(dst, src),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct LayerProjection {
+    scale: [f32; 2],
+    translation: [f32; 2],
+    half: [f32; 2],
+    shift: [f32; 2],
+}
+
+impl LayerProjection {
+    pub(crate) fn project(&self, axis: usize, value: f32) -> f32 {
+        let clip = self.scale[axis] * value + self.translation[axis];
+        let half = self.half[axis];
+        RasterProfile::SavedPage.vertex(clip.mul_add(half, half) + self.shift[axis])
+    }
+}
 
 /// Preserve the captured setup order when a strip's output Y axis is reflected.
 /// Equivalent triangle permutations can choose a different nearest texel in F32.
@@ -46,6 +81,30 @@ pub(crate) fn linear_coeff(pos: [(f32, f32); 3], values: [f32; 3]) -> PlaneSetup
     }
 }
 
+pub(crate) struct StripPlanes<const N: usize>([[(f32, f32, f32); N]; 2]);
+
+impl<const N: usize> StripPlanes<N> {
+    pub(crate) fn new(
+        positions: [(f32, f32); 4],
+        values: [[f32; 4]; N],
+        y_up: bool,
+    ) -> Option<Self> {
+        let planes = strip_triangles(y_up).map(|triangle| {
+            let corners = triangle.map(|i| positions[i]);
+            values.map(|v| linear_coeff(corners, triangle.map(|i| v[i])).coefficients)
+        });
+        planes
+            .iter()
+            .flatten()
+            .all(|&(a, dx, dy)| a.is_finite() && dx.is_finite() && dy.is_finite())
+            .then_some(Self(planes))
+    }
+
+    pub(crate) fn sample(&self, triangle: usize, x: usize, y: usize) -> [f32; N] {
+        self.0[triangle].map(|(a, dx, dy)| dy.mul_add(y as f32, dx.mul_add(x as f32, a)))
+    }
+}
+
 /// Axis-aligned strip setup for the captured Pencil2/ColoredPencil host paths.
 /// The caller supplies post-viewport coordinates and vertex-hoisted varyings.
 pub(crate) struct AxisRect<const N: usize> {
@@ -53,7 +112,7 @@ pub(crate) struct AxisRect<const N: usize> {
     y: [f32; 2],
     height: usize,
     bounds: [usize; 4],
-    planes: [[(f32, f32, f32); N]; 2],
+    planes: StripPlanes<N>,
 }
 
 impl<const N: usize> AxisRect<N> {
@@ -76,18 +135,7 @@ impl<const N: usize> AxisRect<N> {
             bound(height - y[0].min(y[1]), height),
         ];
         let positions = [(x[0], y[0]), (x[0], y[1]), (x[1], y[0]), (x[1], y[1])];
-        let planes = strip_triangles(y_up).map(|triangle| {
-            values.map(|v| {
-                linear_coeff(triangle.map(|i| positions[i]), triangle.map(|i| v[i])).coefficients
-            })
-        });
-        if planes
-            .iter()
-            .flatten()
-            .any(|&(a, dx, dy)| !a.is_finite() || !dx.is_finite() || !dy.is_finite())
-        {
-            return None;
-        }
+        let planes = StripPlanes::new(positions, values, y_up)?;
         Some(Self {
             x,
             y,
@@ -108,11 +156,7 @@ impl<const N: usize> AxisRect<N> {
             return None;
         }
         let triangle = usize::from(source_x + source_y > 1.);
-        Some(
-            self.planes[triangle].map(|(a, dx, dy)| {
-                dy.mul_add((self.height - 1 - y) as f32, dx.mul_add(x as f32, a))
-            }),
-        )
+        Some(self.planes.sample(triangle, x, self.height - 1 - y))
     }
 }
 
@@ -173,41 +217,49 @@ pub(crate) fn clip_triangle(
     }
     let mut result = smallvec::SmallVec::new();
     for i in 1..polygon.len().saturating_sub(1) {
-        let mut triangle = [polygon[0], polygon[i], polygon[i + 1]];
-        let mut position = triangle.map(|v| {
+        let triangle = [polygon[0], polygon[i], polygon[i + 1]];
+        let position = triangle.map(|v| {
             (
                 v.position[0].mul_add(scale[0], scale[0]),
                 v.position[1].mul_add(scale[1], scale[1]),
             )
         });
-        let [a, b, c] = position;
-        let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
-        if area == 0. {
-            continue;
+        if let Some(t) = projected_triangle(position, triangle.map(|v| v.uv))? {
+            result.push(t);
         }
-        if area > 0. {
-            triangle.swap(0, 1);
-            position.swap(0, 1);
-        }
-        let uv =
-            [0, 1].map(|axis| linear_coeff(position, triangle.map(|v| v.uv[axis])).coefficients);
-        if uv
-            .iter()
-            .any(|&(a, dx, dy)| !a.is_finite() || !dx.is_finite() || !dy.is_finite())
-        {
-            return Err(InkRasterError::InvalidStroke(
-                "unrepresentable host varying plane",
-            ));
-        }
-        let coverage = position.map(|(x, y)| {
-            (
-                (x * 256.).round_ties_even() as i64,
-                (y * 256.).round_ties_even() as i64,
-            )
-        });
-        result.push(ClippedTriangle { coverage, uv });
     }
     Ok(result)
+}
+
+pub(crate) fn projected_triangle(
+    mut position: [(f32, f32); 3],
+    mut values: [[f32; 2]; 3],
+) -> Result<Option<ClippedTriangle>, InkRasterError> {
+    let [a, b, c] = position;
+    let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+    if area == 0. {
+        return Ok(None);
+    }
+    if area > 0. {
+        values.swap(0, 1);
+        position.swap(0, 1);
+    }
+    let uv = [0, 1].map(|axis| linear_coeff(position, values.map(|v| v[axis])).coefficients);
+    if uv
+        .iter()
+        .any(|&(a, dx, dy)| !a.is_finite() || !dx.is_finite() || !dy.is_finite())
+    {
+        return Err(InkRasterError::InvalidStroke(
+            "unrepresentable host varying plane",
+        ));
+    }
+    let coverage = position.map(|(x, y)| {
+        (
+            (x * 256.).round_ties_even() as i64,
+            (y * 256.).round_ties_even() as i64,
+        )
+    });
+    Ok(Some(ClippedTriangle { coverage, uv }))
 }
 
 pub(crate) fn triangle_contains(v: [(i64, i64); 3], (x, y): (i64, i64)) -> bool {
