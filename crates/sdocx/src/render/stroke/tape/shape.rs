@@ -6,46 +6,102 @@ use crate::{BoundingBox, Point, Stroke};
 
 const MAX_POINTS: usize = 16_384;
 
-fn radii(stroke: &Stroke) -> (f64, f64) {
-    // The captured nib is four times taller than it is wide. Inset the
-    // nominal axes by half a page pixel to approximate the coverage fringe.
-    let size = f64::from(stroke.pen_width);
-    (size / 8. - 0.5, size / 2. - 0.5)
+/// A strip with a fixed, upright elliptical nib. The bounds include both
+/// endpoint ellipses and every sample that the tolerance filter may skip.
+pub(super) struct Strip<'a> {
+    points: &'a [Point],
+    radius_x: f64,
+    radius_y: f64,
+    tolerance: f64,
+    pub(super) bounds: BoundingBox,
 }
 
-/// Include the full endpoint ellipses and any samples removed by tolerance.
-pub(super) fn bounds(stroke: &Stroke) -> Option<BoundingBox> {
-    if !(2..=MAX_POINTS).contains(&stroke.points.len())
-        || !(8.0..=800.0).contains(&stroke.pen_width)
-    {
-        return None;
-    }
-    let first = stroke.points[0];
-    let mut rect = BoundingBox {
-        x_min: first.x,
-        y_min: first.y,
-        x_max: first.x,
-        y_max: first.y,
-    };
-    for p in &stroke.points {
-        if !(p.x.abs() <= 1e6 && p.y.abs() <= 1e6) {
+impl<'a> Strip<'a> {
+    pub(super) fn new(stroke: &'a Stroke, tolerance: f32) -> Option<Self> {
+        if !tolerance.is_finite() || tolerance < 0. {
             return None;
         }
-        rect.x_min = rect.x_min.min(p.x);
-        rect.y_min = rect.y_min.min(p.y);
-        rect.x_max = rect.x_max.max(p.x);
-        rect.y_max = rect.y_max.max(p.y);
+        if !(2..=MAX_POINTS).contains(&stroke.points.len())
+            || !(8.0..=800.0).contains(&stroke.pen_width)
+        {
+            return None;
+        }
+        let tolerance = f64::from(tolerance);
+        let first = stroke.points[0];
+        let mut has_segment = false;
+        let mut rect = BoundingBox {
+            x_min: first.x,
+            y_min: first.y,
+            x_max: first.x,
+            y_max: first.y,
+        };
+        for (index, &p) in stroke.points.iter().enumerate() {
+            if !(p.x.abs() <= 1e6 && p.y.abs() <= 1e6) {
+                return None;
+            }
+            // Until a segment survives the tolerance filter, the nib is
+            // still at the first point. Reject an entirely empty clip.
+            has_segment =
+                has_segment || accepts(first, p, tolerance, index + 1 == stroke.points.len());
+            rect.x_min = rect.x_min.min(p.x);
+            rect.y_min = rect.y_min.min(p.y);
+            rect.x_max = rect.x_max.max(p.x);
+            rect.y_max = rect.y_max.max(p.y);
+        }
+        if !has_segment {
+            return None;
+        }
+
+        // The captured nib is four times taller than it is wide. Inset the
+        // nominal axes by half a page pixel to approximate the coverage fringe.
+        let size = f64::from(stroke.pen_width);
+        let radius_x = size / 8. - 0.5;
+        let radius_y = size / 2. - 0.5;
+        Some(Self {
+            points: &stroke.points,
+            radius_x,
+            radius_y,
+            tolerance,
+            bounds: BoundingBox {
+                x_min: rect.x_min - radius_x,
+                y_min: rect.y_min - radius_y,
+                x_max: rect.x_max + radius_x,
+                y_max: rect.y_max + radius_y,
+            },
+        })
     }
-    if rect.x_min == rect.x_max && rect.y_min == rect.y_max {
-        return None;
+
+    pub(super) fn origin(&self) -> Point {
+        self.points[0]
     }
-    let (rx, ry) = radii(stroke);
-    Some(BoundingBox {
-        x_min: rect.x_min - rx,
-        y_min: rect.y_min - ry,
-        x_max: rect.x_max + rx,
-        y_max: rect.y_max + ry,
-    })
+
+    pub(super) fn path(&self, replay: bool) -> Option<ReplayPath> {
+        let mut path = ReplayPath::default();
+        let mut previous = self.points[0];
+        for (index, &current) in self.points.iter().enumerate() {
+            if accepts(
+                previous,
+                current,
+                self.tolerance,
+                index + 1 == self.points.len(),
+            ) {
+                path.push(
+                    segment(previous, current, self.radius_x, self.radius_y),
+                    replay,
+                );
+                previous = current;
+            } else if replay {
+                // Keep one reveal cutoff per stored sample, including repeats.
+                path.push(Data::new(), true);
+            }
+        }
+        (!path.is_empty()).then_some(path)
+    }
+}
+
+fn accepts(previous: Point, current: Point, tolerance: f64, terminal: bool) -> bool {
+    let distance = (current.x - previous.x).hypot(current.y - previous.y);
+    distance > f64::EPSILON && (distance >= tolerance || terminal)
 }
 
 fn segment(a: Point, b: Point, rx: f64, ry: f64) -> Data {
@@ -77,35 +133,6 @@ fn segment(a: Point, b: Point, rx: f64, ry: f64) -> Data {
         .close()
 }
 
-pub(super) fn path(stroke: &Stroke, replay: bool) -> Option<ReplayPath> {
-    bounds(stroke)?;
-    let (rx, ry) = radii(stroke);
-    let tolerance = f64::from(
-        stroke
-            .rendering
-            .as_ref()?
-            .style
-            .initial_tolerance
-            .unwrap_or(0.),
-    );
-    if !tolerance.is_finite() || tolerance < 0. {
-        return None;
-    }
-    let mut path = ReplayPath::default();
-    let mut previous = stroke.points[0];
-    for (index, &current) in stroke.points.iter().enumerate() {
-        let distance = (current.x - previous.x).hypot(current.y - previous.y);
-        if distance > f64::EPSILON && (distance >= tolerance || index + 1 == stroke.points.len()) {
-            path.push(segment(previous, current, rx, ry), replay);
-            previous = current;
-        } else if replay {
-            // Keep one reveal cutoff per stored sample, including repeats.
-            path.push(Data::new(), true);
-        }
-    }
-    (!path.is_empty()).then_some(path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,12 +142,12 @@ mod tests {
     fn vertical_nib_preserves_repeated_and_short_sample_cutoffs() {
         let mut stroke = crate::render::stroke::saved_pen(0);
         stroke.pen_width = 54.;
-        stroke.rendering.as_mut().unwrap().style.initial_tolerance = Some(2.);
         stroke.points = [(10., 20.), (10., 20.), (11., 20.), (50., 60.), (49., 60.)]
             .map(|(x, y)| Point { x, y })
             .into();
+        let strip = Strip::new(&stroke, 2.).unwrap();
         assert_eq!(
-            bounds(&stroke).unwrap(),
+            strip.bounds,
             BoundingBox {
                 x_min: 3.75,
                 y_min: -6.5,
@@ -129,7 +156,7 @@ mod tests {
             }
         );
         let mut scene = Scene::new(Svg::new());
-        scene.push(path(&stroke, true).unwrap().finish());
+        scene.push(strip.path(true).unwrap().finish());
         let svg = scene.finish();
         let tree = roxmltree::Document::parse(&svg).unwrap();
         let clip = tree.descendants().find(|n| n.has_tag_name("path")).unwrap();
@@ -147,14 +174,25 @@ mod tests {
     }
 
     #[test]
+    fn an_entirely_filtered_loop_has_no_pattern_but_a_short_terminal_segment_does() {
+        let mut stroke = crate::render::stroke::saved_pen(0);
+        stroke.pen_width = 54.;
+        stroke.points[1].x = stroke.points[0].x + 1.;
+        assert!(Strip::new(&stroke, 2.).is_some());
+        stroke.points.push(stroke.points[0]);
+        assert!(Strip::new(&stroke, 2.).is_none());
+        assert!(Strip::new(&stroke, 1.).is_some());
+    }
+
+    #[test]
     fn invalid_geometry_falls_back_before_paint() {
         let mut stroke = crate::render::stroke::saved_pen(0);
         stroke.pen_width = 54.;
         stroke.points[1] = stroke.points[0];
-        assert!(path(&stroke, true).is_none());
+        assert!(Strip::new(&stroke, 0.).is_none());
         stroke.points[1].x = f64::NAN;
-        assert!(bounds(&stroke).is_none());
+        assert!(Strip::new(&stroke, 0.).is_none());
         stroke.points.resize(MAX_POINTS + 1, Point { x: 0., y: 0. });
-        assert!(bounds(&stroke).is_none());
+        assert!(Strip::new(&stroke, 0.).is_none());
     }
 }

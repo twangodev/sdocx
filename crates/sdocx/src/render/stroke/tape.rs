@@ -6,47 +6,106 @@ mod shape;
 use super::{StrokeDispatch, StrokeRequest};
 use crate::render::RenderTheme;
 use crate::render::vector::{self, LineCap, Paint, Scene, Styled};
-use crate::{BoundingBox, PreparedStroke, Stroke};
+use crate::{BoundingBox, PreparedStroke, Stroke, StrokeRendering};
 
 const TAPE_PEN: &str = "com.samsung.android.sdk.pen.pen.preload.TapePen";
 
-pub(super) fn try_render(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
-    let stroke = request.stroke;
-    if pattern::matches(stroke) {
-        let Some(pattern) = shape::bounds(stroke)
-            .and_then(|bounds| pattern::prepare(stroke, request.page.viewport[0], bounds))
-        else {
-            return StrokeDispatch::Fallback;
+struct TapePlan<'a> {
+    stroke: &'a Stroke,
+    fill: TapeFill<'a>,
+}
+
+enum TapeFill<'a> {
+    Solid(BoundingBox),
+    Crosses(shape::Strip<'a>),
+}
+
+impl<'a> TapePlan<'a> {
+    fn from_stroke(stroke: &'a Stroke) -> Option<Self> {
+        let saved = stroke.rendering.as_ref()?;
+        if saved.pen_name.as_deref() != Some(TAPE_PEN)
+            || saved.advanced_settings.as_deref() != Some("1;")
+            || saved
+                .metadata
+                .as_ref()?
+                .rotation_degrees
+                .is_some_and(|v| v != 0.)
+        {
+            return None;
+        }
+        let fill = match saved.tool_type_raw {
+            0 => TapeFill::Solid(solid_bounds(stroke, saved)?),
+            2 => TapeFill::Crosses(pattern::strip(stroke, saved)?),
+            _ => return None,
         };
-        let budget = &request.page.budgets.tape_remaining_work;
-        let Some(remaining) = budget
-            .get()
-            .checked_sub(pattern.work() + stroke.points.len())
-        else {
-            return StrokeDispatch::Fallback;
-        };
-        let Some(path) = shape::path(stroke, request.replay_index.is_some()) else {
-            return StrokeDispatch::Fallback;
-        };
-        budget.set(remaining);
-        svg.with_replay_stroke(request.replay_index, |svg, _| {
-            pattern.render(svg, path.finish())
-        });
-        return StrokeDispatch::Handled;
+        Some(Self { stroke, fill })
     }
-    let Some(paint) = solid(stroke, request.page.theme) else {
+
+    fn paint(&self, theme: RenderTheme) -> PreparedStroke<'a> {
+        let mut paint = super::prepare_context_stroke_with_theme(self.stroke, theme);
+        paint.width = f64::from(self.stroke.pen_width);
+        paint.segment_widths = None;
+        paint.bounds = Some(match &self.fill {
+            TapeFill::Solid(bounds) => *bounds,
+            TapeFill::Crosses(strip) => {
+                paint.color = pattern::FIELD_COLOR.into();
+                strip.bounds
+            }
+        });
+        paint
+    }
+
+    fn render(&self, svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
+        match &self.fill {
+            TapeFill::Solid(_) => {
+                let paint = self.paint(request.page.theme);
+                svg.with_replay_stroke(request.replay_index, |svg, replay| {
+                    svg.push(
+                        vector::polyline(&paint.points, replay)
+                            .fill(Paint::None)
+                            .stroke(Paint::from_hex(&paint.color))
+                            .stroke_width(paint.width)
+                            .line_cap(LineCap::Butt),
+                    );
+                });
+            }
+            TapeFill::Crosses(strip) => {
+                let Some(pattern) = pattern::prepare(strip, request.page.viewport[0]) else {
+                    return StrokeDispatch::Fallback;
+                };
+                let budget = &request.page.budgets.tape_remaining_work;
+                let Some(remaining) = budget
+                    .get()
+                    .checked_sub(pattern.work() + self.stroke.points.len())
+                else {
+                    return StrokeDispatch::Fallback;
+                };
+                let Some(path) = strip.path(request.replay_index.is_some()) else {
+                    return StrokeDispatch::Fallback;
+                };
+                budget.set(remaining);
+                svg.with_replay_stroke(request.replay_index, |svg, _| {
+                    pattern.render(svg, path.finish())
+                });
+            }
+        }
+        StrokeDispatch::Handled
+    }
+
+    fn replay(&self, theme: RenderTheme, page_width: Option<u32>) -> Option<PreparedStroke<'a>> {
+        // Without a viewport the SDK can report the nominal color and bounds.
+        if let (TapeFill::Crosses(strip), Some(width)) = (&self.fill, page_width) {
+            pattern::prepare(strip, width)?;
+        }
+        Some(self.paint(theme))
+    }
+}
+
+pub(super) fn try_render(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
+    let Some(plan) = TapePlan::from_stroke(request.stroke) else {
         return StrokeDispatch::Fallback;
     };
-    svg.with_replay_stroke(request.replay_index, |svg, replay| {
-        svg.push(
-            vector::polyline(&paint.points, replay)
-                .fill(Paint::None)
-                .stroke(Paint::from_hex(&paint.color))
-                .stroke_width(paint.width)
-                .line_cap(LineCap::Butt),
-        );
-    });
-    StrokeDispatch::Handled
+    plan.render(svg, request)
 }
 
 pub(super) fn prepare_replay(
@@ -54,35 +113,10 @@ pub(super) fn prepare_replay(
     theme: RenderTheme,
     page_width: Option<u32>,
 ) -> Option<PreparedStroke<'_>> {
-    if pattern::matches(stroke) {
-        let bounds = shape::bounds(stroke)?;
-        if let Some(width) = page_width {
-            pattern::prepare(stroke, width, bounds)?;
-        }
-        let mut paint = super::prepare_context_stroke_with_theme(stroke, theme);
-        paint.width = f64::from(stroke.pen_width);
-        paint.bounds = Some(bounds);
-        paint.segment_widths = None;
-        paint.color = "#c8e9f1".into();
-        return Some(paint);
-    }
-    solid(stroke, theme)
+    TapePlan::from_stroke(stroke)?.replay(theme, page_width)
 }
 
-fn solid(stroke: &Stroke, theme: RenderTheme) -> Option<PreparedStroke<'_>> {
-    let saved = stroke.rendering.as_ref()?;
-    if saved.pen_name.as_deref() != Some(TAPE_PEN)
-        || saved
-            .metadata
-            .as_ref()?
-            .rotation_degrees
-            .is_some_and(|v| v != 0.)
-        || saved.advanced_settings.as_deref() != Some("1;")
-        || saved.tool_type_raw != 0
-    {
-        return None;
-    }
-
+fn solid_bounds(stroke: &Stroke, saved: &StrokeRendering) -> Option<BoundingBox> {
     // Both captured variants retain pattern index 1 and scale 4. Only the
     // patterned strips have color type 2. Never paint those as a solid RGB.
     let flags = saved.properties;
@@ -130,16 +164,13 @@ fn solid(stroke: &Stroke, theme: RenderTheme) -> Option<PreparedStroke<'_>> {
         previous = point.x;
     }
 
-    let mut paint = super::prepare_context_stroke_with_theme(stroke, theme);
-    paint.width = f64::from(size);
-    paint.segment_widths = None;
-    paint.bounds = Some(BoundingBox {
+    let half_width = f64::from(size) / 2.;
+    Some(BoundingBox {
         x_min: first.x.min(last.x),
         x_max: first.x.max(last.x),
-        y_min: first.y - paint.width / 2.0,
-        y_max: first.y + paint.width / 2.0,
-    });
-    Some(paint)
+        y_min: first.y - half_width,
+        y_max: first.y + half_width,
+    })
 }
 
 #[cfg(test)]
@@ -201,10 +232,15 @@ mod tests {
             assert_eq!(boundary.has_attribute("data-replay-lengths"), replay);
             assert!(svg.contains("#c8e9f1") && svg.contains("#3f5480"));
         }
-        let bounds = shape::bounds(&stroke).unwrap();
-        assert!(pattern::prepare(&stroke, 1080, bounds).is_some());
-        assert!(pattern::prepare(&stroke, 0, bounds).is_none());
         let theme = RenderTheme::for_canvas(false);
+        let plan = TapePlan::from_stroke(&stroke).unwrap();
+        let metadata = plan.replay(theme, None).unwrap();
+        assert_eq!(metadata.color, "#c8e9f1");
+        assert_eq!(
+            plan.replay(theme, Some(1080)).unwrap().bounds,
+            metadata.bounds
+        );
+        assert!(plan.replay(theme, Some(0)).is_none());
         let mut oversized = stroke.clone();
         oversized.points[1] = Point { x: 1070., y: 1890. };
         let paint = crate::prepare_stroke_for_viewport_with_theme(
