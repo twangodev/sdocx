@@ -476,7 +476,7 @@ mod reuse_tests {
         };
         let result = surface.draw_svg_with_text_and_ink(
             &tree,
-            size,
+            1.,
             SvgSettings::default(),
             &mut text_hook,
             &ink_groups,

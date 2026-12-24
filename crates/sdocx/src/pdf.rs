@@ -465,7 +465,7 @@ impl GeneratedPdf {
 struct PreparedPdfPage<'a> {
     tree: usvg::Tree,
     surface_size: Size,
-    drawing_size: Size,
+    drawing_scale: f32,
     units_per_point: f64,
     content: PdfPageContent<'a>,
     uses_airbrush: bool,
@@ -513,12 +513,15 @@ impl<'a> PdfPageParser<'a> {
         }
         let checked_size =
             |w, h| Size::from_wh(w, h).ok_or(PdfError::InvalidPageSize { page_index });
-        let (surface_size, drawing_size, units_per_point) =
+        let (surface_size, drawing_scale, units_per_point) =
             if let Some([w, h]) = source.display_size {
                 let scale = w as f32 / rendered.width as f32;
+                if !scale.is_finite() || scale <= 0. {
+                    return Err(PdfError::InvalidPageSize { page_index });
+                }
                 (
                     checked_size(w as f32, h as f32)?,
-                    checked_size(w as f32, rendered.height as f32 * scale)?,
+                    scale,
                     f64::from(scale).recip(),
                 )
             } else {
@@ -529,7 +532,7 @@ impl<'a> PdfPageParser<'a> {
                 )?;
                 (
                     size,
-                    size,
+                    scale,
                     f64::from(options.dpi) / f64::from(PDF_POINTS_PER_INCH),
                 )
             };
@@ -619,7 +622,7 @@ impl<'a> PdfPageParser<'a> {
         Ok(PreparedPdfPage {
             tree,
             surface_size,
-            drawing_size,
+            drawing_scale,
             units_per_point,
             content: source.content,
             uses_airbrush: rendered.svg.contains("sdocx-airbrush-v2-r8-"),
@@ -655,7 +658,7 @@ fn render_pages_pdf_with_progress<'a>(
         let PreparedPdfPage {
             tree,
             surface_size,
-            drawing_size,
+            drawing_scale,
             units_per_point,
             content,
             uses_airbrush,
@@ -673,7 +676,7 @@ fn render_pages_pdf_with_progress<'a>(
             let page_tags = draw_retained_page(
                 &mut surface,
                 &tree,
-                drawing_size,
+                drawing_scale,
                 registry,
                 ink,
                 page_index,
@@ -710,7 +713,7 @@ fn render_pages_pdf_with_progress<'a>(
             }
         } else {
             surface
-                .draw_svg(&tree, drawing_size, SvgSettings::default())
+                .draw_svg(&tree, surface_size, SvgSettings::default())
                 .ok_or_else(|| PdfError::Conversion(format!("cannot draw page {page_index}")))?;
         }
         surface.finish();
@@ -733,7 +736,7 @@ fn render_pages_pdf_with_progress<'a>(
 fn draw_retained_page(
     surface: &mut krilla::surface::Surface<'_>,
     tree: &usvg::Tree,
-    size: Size,
+    scale: f32,
     registry: &NativeTextRegistry,
     ink_registry: &NativeInkRegistry,
     page_index: usize,
@@ -800,7 +803,7 @@ fn draw_retained_page(
     };
     surface.draw_svg_with_text_and_ink(
         tree,
-        size,
+        scale,
         SvgSettings {
             reject_images: true,
             reject_rasterized_filters: true,

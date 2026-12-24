@@ -425,7 +425,7 @@ fn paint_ink_groups(groups: &str, ink: &NativeInkRegistry) -> Result<Vec<u8>, Sv
     let result = draw_retained_page(
         &mut surface,
         &tree,
-        size,
+        1.,
         &NativeTextRegistry::default(),
         ink,
         0,
@@ -542,6 +542,27 @@ fn node_index_keeps_first_depth_first_duplicate_and_ignores_empty_lookup() {
     assert_eq!(index.count(""), 0);
     assert!(index.first("missing").is_none());
     assert_eq!(index.count("missing"), 0);
+}
+
+#[test]
+fn unrepresentable_page_scale_is_rejected_before_drawing_retained_ink() {
+    let scene = crate::render::RenderedScene {
+        page: RenderedPage::new(
+            0,
+            100,
+            100,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"/>"#,
+        ),
+        text: NativeTextRegistry::default(),
+        ink: NativeInkRegistry::default(),
+        text_error: None,
+    };
+    let sheet = PdfPage::retained(&scene, Some([f64::from(f32::from_bits(1)); 2]));
+    let options = PdfOptions::default();
+    assert!(matches!(
+        super::PdfPageParser::new(&options).prepare(sheet, 3),
+        Err(super::PdfError::InvalidPageSize { page_index: 3 })
+    ));
 }
 
 #[test]

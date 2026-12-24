@@ -848,7 +848,7 @@ fn places_image(content: &Content, expected: [f32; 6]) -> bool {
 
 #[test]
 fn fractional_sheet_scales_preserve_the_distance_between_rounded_ink_edges() {
-    for (width, height) in [(1080, 1527), (1848, 2612)] {
+    for (width, height) in [(1080, 1527), (1848, 2612), (1206, 1705)] {
         let mut note = page_list_with_bitmap_ink();
         let page = &mut note.pages[0];
         page.width = width;
