@@ -9,6 +9,7 @@ mod tests;
 use super::{StrokeDispatch, StrokeRequest};
 use crate::ink::{
     brushpen,
+    host_raster::LayerProjection,
     pencil2::{self, device_raster},
 };
 use crate::render::RenderTheme;
@@ -71,17 +72,19 @@ struct Tile {
 }
 
 impl Tile {
+    fn image(self) -> Image {
+        Image::embedded(&self.png, "image/png")
+            .x(self.x)
+            .y(self.y)
+            .width(self.width)
+            .height(self.height)
+            .stretched()
+            .pixelated()
+            .replay_part(self.part)
+    }
+
     fn draw(self, svg: &mut Scene) {
-        svg.push(
-            Image::embedded(&self.png, "image/png")
-                .x(self.x)
-                .y(self.y)
-                .width(self.width)
-                .height(self.height)
-                .stretched()
-                .pixelated()
-                .replay_part(self.part),
-        );
+        svg.push(self.image());
     }
 }
 
@@ -120,18 +123,27 @@ impl Stamps<'_> {
     }
 }
 
-fn tile(
+struct Coverage {
+    crop: crop::PixelBounds,
+    pixels: Vec<[u8; 4]>,
+}
+
+fn coverage(
     stamps: Stamps<'_>,
     origin: [f32; 2],
     color: Color,
-    part: Option<ReplayPart>,
+    layer: Option<crop::PixelBounds>,
     budget: &mut WorkBudget<'_>,
-) -> Option<Tile> {
+) -> Option<Coverage> {
     let crop = stamps.crop()?;
     let [x, y] = crop.origin();
     let [width, height] = crop.dimensions()?;
+    let projection = match layer {
+        Some(frame) => Some(LayerProjection::new(frame.edges(), crop.edges())?),
+        None => None,
+    };
     budget.try_charge(IMAGE_COST)?;
-    let mut pixels = match stamps {
+    let pixels = match stamps {
         Stamps::Pencil(records) => {
             // Both offsets are in bottom-left framebuffer space. The grain
             // repeats every 75 page units from the stroke's first point.
@@ -143,7 +155,7 @@ fn tile(
                 y_up: false,
             };
             let plan =
-                device_raster::prepare_page(records, context, budget.remaining, None).ok()?;
+                device_raster::prepare_page(records, context, budget.remaining, projection).ok()?;
             budget.try_charge(plan.work())?;
             plan.render(None)?
         }
@@ -155,9 +167,23 @@ fn tile(
                 let side = side.checked_add(2)?;
                 budget.try_charge(side.checked_mul(side)?)?;
             }
-            brushpen::paint::paint_page(records, origin, crop.edges())?
+            let rgb = [color.r, color.g, color.b].map(|v| f32::from(v) / 255.);
+            brushpen::paint::paint_page(records, origin, crop.edges(), rgb, projection)?
         }
     };
+    Some(Coverage { crop, pixels })
+}
+
+fn tile(
+    stamps: Stamps<'_>,
+    origin: [f32; 2],
+    color: Color,
+    part: Option<ReplayPart>,
+    budget: &mut WorkBudget<'_>,
+) -> Option<Tile> {
+    let Coverage { crop, mut pixels } = coverage(stamps, origin, color, None, budget)?;
+    let [x, y] = crop.origin();
+    let [width, height] = crop.dimensions()?;
     // Reuse only coverage. PNG stores straight color, while the raster uses
     // premultiplied bytes. All stamps in this profile have the same RGB.
     let mut visible = false;

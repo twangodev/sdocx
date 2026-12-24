@@ -183,6 +183,27 @@ mod tests {
         assert_eq!(ink.records[1][3], 1.255);
     }
 
+    #[cfg(feature = "pdf")]
+    #[test]
+    fn standard_pdf_uses_one_edge_slope_per_two_by_two_quad() {
+        use crate::ink::{brushpen::paint::paint_page, host_raster::LayerProjection};
+
+        let ink = sample(&brush_at(&[(12., 6.); 5], 4.));
+        let crop = [10, 4, 14, 8];
+        let alpha = |layer| {
+            paint_page(&ink.records, [12., 6.], crop, [0.; 3], layer)
+                .unwrap()
+                .into_iter()
+                .map(|p| p[3])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            alpha(LayerProjection::new(crop, crop)),
+            [0, 0, 0, 0, 0, 0, 0, 0, 0, 134, 86, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(alpha(None)[9], 112);
+    }
+
     #[test]
     fn repeated_timestamps_do_not_drop_a_moving_brush() {
         let points: Vec<_> = (0..53).map(|i| (f64::from(i * 8), 15.)).collect();
