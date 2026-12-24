@@ -93,16 +93,20 @@ fn parse_pdf_load_width(value: &str) -> Result<u32, String> {
     Ok(width)
 }
 
-fn validate_pdf_only_options(
-    format: Format,
-    has_pdf_dpi: bool,
-    has_pdf_load_width: bool,
-) -> Result<(), &'static str> {
-    if format != Format::Pdf && has_pdf_dpi {
-        return Err("--pdf-dpi applies to PDF output; use -f pdf or a .pdf output path");
+fn validate_pdf_only_options(format: Format, cli: &Cli) -> Result<(), String> {
+    if format == Format::Pdf {
+        return Ok(());
     }
-    if format != Format::Pdf && has_pdf_load_width {
-        return Err("--pdf-load-width applies to PDF output; use -f pdf or a .pdf output path");
+    for (flag, enabled) in [
+        ("--pdf-dpi", cli.pdf_dpi.is_some()),
+        ("--pdf-samsung-size", cli.pdf_samsung_size),
+        ("--pdf-load-width", cli.pdf_load_width.is_some()),
+    ] {
+        if enabled {
+            return Err(format!(
+                "{flag} applies to PDF output. Use -f pdf or a .pdf output path"
+            ));
+        }
     }
     Ok(())
 }
@@ -166,6 +170,13 @@ struct Cli {
 
     #[arg(long, value_parser = parse_pdf_dpi, help = "SVG units per inch for PDF physical page size (default: 96)")]
     pdf_dpi: Option<f32>,
+
+    #[arg(
+        long,
+        conflicts_with = "pdf_dpi",
+        help = "Use Samsung Notes’ 600-point width for ordinary page-list sheets"
+    )]
+    pdf_samsung_size: bool,
 
     #[arg(
         long,
@@ -342,7 +353,7 @@ fn convert(cli: Cli) -> Result<(), String> {
     print_info(&doc, &layout);
 
     let format = resolve_format(cli.format, cli.output.as_deref())?;
-    validate_pdf_only_options(format, cli.pdf_dpi.is_some(), cli.pdf_load_width.is_some())?;
+    validate_pdf_only_options(format, &cli)?;
     validate_marker2_option(format, cli.marker2_at_2x)?;
     let mut render_options = RenderOptions::default();
     render_options.marker2_output_scale = cli.marker2_at_2x.then_some(2);
@@ -365,6 +376,7 @@ fn convert(cli: Cli) -> Result<(), String> {
                 options.dpi = dpi;
             }
             options.pdf_paper_fixed_axis_size = cli.pdf_load_width;
+            options.samsung_page_size = cli.pdf_samsung_size;
             let output = sdocx::render_layout_pages_pdf_detailed_with_fonts(
                 &doc,
                 &layout,
