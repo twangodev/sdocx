@@ -121,8 +121,13 @@ fn normalize_stroke(stroke: &mut Stroke, scale: f32) -> Result<(), PdfError> {
         if let Some(metadata) = rendering.metadata.as_deref_mut() {
             metadata.bbox = scale_bbox(metadata.bbox, scale)?;
         }
-        if let Some(pen_size) = &mut rendering.style.pen_size {
-            *pen_size = scale_f32(*pen_size, scale)?;
+        // Saved brush profiles compare both sizes even on variable-width strokes.
+        let style = &mut rendering.style;
+        for width in [&mut style.pen_size, &mut style.fixed_width]
+            .into_iter()
+            .flatten()
+        {
+            *width = scale_f32(*width, scale)?;
         }
     }
     Ok(())
@@ -280,6 +285,34 @@ mod tests {
             omitted_trailing_blank_page: false,
         };
         (document, layout)
+    }
+
+    #[test]
+    fn fixed_axis_scaling_preserves_saved_brush_profiles() {
+        let (mut document, mut layout) = scaled_fixture();
+        let brush = crate::ink::brushpen::test_page_stroke();
+        let diameter = brush.pen_width;
+        for page in [&mut document.pages[0], &mut layout.pages[0].page] {
+            page.objects.push(brush.clone().into());
+        }
+        for axis in [906, 3_624] {
+            let inputs = normalize_for_fixed_axis(&document, &layout.pages[0], axis).unwrap();
+            for page in [&inputs.document.pages[0], &inputs.layout_page.page] {
+                let mut strokes = page.strokes();
+                let ordinary = strokes.next().unwrap();
+                assert_eq!(ordinary.rendering.as_ref().unwrap().style.fixed_width, None);
+                let scaled = strokes.next().unwrap();
+                assert_eq!(scaled.pen_width, diameter * inputs.profile.scale);
+                assert!(crate::ink::brushpen::plan_page(scaled).is_some());
+            }
+        }
+        for page in [&document.pages[0], &layout.pages[0].page] {
+            let original = page.strokes().nth(1).unwrap();
+            assert_eq!(
+                original.rendering.as_ref().unwrap().style.fixed_width,
+                Some(diameter)
+            );
+        }
     }
 
     #[test]
