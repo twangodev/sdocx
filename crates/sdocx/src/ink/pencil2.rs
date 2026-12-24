@@ -1,9 +1,6 @@
-//! Source-derived Pencil2 GLV14 geometry and explicit host raster paint.
 //!
 //! The geometry sampler covers captured RTV4 records. The device-raster child
 //! module adds a bounded shader/blend hypothesis used by the explicit pixel
-//! canvas API. The saved V15 page approximation shares the curve sampler and
-//! textures, with separate admission, grain placement and pressure response.
 //!
 //! Scope is intentionally narrow: tool 2, source 0, stroke type 0, curve path,
 //! finite point channels, captured inverse-scale profiles, and native alpha state.
@@ -11,6 +8,7 @@
 
 use std::fmt;
 
+use super::handwriting::DashPattern;
 use super::path::{P, Quad};
 mod source;
 mod v15;
@@ -25,6 +23,7 @@ const STAMP_SPACING: f64 = 0.4;
 const SAMPLER_SPACING: f32 = STAMP_SPACING as f32;
 const MAX_SOURCE_POINTS: usize = 16_384;
 const MAX_RECORDS: usize = 16_384;
+const MAX_PAGE_RECORDS: usize = 65_536;
 
 #[derive(Clone, Copy, Debug)]
 pub struct AlphaState {
@@ -79,15 +78,6 @@ impl fmt::Display for SamplerError {
 }
 impl std::error::Error for SamplerError {}
 
-#[inline]
-fn f32add(a: f32, b: f32) -> f32 {
-    a + b
-}
-#[inline]
-fn f32sub(a: f32, b: f32) -> f32 {
-    a - b
-}
-
 /// ARM64 getPressureAlpha at libSPenPencil2.so RVA 0x744c4, preserving the
 /// instruction order and fused multiply-adds. FRINTA/FCVTAS are ties-away.
 pub fn pressure_alpha(p: f32, s: AlphaState) -> f32 {
@@ -134,11 +124,6 @@ fn finite_orientation(t: f32) -> f32 {
     if t.is_finite() { t } else { 0.0 }
 }
 
-/// Portable Rust math candidate for the native host-glibc sincosf boundary.
-fn host_sincosf(angle: f32) -> (f32, f32) {
-    libm::sincosf(angle)
-}
-
 #[derive(Clone, Debug)]
 struct ChannelRing<const N: usize> {
     values: [f32; N],
@@ -166,9 +151,19 @@ impl<const N: usize> ChannelRing<N> {
         self.cursor = (self.cursor + 1) % N;
         let mut sum = 0.0f32;
         for v in self.values {
-            sum = f32add(sum, v);
+            sum += v;
         }
         sum / N as f32
+    }
+
+    fn push_orientation(&mut self, angle: f32, previous_mean: f32) -> f32 {
+        let angle =
+            if angle * previous_mean < 0. && (angle - previous_mean).abs() > std::f32::consts::PI {
+                angle + std::f32::consts::TAU.copysign(previous_mean)
+            } else {
+                angle
+            };
+        self.push_and_mean(angle)
     }
 }
 
@@ -227,10 +222,11 @@ struct GeometryPaths<F> {
     index: usize,
     previous: P,
     midpoint: P,
+    tolerance: f32,
     short_segment_toggle: bool,
 }
 impl<F: Fn(usize) -> P> GeometryPaths<F> {
-    fn new(len: usize, point: F) -> Self {
+    fn new(len: usize, point: F, tolerance: f32) -> Self {
         let previous = point(0);
         Self {
             point,
@@ -238,6 +234,7 @@ impl<F: Fn(usize) -> P> GeometryPaths<F> {
             index: 1,
             previous,
             midpoint: previous,
+            tolerance,
             short_segment_toggle: true,
         }
     }
@@ -246,9 +243,10 @@ impl<F: Fn(usize) -> P> GeometryPaths<F> {
             let i = self.index;
             self.index += 1;
             let current = (self.point)(i);
-            let dx = f32sub(current.x, self.previous.x);
-            let dy = f32sub(current.y, self.previous.y);
-            let chord = dx.mul_add(dx, dy * dy).sqrt();
+            let chord = current.sub(self.previous).len();
+            if chord < self.tolerance {
+                continue;
+            }
             if chord < 5.0 {
                 self.short_segment_toggle = !self.short_segment_toggle;
                 if !self.short_segment_toggle {
@@ -257,10 +255,7 @@ impl<F: Fn(usize) -> P> GeometryPaths<F> {
             } else {
                 self.short_segment_toggle = true;
             }
-            let end = P {
-                x: f32add(self.previous.x, current.x) * 0.5,
-                y: f32add(self.previous.y, current.y) * 0.5,
-            };
+            let end = self.previous.mid(current);
             let path = [self.midpoint, self.previous, end];
             self.previous = current;
             self.midpoint = end;
@@ -273,29 +268,47 @@ impl<F: Fn(usize) -> P> GeometryPaths<F> {
     }
 }
 
-fn advance_spacing(distance: f32, terminal: bool) -> Result<f32, SamplerError> {
-    let next = f32add(distance, SAMPLER_SPACING);
-    if next <= distance {
-        return Err(SamplerError::Invalid(if terminal {
-            "terminal spacing failed to advance"
-        } else {
-            "spacing failed to advance"
-        }));
-    }
-    Ok(next)
+struct StampCursor {
+    residual: f32,
+    traveled: f32,
+    dash: Option<DashPattern>,
 }
 
-fn for_each_distance(
-    mut distance: f32,
-    length: f32,
-    terminal: bool,
-    mut visit: impl FnMut(f32) -> Result<(), SamplerError>,
-) -> Result<f32, SamplerError> {
-    while distance <= length {
-        visit(distance)?;
-        distance = advance_spacing(distance, terminal)?;
+impl StampCursor {
+    fn new(dash: Option<DashPattern>) -> Self {
+        Self {
+            residual: SAMPLER_SPACING,
+            traveled: 0.,
+            dash,
+        }
     }
-    Ok(distance)
+
+    fn walk(
+        &mut self,
+        length: f32,
+        mut visit: impl FnMut(f32) -> Result<(), SamplerError>,
+    ) -> Result<(), SamplerError> {
+        let mut distance = self.residual;
+        while distance <= length {
+            let step = if let Some(gap) = self
+                .dash
+                .and_then(|pattern| pattern.gap_step(distance, self.traveled, SAMPLER_SPACING))
+            {
+                gap
+            } else {
+                visit(distance)?;
+                SAMPLER_SPACING
+            };
+            let next = distance + step;
+            if next <= distance {
+                return Err(SamplerError::Invalid("spacing failed to advance"));
+            }
+            distance = next;
+        }
+        self.residual = distance - length;
+        self.traveled += length;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -317,27 +330,26 @@ fn terminal_action(length: f32, empty: bool) -> TerminalAction {
 
 // The source points must already be validated and f32-representable.
 fn plan_records<F: Fn(usize) -> P>(len: usize, point: F) -> Result<usize, SamplerError> {
-    let mut paths = GeometryPaths::new(len, point);
-    let mut residual = SAMPLER_SPACING;
+    let mut paths = GeometryPaths::new(len, point, 0.);
+    let mut cursor = StampCursor::new(None);
     let mut records = 0usize;
     while let Some((_, [a, b, c])) = paths.next() {
         let length = Quad::length_only(a, b, c);
         if !length.is_finite() {
             return Err(SamplerError::Invalid("nonfinite SmPath length"));
         }
-        let distance = for_each_distance(residual, length, false, |_| {
+        cursor.walk(length, |_| {
             if records == MAX_RECORDS {
                 return Err(SamplerError::WorkLimit);
             }
             records += 1;
             Ok(())
         })?;
-        residual = f32sub(distance, length);
     }
     let [a, b, c] = paths.terminal();
     let length = Quad::length_only(a, b, c);
     if terminal_action(length, records == 0) == TerminalAction::Curve {
-        for_each_distance(residual, length, true, |_| {
+        cursor.walk(length, |_| {
             if records == MAX_RECORDS {
                 return Err(SamplerError::WorkLimit);
             }
@@ -385,157 +397,125 @@ pub fn sample_with_inverse_scale(
             "native alpha base differs from the observed effective pen size",
         ));
     }
-    sample_curve(input, alpha, inverse_scale, |_, _| {})
+    sample_curve(
+        input,
+        |p| pressure_alpha(p, alpha),
+        inverse_scale,
+        0.,
+        None,
+        |_, _| {},
+    )
 }
 
 // Only called after the version-specific input checks. The optional record
 // boundaries let page replay reveal paint at the corresponding source event.
 fn sample_curve(
     input: &SavedInput,
-    alpha: AlphaState,
+    opacity_for: impl Fn(f32) -> f32,
     inverse_scale: f32,
+    tolerance: f32,
+    dash: Option<DashPattern>,
     mut end_sample: impl FnMut(usize, usize),
 ) -> Result<Vec<SampledRecord>, SamplerError> {
-    let base_radius = alpha.base;
+    let base_radius = input.effective_size;
     let mut out = Vec::new();
     let mut tilt_ring = ChannelRing::<70>::new();
     let mut orientation_ring = ChannelRing::<50>::new();
     tilt_ring.initialize(finite_tilt(input.tilt[0]));
-    orientation_ring.initialize(finite_orientation(input.orientation[0]));
+    let mut mean_orientation = finite_orientation(input.orientation[0]);
+    orientation_ring.initialize(mean_orientation);
 
-    let spacing = SAMPLER_SPACING;
-    let mut residual = spacing; // startPen resets +92 to +88.
-    let mut current_radius = base_radius; // startPen copies data_manager[0] to +248.
-    let mut current_alpha = 0.0f32; // startPen clears +252.
-    let mut paths = GeometryPaths::new(input.points.len(), |i| input.points[i]);
-    let mut tile = 0u32;
+    let mut cursor = StampCursor::new(dash);
+    let mut current_radius = base_radius;
+    let mut current_alpha = 0.;
+    let mut paths = GeometryPaths::new(input.points.len(), |i| input.points[i], tolerance);
+    let mut moved = false;
+    let mut tile = 0;
+    let v15 = input.advanced_version == 15;
+    let record_limit = if v15 { MAX_PAGE_RECORDS } else { MAX_RECORDS };
 
-    while let Some((i, [a, b, c])) = paths.next() {
+    loop {
+        let (i, [a, b, c], terminal) = match paths.next() {
+            Some((i, points)) => {
+                moved = true;
+                (i, points, false)
+            }
+            None => (input.points.len() - 1, paths.terminal(), true),
+        };
         let path = Quad::new(a, b, c);
-        let length = path.length;
-        if !length.is_finite() {
+        if !path.length.is_finite() {
             return Err(SamplerError::Invalid("nonfinite SmPath length"));
         }
         let pressure = finite_pressure(input.pressure[i], input.tool_type, input.source);
-        let target_alpha = pressure_alpha(pressure, alpha);
-        let mean_tilt = tilt_ring.push_and_mean(finite_tilt(input.tilt[i]));
-        let mean_orientation =
-            orientation_ring.push_and_mean(finite_orientation(input.orientation[i]));
-        let tilt_factor = adjusted_tilt(mean_tilt);
-        let size = base_radius;
-        let inner = tilt_factor.mul_add(-2.0, 1.0);
-        let target_radius = size.mul_add(inner, (size * 3.5) * tilt_factor);
-        let count = (((length - residual) / spacing) as i32)
-            .saturating_add(1)
-            .max(1);
-        let radius_step = (target_radius - current_radius) / count as f32;
-        let alpha_step = (target_alpha - current_alpha) / count as f32;
-        let mut radius = current_radius;
-        let mut opacity = current_alpha;
-        let distance = for_each_distance(residual, length, false, |distance| {
-            let point = path.at(distance);
-            emit_record(
-                &mut out,
+        let target_alpha = opacity_for(pressure);
+        let tilt = adjusted_tilt(tilt_ring.push_and_mean(finite_tilt(input.tilt[i])));
+        mean_orientation = orientation_ring
+            .push_orientation(finite_orientation(input.orientation[i]), mean_orientation);
+        let target_radius = base_radius.mul_add(tilt.mul_add(-2., 1.), (base_radius * 3.5) * tilt);
+
+        let action = match (terminal, v15) {
+            (false, _) => TerminalAction::Curve,
+            (true, true) if moved => TerminalAction::Curve,
+            (true, true) => TerminalAction::Point,
+            (true, false) => terminal_action(path.length, out.is_empty()),
+        };
+        let mut stamp = |point, radius, alpha| {
+            if out.len() == record_limit {
+                return Err(SamplerError::WorkLimit);
+            }
+            out.push(stamp_record(
                 point,
                 radius,
-                opacity,
-                [mean_orientation, tilt_factor],
+                alpha,
+                [mean_orientation, tilt],
                 [tile, input.color_argb],
                 inverse_scale,
-            )?;
-            radius = f32add(radius, radius_step);
-            opacity = f32add(opacity, alpha_step);
+            ));
             tile = (tile + 1) % 3;
             Ok(())
-        })?;
-        residual = f32sub(distance, length);
+        };
+        match action {
+            TerminalAction::Curve => {
+                let count = (((path.length - cursor.residual) / SAMPLER_SPACING) as i32)
+                    .saturating_add(1)
+                    .max(1) as f32;
+                let radius_step = (target_radius - current_radius) / count;
+                let alpha_step = (target_alpha - current_alpha) / count;
+                cursor.walk(path.length, |distance| {
+                    stamp(path.at(distance), current_radius, current_alpha)?;
+                    current_radius += radius_step;
+                    current_alpha += alpha_step;
+                    Ok(())
+                })?;
+                if terminal && dash.is_none() {
+                    let radius = if v15 { current_radius } else { target_radius };
+                    stamp(c, radius, current_alpha)?;
+                }
+            }
+            TerminalAction::Point => {
+                let point = if v15 { input.points[0] } else { c };
+                stamp(point, target_radius, target_alpha)?;
+            }
+            TerminalAction::None => {}
+        }
+        end_sample(i, out.len());
+        if terminal {
+            break;
+        }
         current_radius = target_radius;
         current_alpha = target_alpha;
-        end_sample(i, out.len());
     }
-
-    // endPen's final quadratic runs from the carried midpoint through the last
-    // accepted point to the actual terminal point. Terminal alpha/radius state
-    // follows the same channel normalization and interpolation contract.
-    let terminal = P {
-        x: input.points.last().unwrap().x,
-        y: input.points.last().unwrap().y,
-    };
-    let [a, b, c] = paths.terminal();
-    let path = Quad::new(a, b, c);
-    let pressure = finite_pressure(
-        *input.pressure.last().unwrap(),
-        input.tool_type,
-        input.source,
-    );
-    let target_alpha = pressure_alpha(pressure, alpha);
-    let mean_tilt = tilt_ring.push_and_mean(finite_tilt(*input.tilt.last().unwrap()));
-    let mean_orientation =
-        orientation_ring.push_and_mean(finite_orientation(*input.orientation.last().unwrap()));
-    let tilt_factor = adjusted_tilt(mean_tilt);
-    let target_radius = base_radius.mul_add(
-        tilt_factor.mul_add(-2.0, 1.0),
-        (base_radius * 3.5) * tilt_factor,
-    );
-    if terminal_action(path.length, out.is_empty()) == TerminalAction::Curve {
-        let count = (((path.length - residual) / spacing) as i32)
-            .saturating_add(1)
-            .max(1);
-        let radius_step = (target_radius - current_radius) / count as f32;
-        let alpha_step = (target_alpha - current_alpha) / count as f32;
-        let mut radius = current_radius;
-        let mut opacity = current_alpha;
-        for_each_distance(residual, path.length, true, |distance| {
-            emit_record(
-                &mut out,
-                path.at(distance),
-                radius,
-                opacity,
-                [mean_orientation, tilt_factor],
-                [tile, input.color_argb],
-                inverse_scale,
-            )?;
-            radius = f32add(radius, radius_step);
-            opacity = f32add(opacity, alpha_step);
-            tile = (tile + 1) % 3;
-            Ok(())
-        })?;
-        emit_record(
-            &mut out,
-            terminal,
-            target_radius,
-            opacity,
-            [mean_orientation, tilt_factor],
-            [tile, input.color_argb],
-            inverse_scale,
-        )?;
-    } else if terminal_action(path.length, out.is_empty()) == TerminalAction::Point {
-        emit_record(
-            &mut out,
-            terminal,
-            target_radius,
-            target_alpha,
-            [mean_orientation, tilt_factor],
-            [tile, input.color_argb],
-            inverse_scale,
-        )?;
-    }
-    end_sample(input.points.len() - 1, out.len());
     Ok(out)
 }
 
-fn emit_record(
-    out: &mut Vec<SampledRecord>,
+fn stamp_record(
     point: P,
     radius: f32,
     alpha: f32,
     orientation_and_draw_factor: [f32; 2],
     tile_and_color: [u32; 2],
     inverse_scale: f32,
-) -> Result<(), SamplerError> {
-    if out.len() == MAX_RECORDS {
-        return Err(SamplerError::WorkLimit);
-    }
+) -> SampledRecord {
     let [tile, color] = tile_and_color;
     let [orientation, draw_factor] = orientation_and_draw_factor;
     // The source-confirmed AddPoint writer: x/y center unchanged, extents use
@@ -548,7 +528,7 @@ fn emit_record(
     let extent_x = ((a * k) + 0.5) * inverse_scale;
     let extent_y = ((b * k) + 0.5) * inverse_scale;
     let alpha_by_width = 1.0 / k;
-    let (sine, cosine) = host_sincosf(orientation);
+    let (sine, cosine) = orientation.sin_cos();
     let rgb = [
         ((color >> 16) & 0xff) as f32 / 255.0,
         ((color >> 8) & 0xff) as f32 / 255.0,
@@ -568,8 +548,7 @@ fn emit_record(
     lanes[9] = ((min_extent - 1.0) / min_extent) * 0.5;
     lanes[10] = alpha_by_width;
     lanes[11..14].copy_from_slice(&rgb);
-    out.push(SampledRecord { lanes });
-    Ok(())
+    SampledRecord { lanes }
 }
 
 #[cfg(test)]

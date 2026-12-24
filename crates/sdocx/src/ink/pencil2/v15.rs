@@ -1,11 +1,37 @@
-//! Saved Pencil2 V15 approximation calibrated against the two-sheet Samsung
-//! Notes handwriting export. It does not extend the explicit V14 canvas API.
-
-use super::{SAMPLER_SPACING, STAMP_SPACING, sample_curve, source};
-use crate::ink::handwriting::{LineStyle, SavedStylus};
+use super::{STAMP_SPACING, sample_curve, source};
+use crate::ink::handwriting::{DashPattern, REFERENCE_SHORT_SIDE, SavedStylus};
 use crate::{BoundingBox, Color, Stroke};
 
-const SQUARED_PRESSURE_FLOOR: f32 = 0.45;
+fn opacity_level(size: f32) -> f32 {
+    const MAX_PX: f32 = f32::from_bits(0x4048_f5c3);
+    let min = 0.228 * REFERENCE_SHORT_SIDE as f32 / 360.;
+    let max = MAX_PX * REFERENCE_SHORT_SIDE as f32 / 360.;
+    ((size - min) / (max - min) * 100.).round().clamp(1., 100.)
+}
+
+fn pressure_response(alpha: u8, size: f32, fixed: bool) -> impl Fn(f32) -> f32 {
+    let level = if fixed { opacity_level(size) } else { 1. };
+    let opacity = (f32::from(alpha).mul_add(99., -45.) / 252.).round();
+    let adjusted = (opacity - 1.) * 90. / 99. + 10.;
+    let index = adjusted.mul_add(2.474_747_4, 7.525_252_3).round().max(2.);
+    let scale = index * 15. / (size * 80. * 6.);
+    let curve = ((index - 1.) / 254.).mul_add(0.5, 0.05);
+    let target = curve.mul_add(scale, level / 30_000.);
+    let quarter = scale * 0.25;
+    let high = target.max(quarter);
+    let low = if target < quarter {
+        quarter * 0.5
+    } else {
+        quarter
+    };
+    move |pressure| {
+        if fixed {
+            high
+        } else {
+            (high - low).mul_add(pressure * pressure, low)
+        }
+    }
+}
 
 pub(crate) struct PageInk {
     pub records: Vec<[f32; 14]>,
@@ -17,7 +43,8 @@ pub(crate) struct PageInk {
 pub(crate) struct PagePlan<'a> {
     pub stroke: &'a Stroke,
     argb: u32,
-    line: LineStyle,
+    dash: Option<DashPattern>,
+    tolerance: f32,
     fixed: bool,
     pub bounds: BoundingBox,
     pub sampling_work: usize,
@@ -28,22 +55,15 @@ pub(crate) fn plan_page(saved: SavedStylus<'_>) -> Option<PagePlan<'_>> {
     let argb = saved.color_argb;
     let color = crate::theme::argb_rgb(argb);
     let size = saved.size;
-    let line = saved.line;
     let fixed = saved.fixed_opacity;
-    if saved.fixed_width.is_some()
-        || argb >> 24 != 255
-        || stroke.color.is_some_and(|rgb| rgb != color)
-        || !(0.4..=64.).contains(&size)
-        || (line != LineStyle::Solid && !fixed)
-    {
+    if stroke.color.is_some_and(|rgb| rgb != color) || !(0.4..=64.).contains(&size) {
         return None;
     }
-    source::validate_channels(stroke).ok()?;
+    source::validate_channels(stroke, 15).ok()?;
     if stroke
         .points
         .iter()
         .any(|p| p.x.abs() > 1e6 || p.y.abs() > 1e6)
-        || stroke.pressures.iter().any(|&p| p > 1.)
     {
         return None;
     }
@@ -66,8 +86,9 @@ pub(crate) fn plan_page(saved: SavedStylus<'_>) -> Option<PagePlan<'_>> {
         rect.x_max = rect.x_max.max(q.x);
         rect.y_max = rect.y_max.max(q.y);
     }
-    let records = (length / STAMP_SPACING).ceil() as usize;
-    if records >= super::MAX_RECORDS || (length > 0. && length < STAMP_SPACING) {
+    let dash = saved.dash_pattern([0.5, 1.6]);
+    let steps = (length / STAMP_SPACING).ceil() as usize;
+    if steps >= super::MAX_PAGE_RECORDS {
         return None;
     }
     // Even at maximum tilt the stamp diameter is at most 2.25 times
@@ -82,10 +103,11 @@ pub(crate) fn plan_page(saved: SavedStylus<'_>) -> Option<PagePlan<'_>> {
     Some(PagePlan {
         stroke,
         argb,
-        line,
+        dash,
+        tolerance: saved.tolerance,
         fixed,
         bounds,
-        sampling_work: (stroke.points.len() + records + 1) * 8,
+        sampling_work: (stroke.points.len() + steps + 1) * 8,
     })
 }
 
@@ -96,43 +118,25 @@ impl PagePlan<'_> {
 
     pub(crate) fn sample(self) -> Option<PageInk> {
         let color = self.color();
-        let Self {
-            stroke,
-            argb,
-            line,
-            fixed,
-            ..
-        } = self;
+        let stroke = self.stroke;
         let size = stroke.pen_width;
-        let (mut input, alpha) = source::curve_input(stroke, 15, argb, size);
-        // The existing shader squares pressure. The worksheet's three variable
-        // opacity strokes fit a 45% floor in that squared domain at size 2.69328.
-        for pressure in &mut input.pressure {
-            let p = *pressure;
-            *pressure = if fixed {
-                1.
-            } else {
-                (SQUARED_PRESSURE_FLOOR + (1. - SQUARED_PRESSURE_FLOOR) * p * p).sqrt()
-            };
-        }
+        let (input, alpha) = source::curve_input(stroke, 15, self.argb, size);
         let origin = [input.points[0].x, input.points[0].y];
         let mut sample_ends = vec![0; stroke.points.len()];
-        let sampled = sample_curve(&input, alpha, 1., |i, end| sample_ends[i] = end).ok()?;
-        // The sampler advances 0.4 page units per stamp. Keep the continuous
-        // atlas phase and original event cutoffs through gaps in broken lines.
-        let mut records = Vec::with_capacity(sampled.len());
-        let mut index = 0;
-        for end in &mut sample_ends {
-            while index < *end {
-                if visible_stamp(index, line, size) {
-                    records.push(sampled[index].lanes);
-                }
-                index += 1;
-            }
-            *end = records.len();
+        let sampled = sample_curve(
+            &input,
+            pressure_response(alpha.alpha_byte, size, self.fixed),
+            1.,
+            self.tolerance,
+            self.dash,
+            |i, end| sample_ends[i] = end,
+        )
+        .ok()?;
+        for i in 1..sample_ends.len() {
+            sample_ends[i] = sample_ends[i].max(sample_ends[i - 1]);
         }
-        records.iter().any(|r| r[4] > 0.).then_some(PageInk {
-            records,
+        Some(PageInk {
+            records: sampled.into_iter().map(|r| r.lanes).collect(),
             sample_ends,
             color,
             origin,
@@ -140,15 +144,21 @@ impl PagePlan<'_> {
     }
 }
 
-fn visible_stamp(index: usize, line: LineStyle, size: f32) -> bool {
-    // The worksheet's dashes repeat at 5.2 diameters and the dots at
-    // 2.1. Each style has a short lead-in before the rounded tip. Keep
-    // fractional spacing so the phase doesn't drift over a long line.
-    let (period, start, end) = match line {
-        LineStyle::Solid => return true,
-        LineStyle::Dashed => (5.2, 0.7, 3.3),
-        LineStyle::Dotted => (2.1, 0.25, 0.825),
-    };
-    let phase = ((index as f32 + 0.5) * SAMPLER_SPACING / size) % period;
-    (start..end).contains(&phase)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pressure_matches_glv15_fixed_and_variable_opacity() {
+        let size = 2.693_280_2;
+        assert_eq!(opacity_level(size), 23.);
+        let variable = pressure_response(255, size, false);
+        let fixed = pressure_response(255, size, true);
+        for (pressure, expected) in [(0., 0x3f3d_5c34), (0.5, 0x3f76_2b9c), (1., 0x3fd0_4ceb)] {
+            assert_eq!(variable(pressure).to_bits(), expected);
+            assert_eq!(fixed(pressure).to_bits(), 0x3fd0_64f2);
+        }
+        assert_eq!(opacity_level(0.4), 1.);
+        assert_eq!(opacity_level(9.42), 100.);
+    }
 }

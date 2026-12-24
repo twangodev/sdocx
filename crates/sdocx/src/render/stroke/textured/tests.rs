@@ -249,25 +249,33 @@ fn grain_tracks_the_first_point_and_fixed_opacity_ignores_pressure() {
     assert!(area(&dark) > area(&light));
     stroke.pressures.fill(0.);
     stroke.rendering.as_mut().unwrap().properties.fixed_opacity = true;
-    assert_eq!(pixels(&stroke), dark);
+    let fixed = pixels(&stroke);
+    assert!(area(&fixed) > area(&light));
+    stroke.pressures.fill(1.);
+    assert_eq!(pixels(&stroke), fixed);
     for p in &mut stroke.points {
         p.x += 11.;
         p.y -= 7.;
     }
-    assert_eq!(pixels(&stroke), dark);
+    assert_eq!(pixels(&stroke), fixed);
 }
 
 #[test]
-fn tiny_motion_and_excessive_excursions_do_not_emit_empty_images() {
+fn motion_below_tolerance_stamps_the_first_point_and_excessive_excursions_fall_back() {
     let mut stroke = pencil(0);
     stroke.points[1] = stroke.points[0];
-    assert!(pixels(&stroke).iter().any(|a| *a != 0));
-    for x in [10.125, 1_000_000.] {
-        stroke.points[1].x = x;
-        assert!(pencil_plan(&stroke).is_none());
-        let svg = render_objects(vec![stroke.clone().into()], false);
-        assert!(!svg.contains("image/png"));
-    }
+    let tap = pixels(&stroke);
+    assert!(tap.iter().any(|a| *a != 0));
+    stroke.points[1].x += 0.125;
+    assert_eq!(pixels(&stroke), tap);
+    let ink = pencil_plan(&stroke).unwrap().sample().unwrap();
+    assert_eq!(ink.sample_ends, [0, 1]);
+    assert_eq!(ink.records[0][..2], [10., 20.]);
+
+    stroke.points[1].x = 1_000_000.;
+    assert!(pencil_plan(&stroke).is_none());
+    let svg = render_objects(vec![stroke.into()], false);
+    assert!(!svg.contains("image/png"));
 }
 
 #[test]
@@ -324,7 +332,6 @@ fn v15_does_not_change_v14_admission_or_accept_incomplete_strokes() {
         |s| s.advanced_settings = Some("14;".into()),
         |s| s.properties.eraser = true,
         |s| s.style.line_type_raw = Some(3),
-        |s| s.style.color_argb = Some(0x8025_2525),
         |s| s.style.pattern_index = Some(1),
         |s| s.metadata = None,
     ];

@@ -14,7 +14,7 @@ fn repeated_stamp_alpha_and_rgb_match_native_rounding() {
     ] {
         let mut actual = [0; 4];
         for _ in 0..84 {
-            device_raster::over(&mut actual, source);
+            actual = crate::ink::host_rgba8::over(actual, source);
         }
         assert_eq!(actual, native);
     }

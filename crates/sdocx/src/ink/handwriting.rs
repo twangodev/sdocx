@@ -97,7 +97,8 @@ impl<'a> SavedStylus<'a> {
             return None;
         }
         if let Some(offset) = style.dash_offset
-            && (!offset.is_finite() || !matches!(super::saved_pen_name(stroke), Some("InkPen2")))
+            && (!offset.is_finite()
+                || !matches!(super::saved_pen_name(stroke), Some("InkPen2" | "Pencil2")))
         {
             return None;
         }
