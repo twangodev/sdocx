@@ -303,7 +303,7 @@ mod tests {
             Point { x: 23.0, y: 15.0 },
             Point { x: 39.0, y: 10.0 },
         ];
-        let mesh = crate::ink::prepare_oblique_mesh(&points, 5.0, true, 2, [1.0, 1.0])
+        let mesh = crate::ink::prepare_oblique_mesh(&points, 5.0, true, 2, 0.0, [1.0, 1.0])
             .expect("bounded native geometry");
         assert_eq!(mesh.sample_ends.len(), points.len() - 1);
         assert!(mesh.terminal_start <= mesh.terminal_end);
@@ -434,7 +434,7 @@ mod tests {
     #[test]
     fn transparent_retained_field_is_omitted_before_carrier_pruning() {
         let points = [Point { x: 8.0, y: 12.0 }, Point { x: 23.0, y: 15.0 }];
-        let mesh = crate::ink::prepare_oblique_mesh(&points, 5.0, true, 2, [1.0, 1.0])
+        let mesh = crate::ink::prepare_oblique_mesh(&points, 5.0, true, 2, 0.0, [1.0, 1.0])
             .expect("bounded native geometry");
         let paint = PreparedStroke {
             points: Cow::Borrowed(&points),

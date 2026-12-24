@@ -1,9 +1,10 @@
-use super::{effective_oblique_version, oblique_native_size, prepare_oblique_mesh};
+use super::{
+    effective_oblique_version, oblique_native_size, prepare_oblique_mesh, triangle_stream_digest,
+};
 use crate::Stroke;
 use crate::ink::tests::oblique_stroke;
 use crate::ink::{
-    CoverageMesh, InkRenderContext, InkSupport, float_stream_sha256, prepare_stroke,
-    prepare_stroke_for_context,
+    CoverageMesh, InkRenderContext, InkSupport, prepare_stroke, prepare_stroke_for_context,
 };
 
 #[test]
@@ -22,7 +23,7 @@ fn oblique_canonical_admission_checks_supported_settings_and_context() {
     assert!(!mesh.triangles.is_empty());
     assert_eq!(mesh.terminal_end, mesh.triangles.len());
     assert!(ink.dot_radii.is_none());
-    let same_tool_context = prepare_oblique_mesh(&input.points, 5.0, false, 0, [1.0, 1.0])
+    let same_tool_context = prepare_oblique_mesh(&input.points, 5.0, false, 0, 0.0, [1.0, 1.0])
         .expect("normalized tool context");
     assert_eq!(mesh, &same_tool_context);
     let mut fixed_width = input.clone();
@@ -50,7 +51,7 @@ fn oblique_canonical_admission_checks_supported_settings_and_context() {
     assert_eq!(rejected.opacity, fallback.opacity);
     assert_eq!(
         ink.coverage_mesh,
-        prepare_oblique_mesh(&input.points, 5.0, false, 0, [1.0, 1.0])
+        prepare_oblique_mesh(&input.points, 5.0, false, 0, 0.0, [1.0, 1.0])
     );
     let mut missing_size = input.clone();
     missing_size.rendering.as_mut().unwrap().style.pen_size = None;
@@ -58,7 +59,7 @@ fn oblique_canonical_admission_checks_supported_settings_and_context() {
         prepare_stroke_for_context(&missing_size, false, InkRenderContext::CanonicalPage);
     assert_eq!(
         missing_size_ink.coverage_mesh,
-        prepare_oblique_mesh(&missing_size.points, 0.4, false, 0, [1.0, 1.0])
+        prepare_oblique_mesh(&missing_size.points, 0.4, false, 0, 0.0, [1.0, 1.0])
     );
     let mut missing_color = input.clone();
     missing_color.rendering.as_mut().unwrap().style.color_argb = None;
@@ -119,7 +120,7 @@ fn oblique_canonical_admission_checks_supported_settings_and_context() {
     assert_eq!(
         prepare_stroke_for_context(&high_size, false, InkRenderContext::CanonicalPage,)
             .coverage_mesh,
-        prepare_oblique_mesh(&high_size.points, 800.0, false, 0, [1.0, 1.0])
+        prepare_oblique_mesh(&high_size.points, 800.0, false, 0, 0.0, [1.0, 1.0])
     );
 
     let mut other_version = input.clone();
@@ -282,20 +283,73 @@ fn canonical_mesh(input: &Stroke) -> CoverageMesh {
     mesh
 }
 
-fn mesh_digest(mesh: &CoverageMesh) -> String {
-    float_stream_sha256(
-        mesh.triangles
-            .iter()
-            .flat_map(|t| t.vertices)
-            .flat_map(|v| [v.x, v.y, v.coverage]),
-    )
+#[test]
+fn v4_curves_skip_tiny_moves_before_alternating_short_moves() {
+    let points = [
+        (10., 12.),
+        (10.75, 12.75),
+        (11., 12.),
+        (11.5, 12.5),
+        (11.5, 13.),
+        (13., 13.),
+        (14., 13.),
+        (19., 10.),
+        (19.25, 10.5),
+    ];
+    let mut stroke = captured_oblique_stroke(&points, 5., 2, true, Some("4;"));
+    stroke.rendering.as_mut().unwrap().style.initial_tolerance = Some(1.);
+    let mesh = canonical_mesh(&stroke);
+    assert_eq!(mesh.sample_ends, [0, 0, 0, 0, 0, 128, 256, 256]);
+    assert_eq!(mesh.terminal_start..mesh.terminal_end, 256..392);
+    assert_eq!(
+        triangle_stream_digest(&mesh),
+        "35ffc1eefa2bb9c7f417a1a5ce016f6c0682868962e892a63228d249b88ccc25"
+    );
+}
+
+#[test]
+fn v4_straight_lines_ignore_the_curve_tolerance() {
+    let mut stroke = captured_oblique_stroke(
+        &[(10., 12.), (10.75, 12.75), (18., 12.)],
+        5.,
+        2,
+        false,
+        Some("4;"),
+    );
+    stroke.rendering.as_mut().unwrap().style.initial_tolerance = None;
+    let straight = canonical_mesh(&stroke);
+    for tolerance in [1., -1.] {
+        stroke.rendering.as_mut().unwrap().style.initial_tolerance = Some(tolerance);
+        assert_eq!(canonical_mesh(&stroke), straight);
+    }
+}
+
+#[test]
+fn v4_rejects_a_nib_whose_edges_collapse_at_page_precision() {
+    let points = [67_108_864., 67_108_880.].map(|x| crate::Point { x, y: 67_108_864. });
+    assert!(prepare_oblique_mesh(&points, 4., false, 2, 0., [1.; 2]).is_none());
+}
+
+#[test]
+fn v4_keeps_the_native_fringe_when_moving_along_the_nib_in_both_directions() {
+    let stroke = captured_oblique_stroke(
+        &[(10., 10.), (16., 4.), (10., 10.)],
+        5.,
+        2,
+        true,
+        Some("4;"),
+    );
+    assert_eq!(
+        triangle_stream_digest(&canonical_mesh(&stroke)),
+        "3df595eb9d9984546498f137f481e2b0a96f7edb90acdb9e24ebd3ea57d52f21"
+    );
 }
 
 #[test]
 fn canonical_v1_adapter_matches_selected_native_full_vector() {
     let input = captured_oblique_stroke(&[(10., 20.), (18., 25.), (26., 20.)], 4., 0, true, None);
     assert_eq!(
-        mesh_digest(&canonical_mesh(&input)),
+        triangle_stream_digest(&canonical_mesh(&input)),
         "9af81e056827a1f50b1a231b1785b7e0b07c7e204e797edd92c59d055e41b676"
     );
 }
@@ -348,7 +402,7 @@ fn canonical_v1_tool_adapters_match_native_mesh_and_keep_gates() {
             "a7546578f10db2a0fe37257292a30faa5f3fc82b40bad30596e822664750120e",
         ),
     ] {
-        assert_eq!(mesh_digest(&canonical_mesh(&stroke)), expected);
+        assert_eq!(triangle_stream_digest(&canonical_mesh(&stroke)), expected);
         let mut unsupported_tool = stroke.clone();
         unsupported_tool.rendering.as_mut().unwrap().tool_type_raw = 4;
         assert!(
@@ -397,7 +451,7 @@ fn canonical_v1_duplicate_short_linear_input_matches_native_mesh() {
     assert_eq!(mesh.sample_ends, [8, 136, 264, 392, 520]);
     assert_eq!(mesh.terminal_start, 520);
     assert_eq!(
-        mesh_digest(&mesh),
+        triangle_stream_digest(&mesh),
         "d9ffa5bc3a952371cfb62c4fc5e4d3dbe1720dc89548a0c70e5e4a6ae1a7b490"
     );
 }
@@ -426,7 +480,7 @@ fn canonical_oblique_native_missing_style_defaults_match_full_vectors() {
             assert_eq!(prepared.color, expected_color);
             assert_eq!(prepared.opacity, opacity);
             assert_eq!(
-                mesh_digest(prepared.coverage_mesh.as_ref().unwrap()),
+                triangle_stream_digest(prepared.coverage_mesh.as_ref().unwrap()),
                 "34f6f672da8b0642a05bb1561bce9dff6ea4596fb08b2f63399d2d6ae92fd16e"
             );
         }
@@ -479,7 +533,7 @@ fn canonical_context_adapter_matches_native_advanced4_vectors() {
             "aac1819d1432c85250b55d30de51ed3bbec8aa482c8ea9c457c60afa146ddc50",
         ),
     ] {
-        assert_eq!(mesh_digest(&canonical_mesh(&input)), native_mesh);
+        assert_eq!(triangle_stream_digest(&canonical_mesh(&input)), native_mesh);
     }
 }
 

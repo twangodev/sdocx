@@ -65,6 +65,7 @@ pub(super) fn prepare_oblique_stroke(
             size,
             rendering.properties.compressed,
             tool_type,
+            rendering.style.initial_tolerance.unwrap_or(0.0),
             [1.0, 1.0],
         )?,
         (InkRenderContext::CanonicalPage, 1) => prepare_oblique_v1_mesh(
@@ -94,22 +95,24 @@ pub(crate) fn prepare_oblique_mesh(
     size: f32,
     curve_enabled: bool,
     tool_type: u32,
+    tolerance: f32,
     inverse_scale: [f32; 2],
 ) -> Option<CoverageMesh> {
     if points.len() > MAX_INPUT_POINTS {
         return None;
     }
     let input_points = points.iter().copied().map(P::from).collect::<Vec<_>>();
-    prepare(ObliqueInput::new(
-        &input_points,
+    prepare(ObliqueInput {
+        points: &input_points,
         size,
         curve_enabled,
-        if tool_type <= 4 { tool_type } else { 0 },
-        ObliqueRuntime {
+        tool_type: if tool_type <= 4 { tool_type } else { 0 },
+        tolerance,
+        runtime: ObliqueRuntime {
             k: DEFAULT_K,
             inverse_scale,
         },
-    ))
+    })
 }
 
 fn prepare_oblique_v1_mesh(
@@ -228,25 +231,8 @@ struct ObliqueInput<'a> {
     size: f32,
     curve_enabled: bool,
     tool_type: u32,
+    tolerance: f32,
     runtime: ObliqueRuntime,
-}
-
-impl<'a> ObliqueInput<'a> {
-    fn new(
-        points: &'a [P],
-        size: f32,
-        curve_enabled: bool,
-        tool_type: u32,
-        runtime: ObliqueRuntime,
-    ) -> Self {
-        Self {
-            points,
-            size,
-            curve_enabled,
-            tool_type,
-            runtime,
-        }
-    }
 }
 
 pub(super) fn scaled_repeat_count(width: f32, length: f32) -> Option<f32> {
@@ -374,7 +360,10 @@ fn saved_redraw_paths(input: ObliqueInput<'_>) -> Option<(Vec<Vec<P>>, Vec<P>)> 
         return Some((saved, vec![*source.last()?]));
     }
 
-    let threshold = if input.tool_type == 1 { 50.0 } else { 5.0 };
+    if !input.tolerance.is_finite() || input.tolerance < 0.0 {
+        return None;
+    }
+    let short_move_threshold = if input.tool_type == 1 { 50.0 } else { 5.0 };
     let mut saved = Vec::new();
     let mut start = source[0];
     let mut control = P::default();
@@ -382,7 +371,12 @@ fn saved_redraw_paths(input: ObliqueInput<'_>) -> Option<(Vec<Vec<P>>, Vec<P>)> 
     let mut needs_control = true;
     let mut alternate = true;
     for &current in source.iter().skip(1) {
-        if current.sub(previous).len() < threshold {
+        let delta = current.sub(previous);
+        if delta.x.abs() < input.tolerance && delta.y.abs() < input.tolerance {
+            saved.push(Vec::new());
+            continue;
+        }
+        if delta.len() < short_move_threshold {
             let was_alternate = alternate;
             alternate = !alternate;
             if was_alternate {
@@ -467,17 +461,19 @@ fn line_to_mesh(
             [q[3][0], q[3][1] + (iy + iy), 0.0],
         ]
     } else {
-        // Keep the sequence of divides, multiplies, and FMAs used by the
-        // AArch64 routine; replacing these with a vector normalization changes
-        // some output bits.
         let dxn = dx / ix;
         let dyn_ = dy / iy;
         let seg_len_sq = dxn.mul_add(dxn, dyn_ * dyn_);
         let seg_len = seg_len_sq.sqrt();
         let inv_seg_len = 1.0 / seg_len;
-        let nseg_x = -(dyn_ * inv_seg_len);
-        let nseg_y = dxn * inv_seg_len;
-        let neg_dx_norm = -(dxn * inv_seg_len);
+        let tangent = P {
+            x: dxn * inv_seg_len,
+            y: dyn_ * inv_seg_len,
+        };
+        let segment_normal = P {
+            x: -tangent.y,
+            y: tangent.x,
+        };
 
         let ex = (q[0][0] - q[1][0]) / ix;
         let ey = (q[0][1] - q[1][1]) / iy;
@@ -487,28 +483,23 @@ fn line_to_mesh(
         let edge_y = ey * edge_reciprocal;
         let edge_x = ex * edge_reciprocal;
 
-        let m0y = nseg_x + edge_y;
-        let m0x = edge_x - nseg_y;
-        let m0_len = m0x.mul_add(m0x, m0y * m0y).sqrt();
-        let (m0x, m0y) = if m0_len > 0.0 {
-            let reciprocal = 1.0 / m0_len;
-            (m0x * reciprocal, m0y * reciprocal)
-        } else {
-            (m0x, m0y)
+        let fringe_offset = |x: f32, y: f32| {
+            let length = P { x, y }.len();
+            let direction = if length == 0.0 {
+                segment_normal
+            } else {
+                let reciprocal = 1.0 / length;
+                P {
+                    x: x * reciprocal,
+                    y: y * reciprocal,
+                }
+            };
+            let offset_x = ix * direction.x;
+            let offset_y = iy * direction.y;
+            (offset_x + offset_x, offset_y + offset_y)
         };
-        let ox0 = (ix * m0x) + (ix * m0x);
-        let oy0 = (iy * m0y) + (iy * m0y);
-        let m1x = neg_dx_norm - edge_x;
-        let m1y = nseg_x - edge_y;
-        let m1_len = m1x.mul_add(m1x, m1y * m1y).sqrt();
-        let (m1x, m1y) = if m1_len > 0.0 {
-            let reciprocal = 1.0 / m1_len;
-            (m1x * reciprocal, m1y * reciprocal)
-        } else {
-            (m1x, m1y)
-        };
-        let ox1 = (ix * m1x) + (ix * m1x);
-        let oy1 = (iy * m1y) + (iy * m1y);
+        let (ox0, oy0) = fringe_offset(edge_x - tangent.x, edge_y - tangent.y);
+        let (ox1, oy1) = fringe_offset(-tangent.x - edge_x, -tangent.y - edge_y);
         [
             [q[0][0] + ox0, q[0][1] + oy0, 0.0],
             [q[1][0] + ox1, q[1][1] + oy1, 0.0],
@@ -717,16 +708,12 @@ fn prepare(input: ObliqueInput<'_>) -> Option<CoverageMesh> {
 
 #[cfg(test)]
 pub(super) fn triangle_stream_digest(mesh: &CoverageMesh) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hash = Sha256::new();
-    for triangle in &mesh.triangles {
-        for vertex in &triangle.vertices {
-            for value in [vertex.x, vertex.y, vertex.coverage] {
-                hash.update(value.to_le_bytes());
-            }
-        }
-    }
-    format!("{:x}", hash.finalize())
+    super::float_stream_sha256(
+        mesh.triangles
+            .iter()
+            .flat_map(|t| t.vertices)
+            .flat_map(|v| [v.x, v.y, v.coverage]),
+    )
 }
 
 #[cfg(test)]
@@ -782,7 +769,15 @@ mod tests {
                 k: DEFAULT_K,
                 inverse_scale,
             };
-            let mesh = prepare(ObliqueInput::new(&points, size, curve, 0, runtime)).unwrap();
+            let mesh = prepare(ObliqueInput {
+                points: &points,
+                size,
+                curve_enabled: curve,
+                tool_type: 0,
+                tolerance: 0.0,
+                runtime,
+            })
+            .unwrap();
             assert_eq!(mesh.sample_ends, sample_ends);
             assert_eq!(mesh.terminal_start..mesh.terminal_end, terminal);
             assert_eq!(triangle_stream_digest(&mesh), digest);
@@ -797,7 +792,15 @@ mod tests {
             k: DEFAULT_K,
             inverse_scale: [1.0, 1.0],
         };
-        let mesh = prepare(ObliqueInput::new(&points, 4.0, true, 1, runtime)).unwrap();
+        let mesh = prepare(ObliqueInput {
+            points: &points,
+            size: 4.0,
+            curve_enabled: true,
+            tool_type: 1,
+            tolerance: 0.0,
+            runtime,
+        })
+        .unwrap();
         assert_eq!(mesh.sample_ends, [0, 0, 0, 8, 346]);
         assert_eq!(mesh.terminal_start..mesh.terminal_end, 346..702);
         assert_eq!(
@@ -809,16 +812,20 @@ mod tests {
     #[test]
     fn rejects_malformed_contexts_and_geometry_without_partial_output() {
         let points = [P { x: 0.0, y: 0.0 }, P { x: 8.0, y: 2.0 }];
-        let base = ObliqueInput::new(
-            &points,
-            4.0,
-            true,
-            0,
-            ObliqueRuntime {
+        let base = ObliqueInput {
+            points: &points,
+            size: 4.0,
+            curve_enabled: true,
+            tool_type: 0,
+            tolerance: 0.0,
+            runtime: ObliqueRuntime {
                 k: DEFAULT_K,
                 inverse_scale: [1.0, 1.0],
             },
-        );
+        };
+        for tolerance in [-1.0, f32::INFINITY, f32::NAN] {
+            assert!(prepare(ObliqueInput { tolerance, ..base }).is_none());
+        }
         assert!(
             prepare(ObliqueInput {
                 size: f32::NAN,
