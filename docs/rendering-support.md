@@ -115,8 +115,11 @@ The [mixed calibration note](https://huggingface.co/datasets/twangodev/sdocx-com
 contains six outlines among 77 Fountain pen strokes. The Samsung and SDK
 PDFs both contain a 933 × 778 ink mask at the same position in note
 coordinates. Each alpha value differs by at most 2 out of 255 before a PDF
-reader scales the mask or blends it with the paper. The physical page size
-in the SDK export still follows the selected DPI.
+reader scales the mask or blends it with the paper. Readers can round the
+edges to different pixels at some zoom levels when the physical sheet sizes
+differ. The default 96 DPI export measures 1386 × 1959.75 points. The
+[Samsung page size option](pdf-paper-preservation.md) matches the original
+600 × 848 points and uses the same ink image.
 
 ### Saved tool profiles
 

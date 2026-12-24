@@ -96,8 +96,23 @@ pages can appear between imports. Selections can repeat or reorder pages,
 and reports retain the original visible indices. The exporter draws each
 imported sheet's objects on a transparent page, then places that overlay
 in the source CropBox using the inverse of the page's display transform.
-The original MediaBox, CropBox and quarter-turn rotation survive. DPI sets
-the size of ordinary pages. Preserved sheets keep their original physical size.
+The original MediaBox, CropBox and quarter-turn rotation survive.
+Preserved sheets keep their original physical size.
+
+Ordinary page-list sheets use the selected DPI, which defaults to 96.
+To match Samsung Notes, use `--pdf-samsung-size` in the CLI or set
+`PdfOptions.samsung_page_size` to `true` in Rust. In JavaScript, call
+`session.render_pdf_pages_samsung_size(Uint32Array.of(0), "auto")` on a
+`DocumentSession` to export the first page at Samsung’s size.
+
+Each ordinary sheet is then 600 points wide. The exporter truncates
+`600 × height / width` to whole points and scales both axes of the content
+by `600 / width`. This keeps the drawing proportional on portrait and
+landscape pages, including repeated pages in a mixed selection.
+
+The CLI accepts either `--pdf-dpi` or `--pdf-samsung-size`. In Rust,
+`PdfOptions.dpi` still sets the size of rasterized imports. The Samsung
+sizing option leaves continuous canvases and standalone SVG exports unchanged.
 
 Insets, multiple placements, legacy rectangles, mismatched aspect ratios
 and non-unit PDF coordinates use the same Hayro images as SVG export. The
