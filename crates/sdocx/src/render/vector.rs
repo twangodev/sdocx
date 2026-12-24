@@ -653,6 +653,13 @@ impl Group {
         self.0.attr("data-replay-stroke", index.0);
         self
     }
+    /// Show these incremental marks only before their replacement is visible.
+    /// A standalone SVG starts in the completed state.
+    pub fn replay_until(mut self, replacement: ReplayPart) -> Self {
+        self.0.attr("data-replay-until", replacement.0);
+        self.0.style("display", "none");
+        self.replay_part(Some(ReplayPart(1)))
+    }
     pub fn filtered(mut self, id: &Definition<Filter>) -> Self {
         self.0.attr("filter", id.url());
         self

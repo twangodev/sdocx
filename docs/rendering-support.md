@@ -142,7 +142,7 @@ extending its guarantees.
 | Output | Implemented contract | Limits |
 | --- | --- | --- |
 | SVG preview/export | Typed Rust elements, validated numeric/path values, escaped content, vector ink, bounded texture images and embedded fonts | Supported geometry and text transport do not imply complete native appearance. |
-| Replay | Reveals vector paths and textured marks at saved sample boundaries | Replay SVG carries dashes and textures. Prepared stroke metadata gives nominal widths and bounds. It omits paint effects and does not track remaining page budgets. Live prediction and complete layer state remain unsupported. |
+| Replay | Reveals vector paths and textured marks at saved sample boundaries. Completed textures share the preview image. | [Texture replay](web-debugger.md) can group or skip intermediate frames to bound work. Prepared stroke metadata gives nominal widths and bounds. It omits paint effects and does not track remaining page budgets. Live prediction and complete layer state remain unsupported. |
 | Document PDF | Shared scene plus retained selected fonts/glyphs/XY, vector masks/shadings/clips and selectable logical source with authoritative outer PDF text replacements; embedded image resolver/constructor rejections become export errors | Inherits rendering gaps; source images remain images; deferred image decoding and universal PDF accessibility are not certified. |
 | Arbitrary SVG to PDF | Compatibility conversion through the SVG importer | Can reshape text and rasterize imported filter effects; lacks the document exporter's private retained-glyph guarantee. |
 

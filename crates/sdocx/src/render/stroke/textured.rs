@@ -1,18 +1,57 @@
 //! Keep brush and graphite paint in small transparent images at the saved
-//! page scale. Only replay needs a separate crop per contributing event.
+//! page scale. Preview and replay share the same finished paint. Temporary
+//! replay fragments have a separate budget so they cannot displace later ink.
 
 use super::{StrokeDispatch, StrokeRequest};
 use crate::ink::brushpen;
 use crate::ink::pencil2::{device_raster, plan_page};
 use crate::render::RenderTheme;
-use crate::render::vector::{Image, ReplayPart, Scene, Styled};
+use crate::render::vector::{Group, Image, ReplayPart, Scene, Styled};
 use crate::{Color, PreparedStroke, Stroke};
+use std::cell::Cell;
 use std::ops::Range;
 
-pub(super) const MAX_PAGE_WORK: usize = 16 * 1024 * 1024;
+const MAX_PAGE_WORK: usize = 16 * 1024 * 1024;
 const MAX_STROKE_WORK: usize = 4 * 1024 * 1024;
+const MAX_REPLAY_FRAGMENTS: usize = 256;
 // Account for PNG headers, base64 and SVG nodes even on very small replay dabs.
 const IMAGE_COST: usize = 512;
+
+pub(super) struct Budget {
+    paint: Cell<usize>,
+    replay: Cell<usize>,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            paint: Cell::new(MAX_PAGE_WORK),
+            replay: Cell::new(MAX_PAGE_WORK),
+        }
+    }
+}
+
+/// Work already spent on sampling or painting stays charged even if a
+/// later tile fails and the stroke falls back to a cheaper representation.
+struct WorkBudget<'a> {
+    page: &'a Cell<usize>,
+    remaining: usize,
+}
+
+impl<'a> WorkBudget<'a> {
+    fn new(page: &'a Cell<usize>) -> Self {
+        Self {
+            page,
+            remaining: page.get().min(MAX_STROKE_WORK),
+        }
+    }
+
+    fn try_charge(&mut self, work: usize) -> Option<()> {
+        self.remaining = self.remaining.checked_sub(work)?;
+        self.page.set(self.page.get() - work);
+        Some(())
+    }
+}
 
 struct Tile {
     x: f32,
@@ -22,6 +61,41 @@ struct Tile {
     png: Vec<u8>,
     visible: bool,
     part: Option<ReplayPart>,
+}
+
+impl Tile {
+    fn draw(self, svg: &mut Scene) {
+        svg.push(
+            Image::embedded(&self.png, "image/png")
+                .x(self.x)
+                .y(self.y)
+                .width(self.width)
+                .height(self.height)
+                .stretched()
+                .pixelated()
+                .replay_part(self.part),
+        );
+    }
+}
+
+struct StrokeTiles {
+    finished: Tile,
+    fragments: Vec<Tile>,
+}
+
+impl StrokeTiles {
+    fn draw(self, svg: &mut Scene) {
+        if let Some(part) = self.finished.part
+            && !self.fragments.is_empty()
+        {
+            svg.scope(Group::new().replay_until(part), |svg| {
+                for fragment in self.fragments {
+                    fragment.draw(svg);
+                }
+            });
+        }
+        self.finished.draw(svg);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -72,7 +146,7 @@ fn tile(
     origin: [f32; 2],
     color: Color,
     part: Option<ReplayPart>,
-    remaining: &mut usize,
+    budget: &mut WorkBudget<'_>,
 ) -> Option<Tile> {
     let crop @ [left, top, right, bottom] = stamps.crop();
     let [x, y] = [left as f32, top as f32];
@@ -81,7 +155,7 @@ fn tile(
     if !(1..=8192).contains(&width) || !(1..=8192).contains(&height) {
         return None;
     }
-    *remaining = remaining.checked_sub(IMAGE_COST)?;
+    budget.try_charge(IMAGE_COST)?;
     let mut pixels = match stamps {
         Stamps::Pencil(records) => {
             // Both offsets are in bottom-left framebuffer space. The grain
@@ -93,17 +167,18 @@ fn tile(
                 grain_offset: [origin[0] - x, height as f32 + y - origin[1]],
                 y_up: false,
             };
-            let plan = device_raster::prepare_with_work_limit(records, context, *remaining).ok()?;
-            *remaining -= plan.work();
+            let plan =
+                device_raster::prepare_with_work_limit(records, context, budget.remaining).ok()?;
+            budget.try_charge(plan.work())?;
             plan.render(None)?
         }
         Stamps::Brush(records) => {
-            *remaining = remaining.checked_sub(width as usize * height as usize)?;
+            budget.try_charge(width as usize * height as usize)?;
             for r in records {
                 // Charge the full stamp rectangle, including the pixel fringe.
                 let side = (2. * r[2]).ceil() as usize;
                 let side = side.checked_add(2)?;
-                *remaining = remaining.checked_sub(side.checked_mul(side)?)?;
+                budget.try_charge(side.checked_mul(side)?)?;
             }
             brushpen::paint::paint_page(records, origin, crop)?
         }
@@ -127,94 +202,114 @@ fn tile(
     })
 }
 
-fn tiles(
-    stamps: Stamps<'_>,
-    ends: &[usize],
+struct Texture<'a> {
+    stamps: Stamps<'a>,
+    sample_ends: &'a [usize],
     origin: [f32; 2],
     color: Color,
-    replay: bool,
-    remaining: &mut usize,
-) -> Option<Vec<Tile>> {
-    if !replay {
-        return Some(vec![tile(stamps, origin, color, None, remaining)?]);
-    }
-    let mut tiles = Vec::new();
-    let mut start = 0;
-    for (i, &end) in ends.iter().enumerate() {
-        if end > start {
-            tiles.push(tile(
-                stamps.slice(start..end),
-                origin,
-                color,
-                Some(ReplayPart(i + 1)),
-                remaining,
-            )?);
-            start = end;
-        }
-    }
-    Some(tiles)
 }
 
-fn prepare(request: StrokeRequest<'_>, remaining: &mut usize) -> Option<Vec<Tile>> {
+impl Texture<'_> {
+    fn stage(
+        &self,
+        paint: &mut WorkBudget<'_>,
+        replay: Option<&Cell<usize>>,
+    ) -> Option<StrokeTiles> {
+        let mut finished = tile(self.stamps, self.origin, self.color, None, paint)?;
+        if !finished.visible {
+            return None;
+        }
+
+        let mut fragments = Vec::new();
+        if let Some(page) = replay {
+            // A trailing gap does not postpone the last visible mark.
+            let total = *self.sample_ends.last()?;
+            let last = self.sample_ends.partition_point(|&end| end < total);
+            finished.part = Some(ReplayPart(last + 1));
+
+            // Discard incomplete sequences. The finished image is still
+            // revealed on the last contributing sample.
+            let mut budget = WorkBudget::new(page);
+            fragments = replay_frames(&self.sample_ends[..last])
+                .map(|(part, stamps)| {
+                    tile(
+                        self.stamps.slice(stamps),
+                        self.origin,
+                        self.color,
+                        Some(part),
+                        &mut budget,
+                    )
+                })
+                .collect::<Option<_>>()
+                .unwrap_or_default();
+        }
+        Some(StrokeTiles {
+            finished,
+            fragments,
+        })
+    }
+}
+
+/// Group long sequences at saved sample boundaries. If a group ends in a
+/// gap, reveal its stamps at the last sample that actually added ink.
+fn replay_frames(events: &[usize]) -> impl Iterator<Item = (ReplayPart, Range<usize>)> {
+    let stride = events.len().div_ceil(MAX_REPLAY_FRAGMENTS).max(1);
+    let mut start = 0;
+    events
+        .chunks(stride)
+        .enumerate()
+        .filter_map(move |(frame, chunk)| {
+            let end = *chunk.last()?;
+            if end == start {
+                return None;
+            }
+            let sample = frame * stride + chunk.partition_point(|&n| n < end) + 1;
+            let stamps = start..end;
+            start = end;
+            Some((ReplayPart(sample), stamps))
+        })
+}
+
+fn prepare(request: StrokeRequest<'_>) -> Option<StrokeTiles> {
+    let page = &request.page.budgets.textures;
+    let mut paint = WorkBudget::new(&page.paint);
+    if paint.remaining < IMAGE_COST {
+        return None;
+    }
     let stroke = request.stroke;
     let theme = request.page.theme;
-    let replay = request.replay_index.is_some();
-    // Charge sampling before any curve expansion, even on a later fallback.
+    let replay = request.replay_index.map(|_| &page.replay);
     if let Some(plan) = plan_page(stroke) {
-        *remaining = remaining.checked_sub(plan.sampling_work)?;
+        paint.try_charge(plan.sampling_work)?;
         let ink = plan.sample()?;
-        tiles(
-            Stamps::Pencil(&ink.records),
-            &ink.sample_ends,
-            ink.origin,
-            theme.foreground_color(ink.color),
-            replay,
-            remaining,
-        )
+        Texture {
+            stamps: Stamps::Pencil(&ink.records),
+            sample_ends: &ink.sample_ends,
+            origin: ink.origin,
+            color: theme.foreground_color(ink.color),
+        }
+        .stage(&mut paint, replay)
     } else {
         let plan = brushpen::plan_page(stroke)?;
-        *remaining = remaining.checked_sub(plan.sampling_work)?;
+        paint.try_charge(plan.sampling_work)?;
         let color = theme.foreground_color(plan.color);
         let origin = [stroke.points[0].x as f32, stroke.points[0].y as f32];
         let ink = plan.sample()?;
-        tiles(
-            Stamps::Brush(&ink.records),
-            &ink.sample_ends,
+        Texture {
+            stamps: Stamps::Brush(&ink.records),
+            sample_ends: &ink.sample_ends,
             origin,
             color,
-            replay,
-            remaining,
-        )
+        }
+        .stage(&mut paint, replay)
     }
 }
 
 pub(super) fn try_render(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
-    let budget = &request.page.budgets.texture_remaining_work;
-    let limit = budget.get().min(MAX_STROKE_WORK);
-    if limit < IMAGE_COST {
-        return StrokeDispatch::Fallback;
-    }
-    let mut remaining = limit;
-    let prepared = prepare(request, &mut remaining);
-    budget.set(budget.get() - (limit - remaining));
-    // Stage the whole stroke first. Any failed tile leaves no partial paint.
-    let Some(prepared) = prepared.filter(|tiles| tiles.iter().any(|tile| tile.visible)) else {
+    let Some(tiles) = prepare(request) else {
         return StrokeDispatch::Fallback;
     };
-    svg.with_replay_stroke(request.replay_index, |svg, _| {
-        for tile in prepared {
-            svg.push(
-                Image::embedded(&tile.png, "image/png")
-                    .x(tile.x)
-                    .y(tile.y)
-                    .width(tile.width)
-                    .height(tile.height)
-                    .stretched()
-                    .pixelated()
-                    .replay_part(tile.part),
-            );
-        }
-    });
+    svg.with_replay_stroke(request.replay_index, |svg, _| tiles.draw(svg));
     StrokeDispatch::Handled
 }
 
@@ -251,17 +346,14 @@ mod tests {
 
     fn pixels(stroke: &Stroke) -> Vec<u8> {
         let ink = plan_page(stroke).unwrap().sample().unwrap();
-        let mut remaining = MAX_STROKE_WORK;
-        let tile = tiles(
+        let page = Budget::default();
+        let tile = tile(
             Stamps::Pencil(&ink.records),
-            &ink.sample_ends,
             ink.origin,
             ink.color,
-            false,
-            &mut remaining,
+            None,
+            &mut WorkBudget::new(&page.paint),
         )
-        .unwrap()
-        .pop()
         .unwrap();
         let mut reader = png::Decoder::new(std::io::Cursor::new(tile.png))
             .read_info()
@@ -272,6 +364,66 @@ mod tests {
         assert!(tail.is_empty());
         assert!(pixels.iter().all(|p| p[..3] == [37; 3]));
         pixels.iter().map(|p| p[3]).collect()
+    }
+
+    #[test]
+    fn long_replays_group_complete_samples_without_delaying_dashes_through_gaps() {
+        let ends: Vec<_> = (1..=MAX_REPLAY_FRAGMENTS)
+            .flat_map(|i| [3 * i, 3 * i])
+            .collect();
+        let frames = replay_frames(&ends).collect::<Vec<_>>();
+        assert_eq!(frames.len(), MAX_REPLAY_FRAGMENTS);
+        for (i, (part, stamps)) in frames.into_iter().enumerate() {
+            assert_eq!(part.0, 2 * i + 1);
+            assert_eq!(stamps, 3 * i..3 * (i + 1));
+        }
+    }
+
+    #[test]
+    fn revealing_a_texture_cannot_spend_the_next_strokes_paint_budget() {
+        use super::super::StrokeRenderer;
+        use crate::render::tests::rasterize_svg;
+        use crate::render::vector::Svg;
+
+        let options = crate::RenderOptions::default();
+        let page = StrokeRenderer::new(RenderTheme::for_canvas(false), [100, 100], None, &options);
+        let brush = brushpen::test_page_stroke();
+        let render = |count: usize, replay: bool| {
+            let mut scene = Scene::new(Svg::new().width(100).height(100));
+            for index in 0..count {
+                let request = StrokeRequest {
+                    page: &page,
+                    stroke: &brush,
+                    replay_index: replay.then_some(index),
+                };
+                assert!(try_render(&mut scene, request) == StrokeDispatch::Handled);
+            }
+            scene.finish()
+        };
+        let budget = &page.budgets.textures.paint;
+        let before = budget.get();
+        render(1, false);
+        let two_strokes = 2 * (before - budget.get());
+        budget.set(two_strokes);
+        let preview = render(2, false);
+        budget.set(two_strokes);
+        let replay = render(2, true);
+        assert_eq!(budget.get(), 0);
+        assert!(replay.contains("data-replay-until"));
+        assert_eq!(
+            rasterize_svg(&preview).data(),
+            rasterize_svg(&replay).data()
+        );
+
+        budget.set(two_strokes);
+        page.budgets.textures.replay.set(0);
+        let constrained = render(2, true);
+        assert!(!constrained.contains("data-replay-until"));
+        assert_eq!(constrained.matches("data-replay-part").count(), 2);
+        assert_eq!(
+            rasterize_svg(&preview).data(),
+            rasterize_svg(&constrained).data()
+        );
     }
 
     #[test]
@@ -400,18 +552,15 @@ mod tests {
                 .collect();
             assert_eq!(parts, expected);
             assert_eq!(crate::prepare_stroke_for_page(&stroke, false).width, 4.);
-            let mut limit = IMAGE_COST;
-            assert!(
-                tiles(
-                    Stamps::Pencil(&ink.records),
-                    &ink.sample_ends,
-                    ink.origin,
-                    ink.color,
-                    true,
-                    &mut limit
-                )
-                .is_none()
-            );
+            let page = Cell::new(IMAGE_COST);
+            let texture = Texture {
+                stamps: Stamps::Pencil(&ink.records),
+                sample_ends: &ink.sample_ends,
+                origin: ink.origin,
+                color: ink.color,
+            };
+            assert!(texture.stage(&mut WorkBudget::new(&page), None).is_none());
+            assert_eq!(page.get(), 0);
         }
     }
 

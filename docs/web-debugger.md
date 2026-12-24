@@ -47,6 +47,12 @@ reveals stamp groups, texture images or path prefixes at saved sample
 boundaries. The browser reuses the prepared geometry, shading and opacity.
 Non-stroke content and blend groups retain the renderer's paint order.
 
+Pencil and Brush Pen replay use the same finished image as preview. Temporary
+fragments appear while the stroke is in progress and disappear when that image
+takes over. Long strokes group samples into at most 256 fragments. If a stroke
+exceeds the remaining replay budget, it appears in full at the last sample
+that added ink. This leaves the paint budget for later strokes intact.
+
 Timeline changes reuse the same SVG DOM. A page or color-mode change loads a new
 SVG. The normal page image is hidden while partial replay is visible and returns
 at the end of the timeline. The viewer's camera and gesture cache stay mounted.

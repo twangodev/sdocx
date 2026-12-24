@@ -108,6 +108,22 @@ it('reveals captured InkPen V1 source-event prefixes with terminal suffix at the
 	expect(attributes.d).toBe(data);
 });
 
+it('swaps temporary texture fragments for the finished stroke on completion and backward seeks', () => {
+	const node = strokeNode(0);
+	const partial = { dataset: { replayPart: '1', replayUntil: '3' }, style: { display: 'none' } };
+	const finished = { dataset: { replayPart: '3' }, style: { display: '' } };
+	node.parts.splice(0, node.parts.length, partial, finished);
+	const root = { querySelectorAll: () => [node] } as unknown as SVGSVGElement;
+	const item = { stroke: { points: [{}, {}, {}] }, geometry: {} } as ReplayStroke;
+	const replay = new ReplaySvg(root, { strokes: [item] } as Replay);
+
+	for (const [complete, sample, done] of [[-1, 1, false], [-1, 2, true], [-1, 0, false], [0, -1, true]] as const) {
+		replay.seek(complete, sample);
+		expect(partial.style.display).toBe(done ? 'none' : '');
+		expect(finished.style.display).toBe(done ? '' : 'none');
+	}
+});
+
 it('rejects mismatched SVG stroke identities instead of revealing the wrong ink', () => {
 	const root = { querySelectorAll: () => [strokeNode(1)] } as unknown as SVGSVGElement;
 	expect(() => new ReplaySvg(root, { strokes: [{}] } as Replay)).toThrow('does not match');
