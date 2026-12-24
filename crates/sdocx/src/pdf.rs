@@ -71,6 +71,7 @@ const MAX_PNG_DECODED_BYTES: usize = 64 * 1024 * 1024;
 #[non_exhaustive]
 pub struct PdfOptions {
     pub dpi: f32,
+    pub samsung_page_size: bool,
     pub font_database: Arc<fontdb::Database>,
     pub native_font_names: Option<NativeFontNameConfig>,
     /// Load continuous PDF paper at this native portrait fixed-axis size.
@@ -83,6 +84,7 @@ impl PdfOptions {
     pub fn new(font_database: Arc<fontdb::Database>) -> Self {
         Self {
             dpi: 96.0,
+            samsung_page_size: false,
             font_database,
             native_font_names: None,
             pdf_paper_fixed_axis_size: None,
@@ -92,11 +94,9 @@ impl PdfOptions {
 
     pub fn from_font_book(fonts: &FontBook) -> Self {
         Self {
-            dpi: 96.0,
-            font_database: fonts.database(),
             native_font_names: fonts.native_name_config().cloned(),
-            pdf_paper_fixed_axis_size: None,
             retained_fonts: Some(fonts.clone()),
+            ..Self::new(fonts.database())
         }
     }
 

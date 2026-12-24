@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::{
     ArchiveResourceResolver, DocumentMetadata, LayoutPage, Page, PageTemplateSource, PdfError,
-    PdfPaperRecord, render::PageSceneRequest,
+    PdfOptions, PdfPaperRecord, render::PageSceneRequest,
 };
 
 use super::Selection;
@@ -22,12 +22,34 @@ pub(in crate::pdf) struct PageListPaper {
 #[derive(Clone)]
 struct OverlayPage {
     note_size: [u32; 2],
+    plain_sheet_size: Option<[f64; 2]>,
     source: Option<ImportedSourcePage>,
 }
 
 impl OverlayPage {
+    fn full_page(page: &Page) -> Self {
+        Self {
+            note_size: [page.width, page.height],
+            plain_sheet_size: None,
+            source: None,
+        }
+    }
+
+    fn plain_sheet(page: &Page, page_index: usize, options: &PdfOptions) -> Result<Self, PdfError> {
+        let mut sheet = Self::full_page(page);
+        if options.samsung_page_size {
+            let size = super::plan::samsung_sheet_size(sheet.note_size)
+                .ok_or(PdfError::InvalidPageSize { page_index })?;
+            sheet.plain_sheet_size = Some(size);
+        }
+        Ok(sheet)
+    }
+
     fn display_size(&self, scene: &crate::render::RenderedScene) -> Option<[f64; 2]> {
-        let size = self.source.as_ref()?.geometry.display_size;
+        let Some(source) = &self.source else {
+            return self.plain_sheet_size;
+        };
+        let size = source.geometry.display_size;
         ((scene.ink.has_bitmap_ink() || scene.text.uses_synthetic_bold())
             && size
                 .iter()
@@ -59,10 +81,21 @@ fn has_compatible_background(page: &Page, first: &PdfPaperRecord) -> bool {
 pub(super) fn admit<'a>(
     metadata: &DocumentMetadata,
     selected: &[&'a LayoutPage],
-    fixed_axis: Option<u32>,
+    options: &PdfOptions,
 ) -> Result<Selection<'a>, PdfError> {
     if selected.iter().all(|page| paper_records(page).is_empty()) {
-        return Ok(Selection::Ordinary);
+        if !options.samsung_page_size {
+            return Ok(Selection::Ordinary);
+        }
+        let pages = selected
+            .iter()
+            .enumerate()
+            .map(|(index, sheet)| OverlayPage::plain_sheet(&sheet.page, index, options))
+            .collect::<Result<_, _>>()?;
+        return Ok(Selection::PageList(PageListPaper {
+            sources: BTreeMap::new(),
+            pages,
+        }));
     }
     validate_output_count(selected.len()).map_err(PdfError::Conversion)?;
 
@@ -78,13 +111,7 @@ pub(super) fn admit<'a>(
             pages.push(pages[first].clone());
             continue;
         }
-        pages.push(admit_sheet(
-            sheet,
-            index,
-            fixed_axis,
-            &resolver,
-            &mut sources,
-        )?);
+        pages.push(admit_sheet(sheet, index, options, &resolver, &mut sources)?);
     }
     retain_compatible_catalogs(&sources, &mut pages).map_err(PdfError::Conversion)?;
     let preserved: HashSet<_> = pages
@@ -92,7 +119,7 @@ pub(super) fn admit<'a>(
         .filter_map(|page| page.source.as_ref().map(|source| &source.source_key))
         .collect();
     sources.retain(|key, _| preserved.contains(key));
-    if sources.is_empty() {
+    if sources.is_empty() && pages.iter().all(|page| page.plain_sheet_size.is_none()) {
         return Ok(Selection::Ordinary);
     }
     Ok(Selection::PageList(PageListPaper { sources, pages }))
@@ -101,26 +128,25 @@ pub(super) fn admit<'a>(
 fn admit_sheet(
     sheet: &LayoutPage,
     output_page_index: usize,
-    fixed_axis: Option<u32>,
+    options: &PdfOptions,
     resolver: &ArchiveResourceResolver<'_>,
     sources: &mut BTreeMap<String, ParsedPdf>,
 ) -> Result<OverlayPage, PdfError> {
     let page = &sheet.page;
-    let mut overlay = OverlayPage {
-        note_size: [page.width, page.height],
-        source: None,
-    };
     let placements = paper_records(sheet);
     let Some(first) = placements.first() else {
-        return Ok(overlay);
+        return OverlayPage::plain_sheet(page, output_page_index, options);
     };
+    let mut overlay = OverlayPage::full_page(page);
     let reject = || PdfError::UnsupportedPdfPaper {
         output_page_index,
         source_page_index: sheet.source_page_index,
         record_count: placements.len(),
     };
     if !has_compatible_background(page, first)
-        || fixed_axis.is_some_and(|width| width != page.width)
+        || options
+            .pdf_paper_fixed_axis_size
+            .is_some_and(|width| width != page.width)
     {
         return Err(reject());
     }
@@ -214,6 +240,9 @@ impl PageListPaper {
             .clone()
             .map(|(page, scene)| crate::pdf::PdfPage::retained(scene, page.display_size(scene)));
         let overlays = crate::pdf::render_pages_pdf_with_progress(pages, options, observer)?;
+        if self.sources.is_empty() {
+            return Ok(overlays.bytes);
+        }
         let overlay_units = 72.0 / f64::from(options.dpi);
         let outputs = selected
             .enumerate()
