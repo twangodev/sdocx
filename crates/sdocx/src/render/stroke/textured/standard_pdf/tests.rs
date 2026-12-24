@@ -32,6 +32,138 @@ fn pdf_color_unpremultiplies_the_final_layer_with_integer_division() {
     assert_eq!(pdf_color([16, 127, 255, 255]), [16, 127, 255, 255]);
 }
 
+fn chisel(size: f32, bbox: BoundingBox, points: [crate::Point; 2]) -> Stroke {
+    let mut stroke = pen();
+    stroke.bbox = bbox;
+    stroke.pen_width = size;
+    stroke.points = points.into();
+    let saved = stroke.rendering.as_mut().unwrap();
+    saved.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.Marker4".into());
+    saved.advanced_settings = Some("8;".into());
+    saved.tool_type_raw = 0;
+    saved.properties.top_layer_pen = true;
+    saved.style.pen_size = Some(size);
+    saved.style.color_argb = Some(0x7303_0303);
+    saved.metadata = Some(crate::ink::test_strokes::shape_metadata(bbox));
+    stroke
+}
+
+fn diagonal_chisel() -> Stroke {
+    chisel(
+        40.,
+        BoundingBox::from_f32_edges([19., 19., 59., 59.]),
+        [19., 59.].map(|v| crate::Point { x: v, y: v }),
+    )
+}
+
+#[test]
+fn diagonal_chisel_keeps_pixel_pairs_when_transparent_corners_cross_the_frame() {
+    let options = RenderOptions::default();
+    let page = StrokeRenderer::new(RenderTheme::for_canvas(false), [100, 100], None, &options);
+    let stroke = diagonal_chisel();
+    let paint = |frame| {
+        let request = StrokeRequest {
+            page: &page,
+            stroke: &stroke,
+            replay_index: None,
+        };
+        marker::coverage(
+            request,
+            frame,
+            &mut WorkBudget::new(&page.budgets.textures.pdf),
+        )
+        .unwrap()
+        .1
+    };
+    let frame = BitmapBatch::new(&[stroke.clone().into()], RenderPass::Top)
+        .unwrap()
+        .frame;
+    let trimmed = paint(frame);
+    let full = paint(PixelBounds::from_rect([-20., -20., 100., 100.]));
+    assert_eq!(trimmed.crop.edges(), [-5, -5, 83, 83]);
+    let [x, y] = full.crop.offset(trimmed.crop).unwrap();
+    let stride = full.crop.dimensions().unwrap()[0] as usize;
+    assert_eq!(trimmed.pixels.len(), 88 * 88);
+    assert_eq!(trimmed.pixels[44 * 88 + 44][3], 115);
+    for (row, pixels) in trimmed.pixels.as_chunks::<88>().0.iter().enumerate() {
+        let start = (row + y) * stride + x;
+        assert_eq!(pixels, &full.pixels[start..start + 88]);
+    }
+}
+
+#[test]
+fn a_chisel_with_visible_overhang_falls_back_before_compositing() {
+    let options = RenderOptions::default();
+    let page = StrokeRenderer::new(RenderTheme::for_canvas(false), [100, 100], None, &options);
+    let mut stroke = diagonal_chisel();
+    stroke.points[1] = crate::Point { x: 65., y: 65. };
+    let mut layer = BitmapBatch::new(&[stroke.clone().into()], RenderPass::Top).unwrap();
+    let request = StrokeRequest {
+        page: &page,
+        stroke: &stroke,
+        replay_index: None,
+    };
+    assert!(layer.add(request).is_none());
+    assert!(layer.pixels.is_empty());
+}
+
+#[test]
+fn ineligible_highlights_leave_the_sampling_budget_for_later_ink() {
+    let options = RenderOptions::default();
+    let page = StrokeRenderer::new(RenderTheme::for_canvas(false), [100, 100], None, &options);
+    let mut unsupported = diagonal_chisel();
+    unsupported.rendering.as_mut().unwrap().advanced_settings = Some("7;".into());
+    let mut incomplete = diagonal_chisel();
+    let saved = incomplete.rendering.as_mut().unwrap();
+    saved.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.Marker3".into());
+    saved.advanced_settings = Some("5;".into());
+    incomplete.pressures.clear();
+    let mut overlong = diagonal_chisel();
+    overlong.points = (0..10_000).map(|i| overlong.points[i % 2]).collect();
+    let frame = PixelBounds::from_rect([-5., -5., 83., 83.]);
+    let remaining = Cell::new(MAX_STROKE_WORK);
+    for stroke in [&unsupported, &incomplete, &overlong] {
+        let request = StrokeRequest {
+            page: &page,
+            stroke,
+            replay_index: None,
+        };
+        assert!(marker::coverage(request, frame, &mut WorkBudget::new(&remaining)).is_none());
+        assert_eq!(remaining.get(), MAX_STROKE_WORK);
+    }
+}
+
+#[test]
+fn a_rotated_highlighter_uses_page_points_and_rotates_only_the_frame() {
+    let options = RenderOptions::default();
+    let page = StrokeRenderer::new(RenderTheme::for_canvas(false), [100, 100], None, &options);
+    let mut stroke = chisel(
+        18.,
+        pen().bbox,
+        [
+            crate::Point { x: 50., y: -20. },
+            crate::Point { x: 50., y: 60. },
+        ],
+    );
+    let saved = stroke.rendering.as_mut().unwrap();
+    saved.metadata.as_mut().unwrap().rotation_degrees = Some(270.);
+    let request = StrokeRequest {
+        page: &page,
+        stroke: &stroke,
+        replay_index: None,
+    };
+    let mut layer = BitmapBatch::new(&[stroke.clone().into()], RenderPass::Top).unwrap();
+    let [left, top, right, bottom] = layer.frame.edges();
+    assert_eq!([left, top, right, bottom], [37, -33, 63, 73]);
+    let index = |x: i32, y: i32| ((y - top) * (right - left) + (x - left)) as usize;
+    layer.add(request).unwrap();
+    assert_eq!(layer.pixels[index(50, 20)][3], 115);
+    assert_eq!(layer.pixels[index(58, 20)][3], 115);
+    assert_eq!(layer.pixels[index(50, 68)][3], 0);
+    layer.add(request).unwrap();
+    assert_eq!(layer.pixels[index(50, 20)][3], 178);
+}
+
 #[test]
 fn layer_projection_preserves_tip_texels_in_small_stroke_buffers() {
     use super::super::Stamps;

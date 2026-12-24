@@ -67,6 +67,15 @@ impl<'a> SavedStylus<'a> {
     }
 
     pub(crate) fn from_stroke(stroke: &'a Stroke) -> Option<Self> {
+        Self::from_layer(stroke, false)
+    }
+
+    #[cfg(feature = "pdf")]
+    pub(crate) fn highlighter(stroke: &'a Stroke) -> Option<Self> {
+        Self::from_layer(stroke, true)
+    }
+
+    fn from_layer(stroke: &'a Stroke, top: bool) -> Option<Self> {
         let saved = stroke.rendering.as_ref()?;
         let flags = saved.properties;
         let style = &saved.style;
@@ -74,8 +83,13 @@ impl<'a> SavedStylus<'a> {
         let color_argb = style.color_argb.unwrap_or(0xff00_0000);
         let tolerance = style.initial_tolerance.unwrap_or(0.);
         let rotation = saved.metadata.as_ref()?.rotation_degrees.unwrap_or(0.);
-        if saved.tool_type_raw != 2
-            || rotation != 0.
+        let rotated_shape = top
+            && saved.tool_type_raw == 0
+            && saved.advanced_settings.as_deref() == Some("8;")
+            && rotation.is_finite()
+            && saved.is_shape();
+        if !(saved.tool_type_raw == 2 || (top && saved.tool_type_raw == 0))
+            || (rotation != 0. && !rotated_shape)
             || !flags.compressed
             || !flags.stylus_channels
             || !flags.millisecond_timestamps
@@ -83,7 +97,7 @@ impl<'a> SavedStylus<'a> {
             || flags.generated
             || flags.replay_only
             || flags.eraser
-            || flags.top_layer_pen
+            || flags.top_layer_pen != top
             || flags.alpha_lock
             || flags.rainbow_effect
             || flags.straighten

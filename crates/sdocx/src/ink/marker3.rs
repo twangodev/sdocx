@@ -32,6 +32,15 @@ pub(crate) fn prepare(stroke: &Stroke) -> Option<DiskStamps> {
     MarkerInput::new(stroke)?.sample_disks(usize::MAX)
 }
 
+#[cfg(feature = "pdf")]
+pub(crate) fn standard_centers(stroke: &Stroke) -> Option<Vec<Point>> {
+    let input = MarkerInput::new(stroke)?;
+    if !supports_page_samples(stroke, input.rendering) {
+        return None;
+    }
+    Some(input.sample_disks(MAX_STAMPS_PER_STROKE)?.points)
+}
+
 fn supports_page_samples(stroke: &Stroke, rendering: &StrokeRendering) -> bool {
     // The captured Drawing caller requires at least two source events.
     if stroke.points.len() < 2 {
