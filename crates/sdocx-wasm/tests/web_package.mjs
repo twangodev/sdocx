@@ -71,6 +71,11 @@ try {
   withProgress = session.render_pdf_pages_detailed_with_progress(selection, 'auto', () => {
     progressEvents += 1;
   });
+  assert.deepEqual(
+    session.render_pdf_pages_samsung_size(selection, 'auto'),
+    withoutProgress.bytes,
+    'Samsung page-list sizing leaves continuous PDF paper unchanged',
+  );
   await verifyViewport(session);
 } finally {
   session.dispose();
