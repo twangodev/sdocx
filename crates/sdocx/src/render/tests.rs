@@ -121,6 +121,14 @@ pub(super) fn render_objects(objects: Vec<crate::PageObject>, replay: bool) -> S
     }
 }
 
+pub(super) fn rasterize_svg(svg: &str) -> resvg::tiny_skia::Pixmap {
+    let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
+    let size = tree.size().to_int_size();
+    let mut pixels = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
+    resvg::render(&tree, Default::default(), &mut pixels.as_mut());
+    pixels
+}
+
 #[cfg(feature = "pdf")]
 pub(super) fn pdf_object_dictionary(object: &lopdf::Object) -> Option<&lopdf::Dictionary> {
     match object {

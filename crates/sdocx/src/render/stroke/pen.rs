@@ -109,6 +109,16 @@ fn prepare(stroke: &Stroke, theme: RenderTheme) -> Option<(PreparedStroke<'_>, O
         && let Some(disks) = variable_disks(stroke, style.initial_tolerance?, argb, budget)
     {
         paint.replace_geometry(disks);
+    } else if vector::polyline_is_point(bounds) {
+        // A zero-length path has no dash interval and can disappear in PDF.
+        // Reveal the cap when the tap finishes, even for repeated samples.
+        let mut sample_ends = vec![0; count];
+        sample_ends[count - 1] = 1;
+        paint.replace_geometry(PreparedGeometry::SampledDisks {
+            points: vec![stroke.points[0]],
+            radii: vec![radius],
+            sample_ends,
+        });
     }
     Some((paint, dash))
 }
@@ -278,6 +288,39 @@ mod tests {
         assert_eq!(slow.dot_radii.unwrap().last(), Some(&2.));
         stroke.rendering.as_mut().unwrap().properties.fixed_width = true;
         assert!(prepare_stroke_for_page(&stroke, false).dot_radii.is_none());
+    }
+
+    #[test]
+    fn stationary_pen_taps_are_visible_at_the_final_sample() {
+        for line in [1, 2, 0] {
+            for movement in [0., 0.001] {
+                let mut stroke = saved_pen(line);
+                stroke.rendering.as_mut().unwrap().properties.fixed_width = true;
+                stroke.points[1].x = stroke.points[0].x + movement;
+                for replay in [false, true] {
+                    let svg = render_objects(vec![stroke.clone().into()], replay);
+                    let pixels = crate::render::tests::rasterize_svg(&svg);
+                    assert!(pixels.pixel(10, 20).unwrap().red() < 10, "{svg}");
+                    assert!(pixels.pixel(13, 20).unwrap().red() > 240);
+                }
+                let paint = prepare_stroke_for_page(&stroke, false);
+                assert_eq!(paint.sample_ends.unwrap(), [0, 1]);
+                assert_eq!(paint.dot_radii.unwrap(), [2.]);
+            }
+        }
+    }
+
+    #[test]
+    fn closed_pen_lines_keep_their_intermediate_points() {
+        let mut stroke = saved_pen(2);
+        stroke.points.push(stroke.points[0]);
+        stroke.pressures.push(0.5);
+        stroke.timestamps.push(120);
+        stroke.tilts.push(0.);
+        stroke.orientations.push(0.);
+        let svg = render_objects(vec![stroke.into()], true);
+        assert!(svg.contains("stroke-dasharray"));
+        assert!(svg.contains("90.00 20.00"));
     }
 
     #[test]
