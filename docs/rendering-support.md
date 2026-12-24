@@ -85,12 +85,12 @@ covers one size and color for each of those two tools. Appearance on other
 display profiles, GPUs and PDF readers can differ.
 
 Full-page document PDF export groups supported strokes into transparent images
-at one pixel per page unit. Each image uses the rounded outer bounds of the
-paint pass, including any margin around the visible marks. Base ink, top-layer
-highlights and masking tape stay separate. Intervening artwork ends the current
-batch so text, images and ink keep their saved order. A stale bounding box,
-unknown profile, page slice or exhausted work budget uses the existing
-per-stroke renderer. SVG preview and replay keep separate strokes.
+at one pixel per page unit. Each image uses the rounded outer bounds of its
+batch, including any margin around the visible marks. Base ink, top-layer
+highlights and masking tape stay separate. Artwork that needs its own renderer
+ends the current batch so text, images and ink keep their saved order. A stale
+bounding box, unknown profile, page slice or exhausted work budget uses the
+existing per-stroke renderer. SVG preview and replay keep separate strokes.
 
 The PDF profiles cover InkPen2 V9, FountainPen AS18/V16, ObliquePen V4,
 Pencil2 V15, BrushPen V10, Marker3 V5, Marker4 V8 and TapePen V1 under the
@@ -100,15 +100,35 @@ can pick a neighboring texel. The 1/256-pixel vertex grid, edge gradients
 over 2 × 2 pixels and color rounding are estimates from exported masks.
 The explicit host canvas APIs keep their own sampling and blending rules.
 
+### Outlines mixed with handwriting
+
+The base layer also accepts saved straight lines and unfilled polygons and
+ellipses. These need a simple opaque stroke wider than one page unit, an
+unrotated path and no visible text. The renderer builds the outline in page
+coordinates, then draws it into a local mask and samples it at the saved
+fractional position. Ellipses use smooth quadratic segments, including the
+short line that closes a nearly complete turn. Other shapes, hairlines,
+arrows, custom pens and unsupported joins retain the vector path and its
+diagnostics. SVG and replay keep the shapes as vectors.
+
+The [mixed calibration note](https://huggingface.co/datasets/twangodev/sdocx-compatibility/blob/main/shapes-and-dot-calibration.sdocx)
+contains six outlines among 77 Fountain pen strokes. The Samsung and SDK
+PDFs both contain a 933 × 778 ink mask at the same position in note
+coordinates. Each alpha value differs by at most 2 out of 255 before a PDF
+reader scales the mask or blends it with the paper. The physical page size
+in the SDK export still follows the selected DPI.
+
+### Saved tool profiles
+
 | Pen family | Saved-page drawing and fallback |
 | --- | --- |
-| Ballpoint and ink | DefaultPen and InkPen V1 have bounded default routes. Saved InkPen2 V9 stylus strokes with millisecond timestamps use the saved diameter. Variable strokes can taper with writing speed using a 1080-unit display reference. Fixed-width dashes and dots use round caps. Explicit InkPen2 V9 profiles run first and require the millisecond timestamp flag to be clear. InkPen V4 and StraightInkPen2 need a display profile. InkPen2 V1 also needs an output scale or grid. |
+| Ballpoint and ink | DefaultPen and InkPen V1 have bounded default routes. Saved InkPen2 V9 stylus strokes with millisecond timestamps use the saved diameter. Variable strokes can taper with writing speed using a 1080-unit display reference. Both width modes support dashes and dots. Fixed-width shapes keep short moves below the saved tolerance. Explicit InkPen2 V9 profiles run first and require the millisecond timestamp flag to be clear. InkPen V4 and StraightInkPen2 need a display profile. InkPen2 V1 also needs an output scale or grid. |
 | Fountain and Montblanc | Fountain V14 and saved AS18/V16 have bounded default routes. V17 rainbow is experimental. Montblanc uses generic drawing by default; its explicit 1× and 2× profiles require a supported fresh drawable at the selected output scale. Replay and sliced output fall back. |
 | Pencil and crayon | Saved Pencil2 V15 anchors the grain at the first point and applies saved alpha through the pressure curve. Fixed and variable opacity, dashes and dots use the saved movement tolerance and line settings. Pencil2 V14 retains its separate canvas API. Pencil, Crayon2 and Pencil3 V3 need explicit profiles. ColoredPencil uses generic page strokes. |
 | Highlighters | Marker2, Marker3 V5 and Marker4 V7/V8 have bounded routes. The PDF batch uses a round tip for Marker3 and the rounded chisel mask for Marker4. Within a stroke, the strongest stamp determines coverage. Separate strokes can darken an overlap. StraightHighlighter selects Marker4. StraightMarker can select Marker3 V5. Legacy Marker geometry needs a display profile. |
 | Textured brushes | AirBrushPen, Brush and ChineseBrush need explicit profiles. Saved BrushPen V10 uses a 1920 × 1080 motion profile, seven tip masks and grain anchored at the first point. Missing tilt or orientation channels default to zero. Fixed width centers the tip on the path and freezes the final step on the tail. The fixed opacity flag alone has no effect. Preview and replay use the captured host derivatives. The PDF profile shares a slope across each 2 × 2 pixel group. The actual device dimensions are unknown. |
 | Calligraphic nibs | MontblancCalligraphyPen V1 and Oblique V1/V4 have bounded default routes. The Oblique V4 PDF batch interpolates coverage across nib triangles. The vector fallback above 16,384 triangles uses the 50% coverage contour, then generic drawing if the path exceeds 8 MiB. Oblique V2/V3 and unsupported settings use generic strokes. |
-| Other paint and effects | MagicPen V1 has a bounded route. Supported TapePen V1 strokes use an upright elliptical tip. The PDF batch adds an offset shadow to solid tape and to untinted pattern 1 at scale 4. Other patterns, WaterColorBrush, OilBrush3, Smudge and Beautify use generic drawing. Separate WaterColor canvas and TapePen pattern APIs remain available. |
+| Other paint and effects | MagicPen V1 has a bounded route. Supported TapePen V1 strokes use an upright elliptical tip in PDF batches and patterned SVG output. The PDF batch adds an offset shadow to solid tape and to untinted pattern 1 at scale 4. Solid tape in preview and replay requires horizontal strips with flat ends. Other solid strokes fall back to generic drawing. Other patterns, WaterColorBrush, OilBrush3, Smudge and Beautify use generic drawing. Separate WaterColor canvas and TapePen pattern APIs remain available. |
 | Editing tools and plugins | The worksheet's area eraser example stores surviving FountainPen fragments. Rendering uses those fragments directly. Separate persistent paint for Eraser, SelectPen, SelectPen2 and LaserPen remains unverified. Several effect families require plugins absent from the registry sample. |
 
 An explicit host raster profile describes particular inputs and drawing state.
@@ -151,7 +171,7 @@ extending its guarantees.
 | Object order and containers | Stored order within Base/Top/Masking root passes; selected containers recurse in place | Child render IDs do not reselect root passes. Saved child rotation is not applied again through a parent transform. Full mixed-container pixel parity remains unverified. |
 | Root intersection filtering | No native geometric selection filter | Native collector behavior is traced, but comparing stored bounding boxes alone does not implement it. |
 | Light/dark treatment | Shared modes, native lightness reversal, local contrast and alpha-preserving paint | Native Context-to-Pen dispatch is verified for three explicit host-selected themes. Android theme discovery is unverified; paper/contrast selection remains export policy. See [themes](render-themes.md). |
-| Highlighter blending | Whole Top batch uses Darken on light paper and Lighten on dark paper | Capture-route selection/shader math has static evidence; native Standard list PDF uses Darken. SDK shares its SVG policy with PDF; native pixel parity is not claimed. |
+| Highlighter blending | Document PDF in Auto mode uses Darken for the entire top layer on both light and dark paper. Preview, replay and explicit color modes use Darken on light paper and Lighten on dark paper. | SVG conversion preserves the blend mode in the SVG. Highlights on black paper can disappear in Auto PDF export. |
 | Tape visibility/reveal | Saved note preference and per-stroke reveal flag retained | Native presentation controls and destination attenuation remain unsupported. |
 
 ## Output and verification
@@ -160,7 +180,7 @@ extending its guarantees.
 | --- | --- | --- |
 | SVG preview/export | Typed Rust elements, validated numeric/path values, escaped content, vector ink, bounded texture images and embedded fonts | Supported geometry and text transport do not imply complete native appearance. |
 | Replay | Reveals vector paths and textured marks at saved sample boundaries. Completed textures share the preview image. | [Texture replay](web-debugger.md) can group or skip intermediate frames to bound work. Prepared stroke metadata gives nominal widths and bounds. It omits paint effects and does not track remaining page budgets. Live prediction and complete layer state remain unsupported. |
-| Document PDF | Shared scene plus retained selected fonts/glyphs/XY, vector masks/shadings/clips and selectable logical source with authoritative outer PDF text replacements; embedded image resolver/constructor rejections become export errors | Inherits rendering gaps; source images remain images; deferred image decoding and universal PDF accessibility are not certified. |
+| Document PDF | Retains selected fonts, positioned glyphs, selectable source text, bitmap ink layers, vector masks, shadings and clips. Failures resolving or constructing embedded images stop export. | Source images remain images. Deferred image decoding and universal PDF accessibility are unverified. |
 | Arbitrary SVG to PDF | Compatibility conversion through the SVG importer | Can reshape text and rasterize imported filter effects; lacks the document exporter's private retained-glyph guarantee. |
 
 Arbitrary SVG radial gradients with `repeat` or `reflect` are not preserved in PDF: the converter passes the spread method to Krilla 0.8.2, whose radial shading ignores it and uses `/Extend [true true]` (padding). Exploratory synthetic controls compared resvg output with the same SVG inputs converted through the public SVG-to-PDF route and rendered by MuPDF and PDFium; both PDF readers showed mismatches. These controls do not establish native parity. This is separate from the saved Fountain pad-gradient soft-mask loss.

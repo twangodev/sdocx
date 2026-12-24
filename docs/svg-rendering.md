@@ -44,6 +44,8 @@ export uses Darken on both backgrounds, as in Samsung's Standard export.
 
 Preview and replay retain individual stroke nodes. In a full-page document
 PDF, supported handwriting can share a transparent image in each paint pass.
+Simple outlines can join handwriting in the base image. Other shapes keep
+their vector geometry and split the image at their position in drawing order.
 The PDF renderer registers these images and scales both edges to the displayed
 paper before computing their width and height. This preserves the sampling
 grid on rotated or resized PDF paper. Ordinary embedded images keep their
