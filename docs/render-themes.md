@@ -43,19 +43,18 @@ colors still receive readable defaults.
 
 ## Highlighters and thumbnails
 
-Top-layer highlighters use one vector Darken batch on light paper and Lighten
-on dark paper. The dark-paper rule preserves light ink and keeps colored marks
-visible on black. Rust pixel tests cover normal/replay equality, and PDF tests
-verify a Lighten blend state without image objects.
+Auto document PDF export uses Darken for the top highlighter layer, including
+on stored black paper. Both Samsung Standard PDF writers select that mode.
+Full-page export can combine supported highlights into a transparent image
+and apply the blend mode once to the finished layer.
 
-The native page-capture path selects Lighten when the converted background is dark and the page has
-no PDF background; otherwise capture selects Darken. The native shader maps
-those modes to component-wise maximum and minimum. This establishes mode
-selection and blend math, without captured appearance, sampling or edge-coverage
-parity. The SDK shares its background-based blend policy across SVG, replay and
-vector PDF. Samsung's separate
-Standard list-page PDF path
-always selects Darken for its highlighter batch, including on dark paper.
+SVG preview, replay and explicit color overrides use Darken on light paper
+and Lighten on dark paper. Lighten preserves white ink and keeps colored
+marks visible on black. Converting an existing SVG to PDF preserves its
+authored blend mode. Samsung's page capture uses Lighten when the converted
+background is dark and the page has no PDF background. It uses Darken
+otherwise. The native shader takes the component-wise maximum for Lighten
+and minimum for Darken.
 
 Library import and regeneration both render the first page in Auto mode,
 independent of the viewer selection. Catalog version 2 invalidates old thumbnail
@@ -73,10 +72,9 @@ Native evidence limits:
 - Per-object selection: the native conversion primitive is verified, but the
   renderer's contrast guard and canonical paper aliases are explicit export
   policies rather than verified Samsung selection rules.
-- Dark-paper highlighter blending: native capture mode selection and shader math
-  are statically traced, but resulting Samsung pixels remain unverified. The
-  SDK's dark-paper vector PDF uses Lighten, differing from Standard list-page
-  PDF's unconditional Darken.
+- The native dark-paper blend selection is traced in both PDF writers.
+  The worksheet has light paper, so the appearance on dark paper still needs
+  a paired sample. A highlight over pure black can disappear with Darken.
 - Hyperlink palette: native `DarkColorTheme::GetColor(0xff0054ff)` returns the same
   blue (included in the checked fixture). That color is therefore preserved and
   can remain low contrast on dark paper. A separate native link/palette rule has
