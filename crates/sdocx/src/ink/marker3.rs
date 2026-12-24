@@ -105,7 +105,6 @@ pub(crate) fn prepare_page_stroke(
     let ink = sample_page_ink(stroke)?;
     let properties = &stroke.rendering.as_ref()?.properties;
     let (width, color, support) = if properties.stylus_channels {
-        // The stylus geometry is fitted to the exported worksheet.
         (
             ink.diameter,
             theme.stroke_foreground(stroke, ink.argb),
@@ -138,7 +137,11 @@ fn sample_page_ink(stroke: &Stroke) -> Option<PageInk> {
     let rendering = input.rendering;
     let properties = &rendering.properties;
     let style = &rendering.style;
-    let argb = style.color_argb?;
+    let argb = if properties.stylus_channels {
+        style.color_argb.unwrap_or(0xff00_0000)
+    } else {
+        style.color_argb?
+    };
     if (rendering.tool_type_raw == 1
         && !style
             .pen_size
@@ -194,6 +197,7 @@ struct MarkerInput<'a> {
     diameter: f32,
     tolerance: f32,
     travel: f64,
+    is_shape: bool,
 }
 
 impl<'a> MarkerInput<'a> {
@@ -239,12 +243,12 @@ impl<'a> MarkerInput<'a> {
             diameter: saved_size.trunc(),
             tolerance: reject_below,
             travel: total,
+            is_shape: rendering.is_shape(),
         })
     }
 
     fn centerline(&self) -> PreparedGeometry<'static> {
         let samples = &self.stroke.points;
-        let is_shape = self.rendering.is_shape();
         let mut previous = samples[0];
         // A repeated first point paints the initial round cap in replay.
         let mut points = Vec::with_capacity(samples.len() + 1);
@@ -253,7 +257,8 @@ impl<'a> MarkerInput<'a> {
         for (index, &next) in samples.iter().enumerate().skip(1) {
             if index + 1 == samples.len() {
                 points.push(next);
-            } else if is_shape || P::from(next).sub(P::from(previous)).len() >= self.tolerance {
+            } else if self.is_shape || P::from(next).sub(P::from(previous)).len() >= self.tolerance
+            {
                 // The straight tool advances to the midpoint on each event.
                 // Sparse freehand lines keep the saved turns.
                 points.push(if self.rendering.tool_type_raw == 0 {
@@ -306,12 +311,10 @@ impl<'a> MarkerInput<'a> {
             let next = P::from(*point);
             let last = i + 1 == stroke.points.len();
             let distance = next.sub(previous).len();
-            let draw = if distance < reject_below {
-                false
-            } else if last {
-                // The captured endPen route samples the terminal segment even
-                // when the tool-one alternation would skip a movement event.
+            let draw = if last || self.is_shape {
                 true
+            } else if distance < reject_below {
+                false
             } else if rendering.tool_type_raw == 1 && distance < ALTERNATE_BELOW {
                 let old = alternate;
                 alternate = !alternate;
@@ -531,6 +534,20 @@ mod tests {
     }
 
     #[test]
+    fn omitted_stylus_color_keeps_the_round_tip_and_defaults_to_black() {
+        let mut swipe = stylus_stroke(TURN, 8., 2);
+        swipe.pressures = vec![0.1, 0.8, 0.2];
+        swipe.rendering.as_mut().unwrap().style.color_argb = None;
+        let paint = crate::prepare_stroke_for_page(&swipe, false);
+        assert_eq!(paint.color, "#000000");
+        assert_eq!(paint.opacity, 1.);
+        assert_eq!(paint.dot_radii.unwrap(), vec![4.; 25]);
+
+        swipe.rendering.as_mut().unwrap().style.color_argb = Some(0);
+        assert_eq!(crate::prepare_stroke_for_page(&swipe, false).opacity, 0.);
+    }
+
+    #[test]
     fn straight_stylus_geometry_grows_with_events_and_retains_the_first_cap() {
         for distance in [12., 1_000., 65_000.] {
             let source = stylus_stroke(&[[10., 20.], [10. + distance, 20.]], 18., 0);
@@ -673,6 +690,54 @@ mod tests {
         line.timestamps.clear();
         assert!(sample_page_ink(&line).is_none());
         assert!(sample_page_ink(&page_stroke(TURN, 8., 0)).is_none());
+    }
+
+    #[test]
+    fn saved_shapes_bypass_movement_tolerance_and_finger_alternation() {
+        use crate::ink::test_strokes::shape_metadata;
+
+        let points = [[0., 0.], [2., 0.], [8., 0.]];
+        for tool in [0, 1, 2] {
+            let mut shape = if tool == 1 {
+                page_stroke(&points, 8., tool)
+            } else {
+                stylus_stroke(&points, 8., tool)
+            };
+            let rendering = shape.rendering.as_mut().unwrap();
+            rendering.style.initial_tolerance = Some(3.);
+            rendering.metadata = Some(shape_metadata(shape.bbox));
+            let paint = crate::prepare_stroke_for_page(&shape, false);
+            if tool == 0 {
+                assert_eq!(paint.sample_ends.unwrap(), [2, 3, 4]);
+                assert_eq!(paint.points[2].x, 1.);
+            } else {
+                assert_eq!(paint.sample_ends.unwrap(), [1, 2, 10]);
+            }
+        }
+    }
+
+    #[test]
+    fn pen_lift_finishes_the_curve_even_below_the_movement_tolerance() {
+        let swipe = stylus_stroke(&[[0., 0.], [10., 0.], [10., 0.]], 8., 2);
+        let paint = crate::prepare_stroke_for_page(&swipe, false);
+        assert_eq!(paint.sample_ends.unwrap(), [1, 6, 12]);
+        let tail = paint.points[6..]
+            .iter()
+            .map(|p| (p.x as f32).to_bits())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            tail,
+            [
+                0x40c7d232, 0x40e9f420, 0x410332e6, 0x411332ff, 0x41200000, 0x41200000
+            ]
+        );
+
+        for tool in [1, 2] {
+            let tap = page_stroke(&[[0., 0.], [1.5, 0.]], 8., tool);
+            let paint = crate::prepare_stroke_for_page(&tap, false);
+            assert_eq!(paint.sample_ends.unwrap(), [1, 3]);
+            assert_eq!((paint.points[1].x as f32).to_bits(), 0x3f2aaaa3);
+        }
     }
 
     #[test]
