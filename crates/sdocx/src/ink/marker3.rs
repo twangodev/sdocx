@@ -200,8 +200,8 @@ impl<'a> MarkerInput<'a> {
         }
 
         Some(Self {
-            stroke: stroke,
-            rendering: rendering,
+            stroke,
+            rendering,
             diameter: saved_size.trunc(),
             tolerance: reject_below,
             travel: total,
