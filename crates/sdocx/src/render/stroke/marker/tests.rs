@@ -15,8 +15,7 @@ fn straight_marker3_reveals_a_single_translucent_line_from_the_first_cap() {
     saved.advanced_settings = Some("5;".into());
     saved.properties.top_layer_pen = true;
     saved.tool_type_raw = 0;
-    saved.style.color_argb = Some(0x8000_0000);
-    stroke.color = Some(Color { r: 0, g: 0, b: 0 });
+    saved.style.color_argb = Some(0x8000_00ff);
     stroke.pressures.fill(0.5);
     let geometry = crate::prepare_stroke_for_page(&stroke, false);
     let initial_points = geometry.sample_ends.unwrap()[0];
@@ -28,6 +27,7 @@ fn straight_marker3_reveals_a_single_translucent_line_from_the_first_cap() {
         .descendants()
         .find(|n| n.has_tag_name("polyline"))
         .unwrap();
+    assert_eq!(line.attribute("stroke"), Some("#0000ff"));
     let points = line.attribute("points").unwrap();
     let cutoffs = line.attribute("data-replay-lengths").unwrap();
     let end: usize = cutoffs

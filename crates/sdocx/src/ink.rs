@@ -442,6 +442,12 @@ fn prepare_stroke_inner<'a>(
     context: Option<InkRenderContext>,
     fountain_mode: fountain::Preparation<'_>,
 ) -> PreparedStroke<'a> {
+    if context.is_some()
+        && let Some(marker) =
+            marker3::prepare_page_stroke(stroke, crate::RenderTheme::for_canvas(dark_mode))
+    {
+        return marker;
+    }
     let paint = stroke_paint(stroke, dark_mode);
     let rendering = stroke.rendering.as_ref();
     let mut presentation = StrokePresentation {
@@ -502,15 +508,6 @@ fn prepare_stroke_inner<'a>(
             sample_ends: ink.sample_ends,
             radii: ink.radii,
         }
-    } else if let Some(ink) = context.and_then(|_| marker3::prepare_for_page(stroke)) {
-        presentation.opacity = ink.opacity;
-        // The stylus tip is fitted to the exported worksheet. Only the
-        // original non-stylus records have native geometry controls.
-        if let Some(width) = ink.stylus_width {
-            presentation.width = width;
-            presentation.support = InkSupport::Approximate;
-        }
-        ink.geometry
     } else if let Some(ink) = marker4::prepare(stroke) {
         presentation.opacity = ink.opacity;
         presentation.support = InkSupport::Approximate;

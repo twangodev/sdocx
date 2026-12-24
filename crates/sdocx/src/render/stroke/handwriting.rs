@@ -2,7 +2,7 @@
 //! profiles have already had the opportunity to handle the stroke.
 
 use super::{StrokeDispatch, StrokeRequest, pen, tape, textured::TexturePlan};
-use crate::ink::{brushpen, handwriting::SavedStylus, pencil2};
+use crate::ink::{brushpen, handwriting::SavedStylus, marker3, pencil2};
 use crate::render::{RenderTheme, vector::Scene};
 use crate::{PreparedStroke, Stroke};
 
@@ -33,9 +33,9 @@ impl<'a> HandwritingPlan<'a> {
             }
             // Marker3 shares its geometry and opacity rules with the
             // canonical sampler. Explicit scale profiles are non-stylus only.
-            ("Marker3", "5;") if saved.properties.stylus_channels => Some(Self::Marker(
-                super::prepare_context_stroke_with_theme(stroke, theme),
-            )),
+            ("Marker3", "5;") if saved.properties.stylus_channels => {
+                marker3::prepare_page_stroke(stroke, theme).map(Self::Marker)
+            }
             ("TapePen", "1;") => tape::TapePlan::prepare(stroke).map(Self::Tape),
             _ => None,
         }

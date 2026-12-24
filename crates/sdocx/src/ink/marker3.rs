@@ -1,8 +1,8 @@
 //! Saved Marker3 V5 centerline stamps, measured against the pinned native
 //! ObjectStroke redraw. The mask and composite shaders remain separate.
-use super::PreparedGeometry;
 use super::path::{P, Quad};
-use crate::{Point, Stroke, StrokeRendering};
+use super::{InkSupport, PreparedGeometry, PreparedStroke, StrokePresentation};
+use crate::{Point, RenderTheme, Stroke, StrokeRendering};
 
 const PEN: &str = "com.samsung.android.sdk.pen.pen.preload.Marker3";
 const STRAIGHT_PEN: &str = "com.samsung.android.sdk.pen.pen.preload.StraightMarker";
@@ -12,10 +12,10 @@ const MAX_INPUT_SAMPLES: usize = 100_000;
 const MAX_STAMPS_PER_STROKE: usize = 65_536;
 const MAX_STYLUS_STAMPS_PER_SAMPLE: usize = 8;
 
-pub(super) struct PageInk {
-    pub geometry: PreparedGeometry<'static>,
-    pub stylus_width: Option<f64>,
-    pub opacity: f64,
+struct PageInk {
+    geometry: PreparedGeometry<'static>,
+    diameter: f64,
+    argb: u32,
 }
 
 pub(crate) struct DiskStamps {
@@ -96,8 +96,44 @@ fn is_straight_swipe(points: &[Point]) -> bool {
         })
 }
 
+/// Prepare the constant tip and its paint together. The stylus profile uses
+/// the saved diameter and RGB even when an SDK caller omits the color override.
+pub(crate) fn prepare_page_stroke(
+    stroke: &Stroke,
+    theme: RenderTheme,
+) -> Option<PreparedStroke<'static>> {
+    let ink = sample_page_ink(stroke)?;
+    let properties = &stroke.rendering.as_ref()?.properties;
+    let (width, color, support) = if properties.stylus_channels {
+        // The stylus geometry is fitted to the exported worksheet.
+        (
+            ink.diameter,
+            theme.stroke_foreground(stroke, ink.argb),
+            InkSupport::Approximate,
+        )
+    } else {
+        // Native non-stylus controls carry the actual radius on each disk.
+        (
+            super::normalized_stroke_width(stroke.pen_width),
+            theme.foreground(super::stroke_source_color(stroke)),
+            InkSupport::Reconstructed,
+        )
+    };
+    let mut paint = ink.geometry.into_prepared(StrokePresentation {
+        width,
+        color,
+        opacity: f64::from((ink.argb >> 24) as f32 / 255.0),
+        bounds: None,
+        top_layer: properties.top_layer_pen,
+        profile: super::stroke_profile_name(stroke),
+        support,
+    });
+    paint.bounds = super::point_bounds(&paint);
+    Some(paint)
+}
+
 /// Saved V5 source geometry admitted for canonical-page rendering only.
-pub(super) fn prepare_for_page(stroke: &Stroke) -> Option<PageInk> {
+fn sample_page_ink(stroke: &Stroke) -> Option<PageInk> {
     let input = MarkerInput::new(stroke)?;
     let rendering = input.rendering;
     let properties = &rendering.properties;
@@ -137,10 +173,8 @@ pub(super) fn prepare_for_page(stroke: &Stroke) -> Option<PageInk> {
     };
     Some(PageInk {
         geometry,
-        stylus_width: properties
-            .stylus_channels
-            .then_some(f64::from(input.diameter)),
-        opacity: f64::from((argb >> 24) as f32 / 255.0),
+        diameter: f64::from(input.diameter),
+        argb,
     })
 }
 
@@ -406,7 +440,7 @@ mod tests {
         for &(reason, edit) in edits {
             let mut rejected = source.clone();
             edit(rejected.rendering.as_mut().unwrap());
-            assert!(prepare_for_page(&rejected).is_none(), "{reason}");
+            assert!(sample_page_ink(&rejected).is_none(), "{reason}");
         }
     }
 
@@ -530,10 +564,10 @@ mod tests {
             assert!(paint.opacity < 0.5);
             assert!(paint.sample_ends.as_ref().unwrap().is_sorted());
             line.points[3].y += 0.2;
-            assert!(prepare_for_page(&line).is_none());
+            assert!(sample_page_ink(&line).is_none());
         }
         let reversal = stylus_stroke(&[[0., 0.], [8., 0.], [6., 0.], [10., 0.]], 18., 0);
-        assert!(prepare_for_page(&reversal).is_none());
+        assert!(sample_page_ink(&reversal).is_none());
     }
 
     #[test]
@@ -557,7 +591,7 @@ mod tests {
         let mut source = stylus_stroke(TURN, 18., 2);
         let argb = 0x7312_3456;
         source.rendering.as_mut().unwrap().style.color_argb = Some(argb);
-        source.color = Some(crate::theme::argb_rgb(argb));
+        assert!(source.color.is_none());
         let page = crate::Page {
             uuid: String::new(),
             width: 100,
@@ -591,10 +625,14 @@ mod tests {
 
         let mut line = stylus_stroke(&[[0., 0.], [100., 0.]], 18., 0);
         line.rendering.as_mut().unwrap().style.color_argb = Some(argb);
-        line.color = source.color;
         let compact = crate::prepare_stroke_for_page_with_theme(&line, theme, &options);
         assert_eq!(compact.color, replay.color);
         assert!(compact.dot_radii.is_none());
+
+        line.color = Some(crate::theme::argb_rgb(0xff65_4321));
+        let custom = crate::prepare_stroke_for_page_with_theme(&line, theme, &options);
+        assert_eq!(custom.color, "#654321");
+        assert_eq!(custom.opacity, replay.opacity);
     }
 
     #[test]
@@ -621,19 +659,19 @@ mod tests {
                 ("gradient", |r| r.style.gradient_colors_argb = Some(vec![0])),
             ],
         );
-        assert!(prepare_for_page(&stylus_stroke(TURN, 0.75, 2)).is_none());
+        assert!(sample_page_ink(&stylus_stroke(TURN, 0.75, 2)).is_none());
         source.tilts[0] = f64::NAN;
-        assert!(prepare_for_page(&source).is_none());
+        assert!(sample_page_ink(&source).is_none());
         source.tilts.clear();
-        assert!(prepare_for_page(&source).is_none());
+        assert!(sample_page_ink(&source).is_none());
 
         let mut line = stylus_stroke(&[[0., 0.], [20., 0.]], 18., 0);
         line.pressures[0] = 0.1;
-        assert!(prepare_for_page(&line).is_none());
+        assert!(sample_page_ink(&line).is_none());
         line.pressures[0] = 0.5;
         line.timestamps.clear();
-        assert!(prepare_for_page(&line).is_none());
-        assert!(prepare_for_page(&page_stroke(TURN, 8., 0)).is_none());
+        assert!(sample_page_ink(&line).is_none());
+        assert!(sample_page_ink(&page_stroke(TURN, 8., 0)).is_none());
     }
 
     #[test]
@@ -649,7 +687,7 @@ mod tests {
             for tolerance in [0., 1., 2.0_f32.next_down(), 2., 2.0_f32.next_up()] {
                 source.rendering.as_mut().unwrap().style.initial_tolerance = Some(tolerance);
                 let PreparedGeometry::SampledDisks { points, .. } =
-                    prepare_for_page(&source).unwrap().geometry
+                    sample_page_ink(&source).unwrap().geometry
                 else {
                     panic!("expected disks")
                 };
@@ -664,7 +702,7 @@ mod tests {
             }
             for invalid in [-1., f32::INFINITY, f32::NAN] {
                 source.rendering.as_mut().unwrap().style.initial_tolerance = Some(invalid);
-                assert!(prepare_for_page(&source).is_none());
+                assert!(sample_page_ink(&source).is_none());
             }
         }
     }
@@ -674,10 +712,10 @@ mod tests {
         let mut finger = page_stroke(&[[0., 0.], [20., 0.]], 4., 1);
         for (size, admitted) in [(3.99, false), (4., true), (9., true), (9.01, false)] {
             finger.rendering.as_mut().unwrap().style.pen_size = Some(size);
-            assert_eq!(prepare_for_page(&finger).is_some(), admitted);
+            assert_eq!(sample_page_ink(&finger).is_some(), admitted);
         }
         let valid = page_stroke(&[[0., 0.], [20., 0.]], 8., 2);
-        assert!(prepare_for_page(&valid).is_some());
+        assert!(sample_page_ink(&valid).is_some());
         assert_rejected_rendering_edits(
             &valid,
             &[
@@ -694,7 +732,7 @@ mod tests {
 
         let mut tap = valid;
         tap.points.truncate(1);
-        assert!(prepare_for_page(&tap).is_none());
+        assert!(sample_page_ink(&tap).is_none());
     }
 
     #[cfg(feature = "serde")]
@@ -705,13 +743,13 @@ mod tests {
         assert_eq!(ink.sample_ends, [1, 2]);
         assert_eq!(ink.points, [Point { x: 3., y: 4. }; 2]);
         assert_eq!(ink.radii, [2.5, 2.5]);
-        assert!(prepare_for_page(&source).is_none());
+        assert!(sample_page_ink(&source).is_none());
     }
 
     #[test]
     fn canonical_page_sampler_stops_at_output_stamp_budget() {
         let source = page_stroke(&[[0., 0.], [70_000., 0.]], 8., 2);
-        assert!(prepare_for_page(&source).is_none());
+        assert!(sample_page_ink(&source).is_none());
     }
 
     #[test]
@@ -721,7 +759,7 @@ mod tests {
         for (size, radius) in [(0.4, 0.), (1., 1.), (1.9, 1.), (2., 1.5), (8., 4.5)] {
             source.rendering.as_mut().unwrap().style.pen_size = Some(size);
             let PreparedGeometry::SampledDisks { radii, .. } =
-                prepare_for_page(&source).unwrap().geometry
+                sample_page_ink(&source).unwrap().geometry
             else {
                 panic!("expected disks")
             };
@@ -730,7 +768,7 @@ mod tests {
         }
         for size in [None, Some(f32::NAN), Some(-1.), Some(801.)] {
             source.rendering.as_mut().unwrap().style.pen_size = size;
-            assert!(prepare_for_page(&source).is_none());
+            assert!(sample_page_ink(&source).is_none());
         }
     }
 
@@ -742,7 +780,7 @@ mod tests {
             for setting in ["", "5;"] {
                 stroke.rendering.as_mut().unwrap().advanced_settings = Some(setting.into());
                 let PreparedGeometry::SampledDisks { radii, .. } =
-                    prepare_for_page(&stroke).unwrap().geometry
+                    sample_page_ink(&stroke).unwrap().geometry
                 else {
                     panic!("expected disks")
                 };
