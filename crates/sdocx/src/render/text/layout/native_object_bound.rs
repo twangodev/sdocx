@@ -24,10 +24,9 @@ impl NativeObjectEntryBounds {
     }
 
     pub fn supports_callback_bands(self, callback_top: f32, bands: &[&crate::BoundingBox]) -> bool {
-        self.page_obstacles.map_or_else(
-            || bands.is_empty(),
-            |page| page.matches_callback_bands(callback_top, bands),
-        )
+        self.page_obstacles.map_or(bands.is_empty(), |page| {
+            page.matches_callback_bands(callback_top, bands)
+        })
     }
 }
 
@@ -84,13 +83,10 @@ pub(super) fn native_object_entry_bounds(
         return None;
     }
     let callback_bands = renderer.table_split_rects(span.layout_constraint, 0.0);
-    if page_obstacles.map_or_else(
-        || !callback_bands.is_empty(),
-        |page| {
-            span.layout_constraint != ObjectSpanLayoutConstraint::OverPages
-                || !page.matches_callback_bands(0.0, &callback_bands.iter().collect::<Vec<_>>())
-        },
-    ) {
+    if page_obstacles.map_or(!callback_bands.is_empty(), |page| {
+        span.layout_constraint != ObjectSpanLayoutConstraint::OverPages
+            || !page.matches_callback_bands(0.0, &callback_bands.iter().collect::<Vec<_>>())
+    }) {
         return None;
     }
     let Some(RichTextObjectContent::Table(table)) = span.content.as_ref() else {
