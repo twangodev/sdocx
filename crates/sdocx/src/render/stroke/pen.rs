@@ -8,6 +8,7 @@ use crate::render::RenderTheme;
 use crate::render::vector::{self, LineCap, LineJoin, Paint, Scene, Styled};
 use crate::{BoundingBox, PreparedStroke};
 
+const STAMP_SPACING: f32 = 1.;
 const MAX_STAMPS: usize = 32_768;
 const MAX_STAMPS_PER_SAMPLE: usize = 8;
 const MIN_DASH_STAMP_BUDGET: usize = 64;
@@ -126,13 +127,17 @@ pub(super) fn prepare(saved: SavedStylus<'_>, theme: RenderTheme) -> Option<PenP
     );
     paint.width = f64::from(size);
     let source_budget = (count * MAX_STAMPS_PER_SAMPLE).min(MAX_STAMPS);
-    let stamp_budget = match dash {
-        Some(_) => Some(source_budget.max(MIN_DASH_STAMP_BUDGET)),
-        None if saved.fixed_width.is_none() && length < source_budget as f64 => Some(source_budget),
-        None => None,
+    let may_be_tap = length < f64::from(saved.tolerance.max(2. * STAMP_SPACING));
+    let stamp_budget = if size >= 1. && dash.is_some() {
+        Some(source_budget.max(MIN_DASH_STAMP_BUDGET))
+    } else if size >= 1. && saved.fixed_width.is_none() && length < source_budget as f64 {
+        Some(source_budget)
+    } else if may_be_tap {
+        Some(1)
+    } else {
+        None
     };
-    if size >= 1.
-        && let Some(limit) = stamp_budget
+    if let Some(limit) = stamp_budget
         && let Some(disks) = sampled_disks(&saved, dash, limit)
     {
         paint.replace_geometry(disks);
@@ -182,12 +187,12 @@ fn sample(
             rainbow: None,
             size: stroke.pen_width,
             curve_enabled: true,
-            is_shape: false,
+            is_shape: stroke.rendering.as_ref()?.is_shape(),
             fixed_width: saved.fixed_width,
             dash,
             runtime: inkpen2::Runtime {
                 inverse_scale: [1., 1.],
-                spacing: 1.,
+                spacing: STAMP_SPACING,
                 tolerance: saved.tolerance,
                 tool_threshold: 20.,
                 resolution_min: REFERENCE_SHORT_SIDE,
@@ -210,7 +215,7 @@ fn sampled_disks<'a>(
     let full_extent = stroke.pen_width * 0.5 + ANTIALIAS_FRINGE;
     let full_width =
         |&[_, _, extent, _, _, coverage, ..]: &[f32; 9]| coverage == 1. && extent == full_extent;
-    if dash.is_none() && output.vertices.iter().all(full_width) {
+    if dash.is_none() && output.vertices.len() > 1 && output.vertices.iter().all(full_width) {
         return None;
     }
     let mut sample_ends = output.sample_ends;
@@ -240,7 +245,7 @@ fn sampled_disks<'a>(
 mod tests {
     use super::*;
     use crate::InkSupport;
-    use crate::ink::test_strokes::{saved_pen, stylus_sweep};
+    use crate::ink::test_strokes::{saved_pen, shape_metadata, stylus_sweep};
     use crate::render::tests::render_objects;
     use crate::render::{
         RenderOptions, prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
@@ -345,6 +350,34 @@ mod tests {
     }
 
     #[test]
+    fn only_fixed_width_pen_shapes_keep_moves_below_tolerance() {
+        for line in [0, 1, 2] {
+            for (fixed_width, shape, expected_x) in [
+                (false, false, 10.),
+                (false, true, 10.),
+                (true, false, 10.),
+                (true, true, 11.5),
+            ] {
+                let mut stroke = saved_pen(line);
+                stroke.points[1].x = 11.5;
+                stroke.timestamps[1] = 104;
+                let saved = stroke.rendering.as_mut().unwrap();
+                saved.properties.fixed_width = fixed_width;
+                saved.style.initial_tolerance = Some(2.);
+                saved.style.size_level = Some(21);
+                if shape {
+                    saved.metadata = Some(shape_metadata(stroke.bbox));
+                }
+                let paint = prepare_stroke_for_page(&stroke, false);
+                let expected_radius = if fixed_width { 2. } else { 0.909_090_9_f32 };
+                assert_eq!(paint.sample_ends.unwrap(), [0, 1]);
+                assert_eq!(paint.dot_radii.unwrap(), [f64::from(expected_radius)]);
+                assert_eq!(paint.points[0].x, expected_x);
+            }
+        }
+    }
+
+    #[test]
     fn closed_pen_lines_keep_their_intermediate_points() {
         let mut stroke = saved_pen(2);
         stroke.points.push(stroke.points[0]);
@@ -430,18 +463,30 @@ mod tests {
     #[test]
     fn subpixel_pen_taps_recover_the_tip_width_from_coverage() {
         for line in [0, 1, 2] {
-            for (fixed_width, expected_radius) in [(false, 0.227_272_72_f32), (true, 0.5)] {
+            for (size, fixed_width, expected_radius) in [
+                (0.4, false, 0.1_f32),
+                (0.4, true, 0.2),
+                (0.85, false, 0.193_181_81),
+                (0.85, true, 0.425),
+                (1., false, 0.227_272_72),
+                (1., true, 0.5),
+            ] {
                 let mut stroke = saved_pen(line);
-                stroke.points[1] = stroke.points[0];
-                stroke.pen_width = 1.;
+                stroke.pen_width = size;
+                stroke.timestamps[1] = 104;
                 let saved = stroke.rendering.as_mut().unwrap();
-                saved.style.pen_size = Some(1.);
-                saved.style.fixed_width = Some(1.);
+                saved.style.pen_size = Some(size);
+                saved.style.fixed_width = Some(size);
+                saved.style.size_level = Some(30);
                 saved.properties.fixed_width = fixed_width;
 
-                let paint = prepare_stroke_for_page(&stroke, false);
-                assert_eq!(paint.dot_radii.unwrap(), [f64::from(expected_radius)]);
-                assert_eq!(paint.sample_ends.unwrap(), [0, 1]);
+                for end_x in [10., 10.1] {
+                    stroke.points[1].x = end_x;
+                    let paint = prepare_stroke_for_page(&stroke, false);
+                    assert_eq!(paint.points.as_ref(), &stroke.points[..1]);
+                    assert_eq!(paint.dot_radii.unwrap(), [f64::from(expected_radius)]);
+                    assert_eq!(paint.sample_ends.unwrap(), [0, 1]);
+                }
             }
         }
     }

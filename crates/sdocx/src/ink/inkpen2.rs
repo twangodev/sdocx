@@ -313,27 +313,28 @@ impl<'a> Core<'a> {
         } else {
             n
         };
+        let fixed_width_shape = self.input.is_shape && self.input.fixed_width.is_some();
         for i in 1..movement_end {
             let p = self.input.points[i];
             let dx = p.x - self.control.x;
             let dy = p.y - self.control.y;
             let distance = dx.mul_add(dx, dy * dy).sqrt();
-            if distance < self.input.runtime.tolerance {
+            if !fixed_width_shape && distance < self.input.runtime.tolerance {
                 self.output.sample_ends.push(self.output.vertices.len());
                 continue;
             }
             let time = i64::from(self.input.times[i]);
             let tool = self.input.tools[i];
-            if tool == 1 && distance < self.input.runtime.tool_threshold {
-                if self.alternation {
-                    self.alternation = false;
-                    self.output.sample_ends.push(self.output.vertices.len());
-                    continue;
-                }
-                self.alternation = true;
-            } else {
-                self.alternation = true;
+            if !fixed_width_shape
+                && tool == 1
+                && distance < self.input.runtime.tool_threshold
+                && self.alternation
+            {
+                self.alternation = false;
+                self.output.sample_ends.push(self.output.vertices.len());
+                continue;
             }
+            self.alternation = true;
             let path = if self.input.curve_enabled {
                 let mid = self.control.mid(p);
                 Path::Quad(Quad::new(self.last, self.control, mid))
@@ -468,7 +469,7 @@ fn redraw_with_callback(
 ) -> Option<Output> {
     let n = input.points.len();
     let rt = input.runtime;
-    if input.is_shape
+    if (callback_version == RtvCallbackVersion::V1 && input.is_shape)
         || n == 0
         || n > MAX_POINTS
         || max_emissions == 0
@@ -730,35 +731,25 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unmodeled_shape_mode() {
-        let point = [P { x: 0., y: 0. }];
-        let time = [0];
-        let tool = [2];
-        let pressure = [0.5];
-        assert!(
-            redraw(Input {
-                points: &point,
-                times: &time,
-                tools: &tool,
-                pressures: &pressure,
-                rgb: [0; 3],
-                rainbow: None,
-                size: 4.,
-                curve_enabled: false,
-                is_shape: true,
-                fixed_width: None,
-                dash: None,
-                runtime: Runtime {
-                    inverse_scale: [1., 1.],
-                    spacing: 1.,
-                    tolerance: 2.,
-                    tool_threshold: 20.,
-                    resolution_min: 1440,
-                    initial_alternation: false,
-                    initial_time: 0,
-                },
-            })
-            .is_none()
+    fn v1_still_rejects_saved_shapes() {
+        let mut input = saved_input(&BEND, &BEND_TIMES, &[2; 4], &BEND_PRESSURES, [0; 3], None);
+        input.is_shape = true;
+        assert!(super::redraw_v1_bounded(input, 64).is_none());
+    }
+
+    #[test]
+    fn v9_only_fixed_width_shapes_bypass_finger_alternation() {
+        let mut input = saved_input(&BEND, &BEND_TIMES, &[1; 4], &BEND_PRESSURES, [0; 3], None);
+        input.is_shape = true;
+        let variable = redraw(input).unwrap();
+        assert_eq!(variable.sample_ends[..3], [0, 4, 4]);
+
+        input.fixed_width = Some(4.);
+        let fixed = redraw(input).unwrap();
+        assert_eq!(fixed.sample_ends[..3], [0, 4, 12]);
+        assert_eq!(
+            vertex_hash(&fixed, 9),
+            "fb355d6e56d78db1396421fd5522a50a45f9472a27cf421bce93202a8bae135f"
         );
     }
 
