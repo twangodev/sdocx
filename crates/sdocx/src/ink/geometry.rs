@@ -1,7 +1,7 @@
 use super::{
     InkSupport, OrderedDiskReplay, PreparedInkPen2V9, PreparedStroke, RectStamp, fountain,
 };
-use crate::{BoundingBox, Point};
+use crate::{BoundingBox, Point, Stroke};
 use std::borrow::Cow;
 
 /// Geometry produced by one preparation route. Only the public stroke and wire
@@ -186,6 +186,27 @@ impl<'a> PreparedGeometry<'a> {
 }
 
 impl<'a> PreparedStroke<'a> {
+    /// Nominal geometry for saved tools that supply their own width and
+    /// bounds. Their pressure response belongs to the tool's sampler.
+    pub(crate) fn saved_polyline(stroke: &'a Stroke, color: String, bounds: BoundingBox) -> Self {
+        PreparedGeometry::OriginalPolyline {
+            points: &stroke.points,
+            segment_widths: None,
+        }
+        .into_prepared(StrokePresentation {
+            width: f64::from(stroke.pen_width),
+            bounds: Some(bounds),
+            color,
+            opacity: 1.,
+            top_layer: stroke
+                .rendering
+                .as_ref()
+                .is_some_and(|r| r.properties.top_layer_pen),
+            profile: super::stroke_profile_name(stroke),
+            support: InkSupport::Approximate,
+        })
+    }
+
     pub(crate) fn empty_saved(sample_count: usize, width: f64, color: String) -> Self {
         // Owned empty points serialize as [] so replay cannot reuse a source singleton.
         PreparedGeometry::SampledPolyline {

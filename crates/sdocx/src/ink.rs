@@ -420,6 +420,20 @@ pub(crate) fn fountain_v16_inverse_scale(output_scale: f32) -> Option<f32> {
     fountain::inverse_scale(output_scale)
 }
 
+pub(crate) fn saved_pen_name(stroke: &Stroke) -> Option<&str> {
+    let name = stroke.rendering.as_ref()?.pen_name.as_deref()?;
+    name.strip_prefix("com.samsung.android.sdk.pen.pen.preload.")
+        .or_else(|| (name == "Eraser").then_some("Eraser"))
+}
+
+fn stroke_profile_name(stroke: &Stroke) -> Option<&'static str> {
+    let name = saved_pen_name(stroke)?;
+    PEN_PROFILES
+        .iter()
+        .find(|profile| profile.name == name)
+        .map(|profile| profile.name)
+}
+
 fn prepare_stroke_inner<'a>(
     stroke: &'a Stroke,
     dark_mode: bool,
@@ -428,20 +442,13 @@ fn prepare_stroke_inner<'a>(
 ) -> PreparedStroke<'a> {
     let paint = stroke_paint(stroke, dark_mode);
     let rendering = stroke.rendering.as_ref();
-    let profile = rendering
-        .and_then(|r| r.pen_name.as_deref())
-        .and_then(|name| {
-            name.strip_prefix("com.samsung.android.sdk.pen.pen.preload.")
-                .or_else(|| (name == "Eraser").then_some("Eraser"))
-        })
-        .and_then(|name| PEN_PROFILES.iter().find(|p| p.name == name));
     let mut presentation = StrokePresentation {
         width: paint.width,
         bounds: None,
         color: paint.color,
         opacity: 1.0,
         top_layer: rendering.is_some_and(|r| r.properties.top_layer_pen),
-        profile: profile.map(|p| p.name),
+        profile: stroke_profile_name(stroke),
         support: InkSupport::Reconstructed,
     };
 

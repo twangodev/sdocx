@@ -16,10 +16,7 @@ pub(super) enum HandwritingPlan<'a> {
 impl<'a> HandwritingPlan<'a> {
     pub(super) fn prepare(stroke: &'a Stroke, theme: RenderTheme) -> Option<Self> {
         let saved = stroke.rendering.as_ref()?;
-        let class = saved
-            .pen_name
-            .as_deref()?
-            .strip_prefix("com.samsung.android.sdk.pen.pen.preload.")?;
+        let class = crate::ink::saved_pen_name(stroke)?;
         let settings = saved.advanced_settings.as_deref()?;
         let stylus = || SavedStylus::from_stroke(stroke);
         // Class and version form a pair. Unknown combinations fall through

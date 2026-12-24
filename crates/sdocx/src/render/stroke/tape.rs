@@ -38,17 +38,11 @@ impl<'a> TapePlan<'a> {
     }
 
     fn paint(&self, theme: RenderTheme) -> PreparedStroke<'a> {
-        let mut paint = super::prepare_context_stroke_with_theme(self.stroke, theme);
-        paint.width = f64::from(self.stroke.pen_width);
-        paint.segment_widths = None;
-        paint.bounds = Some(match &self.fill {
-            TapeFill::Solid(bounds) => *bounds,
-            TapeFill::Crosses(strip) => {
-                paint.color = pattern::FIELD_COLOR.into();
-                strip.bounds
-            }
-        });
-        paint
+        let (color, bounds) = match &self.fill {
+            TapeFill::Solid(bounds) => (theme.foreground(self.stroke.color), *bounds),
+            TapeFill::Crosses(strip) => (pattern::FIELD_COLOR.into(), strip.bounds),
+        };
+        PreparedStroke::saved_polyline(self.stroke, color, bounds)
     }
 
     pub(super) fn render(&self, svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {

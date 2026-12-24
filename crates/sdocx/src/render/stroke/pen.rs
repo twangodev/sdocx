@@ -110,17 +110,18 @@ pub(super) fn prepare(saved: SavedStylus<'_>, theme: RenderTheme) -> Option<PenP
     }
     // The saved diameter is also the fallback for very sparse samples or
     // strokes outside the calibrated speed model. Pressure does not scale it.
-    let mut paint = super::prepare_context_stroke_with_theme(stroke, theme);
-    paint.color = theme.stroke_foreground(stroke, argb);
-    paint.width = f64::from(size);
-    paint.segment_widths = None;
-    let radius = paint.width / 2.0;
-    paint.bounds = Some(BoundingBox {
+    let radius = f64::from(size) / 2.0;
+    let painted_bounds = BoundingBox {
         x_min: bounds.x_min - radius,
         y_min: bounds.y_min - radius,
         x_max: bounds.x_max + radius,
         y_max: bounds.y_max + radius,
-    });
+    };
+    let mut paint = PreparedStroke::saved_polyline(
+        stroke,
+        theme.stroke_foreground(stroke, argb),
+        painted_bounds,
+    );
     let budget = (count * MAX_STAMPS_PER_SAMPLE).min(MAX_STAMPS);
     if !saved.fixed_width
         && size >= 2.

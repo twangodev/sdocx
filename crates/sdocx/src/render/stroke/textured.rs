@@ -327,12 +327,7 @@ impl<'a> TexturePlan<'a> {
             Self::Pencil(plan) => (plan.stroke, plan.color(), plan.bounds),
             Self::Brush(plan) => (plan.stroke, plan.color, plan.bounds),
         };
-        let mut paint = super::prepare_context_stroke_with_theme(stroke, theme);
-        paint.width = f64::from(stroke.pen_width);
-        paint.color = theme.foreground(Some(color));
-        paint.segment_widths = None;
-        paint.bounds = Some(bounds);
-        paint
+        PreparedStroke::saved_polyline(stroke, theme.foreground(Some(color)), bounds)
     }
 }
 
