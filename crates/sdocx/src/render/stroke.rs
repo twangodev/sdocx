@@ -137,6 +137,19 @@ impl StrokePass<'_> {
     }
 
     #[cfg(feature = "pdf")]
+    pub(super) fn try_paint_pdf_outline(
+        &mut self,
+        element: &crate::PageElement,
+        placement: ObjectPlacement,
+    ) -> bool {
+        placement == ObjectPlacement::Native
+            && self
+                .bitmap
+                .as_mut()
+                .is_some_and(|batch| batch.add_outline(element, self.page).is_some())
+    }
+
+    #[cfg(feature = "pdf")]
     pub(super) fn flush_pdf_ink(&mut self, svg: &mut Scene) {
         if let Some(batch) = &mut self.bitmap {
             batch.flush(svg);

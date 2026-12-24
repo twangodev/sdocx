@@ -204,6 +204,9 @@ impl PageComposition<'_> {
         let placement = placement.for_object(object);
         match object.content.leaf() {
             PageObjectContent::Stroke(stroke) => strokes.paint(svg, stroke, placement),
+            #[cfg(feature = "pdf")]
+            PageObjectContent::Element(element)
+                if strokes.try_paint_pdf_outline(element, placement) => {}
             PageObjectContent::Element(element) => {
                 #[cfg(feature = "pdf")]
                 strokes.flush_pdf_ink(svg);

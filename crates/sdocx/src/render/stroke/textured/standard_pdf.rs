@@ -1,8 +1,9 @@
 mod marker;
 mod oblique;
+mod outline;
 mod tape;
 
-use super::super::{StrokeRequest, fountain, handwriting::HandwritingPlan, pen};
+use super::super::{StrokeRenderer, StrokeRequest, fountain, handwriting::HandwritingPlan, pen};
 use super::{Coverage, MAX_STROKE_WORK, Tile, WorkBudget, coverage, crop::PixelBounds};
 use crate::ink::{
     host_raster::{AxisRect, LayerProjection},
@@ -10,7 +11,7 @@ use crate::ink::{
 };
 use crate::model::composition::RenderPass;
 use crate::render::vector::Scene;
-use crate::{Color, PageObject};
+use crate::{Color, PageElement, PageObject};
 
 pub(in crate::render::stroke) struct BitmapBatch {
     pass: RenderPass,
@@ -100,6 +101,20 @@ impl BitmapBatch {
             }
             _ => None,
         }
+    }
+
+    pub(in crate::render::stroke) fn add_outline(
+        &mut self,
+        element: &PageElement,
+        renderer: &StrokeRenderer<'_>,
+    ) -> Option<()> {
+        if self.pass != RenderPass::Base {
+            return None;
+        }
+        let page = &renderer.budgets.textures.pdf;
+        let mut budget = self.paint_budget(page)?;
+        let (color, mask) = outline::coverage(element, self.frame, &mut budget)?;
+        self.composite(mask, renderer.theme.foreground_color(color), page)
     }
 
     fn composite(
