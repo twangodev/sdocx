@@ -6,7 +6,7 @@ mod shape;
 use super::{StrokeDispatch, StrokeRequest};
 use crate::render::RenderTheme;
 use crate::render::vector::{self, LineCap, Paint, Scene, Styled};
-use crate::{BoundingBox, PreparedStroke, Stroke, StrokeRendering};
+use crate::{BoundingBox, Color, PreparedStroke, Stroke, StrokeRendering};
 
 pub(super) struct TapePlan<'a> {
     stroke: &'a Stroke,
@@ -14,7 +14,7 @@ pub(super) struct TapePlan<'a> {
 }
 
 enum TapeFill<'a> {
-    Solid(BoundingBox),
+    Solid(Color),
     Crosses(shape::Strip<'a>),
 }
 
@@ -30,25 +30,38 @@ impl<'a> TapePlan<'a> {
             return None;
         }
         let fill = match saved.tool_type_raw {
-            0 => TapeFill::Solid(solid_bounds(stroke, saved)?),
+            0 => TapeFill::Solid(saved_solid_color(stroke, saved)?),
             2 => TapeFill::Crosses(pattern::strip(stroke, saved)?),
             _ => return None,
         };
         Some(Self { stroke, fill })
     }
 
-    fn paint(&self, theme: RenderTheme) -> PreparedStroke<'a> {
+    #[cfg(feature = "pdf")]
+    pub(super) fn solid_color(&self) -> Option<Color> {
+        match self.fill {
+            TapeFill::Solid(color) => Some(color),
+            TapeFill::Crosses(_) => None,
+        }
+    }
+
+    fn vector_paint(&self, theme: RenderTheme) -> Option<PreparedStroke<'a>> {
         let (color, bounds) = match &self.fill {
-            TapeFill::Solid(bounds) => (theme.foreground(self.stroke.color), *bounds),
+            TapeFill::Solid(color) => (
+                theme.foreground(Some(*color)),
+                horizontal_bounds(self.stroke)?,
+            ),
             TapeFill::Crosses(strip) => (pattern::FIELD_COLOR.into(), strip.bounds),
         };
-        PreparedStroke::saved_polyline(self.stroke, color, bounds)
+        Some(PreparedStroke::saved_polyline(self.stroke, color, bounds))
     }
 
     pub(super) fn render(&self, svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
         match &self.fill {
             TapeFill::Solid(_) => {
-                let paint = self.paint(request.page.theme);
+                let Some(paint) = self.vector_paint(request.page.theme) else {
+                    return StrokeDispatch::Fallback;
+                };
                 svg.with_replay_stroke(request.replay_index, |svg, replay| {
                     svg.push(
                         vector::polyline(&paint.points, replay)
@@ -93,11 +106,11 @@ impl<'a> TapePlan<'a> {
         if let (TapeFill::Crosses(strip), Some(width)) = (&self.fill, page_width) {
             pattern::prepare(strip, width)?;
         }
-        Some(self.paint(theme))
+        self.vector_paint(theme)
     }
 }
 
-fn solid_bounds(stroke: &Stroke, saved: &StrokeRendering) -> Option<BoundingBox> {
+fn saved_solid_color(stroke: &Stroke, saved: &StrokeRendering) -> Option<Color> {
     // Both captured variants retain pattern index 1 and scale 4. Only the
     // patterned strips have color type 2. Never paint those as a solid RGB.
     let flags = saved.properties;
@@ -126,6 +139,10 @@ fn solid_bounds(stroke: &Stroke, saved: &StrokeRendering) -> Option<BoundingBox>
         return None;
     }
 
+    stroke.color
+}
+
+fn horizontal_bounds(stroke: &Stroke) -> Option<BoundingBox> {
     // The exported straight strip spans the sample endpoints and the full
     // saved size. A normal stroked path would rotate the nib on diagonals.
     let first = stroke.points.first()?;
@@ -145,7 +162,7 @@ fn solid_bounds(stroke: &Stroke, saved: &StrokeRendering) -> Option<BoundingBox>
         previous = point.x;
     }
 
-    let half_width = f64::from(size) / 2.;
+    let half_width = f64::from(stroke.pen_width) / 2.;
     Some(BoundingBox {
         x_min: first.x.min(last.x),
         x_max: first.x.max(last.x),

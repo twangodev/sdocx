@@ -1,5 +1,6 @@
 mod marker;
 mod oblique;
+mod tape;
 
 use super::super::{StrokeRequest, fountain, handwriting::HandwritingPlan, pen};
 use super::{Coverage, MAX_STROKE_WORK, Tile, WorkBudget, coverage, crop::PixelBounds};
@@ -92,6 +93,10 @@ impl BitmapBatch {
             (RenderPass::Top, "Marker3" | "Marker4" | "StraightHighlighter") => {
                 let (color, mask) = marker::coverage(request, self.frame, &mut budget)?;
                 self.composite(mask, color, page)
+            }
+            (RenderPass::Masking, "TapePen") => {
+                let ink = tape::paint(request, self.frame, &mut budget)?;
+                self.composite_pixels(ink, page, |p| p)
             }
             _ => None,
         }

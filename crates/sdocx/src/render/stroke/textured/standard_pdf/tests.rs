@@ -164,6 +164,106 @@ fn a_rotated_highlighter_uses_page_points_and_rotates_only_the_frame() {
     assert_eq!(layer.pixels[index(50, 20)][3], 178);
 }
 
+fn solid_tape(points: &[(f64, f64)]) -> Stroke {
+    let mut stroke = saved_pen(0);
+    stroke.pen_width = 80.;
+    stroke.color = Some(crate::theme::argb_rgb(0xffdb_f0e4));
+    stroke.points = points.iter().map(|&(x, y)| crate::Point { x, y }).collect();
+    stroke.bbox = points
+        .iter()
+        .map(|&(x, y)| BoundingBox {
+            x_min: x,
+            y_min: y,
+            x_max: x,
+            y_max: y,
+        })
+        .reduce(BoundingBox::union)
+        .unwrap();
+    let saved = stroke.rendering.as_mut().unwrap();
+    saved.metadata.as_mut().unwrap().bbox = stroke.bbox;
+    saved.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.TapePen".into());
+    saved.advanced_settings = Some("1;".into());
+    saved.tool_type_raw = 0;
+    saved.style.pen_size = Some(80.);
+    saved.style.fixed_width = Some(80.);
+    saved.style.color_argb = Some(0xffdb_f0e4);
+    saved.style.pattern_index = Some(1);
+    saved.style.pattern_scale = Some(4.);
+    stroke
+}
+
+fn paint_tape(stroke: &Stroke) -> Option<BitmapBatch> {
+    let options = RenderOptions::default();
+    let page = StrokeRenderer::new(RenderTheme::for_canvas(false), [120, 120], None, &options);
+    let request = StrokeRequest {
+        page: &page,
+        stroke,
+        replay_index: None,
+    };
+    let mut object = PageObject::from(stroke.clone());
+    object.render_layer = crate::ObjectRenderLayer::Masking;
+    let mut layer = BitmapBatch::new(&[object], RenderPass::Masking)?;
+    layer.add(request)?;
+    Some(layer)
+}
+
+fn tape_pixel(layer: &BitmapBatch, x: i32, y: i32) -> [u8; 4] {
+    let [left, top, right, _] = layer.frame.edges();
+    layer.pixels[((y - top) * (right - left) + (x - left)) as usize]
+}
+
+#[test]
+fn solid_tape_has_an_opaque_face_and_a_separate_translucent_shadow() {
+    let stroke = solid_tape(&[(10., 60.), (50., 60.), (90., 60.)]);
+    let layer = paint_tape(&stroke).unwrap();
+    assert_eq!(layer.frame.edges(), [-74, -24, 174, 144]);
+    assert_eq!(tape_pixel(&layer, 50, 60), [0xdb, 0xf0, 0xe4, 255]);
+    assert_eq!(tape_pixel(&layer, 50, 100), [0, 0, 0, 51]);
+    assert_eq!(tape_pixel(&layer, 50, 102), [0; 4]);
+}
+
+#[test]
+fn solid_tape_keeps_an_upright_nib_on_taps_and_diagonal_swipes() {
+    let tap = solid_tape(&[(50., 60.); 2]);
+    let dot = paint_tape(&tap).unwrap();
+    assert_eq!(dot.frame.edges(), [-34, -24, 134, 144]);
+    assert_eq!(tape_pixel(&dot, 50, 90), [0xdb, 0xf0, 0xe4, 255]);
+    assert_eq!(tape_pixel(&dot, 60, 60), [0, 0, 0, 51]);
+
+    let diagonal = solid_tape(&[(10., 20.), (50., 60.), (90., 100.)]);
+    let swipe = paint_tape(&diagonal).unwrap();
+    assert_eq!(swipe.frame.edges(), [-74, -64, 174, 184]);
+    assert_eq!(tape_pixel(&swipe, 50, 60), [0xdb, 0xf0, 0xe4, 255]);
+    assert_eq!(tape_pixel(&swipe, 50, 90), [0xdb, 0xf0, 0xe4, 255]);
+    assert_eq!(tape_pixel(&swipe, 90, 100), [0xdb, 0xf0, 0xe4, 255]);
+    assert_eq!(tape_pixel(&swipe, 100, 100), [0, 0, 0, 51]);
+}
+
+#[test]
+fn tape_declines_a_stale_frame_instead_of_clipping_the_diagonal() {
+    let mut stroke = solid_tape(&[(10., 20.), (50., 20.), (90., 20.)]);
+    stroke.points[1].y = 60.;
+    stroke.points[2].y = 100.;
+    assert!(paint_tape(&stroke).is_none());
+}
+
+#[test]
+fn tape_masks_reject_nonfinite_points_and_unsupported_transforms() {
+    let mut stroke = solid_tape(&[(50., 60.), (90., 100.)]);
+    stroke.points[0].x = f64::NAN;
+    assert!(paint_tape(&stroke).is_none());
+    stroke.points[0].x = 50.;
+    stroke
+        .rendering
+        .as_mut()
+        .unwrap()
+        .metadata
+        .as_mut()
+        .unwrap()
+        .rotation_degrees = Some(5.);
+    assert!(paint_tape(&stroke).is_none());
+}
+
 #[test]
 fn layer_projection_preserves_tip_texels_in_small_stroke_buffers() {
     use super::super::Stamps;
