@@ -70,10 +70,12 @@ impl<'a> TapePlan<'a> {
                 else {
                     return StrokeDispatch::Fallback;
                 };
-                let Some(path) = strip.path(request.replay_index.is_some()) else {
+                let Some((path, stamps)) = strip.path(request.replay_index.is_some(), remaining)
+                else {
+                    budget.set(0);
                     return StrokeDispatch::Fallback;
                 };
-                budget.set(remaining);
+                budget.set(remaining - stamps);
                 svg.with_replay_stroke(request.replay_index, |svg, _| {
                     pattern.render(svg, path.finish())
                 });
@@ -200,6 +202,7 @@ mod tests {
         saved.style.color_type_raw = Some(2);
         saved.style.pattern_index = Some(1);
         saved.style.pattern_scale = Some(4.);
+        saved.style.initial_tolerance = None;
         for replay in [false, true] {
             let svg = render_objects(vec![stroke.clone().into()], replay);
             let tree = roxmltree::Document::parse(&svg).unwrap();
@@ -212,6 +215,14 @@ mod tests {
                 .unwrap();
             let boundary = clip.children().find(|n| n.has_tag_name("path")).unwrap();
             assert_eq!(boundary.has_attribute("data-replay-lengths"), replay);
+            assert_eq!(boundary.attribute("d").unwrap().matches('M').count(), 1);
+            let shadow = tree
+                .descendants()
+                .find(|n| n.has_tag_name("rect") && n.attribute("fill-opacity") == Some("0.2"))
+                .unwrap();
+            let url = format!("url(#{})", clip.attribute("id").unwrap());
+            assert_eq!(shadow.attribute("clip-path"), Some(url.as_str()));
+            assert!(shadow.has_attribute("transform"));
             assert!(svg.contains("#c8e9f1") && svg.contains("#3f5480"));
         }
         let theme = RenderTheme::for_canvas(false);
@@ -224,7 +235,7 @@ mod tests {
         );
         assert!(plan.replay(theme, Some(0)).is_none());
         let mut oversized = stroke.clone();
-        oversized.points[1] = Point { x: 1070., y: 1890. };
+        oversized.points.push(Point { x: 1070., y: 1890. });
         let paint = crate::prepare_stroke_for_viewport_with_theme(
             &oversized,
             theme,

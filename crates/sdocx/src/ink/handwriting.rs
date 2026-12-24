@@ -2,6 +2,8 @@
 
 use crate::{Stroke, StrokeStyle};
 
+pub(crate) const REFERENCE_SHORT_SIDE: i32 = 1080;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LineStyle {
     Solid,

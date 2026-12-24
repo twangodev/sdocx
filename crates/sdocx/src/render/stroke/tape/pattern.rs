@@ -1,9 +1,7 @@
-//! Approximation of the saved TapePen V1 cross pattern on the handwriting
-//! worksheet. The opaque field and its marks share the stroke's replay clip.
-
 use super::shape::Strip;
+use crate::ink::tapepen::PATTERN_SIDE;
 use crate::render::vector::{
-    ClipPath, Data, Definitions, Group, LineCap, Paint, Path, Rectangle, Scene, Styled,
+    ClipPath, Data, Definitions, Group, LineCap, Paint, Path, Rectangle, Scene, Styled, Transform,
 };
 use crate::{BoundingBox, Point, Stroke, StrokeRendering, StrokeStyle};
 use std::ops::Range;
@@ -54,12 +52,13 @@ pub(super) fn strip<'a>(stroke: &'a Stroke, saved: &StrokeRendering) -> Option<S
     if *style != supported {
         return None;
     }
-    Strip::new(stroke, style.initial_tolerance?)
+    Strip::new(stroke, style.initial_tolerance.unwrap_or_default())
 }
 
 pub(super) struct Pattern {
     bounds: BoundingBox,
     origin: Point,
+    shadow_offset: [f64; 2],
     pitch: f64,
     columns: Range<i32>,
     rows: Range<i32>,
@@ -68,17 +67,14 @@ pub(super) struct Pattern {
 pub(super) fn prepare(strip: &Strip<'_>, page_width: u32) -> Option<Pattern> {
     let origin = strip.origin();
     let bounds = strip.bounds;
-    if !(32..=65_536).contains(&page_width)
+    if page_width == 0
         || ![bounds.x_min, bounds.x_max, bounds.y_min, bounds.y_max]
             .iter()
             .all(|v| v.abs() <= 1e6)
     {
         return None;
     }
-    // The 1080-unit sheet has a 33.75-unit pitch on all three strips.
-    // Treating the eight-column tile at scale 4 as a quarter of the page
-    // width on other sheets is an extrapolation.
-    let pitch = f64::from(page_width) / 32.;
+    let pitch = PATTERN_SIDE as f64 / 8.;
     let axis = |start: f64, end: f64, origin: f64| {
         // Allow for staggered rows and rounded tips across the clip edge.
         let first = ((start - origin) / pitch).floor() as i32 - 1;
@@ -93,6 +89,7 @@ pub(super) fn prepare(strip: &Strip<'_>, page_width: u32) -> Option<Pattern> {
     Some(Pattern {
         bounds,
         origin,
+        shadow_offset: strip.shadow_offset,
         pitch,
         columns,
         rows,
@@ -107,16 +104,24 @@ impl Pattern {
     pub(super) fn render(&self, svg: &mut Scene, clip_path: Path) {
         let clip = svg.definition();
         svg.push(Definitions::new().add(ClipPath::new(&clip).add(clip_path)));
+        let bounds = self.bounds;
+        let field = || {
+            Rectangle::new()
+                .x(bounds.x_min)
+                .y(bounds.y_min)
+                .width(bounds.x_max - bounds.x_min)
+                .height(bounds.y_max - bounds.y_min)
+        };
+        let [dx, dy] = self.shadow_offset;
+        svg.push(
+            field()
+                .transformed(Transform::translate_unrounded(dx, dy))
+                .clipped(&clip)
+                .fill(Paint::from_hex("#000000"))
+                .fill_opacity(0.2),
+        );
         svg.scope(Group::new().clipped(&clip), |svg| {
-            let bounds = self.bounds;
-            svg.push(
-                Rectangle::new()
-                    .x(bounds.x_min)
-                    .y(bounds.y_min)
-                    .width(bounds.x_max - bounds.x_min)
-                    .height(bounds.y_max - bounds.y_min)
-                    .fill(Paint::from_hex(FIELD_COLOR)),
-            );
+            svg.push(field().fill(Paint::from_hex(FIELD_COLOR)));
             let arm = self.pitch / 5.;
             let mut crosses = Data::new();
             for row in self.rows.clone() {
@@ -140,5 +145,46 @@ impl Pattern {
                     .line_cap(LineCap::Round),
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ink::test_strokes::saved_pen;
+
+    #[test]
+    fn terminal_nib_crops_the_field_without_shifting_the_pattern() {
+        let mut stroke = saved_pen(0);
+        stroke.pen_width = 54.;
+        let origin = stroke.points[0];
+        let lift = Point { x: 1070., y: 1890. };
+        let near = Point { x: 11., y: 20. };
+        for (points, tolerance) in [
+            (vec![origin, lift], 0.),
+            (vec![origin, near, lift], 2.),
+            (vec![origin, near, lift], 0.),
+        ] {
+            stroke.points = points;
+            let strip = Strip::new(&stroke, tolerance).unwrap();
+            let pattern = prepare(&strip, 1080).unwrap();
+            assert_eq!(pattern.origin, origin);
+            assert_eq!(pattern.bounds.x_min, lift.x - 6.75);
+            assert_eq!(pattern.bounds.y_min, lift.y - 27.);
+            assert_eq!(pattern.columns, 30..33);
+            assert_eq!(pattern.rows, 53..58);
+            assert_eq!(strip.path(false, 1).unwrap().1, 1);
+        }
+    }
+
+    #[test]
+    fn pattern_spacing_uses_the_display_profile_across_different_page_widths() {
+        let mut stroke = saved_pen(0);
+        stroke.pen_width = 54.;
+        let strip = Strip::new(&stroke, 2.).unwrap();
+        for width in [1, 31, 320, 1080, 1920, 65_537] {
+            let pattern = prepare(&strip, width).unwrap();
+            assert_eq!(pattern.pitch, 33.75);
+        }
     }
 }
