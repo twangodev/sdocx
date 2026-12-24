@@ -1,9 +1,11 @@
 //! Saved BrushPen V10 stylus strokes under a canonical host display profile.
 //! Output resolution is independent of the display used for motion sampling.
 
+use super::{BrushInput, SamplingTarget};
 use crate::ink::handwriting::{LineStyle, SavedStylus};
 use crate::{BoundingBox, Color, Stroke};
 
+const REFERENCE_DISPLAY: [i32; 2] = [1920, 1080];
 const MAX_POINTS: usize = 16_384;
 const MAX_RECORDS: usize = 16_384;
 const MAX_DISTANCE: f64 = 8_192.;
@@ -15,6 +17,7 @@ pub(crate) struct PageInk {
 
 pub(crate) struct PagePlan<'a> {
     pub stroke: &'a Stroke,
+    input: BrushInput<'a>,
     record_limit: usize,
     pub color: Color,
     pub bounds: BoundingBox,
@@ -23,17 +26,12 @@ pub(crate) struct PagePlan<'a> {
 
 pub(crate) fn plan_page(saved: SavedStylus<'_>) -> Option<PagePlan<'_>> {
     let stroke = saved.stroke;
+    let input = BrushInput::from_stroke(stroke)?;
     let n = stroke.points.len();
-    if saved.fixed_width
-        || saved.fixed_opacity
-        || saved.line != LineStyle::Solid
+    if saved.line != LineStyle::Solid
         || saved.size_level.is_some()
         || !(0.4..=64.).contains(&saved.size)
         || !(3..=MAX_POINTS).contains(&n)
-        || stroke.timestamps.len() != n
-        || stroke.pressures.len() != n
-        || stroke.tilts.len() != n
-        || stroke.orientations.len() != n
         || stroke.pressures.iter().any(|p| !(0.0..=1.).contains(p))
         || stroke.tilts.iter().any(|t| !(0.0..=1.58).contains(t))
         || stroke.orientations.iter().any(|v| !(*v as f32).is_finite())
@@ -88,6 +86,7 @@ pub(crate) fn plan_page(saved: SavedStylus<'_>) -> Option<PagePlan<'_>> {
         .unwrap_or_else(|| crate::theme::argb_rgb(saved.color_argb.unwrap_or(0xff00_0000)));
     Some(PagePlan {
         stroke,
+        input,
         record_limit,
         color,
         bounds,
@@ -100,10 +99,13 @@ impl PagePlan<'_> {
         let mut sample_ends = vec![0; self.stroke.points.len()];
         // Use the display from the serialized GLV10 control. Sampling already
         // incorporates pressure, tilt, the saved diameter and millisecond times.
-        let records =
-            super::sample_host(self.stroke, 1920, 1080, self.record_limit, |index, end| {
-                sample_ends[index] = end;
-            })?;
+        let records = self.input.sample(
+            REFERENCE_DISPLAY,
+            SamplingTarget {
+                record_limit: self.record_limit,
+                sample_ends: Some(&mut sample_ends),
+            },
+        )?;
         if records.is_empty() {
             return None;
         }
@@ -173,7 +175,9 @@ pub(super) mod tests {
         let first = ink.sample_ends[1];
         assert!(first > 0 && first < count);
         assert_eq!(ink.sample_ends, [0, first, first, first, count, count]);
-        assert!(super::super::sample_host(&stroke, 1920, 1080, count - 1, |_, _| {}).is_none());
+        let mut limited = plan_page(SavedStylus::from_stroke(&stroke).unwrap()).unwrap();
+        limited.record_limit = count - 1;
+        assert!(limited.sample().is_none());
     }
 
     #[test]
