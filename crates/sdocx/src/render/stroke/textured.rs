@@ -455,49 +455,71 @@ mod tests {
     }
 
     #[test]
-    fn brush_texture_survives_page_rendering_and_completed_replay() {
-        let stroke = saved_brush();
-        let paint = crate::prepare_stroke_for_page(&stroke, false);
-        assert_eq!(paint.width, f64::from(stroke.pen_width));
-        assert!(paint.segment_widths.is_none());
-
-        // Compare the rendered black ink with the uncropped brush mask. The
-        // page uses one crop and replay composites the contributing samples.
-        let Some(HandwritingPlan::Textured(TexturePlan::Brush(plan))) =
-            HandwritingPlan::prepare(&stroke, RenderTheme::for_canvas(false))
-        else {
-            panic!("expected a saved Brush Pen")
+    fn brush_preview_and_completed_replay_use_native_coverage_and_saved_rgb() {
+        use crate::ink::test_strokes::{BRUSH_PAYLOAD, serialized_brush};
+        use crate::render::tests::{document, page_with_uncolored_stroke, rasterize_svg};
+        use crate::{
+            RenderOptions, layout_document, render_layout_page_replay_svg, render_layout_page_svg,
         };
-        let color = plan.color;
-        let records = plan.sample().unwrap().records;
-        let origin = [stroke.points[0].x as f32, stroke.points[0].y as f32];
-        let theme = RenderTheme::for_canvas(false);
-        for replay in [false, true] {
-            let svg = render_objects(vec![stroke.clone().into()], replay);
-            let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap();
-            let size = tree.size().to_int_size();
-            let mut pixels = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
-            resvg::render(&tree, Default::default(), &mut pixels.as_mut());
-            let bounds = [0, 0, size.width() as i32, size.height() as i32];
-            let mask = brushpen::paint::paint_page(&records, origin, bounds).unwrap();
-            let painted = mask.iter().filter(|p| p[3] > 0).count();
-            assert!(painted > 0);
-            let error: usize = pixels
-                .pixels()
-                .iter()
-                .zip(&mask)
-                .map(|(pixel, rgba)| {
-                    let expected = theme
-                        .on_surface(color, f64::from(rgba[3]) / 255.)
-                        .background();
-                    usize::from(pixel.red().abs_diff(expected.r))
-                })
-                .sum();
-            // Allow a byte of rounding per painted pixel when compositing.
-            assert!(
-                error <= painted,
-                "replay={replay}, error={error}, painted={painted}"
-            );
+        use flate2::read::ZlibDecoder;
+        use std::io::Read;
+
+        // Native GL readback of this serialized stroke. Its row order already
+        // matches the page. Use only alpha so the same capture checks RGB ink.
+        let reference =
+            include_bytes!("../../../tests/fixtures/native/ink_brush/brushpen-v10-frame.rgba.zlib");
+        let mut frame = Vec::new();
+        ZlibDecoder::new(&reference[..])
+            .read_to_end(&mut frame)
+            .unwrap();
+        let mut page = page_with_uncolored_stroke();
+        page.width = 321;
+        page.height = 228;
+        page.background_color = Some(Color {
+            r: 255,
+            g: 255,
+            b: 255,
+        });
+        assert_eq!(frame.len(), (page.width * page.height * 4) as usize);
+
+        for rgb @ [red, green, blue] in [[0; 3], [35, 121, 209]] {
+            let argb = u32::from_be_bytes([255, red, green, blue]);
+            let mut stroke = serialized_brush(BRUSH_PAYLOAD);
+            stroke.color = None;
+            stroke.rendering.as_mut().unwrap().style.color_argb = Some(argb);
+            let paint = crate::prepare_stroke_for_page(&stroke, false);
+            assert_eq!(paint.width, f64::from(stroke.pen_width));
+            assert!(paint.segment_widths.is_none());
+
+            page.objects = vec![stroke.into()];
+            let doc = document(page.clone());
+            let layout = layout_document(&doc);
+            for render in [render_layout_page_svg, render_layout_page_replay_svg] {
+                let svg = render(&doc, &layout, 0, &RenderOptions::default())
+                    .unwrap()
+                    .svg;
+                let pixels = rasterize_svg(&svg);
+                assert_eq!(pixels.data().len(), frame.len());
+                let error: usize = pixels
+                    .pixels()
+                    .iter()
+                    .zip(frame.chunks_exact(4))
+                    .map(|(pixel, rgba)| {
+                        let expected = rgb.map(|channel| {
+                            let ink = u16::from(255 - channel) * u16::from(rgba[3]);
+                            255 - ((ink + 127) / 255) as u8
+                        });
+                        [pixel.red(), pixel.green(), pixel.blue()]
+                            .into_iter()
+                            .zip(expected)
+                            .map(|(actual, expected)| usize::from(actual.abs_diff(expected)))
+                            .sum::<usize>()
+                    })
+                    .sum();
+                // Allow one byte of rounding in each channel on up to four
+                // pixels across the entire cropped and composited mask.
+                assert!(error <= 12, "ink {argb:#x} total RGB error {error}");
+            }
         }
     }
 
