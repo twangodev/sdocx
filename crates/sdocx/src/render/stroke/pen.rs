@@ -2,7 +2,7 @@
 //! InkPen2 host profile has its own stamp reconstruction and takes precedence.
 
 use super::{StrokeDispatch, StrokeRequest};
-use crate::ink::handwriting::{LineStyle, SavedTool};
+use crate::ink::handwriting::{LineStyle, SavedStylus};
 use crate::ink::{PreparedGeometry, inkpen2};
 use crate::render::RenderTheme;
 use crate::render::vector::{self, LineCap, LineJoin, Paint, Scene, Styled};
@@ -22,42 +22,35 @@ impl DashPattern {
     }
 }
 
-struct PenPlan<'a> {
-    paint: PreparedStroke<'a>,
+pub(super) struct PenPlan<'a> {
+    pub(super) paint: PreparedStroke<'a>,
     dash: Option<DashPattern>,
 }
 
-pub(super) fn try_render(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
-    let Some(PenPlan { paint, dash }) = prepare(request.stroke, request.page.theme) else {
-        return StrokeDispatch::Fallback;
-    };
-    if paint.dot_radii.is_some() {
-        super::render_page_stroke_paint(svg, &paint, request.replay_index, request.page.slice);
-        return StrokeDispatch::Handled;
-    }
-    svg.with_replay_stroke(request.replay_index, |svg, replay| {
-        let mut line = vector::polyline(&paint.points, replay)
-            .fill(Paint::None)
-            .stroke(Paint::from_hex(&paint.color))
-            .stroke_width(paint.width)
-            .line_cap(LineCap::Round)
-            .line_join(LineJoin::Round);
-        if let Some(pattern) = dash {
-            line = line.stroke_dash(&[pattern.painted_length, pattern.gap_length], 0.0);
+impl PenPlan<'_> {
+    pub(super) fn render(self, svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
+        let Self { paint, dash } = self;
+        if paint.dot_radii.is_some() {
+            super::render_page_stroke_paint(svg, &paint, request.replay_index, request.page.slice);
+            return StrokeDispatch::Handled;
         }
-        svg.push(line);
-    });
-    StrokeDispatch::Handled
+        svg.with_replay_stroke(request.replay_index, |svg, replay| {
+            let mut line = vector::polyline(&paint.points, replay)
+                .fill(Paint::None)
+                .stroke(Paint::from_hex(&paint.color))
+                .stroke_width(paint.width)
+                .line_cap(LineCap::Round)
+                .line_join(LineJoin::Round);
+            if let Some(pattern) = dash {
+                line = line.stroke_dash(&[pattern.painted_length, pattern.gap_length], 0.0);
+            }
+            svg.push(line);
+        });
+        StrokeDispatch::Handled
+    }
 }
 
-pub(super) fn prepare_replay(stroke: &Stroke, theme: RenderTheme) -> Option<PreparedStroke<'_>> {
-    prepare(stroke, theme).map(|plan| plan.paint)
-}
-
-fn prepare(stroke: &Stroke, theme: RenderTheme) -> Option<PenPlan<'_>> {
-    let SavedTool::Pen(saved) = SavedTool::from_stroke(stroke)? else {
-        return None;
-    };
+pub(super) fn prepare(saved: SavedStylus<'_>, theme: RenderTheme) -> Option<PenPlan<'_>> {
     let stroke = saved.stroke;
     let size = saved.size;
     let argb = saved.color_argb.unwrap_or(0xff00_0000);
@@ -388,12 +381,12 @@ mod tests {
         for change in changes {
             let mut stroke = saved_pen(2);
             change(stroke.rendering.as_mut().unwrap());
-            assert!(prepare_replay(&stroke, theme).is_none());
+            assert!(super::super::handwriting::prepare_replay(&stroke, theme, None).is_none());
         }
         let mut stroke = saved_pen(1);
         for x in [1e10, f64::INFINITY, f64::NAN] {
             stroke.points[1].x = x;
-            assert!(prepare_replay(&stroke, theme).is_none());
+            assert!(super::super::handwriting::prepare_replay(&stroke, theme, None).is_none());
         }
     }
 }

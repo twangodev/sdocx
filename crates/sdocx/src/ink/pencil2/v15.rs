@@ -2,7 +2,7 @@
 //! Notes handwriting export. It does not extend the explicit V14 canvas API.
 
 use super::{SAMPLER_SPACING, STAMP_SPACING, sample_curve, source};
-use crate::ink::handwriting::{LineStyle, SavedTool};
+use crate::ink::handwriting::{LineStyle, SavedStylus};
 use crate::{BoundingBox, Color, Stroke};
 
 const SQUARED_PRESSURE_FLOOR: f32 = 0.45;
@@ -15,7 +15,7 @@ pub(crate) struct PageInk {
 }
 
 pub(crate) struct PagePlan<'a> {
-    stroke: &'a Stroke,
+    pub stroke: &'a Stroke,
     argb: u32,
     line: LineStyle,
     fixed: bool,
@@ -23,10 +23,8 @@ pub(crate) struct PagePlan<'a> {
     pub sampling_work: usize,
 }
 
-pub(crate) fn plan_page(stroke: &Stroke) -> Option<PagePlan<'_>> {
-    let SavedTool::Pencil(saved) = SavedTool::from_stroke(stroke)? else {
-        return None;
-    };
+pub(crate) fn plan_page(saved: SavedStylus<'_>) -> Option<PagePlan<'_>> {
+    let stroke = saved.stroke;
     let argb = saved.color_argb?;
     let color = crate::theme::argb_rgb(argb);
     let size = saved.size;

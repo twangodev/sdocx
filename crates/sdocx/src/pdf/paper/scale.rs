@@ -303,7 +303,14 @@ mod tests {
                 assert_eq!(ordinary.rendering.as_ref().unwrap().style.fixed_width, None);
                 let scaled = strokes.next().unwrap();
                 assert_eq!(scaled.pen_width, diameter * inputs.profile.scale);
-                assert!(crate::ink::brushpen::plan_page(scaled).is_some());
+                assert_eq!(
+                    scaled.rendering.as_ref().unwrap().style.fixed_width,
+                    Some(scaled.pen_width)
+                );
+                assert_eq!(
+                    crate::prepare_stroke_for_page(scaled, false).width,
+                    f64::from(scaled.pen_width)
+                );
             }
         }
         for page in [&document.pages[0], &layout.pages[0].page] {

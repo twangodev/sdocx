@@ -1,7 +1,7 @@
 //! Saved BrushPen V10 stylus strokes under a canonical host display profile.
 //! Output resolution is independent of the display used for motion sampling.
 
-use crate::ink::handwriting::{LineStyle, SavedTool};
+use crate::ink::handwriting::{LineStyle, SavedStylus};
 use crate::{BoundingBox, Color, Stroke};
 
 const MAX_POINTS: usize = 16_384;
@@ -14,17 +14,15 @@ pub(crate) struct PageInk {
 }
 
 pub(crate) struct PagePlan<'a> {
-    stroke: &'a Stroke,
+    pub stroke: &'a Stroke,
     record_limit: usize,
     pub color: Color,
     pub bounds: BoundingBox,
     pub sampling_work: usize,
 }
 
-pub(crate) fn plan_page(stroke: &Stroke) -> Option<PagePlan<'_>> {
-    let SavedTool::Brush(saved) = SavedTool::from_stroke(stroke)? else {
-        return None;
-    };
+pub(crate) fn plan_page(saved: SavedStylus<'_>) -> Option<PagePlan<'_>> {
+    let stroke = saved.stroke;
     let n = stroke.points.len();
     if saved.fixed_width
         || saved.fixed_opacity
@@ -157,7 +155,7 @@ pub(super) mod tests {
     #[test]
     fn page_preserves_host_records_and_skipped_source_events() {
         let stroke = brush();
-        let plan = plan_page(&stroke).unwrap();
+        let plan = plan_page(SavedStylus::from_stroke(&stroke).unwrap()).unwrap();
         assert_eq!(plan.color, Color { r: 0, g: 0, b: 0 });
         let bounds = plan.bounds;
         let work = plan.sampling_work;
@@ -181,7 +179,6 @@ pub(super) mod tests {
     #[test]
     fn rejects_invalid_channels_unknown_modes_and_excessive_work() {
         let changes: &[fn(&mut Stroke)] = &[
-            |s| s.rendering.as_mut().unwrap().advanced_settings = Some("11;".into()),
             |s| s.rendering.as_mut().unwrap().style.line_type_raw = Some(1),
             |s| s.rendering.as_mut().unwrap().properties.fixed_opacity = true,
             |s| s.tilts.clear(),
@@ -195,7 +192,11 @@ pub(super) mod tests {
         for change in changes {
             let mut source = brush();
             change(&mut source);
-            assert!(plan_page(&source).is_none());
+            assert!(
+                SavedStylus::from_stroke(&source)
+                    .and_then(plan_page)
+                    .is_none()
+            );
         }
     }
 }

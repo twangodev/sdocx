@@ -1,6 +1,6 @@
 //! Prepare the geometry and sample boundaries consumed by page replay.
 
-use super::{fountain, inkpen, inkpen2, magicpen, pen, pencil3, tape, textured};
+use super::{fountain, handwriting, inkpen, inkpen2, magicpen, pencil3};
 use crate::ink::{normalized_stroke_width, stroke_source_color};
 use crate::model::ObjectPlacement;
 use crate::render::{RenderOptions, RenderTheme};
@@ -48,9 +48,7 @@ pub fn prepare_stroke_for_page(stroke: &Stroke, dark_mode: bool) -> crate::Prepa
     }
     let theme = RenderTheme::for_canvas(dark_mode);
     fountain::prepare_replay(stroke, theme, None)
-        .or_else(|| pen::prepare_replay(stroke, theme))
-        .or_else(|| textured::prepare_replay(stroke, theme))
-        .or_else(|| tape::prepare_replay(stroke, theme, None))
+        .or_else(|| handwriting::prepare_replay(stroke, theme, None))
         .unwrap_or_else(|| prepare_saved_replay(stroke, dark_mode))
 }
 
@@ -97,9 +95,7 @@ fn prepare_themed_stroke<'a>(
     fountain::prepare_replay(stroke, theme, Some(options))
         .or_else(|| inkpen::prepare_themed_replay(stroke, theme, options))
         .or_else(|| inkpen2::prepare_replay(stroke, theme, options))
-        .or_else(|| pen::prepare_replay(stroke, theme))
-        .or_else(|| textured::prepare_replay(stroke, theme))
-        .or_else(|| tape::prepare_replay(stroke, theme, page_width))
+        .or_else(|| handwriting::prepare_replay(stroke, theme, page_width))
         .unwrap_or_else(|| {
             let mut paint = prepare_saved_replay(stroke, theme.is_dark());
             // Inverted PDF paper preserves chromatic marker ink even though

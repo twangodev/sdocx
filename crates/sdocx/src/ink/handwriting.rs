@@ -1,32 +1,6 @@
-//! Saved handwriting profiles supported by the canonical page renderer.
-//! Keep each serialized class and settings version paired. Unknown profiles
-//! retain the ordinary stroke fallback.
+//! Common stylus fields for the saved Pen, Pencil and Brush Pen profiles.
 
-use crate::{Stroke, StrokeRendering, StrokeStyle};
-
-pub(crate) enum SavedTool<'a> {
-    Pen(SavedStylus<'a>),
-    Pencil(SavedStylus<'a>),
-    Brush(SavedStylus<'a>),
-}
-
-impl<'a> SavedTool<'a> {
-    pub(crate) fn from_stroke(stroke: &'a Stroke) -> Option<Self> {
-        let saved = stroke.rendering.as_ref()?;
-        let class = saved
-            .pen_name
-            .as_deref()?
-            .strip_prefix("com.samsung.android.sdk.pen.pen.preload.")?;
-        let settings = saved.advanced_settings.as_deref()?;
-        let stylus = || SavedStylus::validate(stroke, saved);
-        match (class, settings) {
-            ("InkPen2", "9;") => Some(Self::Pen(stylus()?)),
-            ("Pencil2", "15;") => Some(Self::Pencil(stylus()?)),
-            ("BrushPen", "10;") => Some(Self::Brush(stylus()?)),
-            _ => None,
-        }
-    }
-}
+use crate::{Stroke, StrokeStyle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LineStyle {
@@ -60,7 +34,8 @@ pub(crate) struct SavedStylus<'a> {
 }
 
 impl<'a> SavedStylus<'a> {
-    fn validate(stroke: &'a Stroke, saved: &StrokeRendering) -> Option<Self> {
+    pub(crate) fn from_stroke(stroke: &'a Stroke) -> Option<Self> {
+        let saved = stroke.rendering.as_ref()?;
         let flags = saved.properties;
         let style = &saved.style;
         let size = style.pen_size?;

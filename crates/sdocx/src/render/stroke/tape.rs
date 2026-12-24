@@ -8,9 +8,7 @@ use crate::render::RenderTheme;
 use crate::render::vector::{self, LineCap, Paint, Scene, Styled};
 use crate::{BoundingBox, PreparedStroke, Stroke, StrokeRendering};
 
-const TAPE_PEN: &str = "com.samsung.android.sdk.pen.pen.preload.TapePen";
-
-struct TapePlan<'a> {
+pub(super) struct TapePlan<'a> {
     stroke: &'a Stroke,
     fill: TapeFill<'a>,
 }
@@ -21,15 +19,13 @@ enum TapeFill<'a> {
 }
 
 impl<'a> TapePlan<'a> {
-    fn from_stroke(stroke: &'a Stroke) -> Option<Self> {
+    pub(super) fn prepare(stroke: &'a Stroke) -> Option<Self> {
         let saved = stroke.rendering.as_ref()?;
-        if saved.pen_name.as_deref() != Some(TAPE_PEN)
-            || saved.advanced_settings.as_deref() != Some("1;")
-            || saved
-                .metadata
-                .as_ref()?
-                .rotation_degrees
-                .is_some_and(|v| v != 0.)
+        if saved
+            .metadata
+            .as_ref()?
+            .rotation_degrees
+            .is_some_and(|v| v != 0.)
         {
             return None;
         }
@@ -55,7 +51,7 @@ impl<'a> TapePlan<'a> {
         paint
     }
 
-    fn render(&self, svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
+    pub(super) fn render(&self, svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
         match &self.fill {
             TapeFill::Solid(_) => {
                 let paint = self.paint(request.page.theme);
@@ -92,28 +88,17 @@ impl<'a> TapePlan<'a> {
         StrokeDispatch::Handled
     }
 
-    fn replay(&self, theme: RenderTheme, page_width: Option<u32>) -> Option<PreparedStroke<'a>> {
+    pub(super) fn replay(
+        &self,
+        theme: RenderTheme,
+        page_width: Option<u32>,
+    ) -> Option<PreparedStroke<'a>> {
         // Without a viewport the SDK can report the nominal color and bounds.
         if let (TapeFill::Crosses(strip), Some(width)) = (&self.fill, page_width) {
             pattern::prepare(strip, width)?;
         }
         Some(self.paint(theme))
     }
-}
-
-pub(super) fn try_render(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
-    let Some(plan) = TapePlan::from_stroke(request.stroke) else {
-        return StrokeDispatch::Fallback;
-    };
-    plan.render(svg, request)
-}
-
-pub(super) fn prepare_replay(
-    stroke: &Stroke,
-    theme: RenderTheme,
-    page_width: Option<u32>,
-) -> Option<PreparedStroke<'_>> {
-    TapePlan::from_stroke(stroke)?.replay(theme, page_width)
 }
 
 fn solid_bounds(stroke: &Stroke, saved: &StrokeRendering) -> Option<BoundingBox> {
@@ -175,7 +160,9 @@ fn solid_bounds(stroke: &Stroke, saved: &StrokeRendering) -> Option<BoundingBox>
 
 #[cfg(test)]
 mod tests {
+    use super::super::handwriting::prepare_replay;
     use super::*;
+    const TAPE_PEN: &str = "com.samsung.android.sdk.pen.pen.preload.TapePen";
     use crate::render::tests::render_objects;
     use crate::render::{
         RenderOptions, prepare_stroke_for_page, prepare_stroke_for_page_with_theme,
@@ -233,7 +220,7 @@ mod tests {
             assert!(svg.contains("#c8e9f1") && svg.contains("#3f5480"));
         }
         let theme = RenderTheme::for_canvas(false);
-        let plan = TapePlan::from_stroke(&stroke).unwrap();
+        let plan = TapePlan::prepare(&stroke).unwrap();
         let metadata = plan.replay(theme, None).unwrap();
         assert_eq!(metadata.color, "#c8e9f1");
         assert_eq!(

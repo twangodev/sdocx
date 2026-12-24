@@ -6,6 +6,7 @@ mod chinesebrush;
 mod crayon2;
 mod defaultpen;
 pub(super) mod fountain;
+mod handwriting;
 pub(super) mod inkpen;
 mod inkpen2;
 mod magicpen;
@@ -184,14 +185,12 @@ impl StrokeRequest<'_> {
         if fountain::try_render_profile(svg, self) == Handled
             || chinesebrush::try_render(svg, self) == Handled
             || old_pencil::try_render(svg, self) == Handled
-            || tape::try_render(svg, self) == Handled
-            || textured::try_render(svg, self) == Handled
             || pencil3::try_render(svg, self) == Handled
             || airbrush::try_render(svg, self) == Handled
             || montblanc::try_render(svg, self) == Handled
             || simplebrush::try_render(svg, self) == Handled
             || inkpen2::try_render_vector(svg, self) == Handled
-            || pen::try_render(svg, self) == Handled
+            || handwriting::try_render(svg, self) == Handled
             || magicpen::try_render(svg, self) == Handled
             || inkpen::try_render(svg, self) == Handled
             || calligraphy::try_render(svg, self, calligraphy) == Handled

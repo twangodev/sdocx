@@ -3,11 +3,13 @@
 //! replay fragments have a separate budget so they cannot displace later ink.
 
 use super::{StrokeDispatch, StrokeRequest};
-use crate::ink::brushpen;
-use crate::ink::pencil2::{device_raster, plan_page};
+use crate::ink::{
+    brushpen,
+    pencil2::{self, device_raster},
+};
 use crate::render::RenderTheme;
 use crate::render::vector::{Group, Image, ReplayPart, Scene, Styled};
-use crate::{Color, PreparedStroke, Stroke};
+use crate::{Color, PreparedStroke};
 use std::cell::Cell;
 use std::ops::Range;
 
@@ -270,68 +272,85 @@ fn replay_frames(events: &[usize]) -> impl Iterator<Item = (ReplayPart, Range<us
         })
 }
 
-fn prepare(request: StrokeRequest<'_>) -> Option<StrokeTiles> {
-    let page = &request.page.budgets.textures;
-    let mut paint = WorkBudget::new(&page.paint);
-    if paint.remaining < IMAGE_COST {
-        return None;
-    }
-    let stroke = request.stroke;
-    let theme = request.page.theme;
-    let replay = request.replay_index.map(|_| &page.replay);
-    if let Some(plan) = plan_page(stroke) {
-        paint.try_charge(plan.sampling_work)?;
-        let ink = plan.sample()?;
-        Texture {
-            stamps: Stamps::Pencil(&ink.records),
-            sample_ends: &ink.sample_ends,
-            origin: ink.origin,
-            color: theme.foreground_color(ink.color),
-        }
-        .stage(&mut paint, replay)
-    } else {
-        let plan = brushpen::plan_page(stroke)?;
-        paint.try_charge(plan.sampling_work)?;
-        let color = theme.foreground_color(plan.color);
-        let origin = [stroke.points[0].x as f32, stroke.points[0].y as f32];
-        let ink = plan.sample()?;
-        Texture {
-            stamps: Stamps::Brush(&ink.records),
-            sample_ends: &ink.sample_ends,
-            origin,
-            color,
-        }
-        .stage(&mut paint, replay)
-    }
+pub(super) enum TexturePlan<'a> {
+    Pencil(pencil2::PagePlan<'a>),
+    Brush(brushpen::PagePlan<'a>),
 }
 
-pub(super) fn try_render(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
-    let Some(tiles) = prepare(request) else {
-        return StrokeDispatch::Fallback;
-    };
-    svg.with_replay_stroke(request.replay_index, |svg, _| tiles.draw(svg));
-    StrokeDispatch::Handled
-}
+impl<'a> TexturePlan<'a> {
+    fn stage(self, request: StrokeRequest<'_>) -> Option<StrokeTiles> {
+        let page = &request.page.budgets.textures;
+        let mut paint = WorkBudget::new(&page.paint);
+        if paint.remaining < IMAGE_COST {
+            return None;
+        }
+        let theme = request.page.theme;
+        let replay = request.replay_index.map(|_| &page.replay);
+        match self {
+            Self::Pencil(plan) => {
+                paint.try_charge(plan.sampling_work)?;
+                let ink = plan.sample()?;
+                Texture {
+                    stamps: Stamps::Pencil(&ink.records),
+                    sample_ends: &ink.sample_ends,
+                    origin: ink.origin,
+                    color: theme.foreground_color(ink.color),
+                }
+                .stage(&mut paint, replay)
+            }
+            Self::Brush(plan) => {
+                paint.try_charge(plan.sampling_work)?;
+                let color = theme.foreground_color(plan.color);
+                let first = plan.stroke.points[0];
+                let ink = plan.sample()?;
+                Texture {
+                    stamps: Stamps::Brush(&ink.records),
+                    sample_ends: &ink.sample_ends,
+                    origin: [first.x as f32, first.y as f32],
+                    color,
+                }
+                .stage(&mut paint, replay)
+            }
+        }
+    }
 
-pub(super) fn prepare_replay(stroke: &Stroke, theme: RenderTheme) -> Option<PreparedStroke<'_>> {
-    let (color, bounds) = if let Some(plan) = plan_page(stroke) {
-        (plan.color(), plan.bounds)
-    } else {
-        let plan = brushpen::plan_page(stroke)?;
-        (plan.color, plan.bounds)
-    };
-    let mut paint = super::prepare_context_stroke_with_theme(stroke, theme);
-    paint.width = f64::from(stroke.pen_width);
-    paint.color = theme.foreground(Some(color));
-    paint.segment_widths = None;
-    paint.bounds = Some(bounds);
-    Some(paint)
+    pub(super) fn render(self, svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
+        let Some(tiles) = self.stage(request) else {
+            return StrokeDispatch::Fallback;
+        };
+        svg.with_replay_stroke(request.replay_index, |svg, _| tiles.draw(svg));
+        StrokeDispatch::Handled
+    }
+
+    pub(super) fn replay(&self, theme: RenderTheme) -> PreparedStroke<'a> {
+        let (stroke, color, bounds) = match self {
+            Self::Pencil(plan) => (plan.stroke, plan.color(), plan.bounds),
+            Self::Brush(plan) => (plan.stroke, plan.color, plan.bounds),
+        };
+        let mut paint = super::prepare_context_stroke_with_theme(stroke, theme);
+        paint.width = f64::from(stroke.pen_width);
+        paint.color = theme.foreground(Some(color));
+        paint.segment_widths = None;
+        paint.bounds = Some(bounds);
+        paint
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::handwriting::HandwritingPlan;
     use super::*;
+    use crate::Stroke;
     use crate::render::tests::render_objects;
+
+    fn pencil_plan(stroke: &Stroke) -> Option<pencil2::PagePlan<'_>> {
+        let HandwritingPlan::Textured(TexturePlan::Pencil(plan)) =
+            HandwritingPlan::prepare(stroke, RenderTheme::for_canvas(false))?
+        else {
+            return None;
+        };
+        Some(plan)
+    }
 
     fn pencil(line: u16) -> Stroke {
         let mut stroke = super::super::saved_pen(line);
@@ -345,7 +364,7 @@ mod tests {
     }
 
     fn pixels(stroke: &Stroke) -> Vec<u8> {
-        let ink = plan_page(stroke).unwrap().sample().unwrap();
+        let ink = pencil_plan(stroke).unwrap().sample().unwrap();
         let page = Budget::default();
         let tile = tile(
             Stamps::Pencil(&ink.records),
@@ -396,7 +415,10 @@ mod tests {
                     stroke: &brush,
                     replay_index: replay.then_some(index),
                 };
-                assert!(try_render(&mut scene, request) == StrokeDispatch::Handled);
+                assert!(
+                    super::super::handwriting::try_render(&mut scene, request)
+                        == StrokeDispatch::Handled
+                );
             }
             scene.finish()
         };
@@ -427,6 +449,16 @@ mod tests {
     }
 
     #[test]
+    fn a_different_brush_version_cannot_use_the_calibrated_texture() {
+        let mut stroke = brushpen::test_page_stroke();
+        stroke.rendering.as_mut().unwrap().advanced_settings = Some("11;".into());
+        assert!(HandwritingPlan::prepare(&stroke, RenderTheme::for_canvas(false)).is_none());
+        for replay in [false, true] {
+            assert!(!render_objects(vec![stroke.clone().into()], replay).contains("image/png"));
+        }
+    }
+
+    #[test]
     fn brush_texture_survives_page_rendering_and_completed_replay() {
         let stroke = brushpen::test_page_stroke();
         let paint = crate::prepare_stroke_for_page(&stroke, false);
@@ -435,7 +467,11 @@ mod tests {
 
         // Compare the rendered black ink with the uncropped brush mask. The
         // page uses one crop and replay composites the contributing samples.
-        let plan = brushpen::plan_page(&stroke).unwrap();
+        let Some(HandwritingPlan::Textured(TexturePlan::Brush(plan))) =
+            HandwritingPlan::prepare(&stroke, RenderTheme::for_canvas(false))
+        else {
+            panic!("expected a saved Brush Pen")
+        };
         let color = plan.color;
         let records = plan.sample().unwrap().records;
         let origin = [stroke.points[0].x as f32, stroke.points[0].y as f32];
@@ -503,7 +539,7 @@ mod tests {
         assert!(pixels(&stroke).iter().any(|a| *a != 0));
         for x in [10.125, 1_000_000.] {
             stroke.points[1].x = x;
-            assert!(plan_page(&stroke).is_none());
+            assert!(pencil_plan(&stroke).is_none());
             let svg = render_objects(vec![stroke.clone().into()], false);
             assert!(!svg.contains("image/png"));
         }
@@ -523,7 +559,7 @@ mod tests {
             stroke.pressures = vec![0.3; 9];
             stroke.tilts = vec![0.; 9];
             stroke.orientations = vec![0.; 9];
-            let ink = plan_page(&stroke).unwrap().sample().unwrap();
+            let ink = pencil_plan(&stroke).unwrap().sample().unwrap();
             assert_eq!(ink.sample_ends.last(), Some(&ink.records.len()));
             assert!(ink.sample_ends.is_sorted());
             let gaps = ink
@@ -580,9 +616,9 @@ mod tests {
         for edit in changes {
             let mut other = stroke.clone();
             edit(other.rendering.as_mut().unwrap());
-            assert!(plan_page(&other).is_none());
+            assert!(pencil_plan(&other).is_none());
         }
         stroke.tilts.pop();
-        assert!(plan_page(&stroke).is_none());
+        assert!(pencil_plan(&stroke).is_none());
     }
 }

@@ -17,7 +17,7 @@ mod v15;
 #[allow(unused_imports)]
 pub(crate) use source::plan_stroke;
 pub(crate) use source::prepare_stroke;
-pub(crate) use v15::plan_page;
+pub(crate) use v15::{PagePlan, plan_page};
 
 // Preserve the source-space step for admission and its rounded f32
 // representation in the native sampler.
