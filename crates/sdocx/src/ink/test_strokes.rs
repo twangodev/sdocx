@@ -102,6 +102,9 @@ pub(crate) fn serialized_brush(payload: &[u8]) -> Stroke {
 pub(crate) const BRUSH_PAYLOAD: &[u8] =
     include_bytes!("../../tests/fixtures/native/ink_brush/brushpen-v10.bin");
 
+pub(crate) const BRUSH_FRAME_ZLIB: &[u8] =
+    include_bytes!("../../tests/fixtures/native/ink_brush/brushpen-v10-frame.rgba.zlib");
+
 pub(crate) fn saved_brush() -> Stroke {
     let mut stroke = serialized_brush(BRUSH_PAYLOAD);
     let saved = stroke.rendering.as_mut().unwrap();

@@ -42,20 +42,30 @@ struct ScreenQuad {
     t_gradient: [f32; 2],
 }
 
-// Seven 48×48 stamp masks in tile order followed by the 321×228 paper
-// grain. These are the same red channels used by the native frame controls.
-// Expand once to the upload layout expected by the explicit RGBA8 painter.
-#[cfg(feature = "render")]
+const MASK_COUNT: usize = 7;
+const MASK_SIDE: usize = 48;
+const MASK_PIXELS: usize = MASK_SIDE * MASK_SIDE;
+const ATLAS_COLUMNS: usize = 3;
+const ATLAS_SIDE: usize = ATLAS_COLUMNS * MASK_SIDE;
+const GRAIN_WIDTH: usize = 321;
+const GRAIN_HEIGHT: usize = 228;
+const MASK_BYTES: usize = MASK_COUNT * MASK_PIXELS;
+const CHANNEL_BYTES: usize = MASK_BYTES + GRAIN_WIDTH * GRAIN_HEIGHT;
+const _: () = assert!(MASK_COUNT <= ATLAS_COLUMNS * ATLAS_COLUMNS);
+
+// The uncompressed bytes of the former brushpen-mask-and-grain.r8.zlib
+// fixture contain one red channel per stamp in tile order, then paper grain.
+// Expand once to the RGBA8 upload layout used by the native frame controls.
 static TEXTURES: std::sync::LazyLock<(Vec<u8>, Vec<u8>)> = std::sync::LazyLock::new(|| {
-    let channels: &[u8; 7 * 48 * 48 + 321 * 228] = include_bytes!("assets/mask-and-grain.r8");
-    let (tiles, grain) = channels.split_at(7 * 48 * 48);
-    let mut atlas = vec![0; 144 * 144];
-    for (index, tile) in tiles.as_chunks::<{ 48 * 48 }>().0.iter().enumerate() {
-        let left = index % 3 * 48;
-        let top = index / 3 * 48;
-        for (y, row) in tile.as_chunks::<48>().0.iter().enumerate() {
-            let begin = (top + y) * 144 + left;
-            atlas[begin..begin + 48].copy_from_slice(row);
+    let channels: &[u8; CHANNEL_BYTES] = include_bytes!("assets/mask-and-grain.r8");
+    let (tiles, grain) = channels.split_at(MASK_BYTES);
+    let mut atlas = vec![0; ATLAS_SIDE * ATLAS_SIDE];
+    for (index, tile) in tiles.as_chunks::<MASK_PIXELS>().0.iter().enumerate() {
+        let left = index % ATLAS_COLUMNS * MASK_SIDE;
+        let top = index / ATLAS_COLUMNS * MASK_SIDE;
+        for (y, row) in tile.as_chunks::<MASK_SIDE>().0.iter().enumerate() {
+            let begin = (top + y) * ATLAS_SIDE + left;
+            atlas[begin..begin + MASK_SIDE].copy_from_slice(row);
         }
     }
     let rgba = |red: &[u8]| red.iter().flat_map(|&r| [r, 0, 0, 0]).collect();
@@ -90,13 +100,13 @@ pub(crate) fn paint_page(
     paint(
         records,
         Rgba8 {
-            width: 144,
-            height: 144,
+            width: ATLAS_SIDE,
+            height: ATLAS_SIDE,
             bytes: atlas,
         },
         Rgba8 {
-            width: 321,
-            height: 228,
+            width: GRAIN_WIDTH,
+            height: GRAIN_HEIGHT,
             bytes: grain,
         },
         Context {
@@ -106,9 +116,9 @@ pub(crate) fn paint_page(
                 sx, 0., 0., 0., 0., sy, 0., 0., 0., 0., -1., 0., tx, ty, 0., 1.,
             ],
             rgb: [0.; 3],
-            grain_period: [321., -228.],
+            grain_period: [GRAIN_WIDTH as f32, -(GRAIN_HEIGHT as f32)],
             grain_offset: [origin[0] - x0 as f32, y1 as f32 - origin[1]],
-            num_tiles: 3.,
+            num_tiles: ATLAS_COLUMNS as f32,
         },
         pixels.as_flattened_mut(),
     )
@@ -481,7 +491,7 @@ mod tests {
 
 #[cfg(all(test, feature = "render"))]
 mod native_canvas_tests {
-    use crate::ink::test_strokes::{BRUSH_PAYLOAD, serialized_brush};
+    use crate::ink::test_strokes::{BRUSH_FRAME_ZLIB, BRUSH_PAYLOAD, serialized_brush};
     use flate2::read::ZlibDecoder;
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -586,14 +596,7 @@ mod native_canvas_tests {
     fn serialized_strokes_paint_native_rgba_frames() {
         let (atlas, grain) = &*super::TEXTURES;
         for (payload, expected, tolerance) in [
-            (
-                BRUSH_PAYLOAD,
-                include_bytes!(
-                    "../../../tests/fixtures/native/ink_brush/brushpen-v10-frame.rgba.zlib"
-                )
-                .as_slice(),
-                1,
-            ),
+            (BRUSH_PAYLOAD, BRUSH_FRAME_ZLIB, 1),
             (
                 include_bytes!("../../../tests/assets/brushpen-independent/payload.bin").as_slice(),
                 include_bytes!("../../../tests/assets/brushpen-independent/frame.rgba.zlib")
