@@ -4,7 +4,6 @@
 [![crates.io (sdocx)](https://img.shields.io/crates/v/sdocx)](https://crates.io/crates/sdocx)
 [![npm](https://img.shields.io/npm/v/@twango/sdocx)](https://www.npmjs.com/package/@twango/sdocx)
 [![docs.rs](https://img.shields.io/docsrs/sdocx)](https://docs.rs/sdocx)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/twangodev/sdocx)
 [![License](https://img.shields.io/crates/l/sdocx)](https://github.com/twangodev/sdocx/blob/main/LICENSE)
 
 A toolkit for viewing, converting, and building with Samsung Notes (`.sdocx`) files.
