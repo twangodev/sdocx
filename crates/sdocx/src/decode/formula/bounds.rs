@@ -15,18 +15,31 @@ fn stroke_drawn_bounds(stroke: &FormulaStroke, resources_complete: bool) -> Opti
     if pen_name_id.is_some() && rendering.pen_name.is_none() && !resources_complete {
         return None;
     }
-    let pen_size = rendering.style.pen_size.unwrap_or(0.0);
+    stroke_drawn_rect(
+        base.bbox,
+        base.rotation_degrees,
+        rendering.pen_name.as_deref(),
+        rendering.style.pen_size.unwrap_or(0.0),
+    )
+}
+
+pub(crate) fn stroke_drawn_rect(
+    bbox: crate::BoundingBox,
+    rotation_degrees: Option<f64>,
+    pen_name: Option<&str>,
+    pen_size: f32,
+) -> Option<[f32; 4]> {
     let raw = [
-        base.bbox.x_min as f32,
-        base.bbox.y_min as f32,
-        base.bbox.x_max as f32,
-        base.bbox.y_max as f32,
+        bbox.x_min as f32,
+        bbox.y_min as f32,
+        bbox.x_max as f32,
+        bbox.y_max as f32,
     ];
     if !raw.into_iter().all(f32::is_finite) || !pen_size.is_finite() {
         return None;
     }
 
-    let margin = match pen_category(rendering.pen_name.as_deref()) {
+    let margin = match pen_category(pen_name) {
         0 | 4 | 8 | 9 | 12 => pen_size + 4.0,
         1 => pen_size * 0.5 + 20.0,
         3 | 5 => pen_size * 2.0 + 4.0,
@@ -48,7 +61,7 @@ fn stroke_drawn_bounds(stroke: &FormulaStroke, resources_complete: bool) -> Opti
     if !expanded.into_iter().all(f32::is_finite) {
         return None;
     }
-    let rotation = base.rotation_degrees.unwrap_or(0.0) as f32;
+    let rotation = rotation_degrees.unwrap_or(0.0) as f32;
     if !rotation.is_finite() {
         return None;
     }

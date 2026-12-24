@@ -673,7 +673,7 @@ fn render_pages_pdf_with_progress<'a>(
             for tag in page_tags {
                 tags.push(tag);
             }
-            for (id, entry) in ink.iter() {
+            for (id, entry) in ink.fields() {
                 let marker_id = id.marker_id(page_index).ok_or_else(|| {
                     PdfError::Conversion("native ink marker ID exceeds supported range".into())
                 })?;
@@ -714,7 +714,7 @@ fn draw_retained_page(
     page_index: usize,
     painter: &mut NativePdfPainter,
 ) -> Result<Vec<TagGroup>, SvgError> {
-    let node_index = match (registry.len(), ink_registry.len()) {
+    let node_index = match (registry.len(), ink_registry.group_count()) {
         (0, 0) => SvgNodeIndex::default(),
         _ => SvgNodeIndex::new(tree.root()),
     };
@@ -732,9 +732,12 @@ fn draw_retained_page(
             (id, block, registry.visual_transform(id)),
         );
     }
-    let mut ink_entries = HashMap::with_capacity(ink_registry.len());
-    for (id, entry) in ink_registry.iter() {
-        let svg_id = id.svg_id();
+    let ink_entries: HashMap<_, _> = ink_registry
+        .fields()
+        .map(|(id, entry)| (id.svg_id(), (id, entry)))
+        .collect();
+    let mut ink_groups = svg::InkGroups::with_capacity(ink_registry.group_count());
+    for svg_id in ink_entries.keys().cloned().chain(ink_registry.bitmap_ids()) {
         let count = node_index.count(&svg_id);
         if count != 1 {
             return Err(SvgError::Ink(if count == 0 {
@@ -745,27 +748,25 @@ fn draw_retained_page(
         }
         let Some(usvg::Node::Group(group)) = node_index.first(&svg_id) else {
             return Err(SvgError::Ink(format!(
-                "retained native ink {} was lost during SVG parsing",
-                svg_id
+                "retained native ink {svg_id} was lost during SVG parsing"
             )));
         };
-        ink_entries.insert(group.id().to_owned(), (id, entry));
+        ink_groups.insert(std::ptr::from_ref(group.as_ref()));
     }
-    let ink_ids = ink_entries
-        .keys()
-        .cloned()
-        .collect::<std::collections::HashSet<_>>();
-    let mut painted_ink = std::collections::HashSet::with_capacity(ink_entries.len());
+    let mut painted_ink = svg::InkGroups::with_capacity(ink_groups.len());
     let mut tags = HashMap::with_capacity(registry.len());
     let mut ink_hook = |group: &usvg::Group, surface: &mut krilla::surface::Surface<'_>| {
+        if !painted_ink.insert(std::ptr::from_ref(group)) {
+            return Err("native ink group was encountered more than once".into());
+        }
+        if NativeInkRegistry::is_bitmap_id(group.id()) {
+            return svg::draw_bitmap_ink(group, surface);
+        }
         let Some((id, entry)) = ink_entries.get(group.id()) else {
             return Err("native ink group identity disappeared during traversal".into());
         };
         if group.opacity().get().to_bits() != (entry.opacity as f32).to_bits() {
             return Err("native ink SVG opacity no longer matches its typed record".into());
-        }
-        if !painted_ink.insert(id.svg_id()) {
-            return Err("native ink group was encountered more than once".into());
         }
         let marker_id = id
             .marker_id(page_index)
@@ -809,10 +810,10 @@ fn draw_retained_page(
             tags.insert(id, result.map_err(|error| error.to_string())?);
             Ok(true)
         },
-        &ink_ids,
+        &ink_groups,
         &mut ink_hook,
     )?;
-    if painted_ink.len() != ink_registry.len() {
+    if painted_ink.len() != ink_registry.group_count() {
         return Err(SvgError::Ink(
             "a registered native ink group was skipped by SVG traversal".into(),
         ));

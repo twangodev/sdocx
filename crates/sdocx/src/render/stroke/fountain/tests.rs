@@ -5,6 +5,56 @@ use crate::render::vector::{Svg, ViewBox};
 use crate::{BoundingBox, Point};
 use std::borrow::Cow;
 
+#[cfg(feature = "pdf")]
+#[test]
+fn standard_fountain_keeps_native_width_alpha_on_light_starts() {
+    use super::super::StrokeRenderer;
+    use crate::ink::test_strokes::saved_pen;
+    use crate::render::FountainV16OutputScaleProfile;
+
+    let mut stroke = saved_pen(0);
+    let rendering = stroke.rendering.as_mut().unwrap();
+    rendering.pen_name = Some(FOUNTAIN_PEN.into());
+    rendering.advanced_settings = Some("18;0;100;".into());
+    stroke.points = [10., 14., 18.].map(|x| Point { x, y: 20. }).into();
+    stroke.timestamps = vec![0, 4, 8];
+    stroke.tilts = vec![0.5; 3];
+    stroke.orientations = vec![0.; 3];
+    stroke.pressures = vec![0.05, 0.25, 0.25];
+    let collect = |stroke: &Stroke, options: &RenderOptions| {
+        let page = StrokeRenderer::new(RenderTheme::for_canvas(false), [64, 64], None, options);
+        let capacity = std::cell::Cell::new(1024);
+        let mut budget = super::super::textured::WorkBudget::new(&capacity);
+        standard_stamps(
+            StrokeRequest {
+                page: &page,
+                stroke,
+                replay_index: None,
+            },
+            &mut budget,
+        )
+    };
+    let options = RenderOptions::default();
+    let (color, records) = collect(&stroke, &options).unwrap();
+    assert_eq!(color, crate::Color { r: 0, g: 0, b: 0 });
+    assert_eq!(records.len(), 11);
+    assert_eq!(records[0], [10., 20., 1., 1., 0., 0.511_111_14]);
+    assert_eq!(records[1], [10.3362, 20., 1., 1., 0., 0.922_222_2]);
+    assert_eq!(
+        records[10],
+        [18., 20., 1.166_666_7, 1.166_666_7, 0.071_428_6, 1.]
+    );
+    let scaled = RenderOptions {
+        fountain_v16_output_scale_profile: Some(FountainV16OutputScaleProfile {
+            pixels_per_page_unit: 2.,
+        }),
+        ..RenderOptions::default()
+    };
+    assert!(collect(&stroke, &scaled).is_none());
+    stroke.rendering.as_mut().unwrap().style.color_argb = Some(0x8022_3344);
+    assert!(collect(&stroke, &options).is_none());
+}
+
 fn shaded_stamp(direction: Point, count: usize) -> String {
     shaded_stamp_with_color(direction, count, "#000000", false)
 }
@@ -887,7 +937,7 @@ fn v16_uniform_stamps_admit_native_quads_and_bounded_partial_alpha_pdf() {
         );
     }
     assert!(!svg.contains("<circle"));
-    let entries = ink.iter().collect::<Vec<_>>();
+    let entries = ink.fields().collect::<Vec<_>>();
     assert_eq!(entries.len(), 1);
     let crate::render::native_ink::NativeInkPayload::RadialCircles {
         records,
@@ -994,10 +1044,10 @@ fn v16_uniform_stamps_admit_native_quads_and_bounded_partial_alpha_pdf() {
         "partial-opacity canonical V16 uses the native quad"
     );
     assert!(
-        partial_alpha_ink.iter().count() == 1,
+        partial_alpha_ink.fields().count() == 1,
         "canonical partial opacity is admitted to the bounded PDF circle route"
     );
-    let partial_entries = partial_alpha_ink.iter().collect::<Vec<_>>();
+    let partial_entries = partial_alpha_ink.fields().collect::<Vec<_>>();
     let crate::render::native_ink::NativeInkPayload::RadialCircles {
         records: partial_records,
         saved_alpha: partial_saved_alpha,
@@ -1147,7 +1197,7 @@ fn v16_uniform_stamps_admit_native_quads_and_bounded_partial_alpha_pdf() {
         "noncanonical scale keeps legacy geometry"
     );
     assert!(!scaled_svg.contains("<rect"));
-    assert_eq!(scaled_opaque_ink.iter().count(), 1);
+    assert_eq!(scaled_opaque_ink.fields().count(), 1);
     let (_, scaled_partial_ink, _) = render_retained(&make_paint(0.5, Some(2.0)));
     assert!(
         scaled_partial_ink.is_empty(),
@@ -1198,7 +1248,7 @@ fn v17_rainbow_pdf_uses_bounded_circles_and_falls_back_atomically() {
 
     let (_, wide_ink, _) = render_one(20.0, true, 1);
     assert_eq!(
-        wide_ink.iter().count(),
+        wide_ink.fields().count(),
         1,
         "wide full-coverage circles are supported"
     );
@@ -1218,7 +1268,7 @@ fn v17_rainbow_pdf_uses_bounded_circles_and_falls_back_atomically() {
         "V17 per-stamp RGB keeps legacy geometry"
     );
     assert!(!svg.contains("<rect"));
-    let entries = ink.iter().collect::<Vec<_>>();
+    let entries = ink.fields().collect::<Vec<_>>();
     assert_eq!(entries.len(), 1);
     assert_eq!(
         entries[0].1.opacity, 1.0,

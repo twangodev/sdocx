@@ -43,9 +43,9 @@ fn assert_inkpen2_pdf_export(
         ink: registered,
         text_error,
     } = scene.finish_retained();
-    assert_eq!(registered.len(), usize::from(ink.opacity != 0.));
+    assert_eq!(registered.group_count(), usize::from(ink.opacity != 0.));
     if ink.opacity != 0. {
-        let (_, retained) = registered.iter().next().unwrap();
+        let (_, retained) = registered.fields().next().unwrap();
         assert_eq!(retained.bounds, ink.bounds);
         match &retained.payload {
             render::NativeInkPayload::Radial {
@@ -61,7 +61,7 @@ fn assert_inkpen2_pdf_export(
     }
     assert!(text_error.is_none(), "{text_error:?}");
     if ink.opacity != 0. {
-        let (native_id, _) = registered.iter().next().unwrap();
+        let (native_id, _) = registered.fields().next().unwrap();
         assert!(
             svg.contains(&native_id.svg_id()),
             "native atlas marker required"

@@ -20,6 +20,8 @@ mod table;
 
 pub(crate) use binary::Reader;
 pub(crate) use formula::FormulaResources;
+#[cfg(feature = "pdf")]
+pub(crate) use formula::bounds::stroke_drawn_rect;
 pub(crate) use image::decode_text_images;
 pub(crate) use page::parse_page;
 #[cfg(all(test, feature = "render"))]

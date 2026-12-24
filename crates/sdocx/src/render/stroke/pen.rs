@@ -204,6 +204,35 @@ fn sample(
     )
 }
 
+#[cfg(feature = "pdf")]
+pub(super) fn standard_stamps(
+    request: StrokeRequest<'_>,
+    budget: &mut super::textured::WorkBudget<'_>,
+) -> Option<(crate::Color, Vec<[f32; 6]>)> {
+    let stroke = request.stroke;
+    if stroke.rendering.as_ref()?.advanced_settings.as_deref() != Some("9;")
+        || request.page.options.inkpen2_profile.is_some()
+    {
+        return None;
+    }
+    let saved = SavedStylus::from_stroke(stroke)?;
+    let path = path(&saved)?;
+    if path.length >= MAX_STAMPS as f64 {
+        return None;
+    }
+    budget.charge_path_length(path.length)?;
+    let ink = sample(&saved, path.dash, MAX_STAMPS)?;
+    let color = stroke
+        .color
+        .unwrap_or_else(|| crate::theme::argb_rgb(saved.color_argb));
+    let stamps = ink
+        .vertices
+        .into_iter()
+        .map(|[x, y, rx, ry, inner, coverage, ..]| [x, y, rx, ry, inner, coverage])
+        .collect();
+    Some((request.page.theme.foreground_color(color), stamps))
+}
+
 fn sampled_disks<'a>(
     saved: &SavedStylus<'a>,
     dash: Option<DashPattern>,

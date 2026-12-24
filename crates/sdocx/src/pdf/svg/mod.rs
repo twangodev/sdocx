@@ -10,6 +10,7 @@ use usvg::{Tree, fontdb};
 
 use self::text::Fonts;
 use self::util::{RectExt, UsvgTransformExt};
+pub(super) use image::draw_bitmap_ink;
 
 mod clip_path;
 mod colorize;
@@ -66,7 +67,7 @@ pub(super) trait SurfaceExt {
         size: Size,
         svg_settings: SvgSettings,
         text_hook: &mut TextHook<'_>,
-        ink_ids: &std::collections::HashSet<String>,
+        ink_groups: &InkGroups,
         ink_hook: &mut InkHook<'_>,
     ) -> Result<(), SvgError>;
 }
@@ -285,7 +286,7 @@ impl SurfaceExt for Surface<'_> {
         size: Size,
         svg_settings: SvgSettings,
         text_hook: &mut TextHook<'_>,
-        ink_ids: &std::collections::HashSet<String>,
+        ink_groups: &InkGroups,
         ink_hook: &mut InkHook<'_>,
     ) -> Result<(), SvgError> {
         draw_svg(
@@ -295,7 +296,7 @@ impl SurfaceExt for Surface<'_> {
             svg_settings,
             Some(text_hook),
             Some(NativeInkHook {
-                ids: ink_ids,
+                groups: ink_groups,
                 render: ink_hook,
             }),
         )
@@ -334,8 +335,10 @@ fn draw_svg<'h, 'o>(
     result
 }
 
+pub(super) type InkGroups = std::collections::HashSet<*const usvg::Group>;
+
 struct NativeInkHook<'h, 'o> {
-    ids: &'h std::collections::HashSet<String>,
+    groups: &'h InkGroups,
     render: &'h mut InkHook<'o>,
 }
 
@@ -381,7 +384,14 @@ impl<'a, 'h, 'o> ProcessContext<'a, 'h, 'o> {
     pub(super) fn has_native_ink(&self, group: &usvg::Group) -> bool {
         self.native_ink
             .as_ref()
-            .is_some_and(|ink| ink.ids.contains(group.id()))
+            .is_some_and(|ink| ink.groups.contains(&std::ptr::from_ref(group)))
+    }
+
+    fn contains_native_ink(&self, group: &usvg::Group) -> bool {
+        self.has_native_ink(group)
+            || group.children().iter().any(|child| {
+                matches!(child, usvg::Node::Group(child) if self.contains_native_ink(child))
+            })
     }
 
     pub(super) fn render_native_ink(&mut self, group: &usvg::Group, surface: &mut Surface<'_>) {
@@ -434,7 +444,7 @@ impl<'a, 'h, 'o> ProcessContext<'a, 'h, 'o> {
             || self
                 .native_ink
                 .as_ref()
-                .is_some_and(|ink| !ink.ids.is_empty());
+                .is_some_and(|ink| !ink.groups.is_empty());
         let validates_hidden_content =
             self.svg_settings.reject_images || self.svg_settings.reject_rasterized_filters;
         if (has_custom_painter || validates_hidden_content) && node_contains_mask_or_clip(node) {
@@ -444,8 +454,9 @@ impl<'a, 'h, 'o> ProcessContext<'a, 'h, 'o> {
             return false;
         }
         if let Some(ink) = &self.native_ink
-            && !ink.ids.is_empty()
-            && node_contains_native_ink(node, ink.ids)
+            && !ink.groups.is_empty()
+            && let usvg::Node::Group(group) = node
+            && self.contains_native_ink(group)
         {
             return false;
         }
@@ -494,35 +505,6 @@ fn node_contains_text(node: &usvg::Node) -> bool {
         usvg::Node::Path(path) => {
             path_patterns(path).any(|root| root.children().iter().any(node_contains_text))
         }
-    }
-}
-
-fn node_contains_native_ink(
-    node: &usvg::Node,
-    ink_ids: &std::collections::HashSet<String>,
-) -> bool {
-    match node {
-        usvg::Node::Group(group) => {
-            ink_ids.contains(group.id())
-                || group
-                    .children()
-                    .iter()
-                    .any(|child| node_contains_native_ink(child, ink_ids))
-        }
-        usvg::Node::Image(image) => match image.kind() {
-            usvg::ImageKind::SVG(tree) => tree
-                .root()
-                .children()
-                .iter()
-                .any(|child| node_contains_native_ink(child, ink_ids)),
-            _ => false,
-        },
-        usvg::Node::Path(path) => path_patterns(path).any(|root| {
-            root.children()
-                .iter()
-                .any(|child| node_contains_native_ink(child, ink_ids))
-        }),
-        usvg::Node::Text(_) => false,
     }
 }
 
@@ -630,6 +612,14 @@ fn render_tree_with_text<'h, 'o>(
     fc.reuse = group::collect_reuse_candidates(tree.root());
     group::render(tree.root(), surface, &mut fc);
     fc.error.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+fn registered_ink_group(tree: &Tree, id: &str) -> InkGroups {
+    let Some(usvg::Node::Group(group)) = tree.node_by_id(id) else {
+        panic!("expected ink group {id}")
+    };
+    InkGroups::from([std::ptr::from_ref(group.as_ref())])
 }
 
 #[cfg(test)]
@@ -769,7 +759,7 @@ mod tests {
         let mut page =
             document.start_page_with(PageSettings::new(Size::from_wh(200.0, 200.0).unwrap()));
         let mut surface = page.surface();
-        let ink_ids = std::collections::HashSet::from(["typed-ink".to_owned()]);
+        let ink_groups = registered_ink_group(&tree, "typed-ink");
         let order = std::cell::RefCell::new(Vec::new());
         surface
             .draw_svg_with_text_and_ink(
@@ -783,7 +773,7 @@ mod tests {
                     order.borrow_mut().push(text.id().to_owned());
                     Ok(true)
                 },
-                &ink_ids,
+                &ink_groups,
                 &mut |group, surface| {
                     assert_eq!(group.id(), "typed-ink");
                     assert_eq!(group.opacity().get(), 0.5);
@@ -816,7 +806,7 @@ mod tests {
             document.start_page_with(PageSettings::new(Size::from_wh(200.0, 200.0).unwrap()));
         let mut surface = page.surface();
         let before = surface.cur_transform();
-        let ink_ids = std::collections::HashSet::from(["typed-ink".to_owned()]);
+        let ink_groups = registered_ink_group(&tree, "typed-ink");
         let result = surface.draw_svg_with_text_and_ink(
             &tree,
             Size::from_wh(200.0, 200.0).unwrap(),
@@ -825,7 +815,7 @@ mod tests {
                 ..Default::default()
             },
             &mut |_, _| Ok(false),
-            &ink_ids,
+            &ink_groups,
             &mut |_, _| Err("invalid typed field".into()),
         );
         assert_eq!(result, Err(SvgError::Ink("invalid typed field".into())));

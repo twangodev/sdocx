@@ -195,13 +195,6 @@ pub(super) fn render(
     if process_context.error.is_some() {
         return;
     }
-    fn contains_native_ink(group: &usvg::Group, context: &ProcessContext) -> bool {
-        context.has_native_ink(group)
-            || group.children().iter().any(|child| match child {
-                Node::Group(child) => contains_native_ink(child, context),
-                _ => false,
-            })
-    }
     // Include caller transforms as well as SVG ancestors. Some PDF readers
     // round rotated or sheared paths differently across a form boundary.
     let axis_aligned = process_context.reuse_base_transform_safe
@@ -213,7 +206,7 @@ pub(super) fn render(
         .get(&(group as *const _ as usize))
         .cloned()
         && axis_aligned
-        && !contains_native_ink(group, process_context)
+        && !process_context.contains_native_ink(group)
     {
         if let Some(graphic) = process_context.reuse.graphics.get(&key) {
             surface.push_blend_mode(convert_blend_mode(&BlendMode::Normal));
@@ -257,9 +250,16 @@ pub(super) fn render(
         pop_count += mask::render(mask, surface, process_context);
     }
 
-    surface.push_blend_mode(convert_blend_mode(&group.blend_mode()));
+    let bitmap = |g: &usvg::Group| {
+        process_context.has_native_ink(g) && crate::render::NativeInkRegistry::is_bitmap_id(g.id())
+    };
+    let single_bitmap = matches!(group.children(), [Node::Group(g)] if bitmap(g));
+    if !bitmap(group) {
+        surface.push_blend_mode(convert_blend_mode(&group.blend_mode()));
+        pop_count += 1;
+    }
     surface.push_opacity(NormalizedF32::new(group.opacity().get()).unwrap());
-    pop_count += 2;
+    pop_count += 1;
 
     // There is the `group.should_isolate` method which also returns true if
     // there is a clip path, since strictly speaking, just a clip path
@@ -270,7 +270,7 @@ pub(super) fn render(
     let should_isolate = group.isolate()
         || group.opacity() != Opacity::ONE
         || group.mask().is_some()
-        || group.blend_mode() != BlendMode::Normal;
+        || (group.blend_mode() != BlendMode::Normal && !single_bitmap);
 
     if should_isolate {
         surface.push_isolated();
@@ -469,7 +469,7 @@ mod reuse_tests {
         let size = Size::from_wh(100., 50.).unwrap();
         let mut page = doc.start_page_with(PageSettings::new(size));
         let mut surface = page.surface();
-        let ids = std::collections::HashSet::from(["native".to_string()]);
+        let ink_groups = crate::pdf::svg::registered_ink_group(&tree, "native");
         let mut text_hook = |_: &usvg::Text, _: &mut krilla::surface::Surface<'_>| Ok(false);
         let mut ink_hook = |_: &usvg::Group, _: &mut krilla::surface::Surface<'_>| {
             Err("native hook invoked".to_string())
@@ -479,7 +479,7 @@ mod reuse_tests {
             size,
             SvgSettings::default(),
             &mut text_hook,
-            &ids,
+            &ink_groups,
             &mut ink_hook,
         );
         assert!(
