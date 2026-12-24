@@ -1,7 +1,6 @@
 use super::*;
 use crate::ink::test_strokes::object_metadata;
 use crate::render::tests::{plain_text, sha256_hex};
-use crate::{NativeLine, NativeShape};
 use std::cell::Cell;
 
 fn path(commands: &[(u8, &[f64])]) -> Vec<u8> {
@@ -100,6 +99,7 @@ fn straight_line_keeps_butt_caps_across_the_left_page_edge() {
         [72, 209, 200, 89, 15, 1, 0, 0, 0],
         [14, 46, 42, 9, 0, 0, 0, 0, 0],
     ];
+    assert_eq!(mask.pixels.len(), native.as_flattened().len());
     let error: u32 = mask
         .pixels
         .iter()
@@ -110,13 +110,14 @@ fn straight_line_keeps_butt_caps_across_the_left_page_edge() {
 }
 
 #[test]
-fn unsupported_outlines_keep_the_vector_paint_and_diagnostics() {
+fn unsupported_paint_text_and_malformed_paths_decline_bitmap_rendering() {
     let unsupported: &[fn(&mut NativeShape)] = &[
         |s| s.style.dash = 1,
         |s| s.style.paint = ShapePaint::Gradient,
         |s| s.fill = ShapePaint::Solid(0xffffffff),
         |s| s.text = Some(Box::new(plain_text("label"))),
         |s| s.style.width = f32::INFINITY,
+        |s| s.geometry_bbox.x_max = f64::MAX,
         |s| s.pen_settings_id = Some(42),
         |s| s.rotation_degrees = 90.,
         |s| s.drawn_bbox.x_min += 1.,
@@ -134,36 +135,47 @@ fn unsupported_outlines_keep_the_vector_paint_and_diagnostics() {
     let mut arrow = diagonal();
     arrow.style.end_arrow = [1, 1];
     assert!(paint(PageElement::Line(arrow)).is_none());
+    for width in [0.2, 1.] {
+        let mut line = diagonal();
+        line.style.width = width;
+        assert!(paint(PageElement::Line(line)).is_none());
+    }
 }
 
 #[test]
 fn an_unavailable_crop_or_mask_budget_never_paints_a_partial_shape() {
-    let page = Cell::new(200);
+    let page = Cell::new(201);
     let shape = PageElement::Shape(diamond());
     let clipped = PixelBounds::from_rect([11., 11., 20., 21.]);
     let full = PixelBounds::from_rect([10., 10., 21., 21.]);
     assert!(coverage(&shape, clipped, &mut WorkBudget::new(&page)).is_none());
-    assert_eq!(page.get(), 200);
+    assert_eq!(page.get(), 201);
     assert!(coverage(&shape, full, &mut WorkBudget::new(&page)).is_none());
 }
 
-#[test]
-fn a_supported_outline_shares_the_pdf_layer_and_keeps_its_svg_path() {
-    use crate::ink::test_strokes::saved_pen;
+fn crossing_pen() -> crate::Stroke {
+    let mut pen = crate::ink::test_strokes::saved_pen(0);
+    pen.bbox = BoundingBox::from_f32_edges([10., 20., 90., 20.]);
+    pen.rendering.as_mut().unwrap().metadata = Some(Box::new(object_metadata(pen.bbox)));
+    pen
+}
+
+fn mixed_page(shape: NativeShape) -> (crate::Document, crate::RenderedPage) {
+    render_page(vec![
+        crossing_pen().into(),
+        PageElement::Shape(shape).into(),
+        crossing_pen().into(),
+    ])
+}
+
+fn render_page(objects: Vec<crate::PageObject>) -> (crate::Document, crate::RenderedPage) {
     use crate::render::{
         DocumentTextCache, RenderOptions,
         tests::{document, page_with_uncolored_stroke},
     };
 
-    let mut pen = saved_pen(0);
-    pen.bbox = BoundingBox::from_f32_edges([10., 20., 90., 20.]);
-    pen.rendering.as_mut().unwrap().metadata = Some(Box::new(object_metadata(pen.bbox)));
     let mut page = page_with_uncolored_stroke();
-    page.objects = vec![
-        pen.clone().into(),
-        PageElement::Shape(diamond()).into(),
-        pen.into(),
-    ];
+    page.objects = objects;
     let doc = document(page);
     let layout = crate::layout_document(&doc);
     let options = RenderOptions::default();
@@ -174,9 +186,98 @@ fn a_supported_outline_shares_the_pdf_layer_and_keeps_its_svg_path() {
         &crate::fonts::FontBook::default(),
         &mut |_| {},
     );
-    assert_eq!(scenes[0].page.svg.matches("<image").count(), 1);
-    assert!(!scenes[0].page.svg.contains("<path"));
-    let svg = &crate::render_document_svg(&doc, &options)[0].svg;
+    (doc, scenes.into_iter().next().unwrap().page)
+}
+
+#[test]
+fn a_supported_outline_shares_the_pdf_layer_and_keeps_its_svg_path() {
+    let (doc, page) = mixed_page(diamond());
+    assert_eq!(page.svg.matches("<image").count(), 1);
+    assert!(!page.svg.contains("<path"));
+    let pixels = crate::render::tests::rasterize_svg(&page.svg);
+    let tip = pixels.pixel(15, 12).unwrap();
+    assert_eq!((tip.red(), tip.alpha()), (0, 255));
+    let svg = &crate::render_document_svg(&doc, &crate::RenderOptions::default())[0].svg;
     assert!(svg.contains("<path"));
     assert!(!svg.contains("sdocx-bitmap-ink-"));
+}
+
+#[test]
+fn overlapping_outlines_and_ink_keep_their_saved_order() {
+    let mut shape = diamond();
+    shape.style.paint = ShapePaint::Solid(0xffff_0000);
+    let red: crate::PageObject = PageElement::Shape(shape).into();
+    let black: crate::PageObject = crossing_pen().into();
+    let crossing = |objects| {
+        let (_, page) = render_page(objects);
+        assert_eq!(page.svg.matches("<image").count(), 1);
+        let pixels = crate::render::tests::rasterize_svg(&page.svg);
+        pixels.pixel(15, 19).unwrap().red()
+    };
+    let red_on_black = crossing(vec![black.clone(), red.clone()]);
+    let black_on_red = crossing(vec![red, black]);
+    assert!(
+        red_on_black > black_on_red,
+        "{red_on_black} vs {black_on_red}"
+    );
+}
+
+#[test]
+fn malformed_outlines_preserve_the_vector_diagnostic_between_two_ink_layers() {
+    let mut shape = diamond();
+    shape.path_data.truncate(8);
+    let (_, page) = mixed_page(shape);
+    assert_eq!(page.svg.matches("<image").count(), 2);
+    assert_eq!(page.geometry_diagnostics.len(), 1);
+    assert_eq!(
+        page.geometry_diagnostics[0].kind,
+        crate::render::GeometryDiagnosticKind::InvalidPath
+    );
+}
+
+#[test]
+fn a_rounded_texture_clips_only_the_overhang_at_the_layer_edge() {
+    let mut line = diagonal();
+    line.metadata.bbox = BoundingBox::from_f32_edges([-2.25, 7.125, 7.875, 14.125]);
+    let element = PageElement::Line(line);
+    let full = paint(element.clone()).unwrap();
+    assert_eq!(full.crop.edges(), [-2, 7, 9, 14]);
+    let page = Cell::new(1_000_000);
+    let frame = PixelBounds::from_rect([-3., 7., 8., 15.]);
+    let (_, clipped) = coverage(&element, frame, &mut WorkBudget::new(&page)).unwrap();
+    assert_eq!(clipped.crop.edges(), [-2, 7, 8, 14]);
+    assert_eq!(clipped.pixels.len(), 70);
+    for (a, b) in full
+        .pixels
+        .as_chunks::<11>()
+        .0
+        .iter()
+        .zip(clipped.pixels.as_chunks::<10>().0)
+    {
+        assert_eq!(&a[..10], b);
+    }
+}
+
+#[test]
+fn texture_origins_on_pixel_centers_round_toward_the_inclusive_edge() {
+    for left in [-1.5, -0.5, 0.5] {
+        let mut shape = diamond();
+        shape.drawn_bbox.x_min = left;
+        shape.metadata.bbox = shape.drawn_bbox;
+        assert_eq!(
+            paint(PageElement::Shape(shape)).unwrap().crop.edges()[0],
+            left.floor() as i32
+        );
+    }
+}
+
+#[test]
+fn oversized_command_streams_do_not_consume_the_handwriting_budget() {
+    let mut shape = diamond();
+    shape.path_data = vec![0xff; 50_000];
+    let element = PageElement::Shape(shape);
+    let frame = PixelBounds::from_rect([0., 0., 30., 30.]);
+    let page = Cell::new(100_000);
+    assert!(coverage(&element, frame, &mut WorkBudget::new(&page)).is_none());
+    assert_eq!(page.get(), 100_000);
 }
