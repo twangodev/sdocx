@@ -1,6 +1,7 @@
 //! Saved BrushPen V10 stylus strokes under a canonical host display profile.
 //! Output resolution is independent of the display used for motion sampling.
 
+use crate::ink::handwriting::{LineStyle, SavedTool};
 use crate::{BoundingBox, Color, Stroke};
 
 const MAX_POINTS: usize = 16_384;
@@ -21,17 +22,15 @@ pub(crate) struct PagePlan<'a> {
 }
 
 pub(crate) fn plan_page(stroke: &Stroke) -> Option<PagePlan<'_>> {
-    let saved = crate::ink::saved_handwriting(
-        stroke,
-        "com.samsung.android.sdk.pen.pen.preload.BrushPen",
-        "10;",
-    )?;
+    let SavedTool::Brush(saved) = SavedTool::from_stroke(stroke)? else {
+        return None;
+    };
     let n = stroke.points.len();
-    if saved.properties.fixed_width
-        || saved.properties.fixed_opacity
-        || saved.style.line_type_raw.unwrap_or_default() != 0
-        || saved.style.size_level.is_some()
-        || !(0.4..=64.).contains(&stroke.pen_width)
+    if saved.fixed_width
+        || saved.fixed_opacity
+        || saved.line != LineStyle::Solid
+        || saved.size_level.is_some()
+        || !(0.4..=64.).contains(&saved.size)
         || !(3..=MAX_POINTS).contains(&n)
         || stroke.timestamps.len() != n
         || stroke.pressures.len() != n
@@ -62,7 +61,7 @@ pub(crate) fn plan_page(stroke: &Stroke) -> Option<PagePlan<'_>> {
         // tail could leave a visible gap to the saved endpoint.
         let chord = (p.x - previous.x).hypot(p.y - previous.y);
         length += chord;
-        if chord > f64::from(stroke.pen_width).max(4.) || length > MAX_DISTANCE {
+        if chord > f64::from(saved.size).max(4.) || length > MAX_DISTANCE {
             return None;
         }
         bounds.x_min = bounds.x_min.min(p.x);
@@ -77,7 +76,7 @@ pub(crate) fn plan_page(stroke: &Stroke) -> Option<PagePlan<'_>> {
     // Curves remain in the source hull. A stamp's center shifts by at most
     // the tilt magnitude times its radius, which is floored at one unit.
     let tilt = stroke.tilts.iter().copied().fold(0., f64::max);
-    let extent = (1. + tilt) * (f64::from(stroke.pen_width) * 0.5).max(1.) + 1.;
+    let extent = (1. + tilt) * (f64::from(saved.size) * 0.5).max(1.) + 1.;
     bounds.x_min = (bounds.x_min - extent).floor();
     bounds.y_min = (bounds.y_min - extent).floor();
     bounds.x_max = (bounds.x_max + extent).ceil();
@@ -88,7 +87,7 @@ pub(crate) fn plan_page(stroke: &Stroke) -> Option<PagePlan<'_>> {
     let record_limit = (n + (length * 8.).ceil() as usize + 128).min(MAX_RECORDS);
     let color = stroke
         .color
-        .unwrap_or_else(|| crate::theme::argb_rgb(saved.style.color_argb.unwrap_or(0xff00_0000)));
+        .unwrap_or_else(|| crate::theme::argb_rgb(saved.color_argb.unwrap_or(0xff00_0000)));
     Some(PagePlan {
         stroke,
         record_limit,

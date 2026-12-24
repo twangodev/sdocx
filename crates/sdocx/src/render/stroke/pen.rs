@@ -2,17 +2,33 @@
 //! InkPen2 host profile has its own stamp reconstruction and takes precedence.
 
 use super::{StrokeDispatch, StrokeRequest};
+use crate::ink::handwriting::{LineStyle, SavedTool};
 use crate::ink::{PreparedGeometry, inkpen2};
 use crate::render::RenderTheme;
 use crate::render::vector::{self, LineCap, LineJoin, Paint, Scene, Styled};
 use crate::{BoundingBox, PreparedStroke, Stroke};
 
-const PEN: &str = "com.samsung.android.sdk.pen.pen.preload.InkPen2";
 const MAX_STAMPS: usize = 32_768;
 const MAX_STAMPS_PER_SAMPLE: usize = 8;
 
+struct DashPattern {
+    painted_length: f32,
+    gap_length: f32,
+}
+
+impl DashPattern {
+    fn period(&self) -> f32 {
+        self.painted_length + self.gap_length
+    }
+}
+
+struct PenPlan<'a> {
+    paint: PreparedStroke<'a>,
+    dash: Option<DashPattern>,
+}
+
 pub(super) fn try_render(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
-    let Some((paint, dash)) = prepare(request.stroke, request.page.theme) else {
+    let Some(PenPlan { paint, dash }) = prepare(request.stroke, request.page.theme) else {
         return StrokeDispatch::Fallback;
     };
     if paint.dot_radii.is_some() {
@@ -26,8 +42,8 @@ pub(super) fn try_render(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeD
             .stroke_width(paint.width)
             .line_cap(LineCap::Round)
             .line_join(LineJoin::Round);
-        if let Some(intervals) = dash {
-            line = line.stroke_dash(&intervals, 0.0);
+        if let Some(pattern) = dash {
+            line = line.stroke_dash(&[pattern.painted_length, pattern.gap_length], 0.0);
         }
         svg.push(line);
     });
@@ -35,17 +51,18 @@ pub(super) fn try_render(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeD
 }
 
 pub(super) fn prepare_replay(stroke: &Stroke, theme: RenderTheme) -> Option<PreparedStroke<'_>> {
-    prepare(stroke, theme).map(|(paint, _)| paint)
+    prepare(stroke, theme).map(|plan| plan.paint)
 }
 
-fn prepare(stroke: &Stroke, theme: RenderTheme) -> Option<(PreparedStroke<'_>, Option<[f32; 2]>)> {
-    let saved = crate::ink::saved_handwriting(stroke, PEN, "9;")?;
-    let flags = saved.properties;
-    let style = &saved.style;
-    let size = stroke.pen_width;
-    let argb = style.color_argb.unwrap_or(0xff00_0000);
+fn prepare(stroke: &Stroke, theme: RenderTheme) -> Option<PenPlan<'_>> {
+    let SavedTool::Pen(saved) = SavedTool::from_stroke(stroke)? else {
+        return None;
+    };
+    let stroke = saved.stroke;
+    let size = saved.size;
+    let argb = saved.color_argb.unwrap_or(0xff00_0000);
     let count = stroke.points.len();
-    if flags.fixed_opacity
+    if saved.fixed_opacity
         || !(0.4..=800.0).contains(&size)
         || !(2..=65_536).contains(&count)
         || stroke.timestamps.len() != count
@@ -58,10 +75,16 @@ fn prepare(stroke: &Stroke, theme: RenderTheme) -> Option<(PreparedStroke<'_>, O
 
     // The worksheet's fixed-width lines repeat about every 5.25 and 2.125
     // diameters. Round caps complete each dot from a short positive dash.
-    let dash = match style.line_type_raw.unwrap_or(0) {
-        0 => None,
-        1 if flags.fixed_width => Some([2.625 * size; 2]),
-        2 if flags.fixed_width => Some([0.125 * size, 2.0 * size]),
+    let dash = match saved.line {
+        LineStyle::Solid => None,
+        LineStyle::Dashed if saved.fixed_width => Some(DashPattern {
+            painted_length: 2.625 * size,
+            gap_length: 2.625 * size,
+        }),
+        LineStyle::Dotted if saved.fixed_width => Some(DashPattern {
+            painted_length: 0.125 * size,
+            gap_length: 2.0 * size,
+        }),
         _ => return None,
     };
 
@@ -86,7 +109,10 @@ fn prepare(stroke: &Stroke, theme: RenderTheme) -> Option<(PreparedStroke<'_>, O
         bounds.x_max = bounds.x_max.max(point.x);
         bounds.y_max = bounds.y_max.max(point.y);
     }
-    if dash.is_some_and(|[on, off]| length > 4096.0 * f64::from(on + off)) {
+    if dash
+        .as_ref()
+        .is_some_and(|pattern| length > 4096.0 * f64::from(pattern.period()))
+    {
         return None;
     }
     // The saved diameter is also the fallback for very sparse samples or
@@ -103,10 +129,10 @@ fn prepare(stroke: &Stroke, theme: RenderTheme) -> Option<(PreparedStroke<'_>, O
         y_max: bounds.y_max + radius,
     });
     let budget = (count * MAX_STAMPS_PER_SAMPLE).min(MAX_STAMPS);
-    if !flags.fixed_width
+    if !saved.fixed_width
         && size >= 2.
         && length < budget as f64
-        && let Some(disks) = variable_disks(stroke, style.initial_tolerance?, argb, budget)
+        && let Some(disks) = variable_disks(stroke, saved.tolerance, argb, budget)
     {
         paint.replace_geometry(disks);
     } else if vector::polyline_is_point(bounds) {
@@ -120,7 +146,7 @@ fn prepare(stroke: &Stroke, theme: RenderTheme) -> Option<(PreparedStroke<'_>, O
             sample_ends,
         });
     }
-    Some((paint, dash))
+    Some(PenPlan { paint, dash })
 }
 
 /// Samsung's variable-width Pen uses a five-event speed history. On the

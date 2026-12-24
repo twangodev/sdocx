@@ -19,6 +19,10 @@ pub(crate) use source::plan_stroke;
 pub(crate) use source::prepare_stroke;
 pub(crate) use v15::plan_page;
 
+// Preserve the source-space step for admission and its rounded f32
+// representation in the native sampler.
+const STAMP_SPACING: f64 = 0.4;
+const SAMPLER_SPACING: f32 = STAMP_SPACING as f32;
 const MAX_SOURCE_POINTS: usize = 16_384;
 const MAX_RECORDS: usize = 16_384;
 
@@ -270,7 +274,7 @@ impl<F: Fn(usize) -> P> GeometryPaths<F> {
 }
 
 fn advance_spacing(distance: f32, terminal: bool) -> Result<f32, SamplerError> {
-    let next = f32add(distance, 0.4);
+    let next = f32add(distance, SAMPLER_SPACING);
     if next <= distance {
         return Err(SamplerError::Invalid(if terminal {
             "terminal spacing failed to advance"
@@ -314,7 +318,7 @@ fn terminal_action(length: f32, empty: bool) -> TerminalAction {
 // The source points must already be validated and f32-representable.
 fn plan_records<F: Fn(usize) -> P>(len: usize, point: F) -> Result<usize, SamplerError> {
     let mut paths = GeometryPaths::new(len, point);
-    let mut residual = 0.4f32;
+    let mut residual = SAMPLER_SPACING;
     let mut records = 0usize;
     while let Some((_, [a, b, c])) = paths.next() {
         let length = Quad::length_only(a, b, c);
@@ -399,7 +403,7 @@ fn sample_curve(
     tilt_ring.initialize(finite_tilt(input.tilt[0]));
     orientation_ring.initialize(finite_orientation(input.orientation[0]));
 
-    let spacing = 0.4f32;
+    let spacing = SAMPLER_SPACING;
     let mut residual = spacing; // startPen resets +92 to +88.
     let mut current_radius = base_radius; // startPen copies data_manager[0] to +248.
     let mut current_alpha = 0.0f32; // startPen clears +252.

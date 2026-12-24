@@ -14,6 +14,7 @@ mod defaultpen;
 mod fountain;
 pub(crate) mod fountain_v14;
 mod geometry;
+pub(crate) mod handwriting;
 mod host_half;
 pub(crate) mod host_raster;
 mod host_rgba8;
@@ -55,7 +56,7 @@ pub(crate) use magicpen_glv1::{
 };
 pub(crate) use magicpen_glv1_vector::write_source_contour_path as write_magicpen_source_contour_path;
 pub use paint::{StrokePaint, stroke_paint};
-pub(crate) use paint::{normalized_stroke_width, saved_handwriting, stroke_source_color};
+pub(crate) use paint::{normalized_stroke_width, stroke_source_color};
 
 #[cfg(test)]
 mod fountain_v14_composite_tests;

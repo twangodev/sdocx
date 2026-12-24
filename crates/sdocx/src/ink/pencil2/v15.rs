@@ -1,8 +1,11 @@
 //! Saved Pencil2 V15 approximation calibrated against the two-sheet Samsung
 //! Notes handwriting export. It does not extend the explicit V14 canvas API.
 
-use super::{sample_curve, source};
+use super::{SAMPLER_SPACING, STAMP_SPACING, sample_curve, source};
+use crate::ink::handwriting::{LineStyle, SavedTool};
 use crate::{BoundingBox, Color, Stroke};
+
+const SQUARED_PRESSURE_FLOOR: f32 = 0.45;
 
 pub(crate) struct PageInk {
     pub records: Vec<[f32; 14]>,
@@ -14,28 +17,25 @@ pub(crate) struct PageInk {
 pub(crate) struct PagePlan<'a> {
     stroke: &'a Stroke,
     argb: u32,
-    line: u16,
+    line: LineStyle,
     fixed: bool,
     pub bounds: BoundingBox,
     pub sampling_work: usize,
 }
 
 pub(crate) fn plan_page(stroke: &Stroke) -> Option<PagePlan<'_>> {
-    let saved = crate::ink::saved_handwriting(
-        stroke,
-        "com.samsung.android.sdk.pen.pen.preload.Pencil2",
-        "15;",
-    )?;
-    let argb = saved.style.color_argb?;
+    let SavedTool::Pencil(saved) = SavedTool::from_stroke(stroke)? else {
+        return None;
+    };
+    let argb = saved.color_argb?;
     let color = crate::theme::argb_rgb(argb);
-    let size = stroke.pen_width;
-    let line = saved.style.line_type_raw.unwrap_or_default();
-    let fixed = saved.properties.fixed_opacity;
-    if saved.properties.fixed_width
+    let size = saved.size;
+    let line = saved.line;
+    let fixed = saved.fixed_opacity;
+    if saved.fixed_width
         || stroke.color.is_some_and(|rgb| rgb != color)
         || !(0.4..=64.).contains(&size)
-        || !matches!(line, 0..=2)
-        || (line != 0 && !fixed)
+        || (line != LineStyle::Solid && !fixed)
     {
         return None;
     }
@@ -67,8 +67,8 @@ pub(crate) fn plan_page(stroke: &Stroke) -> Option<PagePlan<'_>> {
         rect.x_max = rect.x_max.max(q.x);
         rect.y_max = rect.y_max.max(q.y);
     }
-    let records = (length / 0.4).ceil() as usize;
-    if records >= super::MAX_RECORDS || (length > 0. && length < 0.4) {
+    let records = (length / STAMP_SPACING).ceil() as usize;
+    if records >= super::MAX_RECORDS || (length > 0. && length < STAMP_SPACING) {
         return None;
     }
     // Even at maximum tilt the stamp diameter is at most 2.25 times
@@ -113,7 +113,7 @@ impl PagePlan<'_> {
             *pressure = if fixed {
                 1.
             } else {
-                (0.45 + 0.55 * p * p).sqrt()
+                (SQUARED_PRESSURE_FLOOR + (1. - SQUARED_PRESSURE_FLOOR) * p * p).sqrt()
             };
         }
         let origin = [input.points[0].x, input.points[0].y];
@@ -141,15 +141,15 @@ impl PagePlan<'_> {
     }
 }
 
-fn visible_stamp(index: usize, line: u16, size: f32) -> bool {
+fn visible_stamp(index: usize, line: LineStyle, size: f32) -> bool {
     // The worksheet's dashes repeat at 5.2 diameters and the dots at
     // 2.1. Each style has a short lead-in before the rounded tip. Keep
     // fractional spacing so the phase doesn't drift over a long line.
     let (period, start, end) = match line {
-        1 => (5.2, 0.7, 3.3),
-        2 => (2.1, 0.25, 0.825),
-        _ => return true,
+        LineStyle::Solid => return true,
+        LineStyle::Dashed => (5.2, 0.7, 3.3),
+        LineStyle::Dotted => (2.1, 0.25, 0.825),
     };
-    let phase = ((index as f32 + 0.5) * 0.4 / size) % period;
+    let phase = ((index as f32 + 0.5) * SAMPLER_SPACING / size) % period;
     (start..end).contains(&phase)
 }
