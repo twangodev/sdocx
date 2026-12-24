@@ -4,6 +4,8 @@ mod page;
 #[cfg(any(feature = "render", all(test, feature = "serde")))]
 pub(crate) mod paint;
 pub(crate) use page::plan_page;
+#[cfg(test)]
+pub(crate) use page::tests::brush as test_page_stroke;
 
 use super::path::{Cubic, P, Quad};
 

@@ -260,23 +260,33 @@ impl RenderBudgets {
 
 #[cfg(test)]
 fn saved_pen(line: u16) -> Stroke {
-    use crate::Point;
-    // Borrow only the common object header from a synthetic saved stroke.
-    let source = crate::parse_bytes(include_bytes!(
-        "../../tests/assets/chinesebrush/synthetic_v3.sdocx"
-    ))
-    .unwrap();
+    use crate::{ObjectMetadata, Point};
     let mut stroke = crate::render::tests::inkpen2_color_stroke(0xff00_0000, None);
     let saved = stroke.rendering.as_mut().unwrap();
-    saved.metadata = source.pages[0]
-        .strokes()
-        .next()
-        .unwrap()
-        .rendering
-        .as_ref()
-        .unwrap()
-        .metadata
-        .clone();
+    saved.metadata = Some(Box::new(ObjectMetadata {
+        format_version: 0,
+        uuid: "pen".into(),
+        modified_time_raw: 0,
+        bbox: stroke.bbox,
+        replay_timestamp_raw: 0,
+        resize_mode_raw: 0,
+        rotatable: false,
+        selectable: true,
+        movable: true,
+        visible: true,
+        replayable: true,
+        out_of_canvas_enabled: false,
+        template: false,
+        flip_enabled: false,
+        float_drawn_rect: false,
+        locked: false,
+        removable: true,
+        rotation_degrees: None,
+        property_mask: vec![],
+        field_mask: vec![],
+        fixed_trailing_data: vec![],
+        flexible_trailing_data: vec![],
+    }));
     saved.properties.millisecond_timestamps = true;
     saved.properties.fixed_width = line != 0;
     saved.style.initial_tolerance = Some(0.33);

@@ -275,6 +275,49 @@ mod tests {
     }
 
     #[test]
+    fn brush_texture_survives_page_rendering_and_completed_replay() {
+        let stroke = brushpen::test_page_stroke();
+        let paint = crate::prepare_stroke_for_page(&stroke, false);
+        assert_eq!(paint.width, f64::from(stroke.pen_width));
+        assert!(paint.segment_widths.is_none());
+
+        // Compare the rendered black ink with the uncropped brush mask. The
+        // page uses one crop and replay composites the contributing samples.
+        let plan = brushpen::plan_page(&stroke).unwrap();
+        let color = plan.color;
+        let records = plan.sample().unwrap().records;
+        let origin = [stroke.points[0].x as f32, stroke.points[0].y as f32];
+        let theme = RenderTheme::for_canvas(false);
+        for replay in [false, true] {
+            let svg = render_objects(vec![stroke.clone().into()], replay);
+            let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap();
+            let size = tree.size().to_int_size();
+            let mut pixels = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
+            resvg::render(&tree, Default::default(), &mut pixels.as_mut());
+            let bounds = [0, 0, size.width() as i32, size.height() as i32];
+            let mask = brushpen::paint::paint_page(&records, origin, bounds).unwrap();
+            let painted = mask.iter().filter(|p| p[3] > 0).count();
+            assert!(painted > 0);
+            let error: usize = pixels
+                .pixels()
+                .iter()
+                .zip(&mask)
+                .map(|(pixel, rgba)| {
+                    let expected = theme
+                        .on_surface(color, f64::from(rgba[3]) / 255.)
+                        .background();
+                    usize::from(pixel.red().abs_diff(expected.r))
+                })
+                .sum();
+            // Allow a byte of rounding per painted pixel when compositing.
+            assert!(
+                error <= painted,
+                "replay={replay}, error={error}, painted={painted}"
+            );
+        }
+    }
+
+    #[test]
     fn grain_tracks_the_first_point_and_fixed_opacity_ignores_pressure() {
         let mut stroke = pencil(0);
         stroke.pressures.fill(0.);

@@ -126,11 +126,11 @@ impl PagePlan<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{Point, StrokeStyle};
 
-    fn brush() -> Stroke {
+    pub(crate) fn brush() -> Stroke {
         let mut stroke = super::super::tests::serialized_stroke(include_bytes!(
             "../../../tests/fixtures/native/ink_brush/brushpen-v10.bin"
         ));
