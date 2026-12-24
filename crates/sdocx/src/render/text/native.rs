@@ -278,9 +278,7 @@ impl NativeTextRegistry {
 
     pub fn omit_outside_paper_clip(&mut self, id: NativeTextId) -> bool {
         let entry = &mut self.blocks[id.0];
-        if entry.block.runs.iter().any(|run| run.paint.bold)
-            || entry.block.paper_ink_bounds().is_none()
-        {
+        if entry.block.uses_synthetic_bold() || entry.block.paper_ink_bounds().is_none() {
             return false;
         }
         entry.omit = true;
@@ -304,6 +302,10 @@ impl NativeTextRegistry {
             .iter()
             .enumerate()
             .map(|(index, registered)| (NativeTextId(index), &registered.block))
+    }
+
+    pub fn uses_synthetic_bold(&self) -> bool {
+        self.iter().any(|(_, block)| block.uses_synthetic_bold())
     }
 
     pub fn ordered_ids(&self) -> Vec<NativeTextId> {
@@ -386,6 +388,10 @@ impl<'a> NativePaintBridge<'a> {
 }
 
 impl NativeTextBlock {
+    fn uses_synthetic_bold(&self) -> bool {
+        self.runs.iter().any(|run| run.paint.bold)
+    }
+
     fn paper_ink_bounds(&self) -> Option<(f64, f64)> {
         let mut top = f64::INFINITY;
         let mut bottom = f64::NEG_INFINITY;
@@ -461,12 +467,18 @@ impl Default for NativePdfPainter {
 }
 
 impl NativePdfPainter {
+    const SYNTHETIC_BOLD_POINTS: f64 = 0.25;
+
     pub fn new(dpi: f32) -> Self {
         Self {
             fonts: HashMap::new(),
             outlines: OutlineCache::default(),
-            stroke_width: 0.25 * f64::from(dpi) / 72.0,
+            stroke_width: Self::SYNTHETIC_BOLD_POINTS * f64::from(dpi) / 72.0,
         }
+    }
+
+    pub fn set_units_per_point(&mut self, units_per_point: f64) {
+        self.stroke_width = Self::SYNTHETIC_BOLD_POINTS * units_per_point;
     }
 
     pub fn paint(
@@ -613,7 +625,7 @@ impl NativePdfPainter {
 
     fn validate_block(&self, block: &NativeTextBlock) -> Result<(), NativeTextError> {
         block.validate()?;
-        if block.runs.iter().any(|run| run.paint.bold) && !positive_native(self.stroke_width) {
+        if block.uses_synthetic_bold() && !positive_native(self.stroke_width) {
             return Err(NativeTextError::InvalidGeometry);
         }
         Ok(())

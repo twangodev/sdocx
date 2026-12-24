@@ -367,10 +367,9 @@ pub fn render_layout_pages_pdf_detailed_with_cache_and_progress(
         ),
     };
     paper::reject_omitted(scenes.iter().map(|scene| &scene.page))?;
-    let bytes = render_scenes_pdf_with_progress(&scenes, &pdf_options, observer)?;
     let bytes = match paper {
-        Some(paper) => paper.assemble(&bytes, pdf_options.dpi)?,
-        None => bytes,
+        Some(paper) => paper.render(&scenes, &pdf_options, observer)?,
+        None => render_scenes_pdf_with_progress(&scenes, &pdf_options, observer)?,
     };
     let pages = page_indices
         .iter()
@@ -391,6 +390,7 @@ pub fn render_svg_pages_pdf(
             page,
             content: PdfPageContent::Svg,
             text_error: None,
+            display_size: None,
         }),
         options,
     )
@@ -408,6 +408,21 @@ struct PdfPage<'a> {
     page: &'a RenderedPage,
     content: PdfPageContent<'a>,
     text_error: Option<&'a str>,
+    display_size: Option<[f64; 2]>,
+}
+
+impl<'a> PdfPage<'a> {
+    fn retained(scene: &'a crate::render::RenderedScene, display_size: Option<[f64; 2]>) -> Self {
+        Self {
+            page: &scene.page,
+            content: PdfPageContent::Retained {
+                text: &scene.text,
+                ink: &scene.ink,
+            },
+            text_error: scene.text_error.as_deref(),
+            display_size,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -415,17 +430,7 @@ pub(crate) fn render_native_scene_pdf_for_test(
     scene: &crate::render::RenderedScene,
     options: &PdfOptions,
 ) -> Result<Vec<u8>, PdfError> {
-    render_pages_pdf(
-        [PdfPage {
-            page: &scene.page,
-            content: PdfPageContent::Retained {
-                text: &scene.text,
-                ink: &scene.ink,
-            },
-            text_error: scene.text_error.as_deref(),
-        }],
-        options,
-    )
+    render_pages_pdf([PdfPage::retained(scene, None)], options)
 }
 
 fn render_pages_pdf<'a>(
@@ -450,14 +455,7 @@ impl GeneratedPdf {
         observer: &mut dyn FnMut(Progress),
     ) -> Result<Self, PdfError> {
         render_pages_pdf_with_progress(
-            scenes.iter().map(|scene| PdfPage {
-                page: &scene.page,
-                content: PdfPageContent::Retained {
-                    text: &scene.text,
-                    ink: &scene.ink,
-                },
-                text_error: scene.text_error.as_deref(),
-            }),
+            scenes.iter().map(|scene| PdfPage::retained(scene, None)),
             options,
             observer,
         )
@@ -466,7 +464,9 @@ impl GeneratedPdf {
 
 struct PreparedPdfPage<'a> {
     tree: usvg::Tree,
-    size: Size,
+    surface_size: Size,
+    drawing_size: Size,
+    units_per_point: f64,
     content: PdfPageContent<'a>,
     uses_airbrush: bool,
 }
@@ -511,12 +511,32 @@ impl<'a> PdfPageParser<'a> {
                 message: message.into(),
             });
         }
-        let width = rendered.width as f32 * (PDF_POINTS_PER_INCH / options.dpi);
-        let height = rendered.height as f32 * (PDF_POINTS_PER_INCH / options.dpi);
-        if width > MAX_PDF_PAGE_POINTS || height > MAX_PDF_PAGE_POINTS {
+        let checked_size =
+            |w, h| Size::from_wh(w, h).ok_or(PdfError::InvalidPageSize { page_index });
+        let (surface_size, drawing_size, units_per_point) =
+            if let Some([w, h]) = source.display_size {
+                let scale = w as f32 / rendered.width as f32;
+                (
+                    checked_size(w as f32, h as f32)?,
+                    checked_size(w as f32, rendered.height as f32 * scale)?,
+                    f64::from(scale).recip(),
+                )
+            } else {
+                let scale = PDF_POINTS_PER_INCH / options.dpi;
+                let size = checked_size(
+                    rendered.width as f32 * scale,
+                    rendered.height as f32 * scale,
+                )?;
+                (
+                    size,
+                    size,
+                    f64::from(options.dpi) / f64::from(PDF_POINTS_PER_INCH),
+                )
+            };
+        if surface_size.width() > MAX_PDF_PAGE_POINTS || surface_size.height() > MAX_PDF_PAGE_POINTS
+        {
             return Err(PdfError::InvalidPageSize { page_index });
         }
-        let size = Size::from_wh(width, height).ok_or(PdfError::InvalidPageSize { page_index })?;
         let strict_images = matches!(source.content, PdfPageContent::Retained { .. });
         let svg_options = usvg::Options {
             fontdb: options.font_database.clone(),
@@ -598,7 +618,9 @@ impl<'a> PdfPageParser<'a> {
         }
         Ok(PreparedPdfPage {
             tree,
-            size,
+            surface_size,
+            drawing_size,
+            units_per_point,
             content: source.content,
             uses_airbrush: rendered.svg.contains("sdocx-airbrush-v2-r8-"),
         })
@@ -618,7 +640,7 @@ fn render_pages_pdf_with_progress<'a>(
         render_svg_glyph_fn: svg::render_svg_glyph,
         ..Default::default()
     });
-    let mut painter = NativePdfPainter::new(options.dpi);
+    let mut painter = NativePdfPainter::default();
     let mut tags = TagTree::default();
     let mut page_count = 0;
     let mut retained_text = false;
@@ -632,12 +654,14 @@ fn render_pages_pdf_with_progress<'a>(
         page_count += 1;
         let PreparedPdfPage {
             tree,
-            size,
+            surface_size,
+            drawing_size,
+            units_per_point,
             content,
             uses_airbrush,
         } = parser.prepare(source, page_index)?;
         has_airbrush |= uses_airbrush;
-        let mut page = pdf.start_page_with(PageSettings::new(size));
+        let mut page = pdf.start_page_with(PageSettings::new(surface_size));
         let mut surface = page.surface();
         if let PdfPageContent::Retained {
             text: registry,
@@ -645,10 +669,11 @@ fn render_pages_pdf_with_progress<'a>(
         } = content
         {
             retained_text = true;
+            painter.set_units_per_point(units_per_point);
             let page_tags = draw_retained_page(
                 &mut surface,
                 &tree,
-                size,
+                drawing_size,
                 registry,
                 ink,
                 page_index,
@@ -685,7 +710,7 @@ fn render_pages_pdf_with_progress<'a>(
             }
         } else {
             surface
-                .draw_svg(&tree, size, SvgSettings::default())
+                .draw_svg(&tree, drawing_size, SvgSettings::default())
                 .ok_or_else(|| PdfError::Conversion(format!("cannot draw page {page_index}")))?;
         }
         surface.finish();

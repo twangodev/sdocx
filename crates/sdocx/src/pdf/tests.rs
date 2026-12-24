@@ -570,6 +570,7 @@ fn retained_pdf_replaces_only_typed_ink_marker_and_keeps_real_images() {
                 ink: &ink,
             },
             text_error: None,
+            display_size: None,
         }],
         &PdfOptions::default(),
     )
@@ -673,6 +674,7 @@ fn retained_pdf_qualifies_local_ink_ids_across_pages() {
                     ink: &red_ink,
                 },
                 text_error: None,
+                display_size: None,
             },
             PdfPage {
                 page: &blue_page,
@@ -681,6 +683,7 @@ fn retained_pdf_qualifies_local_ink_ids_across_pages() {
                     ink: &blue_ink,
                 },
                 text_error: None,
+                display_size: None,
             },
         ],
         &PdfOptions::default(),
