@@ -244,6 +244,7 @@ impl<'a> MarkerInput<'a> {
 
     fn centerline(&self) -> PreparedGeometry<'static> {
         let samples = &self.stroke.points;
+        let is_shape = self.rendering.is_shape();
         let mut previous = samples[0];
         // A repeated first point paints the initial round cap in replay.
         let mut points = Vec::with_capacity(samples.len() + 1);
@@ -252,7 +253,7 @@ impl<'a> MarkerInput<'a> {
         for (index, &next) in samples.iter().enumerate().skip(1) {
             if index + 1 == samples.len() {
                 points.push(next);
-            } else if P::from(next).sub(P::from(previous)).len() >= self.tolerance {
+            } else if is_shape || P::from(next).sub(P::from(previous)).len() >= self.tolerance {
                 // The straight tool advances to the midpoint on each event.
                 // Sparse freehand lines keep the saved turns.
                 points.push(if self.rendering.tool_type_raw == 0 {

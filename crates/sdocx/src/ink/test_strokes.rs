@@ -32,6 +32,22 @@ pub(crate) fn object_metadata(bbox: BoundingBox) -> ObjectMetadata {
     }
 }
 
+pub(crate) fn shape_metadata(bbox: BoundingBox) -> Box<ObjectMetadata> {
+    integer_extra(bbox, "extra_key_stroke_shape\0", 1)
+}
+
+pub(crate) fn integer_extra(bbox: BoundingBox, key: &str, value: i32) -> Box<ObjectMetadata> {
+    let mut base = object_metadata(bbox);
+    base.field_mask = vec![1 << 5];
+    let bundle = &mut base.flexible_trailing_data;
+    bundle.push(1 << 1);
+    bundle.extend(1_u16.to_le_bytes());
+    bundle.extend(u16::try_from(key.len()).unwrap().to_le_bytes());
+    bundle.extend(key.as_bytes());
+    bundle.extend(value.to_le_bytes());
+    Box::new(base)
+}
+
 pub(crate) fn inkpen2_color_stroke(argb: u32, color_override: Option<Color>) -> Stroke {
     Stroke {
         rendering: Some(StrokeRendering {

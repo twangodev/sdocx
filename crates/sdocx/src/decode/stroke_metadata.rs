@@ -339,6 +339,23 @@ pub struct StrokeRendering {
     pub style: StrokeStyle,
 }
 
+#[cfg(feature = "render")]
+impl StrokeRendering {
+    pub(crate) fn is_shape(&self) -> bool {
+        let Some(extra) = self
+            .metadata
+            .as_ref()
+            .and_then(|m| m.flexible_source().extra_data())
+        else {
+            return false;
+        };
+        extra.entries.iter().any(|entry| {
+            entry.key.trim_end_matches('\0') == "extra_key_stroke_shape"
+                && entry.value == super::ObjectBundleValue::Integer(1)
+        })
+    }
+}
+
 /// Resolve saved IDs once per document; use the same resolver for debugger strokes.
 #[derive(Debug, Clone)]
 pub struct StrokeResources {
@@ -411,6 +428,65 @@ impl StrokeResources {
         {
             self.resolve(&mut child.stroke);
         }
+    }
+}
+
+#[cfg(all(test, feature = "render"))]
+mod shape_tests {
+    #[test]
+    fn shape_requires_the_integer_extra_with_value_one() {
+        use crate::ink::test_strokes::{integer_extra, saved_pen, shape_metadata};
+
+        let stroke = saved_pen(0);
+        let mut rendering = stroke.rendering.unwrap();
+        rendering.properties.straighten = true;
+        assert!(!rendering.is_shape());
+        rendering.properties.straighten = false;
+
+        rendering.metadata = Some(shape_metadata(stroke.bbox));
+        assert!(rendering.is_shape());
+
+        let mut sor = shape_metadata(stroke.bbox);
+        sor.field_mask = vec![1 << 3];
+        rendering.metadata = Some(sor);
+        assert!(!rendering.is_shape());
+
+        for (key, value, expected) in [
+            ("extra_key_stroke_shape", 1, true),
+            ("extra_key_stroke_shape", 2, false),
+            ("other", 1, false),
+        ] {
+            rendering.metadata = Some(integer_extra(stroke.bbox, key, value));
+            assert_eq!(rendering.is_shape(), expected, "{key}={value}");
+        }
+
+        let mut text = shape_metadata(stroke.bbox);
+        text.flexible_trailing_data =
+            b"\x01\x01\0\x16\0extra_key_stroke_shape\x01\0\x31\0".to_vec();
+        assert!(text.flexible_metadata().is_ok());
+        rendering.metadata = Some(text);
+        assert!(!rendering.is_shape());
+    }
+
+    #[test]
+    fn a_truncated_attachment_id_does_not_hide_the_earlier_shape_flag() {
+        use crate::ink::test_strokes::{saved_pen, shape_metadata};
+
+        let stroke = saved_pen(0);
+        let mut rendering = stroke.rendering.unwrap();
+        let mut metadata = shape_metadata(stroke.bbox);
+        metadata.format_version = 6;
+        metadata.field_mask[0] |= 1 << 6;
+        assert!(metadata.flexible_metadata().is_err());
+        rendering.metadata = Some(metadata);
+        assert!(rendering.is_shape());
+        rendering
+            .metadata
+            .as_mut()
+            .unwrap()
+            .flexible_trailing_data
+            .pop();
+        assert!(!rendering.is_shape());
     }
 }
 
