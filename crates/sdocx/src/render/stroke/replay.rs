@@ -104,7 +104,7 @@ fn prepare_themed_stroke<'a>(
             let mut paint = prepare_saved_replay(stroke, theme.is_dark());
             // Inverted PDF paper preserves chromatic marker ink even though
             // its canvas is dark. Match the theme used by the page renderer.
-            if paint.profile == Some("Marker3") && paint.dot_radii.is_some() {
+            if paint.profile == Some("Marker3") && paint.sample_ends.is_some() {
                 super::apply_context_stroke_theme(stroke, theme, &mut paint);
             }
             paint

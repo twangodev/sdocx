@@ -496,14 +496,11 @@ fn prepare_stroke_inner<'a>(
         presentation.opacity = ink.opacity;
         // The stylus tip is fitted to the exported worksheet. Only the
         // original non-stylus records have native geometry controls.
-        if rendering.is_some_and(|r| r.properties.stylus_channels) {
+        if let Some(width) = ink.stylus_width {
+            presentation.width = width;
             presentation.support = InkSupport::Approximate;
         }
-        PreparedGeometry::SampledDisks {
-            points: ink.points,
-            sample_ends: ink.sample_ends,
-            radii: ink.radii,
-        }
+        ink.geometry
     } else if let Some(ink) = marker4::prepare(stroke) {
         presentation.opacity = ink.opacity;
         presentation.support = InkSupport::Approximate;
