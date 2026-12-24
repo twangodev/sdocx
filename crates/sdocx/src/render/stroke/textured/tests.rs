@@ -24,6 +24,21 @@ fn pencil(line: u16) -> Stroke {
     stroke
 }
 
+fn pencil_swipe(line: u16) -> Stroke {
+    let mut stroke = pencil(line);
+    stroke.points = (0..=8)
+        .map(|i| crate::Point {
+            x: 10. + 10. * i as f64,
+            y: 20.,
+        })
+        .collect();
+    stroke.timestamps = (0..=8).collect();
+    stroke.pressures = vec![0.3; 9];
+    stroke.tilts = vec![0.; 9];
+    stroke.orientations = vec![0.; 9];
+    stroke
+}
+
 fn pixels(stroke: &Stroke) -> Vec<u8> {
     let ink = pencil_plan(stroke).unwrap().sample().unwrap();
     let page = Budget::default();
@@ -107,6 +122,35 @@ fn revealing_a_texture_cannot_spend_the_next_strokes_paint_budget() {
         rasterize_svg(&preview).data(),
         rasterize_svg(&constrained).data()
     );
+}
+
+#[test]
+fn running_out_of_replay_work_mid_stroke_discards_only_the_partial_sequence() {
+    let stroke = pencil_swipe(0);
+    let ink = pencil_plan(&stroke).unwrap().sample().unwrap();
+    let texture = Texture {
+        stamps: Stamps::Pencil(&ink.records),
+        sample_ends: &ink.sample_ends,
+        origin: ink.origin,
+        color: ink.color,
+    };
+    let stage = |work| {
+        let page = Budget::default();
+        page.replay.set(work);
+        let tiles = texture
+            .stage(&mut WorkBudget::new(&page.paint), Some(&page.replay))
+            .unwrap();
+        (tiles, work - page.replay.get())
+    };
+    let (complete, required) = stage(MAX_STROKE_WORK);
+    assert!(complete.fragments.len() > 1);
+
+    // Fail only on the last fragment, after earlier frames have been paid for.
+    let (limited, spent) = stage(required - 1);
+    assert!(spent >= IMAGE_COST);
+    assert!(limited.fragments.is_empty());
+    assert_eq!(limited.finished.part.unwrap().0, stroke.points.len());
+    assert_eq!(limited.finished.png, complete.finished.png);
 }
 
 #[test]
@@ -229,17 +273,7 @@ fn tiny_motion_and_excessive_excursions_do_not_emit_empty_images() {
 #[test]
 fn patterns_keep_gaps_and_the_source_timeline() {
     for line in 0..=2 {
-        let mut stroke = pencil(line);
-        stroke.points = (0..=8)
-            .map(|i| crate::Point {
-                x: 10. + 10. * i as f64,
-                y: 20.,
-            })
-            .collect();
-        stroke.timestamps = (0..=8).collect();
-        stroke.pressures = vec![0.3; 9];
-        stroke.tilts = vec![0.; 9];
-        stroke.orientations = vec![0.; 9];
+        let stroke = pencil_swipe(line);
         let ink = pencil_plan(&stroke).unwrap().sample().unwrap();
         assert_eq!(ink.sample_ends.last(), Some(&ink.records.len()));
         assert!(ink.sample_ends.is_sorted());
