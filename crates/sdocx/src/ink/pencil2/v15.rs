@@ -25,12 +25,13 @@ pub(crate) struct PagePlan<'a> {
 
 pub(crate) fn plan_page(saved: SavedStylus<'_>) -> Option<PagePlan<'_>> {
     let stroke = saved.stroke;
-    let argb = saved.color_argb?;
+    let argb = saved.color_argb;
     let color = crate::theme::argb_rgb(argb);
     let size = saved.size;
     let line = saved.line;
     let fixed = saved.fixed_opacity;
-    if saved.fixed_width
+    if saved.fixed_width.is_some()
+        || argb >> 24 != 255
         || stroke.color.is_some_and(|rgb| rgb != color)
         || !(0.4..=64.).contains(&size)
         || (line != LineStyle::Solid && !fixed)

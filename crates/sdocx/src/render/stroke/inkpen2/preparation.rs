@@ -232,6 +232,8 @@ fn prepare(
         size: if is_v1 { size } else { size.clamp(0.4, 800.0) },
         curve_enabled: is_v1 || rendering.properties.compressed,
         is_shape: false,
+        fixed_width: None,
+        dash: None,
         runtime: inkpen2::Runtime {
             inverse_scale: [1.0, 1.0],
             spacing: 1.0,

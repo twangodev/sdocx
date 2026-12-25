@@ -107,6 +107,21 @@ pub(crate) fn saved_pen(line: u16) -> Stroke {
     stroke
 }
 
+pub(crate) fn stylus_sweep(mut stroke: Stroke, level: i32) -> Stroke {
+    stroke.rendering.as_mut().unwrap().style.size_level = Some(level);
+    stroke.points = (0..=16)
+        .map(|i| Point {
+            x: 10. + f64::from(i) * 5.,
+            y: 20.,
+        })
+        .collect();
+    stroke.timestamps = (0..=16).map(|i| 4 * i).collect();
+    stroke.pressures = vec![0.25; 17];
+    stroke.tilts = vec![0.5; 17];
+    stroke.orientations = vec![0.; 17];
+    stroke
+}
+
 pub(crate) fn serialized_brush(payload: &[u8]) -> Stroke {
     let mut stroke = crate::decode::decode_stroke(payload, &crate::ParseLimits::default()).unwrap();
     let rendering = stroke.rendering.as_mut().unwrap();
