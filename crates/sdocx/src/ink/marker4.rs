@@ -99,7 +99,7 @@ enum SamplingRoute {
     V7FingerHost,
 }
 
-pub(super) fn prepare(s: &Stroke) -> Option<Ink> {
+pub(crate) fn prepare(s: &Stroke) -> Option<Ink> {
     prepare_with_route(s, SamplingRoute::Saved)
 }
 

@@ -188,3 +188,56 @@ fn dark_paper_highlighter_is_visible_and_preserves_white_ink() {
         assert!(lighten);
     }
 }
+
+#[cfg(feature = "pdf")]
+fn saved_stylus_highlight_pdf(options: &RenderOptions) -> lopdf::Document {
+    let mut swipe = crate::ink::test_strokes::saved_pen(0);
+    swipe.bbox = BoundingBox {
+        x_min: 10.,
+        y_min: 20.,
+        x_max: 90.,
+        y_max: 20.,
+    };
+    let saved = swipe.rendering.as_mut().unwrap();
+    saved.metadata.as_mut().unwrap().bbox = swipe.bbox;
+    saved.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.Marker3".into());
+    saved.advanced_settings = Some("5;".into());
+    saved.properties.top_layer_pen = true;
+    saved.style.color_argb = Some(0x73ff_ee00);
+
+    let mut page = page_with_uncolored_stroke();
+    page.background_color = Some(Color { r: 0, g: 0, b: 0 });
+    page.objects = vec![swipe.into()];
+    let bytes = crate::render_document_pdf(&document(page), options, &crate::PdfOptions::default())
+        .unwrap();
+    lopdf::Document::load_mem(&bytes).unwrap()
+}
+
+#[cfg(feature = "pdf")]
+fn highlight_mask(pdf: &lopdf::Document) -> Vec<u8> {
+    let masks: Vec<_> = pdf
+        .objects
+        .values()
+        .filter_map(|obj| {
+            let dict = &obj.as_stream().ok()?.dict;
+            let id = dict.get(b"SMask").ok()?.as_reference().ok()?;
+            pdf.get_object(id).ok()?.as_stream().ok()
+        })
+        .collect();
+    let [mask] = masks.as_slice() else {
+        panic!("expected one highlight image with a soft mask");
+    };
+    mask.get_plain_content().unwrap()
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn non_stylus_marker_scale_keeps_the_saved_stylus_mask() {
+    let mask = |marker3_output_scale| {
+        highlight_mask(&saved_stylus_highlight_pdf(&RenderOptions {
+            marker3_output_scale,
+            ..Default::default()
+        }))
+    };
+    assert_eq!(mask(Some(crate::Marker3OutputScale::Two)), mask(None));
+}

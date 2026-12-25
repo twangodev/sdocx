@@ -1,3 +1,4 @@
+mod marker;
 mod oblique;
 
 use super::super::{StrokeRequest, fountain, handwriting::HandwritingPlan, pen};
@@ -86,6 +87,10 @@ impl BitmapBatch {
             }
             (RenderPass::Base, "ObliquePen") => {
                 let (color, mask) = oblique::coverage(request, self.frame, &mut budget)?;
+                self.composite(mask, color, page)
+            }
+            (RenderPass::Top, "Marker3" | "Marker4" | "StraightHighlighter") => {
+                let (color, mask) = marker::coverage(request, self.frame, &mut budget)?;
                 self.composite(mask, color, page)
             }
             _ => None,
