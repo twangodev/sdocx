@@ -37,6 +37,7 @@ pub(super) fn render(
 pub(in crate::pdf) fn draw_bitmap_ink(
     group: &usvg::Group,
     surface: &mut Surface,
+    page_height: f32,
 ) -> Result<(), String> {
     let [usvg::Node::Image(image)] = group.children() else {
         return Err("retained ink layer lost its image".into());
@@ -47,7 +48,7 @@ pub(in crate::pdf) fn draw_bitmap_ink(
     let size = Size::from_wh(image.size().width(), image.size().height())
         .ok_or("invalid ink layer dimensions")?;
     let bitmap = raster_image(image.kind())?.ok_or("retained ink layer needs a raster image")?;
-    if let Some((to_points, extent)) = bitmap_in_points(size, surface.ctm()) {
+    if let Some((to_points, extent)) = bitmap_in_points(size, surface.ctm(), page_height) {
         surface.push_transform(&to_points);
         surface.draw_image(bitmap, extent);
         surface.pop();
@@ -57,7 +58,7 @@ pub(in crate::pdf) fn draw_bitmap_ink(
     Ok(())
 }
 
-fn bitmap_in_points(size: Size, matrix: Transform) -> Option<(Transform, Size)> {
+fn bitmap_in_points(size: Size, matrix: Transform, page_height: f32) -> Option<(Transform, Size)> {
     if matrix.kx() != 0. || matrix.ky() != 0. || matrix.sx() <= 0. || matrix.sy() <= 0. {
         return None;
     }
@@ -66,12 +67,9 @@ fn bitmap_in_points(size: Size, matrix: Transform) -> Option<(Transform, Size)> 
     let width = right - matrix.tx();
     let height = bottom - matrix.ty();
 
-    let anchored_top = bottom - height;
-    let top_correction = if anchored_top + height == bottom {
-        (anchored_top - matrix.ty()) / matrix.sy()
-    } else {
-        0.
-    };
+    let pdf_y = page_height - bottom;
+    let anchored_top = page_height - pdf_y - height;
+    let top_correction = (anchored_top - matrix.ty()) / matrix.sy();
     let to_points = Transform::from_row(
         matrix.sx().recip(),
         0.,
