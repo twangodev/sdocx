@@ -425,7 +425,11 @@ fn paint_ink_groups(groups: &str, ink: &NativeInkRegistry) -> Result<Vec<u8>, Sv
     let result = draw_retained_page(
         &mut surface,
         &tree,
-        1.,
+        super::PageGeometry {
+            surface_size: size,
+            drawing_scale: 1.,
+            units_per_point: 1.,
+        },
         &NativeTextRegistry::default(),
         ink,
         0,
