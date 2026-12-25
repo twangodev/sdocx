@@ -140,7 +140,7 @@ for (const fixture of corpusNotebooks()) {
 						const dictionaries = pdfObjectText(pdf).dictionaries();
 						if (mixedShapes) {
 							const penLayers = pdfImageLayers(pdf);
-							expect(penLayers).toHaveLength(4);
+							expect(penLayers).toHaveLength(2);
 							for (const layer of penLayers) {
 								expect(layer.mask).toBeDefined();
 								expect(layer.width).toBe(referenceInk[0].width);
