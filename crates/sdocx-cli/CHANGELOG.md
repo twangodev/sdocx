@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.3.0](https://github.com/twangodev/sdocx/compare/sdocx-cli-v1.2.0...sdocx-cli-v1.3.0) (2026-12-25)
+
+
+### Features
+
+* **cli:** expose Samsung sheet sizing for PDF export ([ae22df8](https://github.com/twangodev/sdocx/commit/ae22df8583bbbb30de645d0158dfe9ea4d874346))
+* **pdf:** offer Samsung Notes page sizing for ordinary sheets ([29e01f3](https://github.com/twangodev/sdocx/commit/29e01f32555f5ea8e883bbd4a38dd7c82132a45e))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * sdocx bumped from 2.0.0 to 2.1.0
+
 ## [1.2.0](https://github.com/twangodev/sdocx/compare/sdocx-cli-v1.1.1...sdocx-cli-v1.2.0) (2026-12-23)
 
 
