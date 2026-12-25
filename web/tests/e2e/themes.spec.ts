@@ -42,10 +42,10 @@ for (const fixture of corpusNotebooks()) {
 	test(`${fixture.name} preserves SVG paths and PDF image layers across document themes`, async ({ page }, testInfo) => {
 		const expectedImageCounts = fixture.name === 'image-placement.sdocx' ? [3, 2, 2] : undefined;
 		const marker4Fixture = fixture.name === 'marker4-highlighter.sdocx';
-		const mixedShapes = fixture.name === 'shapes-and-dot-calibration.sdocx';
+		const inkCalibration = marker4Fixture || fixture.name === 'shapes-and-dot-calibration.sdocx';
 		const reference = await PDFDocument.load(readFileSync(fixture.reference));
-		const referenceInk = mixedShapes || marker4Fixture ? pdfImageLayers(reference).filter(layer => layer.mask) : [];
-		if (marker4Fixture) expect(referenceInk).toHaveLength(2);
+		const referenceInk = inkCalibration ? pdfImageLayers(reference).filter(layer => layer.mask) : undefined;
+		if (referenceInk) expect(referenceInk).toHaveLength(marker4Fixture ? 2 : 1);
 		const pageCount = reference.getPageCount();
 		expect(pageCount).toBeGreaterThan(0);
 		if (expectedImageCounts) expect(pageCount).toBe(expectedImageCounts.length);
@@ -138,15 +138,7 @@ for (const fixture of corpusNotebooks()) {
 						const pdf = await PDFDocument.load(new Uint8Array(row.pdf));
 						expect(pdf.getPageCount()).toBe(1);
 						const dictionaries = pdfObjectText(pdf).dictionaries();
-						if (mixedShapes) {
-							const penLayers = pdfImageLayers(pdf);
-							expect(penLayers).toHaveLength(2);
-							for (const layer of penLayers) {
-								expect(layer.mask).toBeDefined();
-								expect(layer.width).toBe(referenceInk[0].width);
-								expect(layer.height).toBe(referenceInk[0].height);
-							}
-						} else if (marker4Fixture) expectPdfImageLayers(pdf, referenceInk);
+						if (referenceInk) expectPdfImageLayers(pdf, referenceInk);
 						else if (expectImages) expect(dictionaries).toContain('/Subtype /Image');
 						else expect(dictionaries).not.toContain('/Subtype /Image');
 						const contents = pdf.context.enumerateIndirectObjects().map(([, value]) => value)
