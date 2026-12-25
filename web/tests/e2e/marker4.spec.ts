@@ -3,7 +3,7 @@ import { test, expect } from '../fixtures/browser';
 import { readFileSync } from 'node:fs';
 import type { Replay } from '../../src/lib/debugger/model';
 
-test('V7 highlighters retain native width and opacity in WASM export and replay', async ({ page }) => {
+test('V7 highlighters retain native stamp counts, height and opacity in WASM export and replay', async ({ page }) => {
 	const fixture = externalNotebook('SDOCX_MARKER4_FIXTURE');
 	await page.route('**/__marker4.sdocx', route => route.fulfill({ body: readFileSync(fixture) }));
 	await page.goto('/');
@@ -27,7 +27,7 @@ test('V7 highlighters retain native width and opacity in WASM export and replay'
 			const annotated = new DOMParser().parseFromString(svg, 'image/svg+xml');
 			const markers = replay.strokes.flatMap((stroke, index) => stroke.geometry.profile === 'Marker4' ? [{ ...stroke, index }] : []);
 			const paths = [...exported.querySelectorAll('g[style="mix-blend-mode:darken"] > path')];
-			const samePaths = markers.every((stroke, i) => {
+			const samePaths = paths.length === markers.length && markers.every((stroke, i) => {
 				const path = annotated.querySelector(`[data-replay-stroke="${stroke.index}"] path`);
 				return path?.getAttribute('d') === paths[i]?.getAttribute('d') &&
 					path?.getAttribute('fill-opacity') === paths[i]?.getAttribute('fill-opacity') &&
@@ -44,8 +44,7 @@ test('V7 highlighters retain native width and opacity in WASM export and replay'
 				const canvas = document.createElement('canvas'); canvas.width = 1812; canvas.height = 3843;
 				const context = canvas.getContext('2d')!; context.drawImage(image, 0, 0);
 				return {
-					count: markers.length,
-					stamps: markers.reduce((sum, stroke) => sum + (stroke.geometry.points?.length ?? 0), 0),
+					stampsPerStroke: markers.map(stroke => stroke.geometry.points?.length),
 					height: markers[0].geometry.rect_stamp?.height,
 					opacity: markers[0].geometry.opacity,
 					samePaths,
@@ -55,8 +54,7 @@ test('V7 highlighters retain native width and opacity in WASM export and replay'
 			} finally { URL.revokeObjectURL(url); }
 		} finally { session.free(); }
 	});
-	expect(result.count).toBe(6);
-	expect(result.stamps).toBe(18660);
+	expect(result.stampsPerStroke).toEqual([504, 499, 13830, 1642, 961, 1272]);
 	expect(result.height).toBeCloseTo(36.140083, 5);
 	expect(result.opacity).toBeCloseTo(115 / 255, 6);
 	expect(result.samePaths).toBe(true);
