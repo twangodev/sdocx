@@ -871,12 +871,19 @@ fn samsung_sheet_size_keeps_the_dpi_fallback_for_rasterized_imports() {
 }
 
 fn page_list_with_bitmap_ink() -> Document {
+    page_list_with_bitmap_stroke(29., 249.)
+}
+
+fn page_list_with_bitmap_stroke(top: f64, bottom: f64) -> Document {
     let mut note = mixed_page_list();
     let stroke = note.pages[0].strokes_mut().next().unwrap();
-    stroke.bbox = bbox(945., 29., 1047., 249.);
+    stroke.bbox = bbox(945., top, 1047., bottom);
     stroke.points = vec![
-        sdocx::Point { x: 945., y: 29. },
-        sdocx::Point { x: 1047., y: 249. },
+        sdocx::Point { x: 945., y: top },
+        sdocx::Point {
+            x: 1047.,
+            y: bottom,
+        },
     ];
     stroke.pen_width = 4.;
     stroke.tilts = vec![0.; 2];
@@ -927,6 +934,17 @@ fn places_image(content: &Content, expected: [f32; 6]) -> bool {
                 .map(|v| number(v).unwrap() as f32)
                 .eq(expected)
     })
+}
+
+#[test]
+fn bitmap_ink_crossing_the_top_edge_keeps_the_saved_pdf_origin() {
+    let note = page_list_with_bitmap_stroke(-90., 83.);
+    let scale = 612.0_f32 / NOTE_WIDTH as f32;
+    let [left, top, right, bottom] = [939., -96., 1053., 89.].map(|edge| edge * scale);
+    let expected = [right - left, 0., 0., bottom - top, left, 612. - bottom];
+    let output = export(&note, &[0], 96.).unwrap();
+    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+    assert!(form_places_bitmap_ink(&pdf, 1, expected));
 }
 
 #[test]

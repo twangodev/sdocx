@@ -793,7 +793,7 @@ fn draw_retained_page(
             return Err("native ink group was encountered more than once".into());
         }
         if NativeInkRegistry::is_bitmap_id(group.id()) {
-            return svg::draw_bitmap_ink(group, surface);
+            return svg::draw_bitmap_ink(group, surface, geometry.surface_size.height());
         }
         let Some((id, entry)) = ink_entries.get(group.id()) else {
             return Err("native ink group identity disappeared during traversal".into());
