@@ -45,6 +45,7 @@ for (const fixture of corpusNotebooks()) {
 		const mixedShapes = fixture.name === 'shapes-and-dot-calibration.sdocx';
 		const reference = await PDFDocument.load(readFileSync(fixture.reference));
 		const referenceInk = mixedShapes || marker4Fixture ? pdfImageLayers(reference).filter(layer => layer.mask) : [];
+		if (marker4Fixture) expect(referenceInk).toHaveLength(2);
 		const pageCount = reference.getPageCount();
 		expect(pageCount).toBeGreaterThan(0);
 		if (expectedImageCounts) expect(pageCount).toBe(expectedImageCounts.length);
@@ -145,7 +146,7 @@ for (const fixture of corpusNotebooks()) {
 								expect(layer.width).toBe(referenceInk[0].width);
 								expect(layer.height).toBe(referenceInk[0].height);
 							}
-						} else if (marker4Fixture) expectPdfImageLayers(pdf, referenceInk.slice(0, 1));
+						} else if (marker4Fixture) expectPdfImageLayers(pdf, referenceInk);
 						else if (expectImages) expect(dictionaries).toContain('/Subtype /Image');
 						else expect(dictionaries).not.toContain('/Subtype /Image');
 						const contents = pdf.context.enumerateIndirectObjects().map(([, value]) => value)
