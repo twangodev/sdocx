@@ -36,6 +36,12 @@ impl DocumentTextCache {
         let paper = self.prepare_pdf_background(page, &document.metadata, options, mode);
         let theme =
             RenderTheme::for_rendered_page(page, &document.metadata, options, &paper.diagnostics);
+        let highlighter_blend = match (mode, options.color_mode) {
+            #[cfg(feature = "pdf")]
+            (PageRenderMode::RetainedPdf { .. }, crate::RenderColorMode::Auto) => Blend::Darken,
+            _ if theme.is_dark() => Blend::Lighten,
+            _ => Blend::Darken,
+        };
         let mut text_renderer = page_text_renderer(document, layout_page, options, fonts);
         let body_text =
             PreparedBodyText::new(document, layout_page, theme, &text_renderer, self, slice);
@@ -46,6 +52,7 @@ impl DocumentTextCache {
             text_renderer: &text_renderer,
             body_text,
             theme,
+            highlighter_blend,
             mode,
             slice,
             strokes: StrokeRenderer::new(theme, [page.width, page.height], slice, options),
@@ -75,6 +82,7 @@ struct PageComposition<'a> {
     text_renderer: &'a TextRenderer<'a>,
     body_text: Option<PreparedBodyText>,
     theme: RenderTheme,
+    highlighter_blend: Blend,
     mode: PageRenderMode,
     slice: Option<PageSlice>,
     strokes: StrokeRenderer<'a>,
@@ -99,12 +107,7 @@ impl PageComposition<'_> {
             .iter()
             .any(|object| object.render_pass() == Some(RenderPass::Top))
         {
-            let blend = if self.theme.is_dark() {
-                Blend::Lighten
-            } else {
-                Blend::Darken
-            };
-            svg.scope(Group::new().blend(blend), |svg| {
+            svg.scope(Group::new().blend(self.highlighter_blend), |svg| {
                 self.paint_pass(svg, RenderPass::Top, &mut progress);
             });
         }

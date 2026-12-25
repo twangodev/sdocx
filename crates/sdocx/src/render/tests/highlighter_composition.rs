@@ -1,5 +1,5 @@
 use super::{document, marker, page_with_uncolored_stroke};
-#[cfg(feature = "serde")]
+#[cfg(any(feature = "serde", feature = "pdf"))]
 use crate::render::RenderColorMode;
 use crate::render::{self, RenderOptions, render_document_svg};
 use crate::{BoundingBox, Color, PageElement, Point, RichTextBox, layout_document};
@@ -240,4 +240,29 @@ fn non_stylus_marker_scale_keeps_the_saved_stylus_mask() {
         }))
     };
     assert_eq!(mask(Some(crate::Marker3OutputScale::Two)), mask(None));
+}
+
+#[cfg(feature = "pdf")]
+#[test]
+fn standard_pdf_highlighter_uses_darken_even_on_stored_black_paper() {
+    for (color_mode, expected) in [
+        (RenderColorMode::Auto, b"Darken".as_slice()),
+        (RenderColorMode::Dark, b"Lighten".as_slice()),
+    ] {
+        let options = RenderOptions {
+            color_mode,
+            ..Default::default()
+        };
+        let pdf = saved_stylus_highlight_pdf(&options);
+        assert_eq!(highlight_mask(&pdf).into_iter().max(), Some(0x73));
+        let blends: Vec<_> = pdf
+            .objects
+            .values()
+            .filter_map(|obj| {
+                let name = obj.as_dict().ok()?.get(b"BM").ok()?.as_name().ok()?;
+                matches!(name, b"Darken" | b"Lighten").then_some(name)
+            })
+            .collect();
+        assert_eq!(blends, [expected]);
+    }
 }
