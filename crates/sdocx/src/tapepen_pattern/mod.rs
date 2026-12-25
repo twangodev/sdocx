@@ -110,42 +110,8 @@ pub fn rasterize(source: &str, size: usize) -> Result<Vec<u8>, AssetError> {
             let (a, b) = d.split_once('L').ok_or(AssetError::UnsupportedDocument)?;
             (point(a)?, point(b)?)
         };
-        let dx = end.0 - start.0;
-        let dy = end.1 - start.1;
-        let p = [
-            start.0,
-            start.1,
-            start.0 + dx / 3.0,
-            start.1 + dy / 3.0,
-            end.0 - dx / 3.0,
-            end.1 - dy / 3.0,
-            end.0,
-            end.1,
-        ];
-        let paint = color(c)?;
-        let scale = size as f32 / 120.0;
-        if !p
-            .iter()
-            .all(|v| v.is_finite() && (v * scale).abs() <= 1000.0)
-            || (dx * dx + dy * dy).sqrt() * scale <= 0.01
-        {
-            return Err(AssetError::Geometry);
-        }
-        let width = number(w)?;
-        if width < 0.0 {
-            return Err(AssetError::InvalidValue);
-        }
+        draw_line(&mut image, size, start, end, color(c)?, number(w)?)?;
         count += 1;
-        if width * scale <= 0.01 {
-            continue;
-        }
-        let edges = stroke::try_stroke(p, width, scale).map_err(|_| AssetError::Geometry)?;
-        texture::blend(
-            &mut image,
-            &scan::try_coverage(&edges, size, size).map_err(|_| AssetError::Geometry)?,
-            paint,
-            1.0,
-        );
     }
     if count != 136 {
         return Err(AssetError::UnsupportedDocument);
@@ -168,5 +134,70 @@ pub fn rasterize(source: &str, size: usize) -> Result<Vec<u8>, AssetError> {
         return Err(AssetError::UnsupportedDocument);
     }
     texture::finish(&mut image, size, size);
+    Ok(image)
+}
+
+fn draw_line(
+    image: &mut [u8],
+    size: usize,
+    start: (f32, f32),
+    end: (f32, f32),
+    paint: u32,
+    width: f32,
+) -> Result<(), AssetError> {
+    let dx = end.0 - start.0;
+    let dy = end.1 - start.1;
+    let p = [
+        start.0,
+        start.1,
+        start.0 + dx / 3.0,
+        start.1 + dy / 3.0,
+        end.0 - dx / 3.0,
+        end.1 - dy / 3.0,
+        end.0,
+        end.1,
+    ];
+    let scale = size as f32 / 120.0;
+    if !p
+        .iter()
+        .all(|v| v.is_finite() && (v * scale).abs() <= 1000.0)
+        || (dx * dx + dy * dy).sqrt() * scale <= 0.01
+    {
+        return Err(AssetError::Geometry);
+    }
+    if width < 0.0 {
+        return Err(AssetError::InvalidValue);
+    }
+    if width * scale <= 0.01 {
+        return Ok(());
+    }
+    let edges = stroke::try_stroke(p, width, scale).map_err(|_| AssetError::Geometry)?;
+    texture::blend(
+        image,
+        &scan::try_coverage(&edges, size, size).map_err(|_| AssetError::Geometry)?,
+        paint,
+        1.0,
+    );
+    Ok(())
+}
+
+#[cfg(feature = "pdf")]
+pub(crate) fn cross_tile(size: usize) -> Result<Vec<u8>, AssetError> {
+    if !(1..=1024).contains(&size) {
+        return Err(AssetError::UnsupportedSize);
+    }
+    let mut image = [0xc8, 0xe9, 0xf1, 255].repeat(size * size);
+    const INK: u32 = 0xff80_543f;
+    for row in 0..8 {
+        let y = 7.5 + 15. * row as f32;
+        let offset = if row % 2 == 0 { 7.5 } else { 0. };
+        for column in 0..8 + row % 2 {
+            let x = offset + 15. * column as f32;
+            let u = x - if column == 0 { 0.005 } else { 0.0049 };
+            let v = y - 0.0049;
+            draw_line(&mut image, size, (u, y - 3.), (u, y + 3.), INK, 1.7)?;
+            draw_line(&mut image, size, (x + 3., v), (x - 3., v), INK, 1.7)?;
+        }
+    }
     Ok(image)
 }
