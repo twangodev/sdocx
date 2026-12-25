@@ -27,7 +27,12 @@ npm install @twango/sdocx    # JavaScript / WebAssembly
 sdocx-cli note.sdocx                      # SVG (default)
 sdocx-cli note.sdocx -o note.png
 sdocx-cli note.sdocx -o note.pdf --pages "1-3, 5"
+sdocx-cli note.sdocx -o note.pdf --pdf-samsung-size
 ```
+
+Ordinary page-list sheets use 96 DPI by default. Use `--pdf-samsung-size`
+to match Samsung Notes’ 600-point page width and whole-point height.
+Choose either this flag or `--pdf-dpi` for a custom scale.
 
 For notes written over an imported PDF, the CLI and browser use Hayro to
 draw the paper beneath the ink in SVG. Most strokes use vector paths.

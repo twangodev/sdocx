@@ -209,6 +209,25 @@ fn assert_pdf(path: &Path, sizes: &[[f32; 2]]) {
 }
 
 #[test]
+fn samsung_size_uses_the_note_aspect_ratio_at_a_fixed_page_width() {
+    let fixture = Fixture::from_archive(include_bytes!(
+        "../../sdocx/tests/fixtures/native_body_table.sdocx"
+    ));
+    for (args, size) in [
+        (vec!["-o", "note.pdf"], [180., 450.]),
+        (vec!["--pdf-samsung-size", "-o", "note.pdf"], [600., 1500.]),
+    ] {
+        let result = fixture.run(&args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_pdf(&fixture.0.join("note.pdf"), &[size]);
+    }
+}
+
+#[test]
 fn pdf_load_width_preserves_the_imported_page_and_resizes_continuations() {
     let fixture = Fixture::from_archive(include_bytes!("fixtures/retained-paper.sdocx"));
     let imported_page = [726.204_3, 595.440_06];
@@ -300,6 +319,7 @@ fn invalid_font_or_scale_does_not_overwrite_output() {
         vec!["--pdf-dpi", "0"],
         vec!["--pdf-dpi", "NaN"],
         vec!["--pdf-dpi", "0.001"],
+        vec!["--pdf-dpi", "96", "--pdf-samsung-size"],
     ] {
         let mut command = vec!["-o", "existing.pdf"];
         command.extend(args);
@@ -311,12 +331,17 @@ fn invalid_font_or_scale_does_not_overwrite_output() {
         );
     }
     for format in ["svg", "png"] {
-        for option in ["--pdf-dpi", "--pdf-load-width"] {
-            let result = fixture.run(&["-f", format, option, "144"]);
+        for option in [
+            &["--pdf-dpi", "144"][..],
+            &["--pdf-load-width", "144"],
+            &["--pdf-samsung-size"],
+        ] {
+            let args = [&["-f", format], option].concat();
+            let result = fixture.run(&args);
             assert!(!result.status.success());
             assert!(
                 String::from_utf8_lossy(&result.stderr)
-                    .contains(&format!("{option} applies to PDF"))
+                    .contains(&format!("{} applies to PDF", option[0]))
             );
             assert!(!fixture.0.join(format!("note.{format}")).exists());
         }

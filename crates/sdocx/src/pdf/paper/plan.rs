@@ -194,14 +194,12 @@ pub(super) fn plan_admitted_singlex_pdf_paper(
             {
                 imported_source.geometry.display_size
             } else {
-                let height =
-                    native_surface_height(600, slice.height, note_width_i32).map_err(|_| {
-                        reject(
-                            output_pages.len(),
-                            "continuation surface dimensions overflow",
-                        )
-                    })?;
-                [600.0, f64::from(height)]
+                samsung_sheet_size([note_width_i32, slice.height]).ok_or_else(|| {
+                    reject(
+                        output_pages.len(),
+                        "continuation surface dimensions overflow",
+                    )
+                })?
             };
             let note_scale = physical_width / f64::from(note_width);
             let scene_height_f64 = (physical_height / note_scale).ceil();
@@ -247,6 +245,17 @@ pub(super) fn plan_admitted_singlex_pdf_paper(
         note_height,
         output_pages,
     })
+}
+
+pub(super) fn samsung_sheet_size<T: TryInto<i32>>([width, height]: [T; 2]) -> Option<[f64; 2]> {
+    const SHEET_WIDTH_PT: i32 = 600;
+    let height = native_surface_height(
+        SHEET_WIDTH_PT,
+        height.try_into().ok()?,
+        width.try_into().ok()?,
+    )
+    .ok()?;
+    Some([f64::from(SHEET_WIDTH_PT), f64::from(height)])
 }
 
 /// Reproduce the measured SingleX integer AddPage height calculation. Query height and

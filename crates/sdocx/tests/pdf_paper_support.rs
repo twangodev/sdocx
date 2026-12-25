@@ -518,16 +518,24 @@ fn export_with_fixed_axis(
     dpi: f32,
     fixed_axis_size: Option<u32>,
 ) -> Result<sdocx::PdfOutput, PdfError> {
-    let layout = sdocx::layout_document(document);
     let mut options = PdfOptions::default();
     options.dpi = dpi;
     options.pdf_paper_fixed_axis_size = fixed_axis_size;
+    export_with_options(document, indices, &options)
+}
+
+fn export_with_options(
+    document: &Document,
+    indices: &[usize],
+    options: &PdfOptions,
+) -> Result<sdocx::PdfOutput, PdfError> {
+    let layout = sdocx::layout_document(document);
     render_layout_pages_pdf_detailed_with_fonts(
         document,
         &layout,
         indices,
         &Default::default(),
-        &options,
+        options,
         &FontBook::default(),
     )
 }
@@ -787,6 +795,81 @@ fn page_list_preserves_paper_size_and_ink_across_mixed_repeated_selections() {
     }
 }
 
+fn samsung_sized_pdf(note: &Document, selection: &[usize], dpi: f32) -> PdfDocument {
+    let mut options = PdfOptions::default();
+    options.samsung_page_size = true;
+    options.dpi = dpi;
+    let output = export_with_options(note, selection, &options).unwrap();
+    PdfDocument::load_mem(&output.bytes).unwrap()
+}
+
+#[test]
+fn samsung_sheet_size_follows_each_plain_page_even_in_mixed_selections() {
+    let mut note = page_list_with_bitmap_ink();
+    note.pages[1].objects = note.pages[0].objects.clone();
+    for (width, height, expected) in [(1080, 1527, 848.), (1920, 1080, 337.), (1206, 1705, 848.)] {
+        note.pages[1].width = width;
+        note.pages[1].height = height;
+        let single = samsung_sized_pdf(&note, &[1], 96.);
+        let mixed = samsung_sized_pdf(&note, &[1, 0, 0, 1], 96.);
+        let plain = [0., 0., 600., expected];
+        let expected_matrix = bitmap_ink_matrix(600. / width as f32, expected as f32);
+        for (pdf, page) in [(&single, 1), (&mixed, 1), (&mixed, 4)] {
+            assert_eq!(page_box(pdf, page), plain);
+            let bytes = pdf.get_page_content(pdf.get_pages()[&page]).unwrap();
+            let content = Content::decode(&bytes).unwrap();
+            assert!(
+                places_image(&content, expected_matrix),
+                "{width} × {height}, {content:?}"
+            );
+        }
+        for page in [2, 3] {
+            assert_eq!(page_box(&mixed, page), [0., 0., 612., 612.]);
+            assert!(page_references_image_size(&mixed, page, 1, 1));
+        }
+    }
+}
+
+#[test]
+fn samsung_sheet_size_rejects_empty_and_oversized_heights_at_the_output_index() {
+    let mut note = mixed_page_list();
+    let mut options = PdfOptions::default();
+    options.samsung_page_size = true;
+    for (width, height) in [(1080, 1), (10, 241), (1080, 4_000_000)] {
+        note.pages[1].width = width;
+        note.pages[1].height = height;
+        assert!(matches!(
+            export_with_options(&note, &[0, 0, 1], &options),
+            Err(PdfError::InvalidPageSize { page_index: 2 })
+        ));
+    }
+}
+
+fn page_list_with_mismatched_paper() -> Document {
+    let mut note = mixed_page_list();
+    let mut shorter = note.pages[0].clone();
+    shorter.uuid = "shorter".into();
+    shorter.height -= 20;
+    shorter.background.pdf_paper.as_mut().unwrap()[0].rectangle =
+        PdfPaperRectangle::Integer([0, 0, shorter.width as i32, shorter.height as i32]);
+    note.pages.push(shorter);
+    note
+}
+
+#[test]
+fn samsung_sheet_size_keeps_the_dpi_fallback_for_rasterized_imports() {
+    let note = page_list_with_mismatched_paper();
+    for (dpi, width, height) in [(96., 1359., 1344.), (144., 906., 896.)] {
+        let mixed = samsung_sized_pdf(&note, &[2, 0, 1], dpi);
+        let without_preserved_paper = samsung_sized_pdf(&note, &[2, 1], dpi);
+        assert_eq!(page_box(&mixed, 2), [0., 0., 612., 612.]);
+        for (pdf, plain) in [(&mixed, 3), (&without_preserved_paper, 2)] {
+            assert_eq!(page_box(pdf, 1), [0., 0., width, height]);
+            assert_eq!(page_box(pdf, plain), [0., 0., 600., 600.]);
+        }
+    }
+}
+
 fn page_list_with_bitmap_ink() -> Document {
     let mut note = mixed_page_list();
     let stroke = note.pages[0].strokes_mut().next().unwrap();
@@ -963,13 +1046,7 @@ fn page_list_reports_the_selected_sheet_with_missing_or_incompatible_paper() {
 
 #[test]
 fn page_list_rasterizes_only_the_mismatched_paper_and_keeps_vector_ink() {
-    let mut note = mixed_page_list();
-    let mut shorter = note.pages[0].clone();
-    shorter.uuid = "shorter".into();
-    shorter.height -= 20;
-    shorter.background.pdf_paper.as_mut().unwrap()[0].rectangle =
-        PdfPaperRectangle::Integer([0, 0, shorter.width as i32, shorter.height as i32]);
-    note.pages.push(shorter);
+    let note = page_list_with_mismatched_paper();
     let selected = [2, 0, 1, 2];
     let output = export(&note, &selected, 72.).unwrap();
     let pdf = PdfDocument::load_mem(&output.bytes).unwrap();

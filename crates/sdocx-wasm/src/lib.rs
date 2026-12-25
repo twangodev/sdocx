@@ -47,6 +47,12 @@ struct ActiveDocument {
     debugger: debugger::Source,
 }
 
+enum PdfProfile {
+    Standard,
+    Marker2At2x,
+    SamsungPageSize,
+}
+
 struct CachedPreview {
     page_index: usize,
     color_mode: sdocx::RenderColorMode,
@@ -195,7 +201,16 @@ impl DocumentSession {
         page_indices: &[u32],
         color_mode: &str,
     ) -> Result<Vec<u8>, JsError> {
-        self.render_pdf_output(page_indices, color_mode, None, None)
+        self.render_pdf_output(page_indices, color_mode, PdfProfile::Standard, None)
+            .map(|output| output.bytes)
+    }
+
+    pub fn render_pdf_pages_samsung_size(
+        &self,
+        page_indices: &[u32],
+        color_mode: &str,
+    ) -> Result<Vec<u8>, JsError> {
+        self.render_pdf_output(page_indices, color_mode, PdfProfile::SamsungPageSize, None)
             .map(|output| output.bytes)
     }
 
@@ -207,7 +222,7 @@ impl DocumentSession {
         page_indices: &[u32],
         color_mode: &str,
     ) -> Result<Vec<u8>, JsError> {
-        self.render_pdf_output(page_indices, color_mode, Some(2), None)
+        self.render_pdf_output(page_indices, color_mode, PdfProfile::Marker2At2x, None)
             .map(|output| output.bytes)
     }
 
@@ -345,7 +360,8 @@ impl DocumentSession {
         color_mode: &str,
         callback: Option<&js_sys::Function>,
     ) -> Result<JsValue, JsError> {
-        let output = self.render_pdf_output(page_indices, color_mode, None, callback)?;
+        let output =
+            self.render_pdf_output(page_indices, color_mode, PdfProfile::Standard, callback)?;
         serialize_for_js(&render_output::PdfOutput::from(output))
     }
 
@@ -353,11 +369,11 @@ impl DocumentSession {
         &self,
         page_indices: &[u32],
         color_mode: &str,
-        marker2_output_scale: Option<u32>,
+        profile: PdfProfile,
         callback: Option<&js_sys::Function>,
     ) -> Result<sdocx::PdfOutput, JsError> {
         let active = self.active()?;
-        let options = render_options(color_mode, marker2_output_scale)?;
+        let mut options = render_options(color_mode, None)?;
         let page_indices = page_indices
             .iter()
             .map(|&index| index as usize)
@@ -368,7 +384,12 @@ impl DocumentSession {
         {
             return Err(page_out_of_bounds_error());
         }
-        let pdf_options = sdocx::PdfOptions::new(active.fonts.database());
+        let mut pdf_options = sdocx::PdfOptions::new(active.fonts.database());
+        match profile {
+            PdfProfile::Standard => {}
+            PdfProfile::Marker2At2x => options.marker2_output_scale = Some(2),
+            PdfProfile::SamsungPageSize => pdf_options.samsung_page_size = true,
+        }
         let mut cache = active.borrow_render_cache()?;
         sdocx::render_layout_pages_pdf_detailed_with_cache_and_progress(
             &active.parsed.document,
@@ -540,7 +561,7 @@ fn inspection_data<'a>(
 #[cfg(test)]
 mod tests {
     use super::{
-        DocumentSession, MAX_BROWSER_ENTRY_SIZE, MAX_BROWSER_TOTAL_UNCOMPRESSED_SIZE,
+        DocumentSession, MAX_BROWSER_ENTRY_SIZE, MAX_BROWSER_TOTAL_UNCOMPRESSED_SIZE, PdfProfile,
         browser_parse_options, parse_render_color_mode,
     };
     use base64::Engine as _;
@@ -1006,6 +1027,33 @@ mod tests {
     }
 
     #[test]
+    fn samsung_page_size_matches_the_sdk_for_one_export_only() {
+        let session = DocumentSession::new(include_bytes!(
+            "../../sdocx/tests/fixtures/native_body_table.sdocx"
+        ))
+        .unwrap();
+        let active = session.active().unwrap();
+        let standard = session.render_pdf_pages(&[0, 0], "auto").unwrap();
+        let mut options = sdocx::PdfOptions::new(active.fonts.database());
+        options.samsung_page_size = true;
+        let expected = sdocx::render_layout_pages_pdf_detailed_with_fonts(
+            &active.parsed.document,
+            &active.layout,
+            &[0, 0],
+            &sdocx::RenderOptions::default(),
+            &options,
+            &active.fonts,
+        )
+        .unwrap();
+        let resized = session
+            .render_pdf_pages_samsung_size(&[0, 0], "auto")
+            .unwrap();
+        assert_eq!(resized, expected.bytes);
+        assert_ne!(resized, standard);
+        assert_eq!(session.render_pdf_pages(&[0, 0], "auto").unwrap(), standard);
+    }
+
+    #[test]
     fn pdf_reports_preserve_core_output_and_repeated_selection_order() {
         let session = diagnostic_session();
         let active = session.active().unwrap();
@@ -1022,7 +1070,7 @@ mod tests {
         )
         .unwrap();
         let output = session
-            .render_pdf_output(&[2, 0, 2], "light", None, None)
+            .render_pdf_output(&[2, 0, 2], "light", PdfProfile::Standard, None)
             .unwrap();
         assert_eq!(output, expected);
         assert_eq!(

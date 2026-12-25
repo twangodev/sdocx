@@ -39,7 +39,7 @@ pub(super) fn select<'a>(
         scale::validate_fixed_axis_size(axis)?;
     }
     if document.metadata.page_mode() == Some(PageMode::PageList) {
-        return page_list::admit(&document.metadata, selected_pages, fixed_axis);
+        return page_list::admit(&document.metadata, selected_pages, pdf_options);
     }
     Ok(admission::select_singlex(document, layout, selected_pages)?
         .map_or(Selection::Ordinary, Selection::Continuous))
