@@ -1,7 +1,7 @@
 use super::super::handwriting::HandwritingPlan;
 use super::*;
 use crate::Stroke;
-use crate::ink::test_strokes::{saved_brush, saved_pen};
+use crate::ink::test_strokes::{saved_brush, saved_pen, stylus_sweep};
 use crate::render::tests::render_objects;
 
 fn pencil_plan(stroke: &Stroke) -> Option<pencil2::PagePlan<'_>> {
@@ -249,24 +249,192 @@ fn grain_tracks_the_first_point_and_fixed_opacity_ignores_pressure() {
     assert!(area(&dark) > area(&light));
     stroke.pressures.fill(0.);
     stroke.rendering.as_mut().unwrap().properties.fixed_opacity = true;
-    assert_eq!(pixels(&stroke), dark);
+    let fixed = pixels(&stroke);
+    assert!(area(&fixed) > area(&light));
+    stroke.pressures.fill(1.);
+    assert_eq!(pixels(&stroke), fixed);
     for p in &mut stroke.points {
         p.x += 11.;
         p.y -= 7.;
     }
-    assert_eq!(pixels(&stroke), dark);
+    assert_eq!(pixels(&stroke), fixed);
 }
 
 #[test]
-fn tiny_motion_and_excessive_excursions_do_not_emit_empty_images() {
+fn motion_below_tolerance_stamps_the_first_point_and_excessive_excursions_fall_back() {
     let mut stroke = pencil(0);
     stroke.points[1] = stroke.points[0];
-    assert!(pixels(&stroke).iter().any(|a| *a != 0));
-    for x in [10.125, 1_000_000.] {
-        stroke.points[1].x = x;
-        assert!(pencil_plan(&stroke).is_none());
-        let svg = render_objects(vec![stroke.clone().into()], false);
-        assert!(!svg.contains("image/png"));
+    let tap = pixels(&stroke);
+    assert!(tap.iter().any(|a| *a != 0));
+    stroke.points[1].x += 0.125;
+    assert_eq!(pixels(&stroke), tap);
+    let ink = pencil_plan(&stroke).unwrap().sample().unwrap();
+    assert_eq!(ink.sample_ends, [0, 1]);
+    assert_eq!(ink.records[0][..2], [10., 20.]);
+
+    stroke.points[1].x = 1_000_000.;
+    assert!(pencil_plan(&stroke).is_none());
+    let svg = render_objects(vec![stroke.into()], false);
+    assert!(!svg.contains("image/png"));
+}
+
+#[test]
+fn dense_shading_keeps_the_grain_when_the_projected_work_fits() {
+    let mut stroke = pencil(0);
+    stroke.pen_width = 2.;
+    let saved = stroke.rendering.as_mut().unwrap();
+    saved.style.pen_size = Some(2.);
+    saved.style.fixed_width = Some(2.);
+    stroke.points = (0..100)
+        .map(|i| crate::Point {
+            x: 18. + 151. * f64::from(i % 2),
+            y: 44. + 67. * f64::from(i % 5),
+        })
+        .collect();
+    stroke.pressures = vec![0.9; 100];
+    stroke.pressures[0] = 0.05;
+    stroke.timestamps = (0..100).map(|i| 100 + i * 10).collect();
+    stroke.tilts = vec![0.; 100];
+    stroke.orientations = vec![0.; 100];
+    let ink = pencil_plan(&stroke).unwrap().sample().unwrap();
+    assert_eq!(&ink.sample_ends[97..], [29_637, 29_901, 30_372]);
+    assert!(pixels(&stroke).iter().any(|&alpha| alpha > 0));
+}
+
+#[test]
+fn pencil_dash_boundaries_and_texture_cycle_match_glv15() {
+    use sha2::{Digest, Sha256};
+
+    for (line, level, count, expected) in [
+        (
+            1,
+            20,
+            109,
+            "3c3497d31f72e0e87434e50ee45f8a0f47a982a0442c70e133c7de81aeb97e4d",
+        ),
+        (
+            1,
+            70,
+            104,
+            "acf319979ed119eb650570467ebc1f1fe31f1f08c48c3bb21d494606bced09f9",
+        ),
+        (
+            1,
+            100,
+            107,
+            "67ad5b8dd07d5ef0403b01455eb4ab6120e99b7c07d599ae0f197d6644eeb354",
+        ),
+        (
+            2,
+            21,
+            50,
+            "956f395fe1d7baa29b1afa87efe987b4b46cf69c6959169856a47171b466869f",
+        ),
+    ] {
+        let stroke = stylus_sweep(pencil(line), level);
+        let ink = pencil_plan(&stroke).unwrap().sample().unwrap();
+        assert_eq!(ink.records.len(), count);
+        let mut hash = Sha256::new();
+        for value in ink.records.as_flattened() {
+            hash.update(value.to_le_bytes());
+        }
+        assert_eq!(format!("{:x}", hash.finalize()), expected);
+    }
+}
+
+#[test]
+fn pencil_uses_pen_size_even_when_the_fixed_width_flag_has_no_value() {
+    let mut stroke = pencil(2);
+    let expected = pixels(&stroke);
+    let saved = stroke.rendering.as_mut().unwrap();
+    saved.properties.fixed_width = true;
+    saved.style.fixed_width = None;
+    assert_eq!(pixels(&stroke), expected);
+}
+
+#[test]
+fn pencil_defaults_each_missing_angle_channel_but_rejects_partial_samples() {
+    let mut stroke = pencil(0);
+    let expected = pixels(&stroke);
+    stroke.tilts.pop();
+    assert!(pencil_plan(&stroke).is_none());
+    stroke.tilts.clear();
+    assert_eq!(pixels(&stroke), expected);
+
+    stroke.tilts = vec![0.; stroke.points.len()];
+    stroke.orientations.pop();
+    assert!(pencil_plan(&stroke).is_none());
+    stroke.orientations.clear();
+    assert_eq!(pixels(&stroke), expected);
+
+    stroke.tilts.clear();
+    assert_eq!(pixels(&stroke), expected);
+    stroke.pressures.clear();
+    assert!(pencil_plan(&stroke).is_none());
+}
+
+#[test]
+fn pencil_clamps_high_pressure_and_squares_signed_pressure() {
+    let mut stroke = pencil(0);
+    stroke.pressures.fill(1.);
+    let expected = pixels(&stroke);
+    stroke.pressures.fill(1.25);
+    assert_eq!(pixels(&stroke), expected);
+    stroke.pressures.fill(-0.2);
+    let negative = pixels(&stroke);
+    stroke.pressures.fill(0.2);
+    assert_eq!(pixels(&stroke), negative);
+}
+
+#[test]
+fn pencil_argb_opacity_reaches_the_pressure_curve_exactly_once() {
+    let mut stroke = pencil(0);
+    for (fixed, last_alpha, coverage) in [(false, 0x3eb3_dc4c, 23_968), (true, 0x3ebd_2367, 24_896)]
+    {
+        let saved = stroke.rendering.as_mut().unwrap();
+        saved.style.color_argb = Some(0x8025_2525);
+        saved.properties.fixed_opacity = fixed;
+        let ink = pencil_plan(&stroke).unwrap().sample().unwrap();
+        assert_eq!(ink.records.len(), 200);
+        assert_eq!(ink.records.last().unwrap()[4].to_bits(), last_alpha);
+        assert_eq!(
+            pixels(&stroke).into_iter().map(u32::from).sum::<u32>(),
+            coverage
+        );
+    }
+}
+
+#[test]
+fn pencil_with_default_argb_keeps_the_native_texture() {
+    let mut stroke = pencil(0);
+    stroke.rendering.as_mut().unwrap().style.color_argb = None;
+    let ink = pencil_plan(&stroke).unwrap().sample().unwrap();
+    assert_eq!(ink.color, Color { r: 0, g: 0, b: 0 });
+    assert!(ink.records.iter().all(|r| r[11..] == [0.; 3]));
+    assert!(render_objects(vec![stroke.into()], false).contains("image/png"));
+}
+
+#[test]
+fn broken_pencil_line_shorter_than_one_step_has_no_fallback_ink() {
+    for line in [1, 2] {
+        let mut stroke = pencil(line);
+        stroke.rendering.as_mut().unwrap().style.initial_tolerance = None;
+        stroke.points = [10., 10.15, 10.3]
+            .map(|x| crate::Point { x, y: 20. })
+            .into();
+        stroke.timestamps = vec![0, 4, 8];
+        stroke.pressures = vec![0.25; 3];
+        stroke.tilts = vec![0.5; 3];
+        stroke.orientations = vec![0.; 3];
+        let ink = pencil_plan(&stroke).unwrap().sample().unwrap();
+        assert!(ink.records.is_empty());
+        assert_eq!(ink.sample_ends, [0; 3]);
+        let replay = render_objects(vec![stroke.clone().into()], true);
+        crate::render::tests::assert_empty_replay_stroke(&replay);
+        assert_eq!(
+            render_objects(vec![stroke.into()], false),
+            render_objects(vec![], false)
+        );
     }
 }
 
@@ -324,7 +492,6 @@ fn v15_does_not_change_v14_admission_or_accept_incomplete_strokes() {
         |s| s.advanced_settings = Some("14;".into()),
         |s| s.properties.eraser = true,
         |s| s.style.line_type_raw = Some(3),
-        |s| s.style.color_argb = Some(0x8025_2525),
         |s| s.style.pattern_index = Some(1),
         |s| s.metadata = None,
     ];

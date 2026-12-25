@@ -96,8 +96,9 @@ impl<'a> SavedStylus<'a> {
         {
             return None;
         }
+        let pen_name = super::saved_pen_name(stroke);
         if let Some(offset) = style.dash_offset
-            && (!offset.is_finite() || !matches!(super::saved_pen_name(stroke), Some("InkPen2")))
+            && (!offset.is_finite() || !matches!(pen_name, Some("InkPen2" | "Pencil2")))
         {
             return None;
         }
@@ -132,7 +133,7 @@ impl<'a> SavedStylus<'a> {
             line: LineStyle::decode(style.line_type_raw)?,
             color_argb,
             size_level: style.size_level,
-            fixed_width: if flags.fixed_width {
+            fixed_width: if flags.fixed_width && pen_name != Some("Pencil2") {
                 Some(style.fixed_width?)
             } else {
                 None

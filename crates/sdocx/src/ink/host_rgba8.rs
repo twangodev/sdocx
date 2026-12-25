@@ -1,7 +1,3 @@
-//! Shared RGBA8 arithmetic for the captured Mesa llvmpipe host profile.
-//! Native frame regressions establish each caller's admitted use of this model;
-//! this does not select a blend profile for saved notes or Samsung devices.
-
 pub(crate) fn quantize(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8
 }
@@ -21,23 +17,37 @@ pub(crate) fn sample_linear_clamp_red(
     height: usize,
     uv: [f32; 2],
 ) -> f32 {
-    let axis = |coordinate: f32, size: usize| {
-        let q = (coordinate * (size << 8) as f32).round_ties_even() as i32 - 128;
-        let i = q >> 8;
-        let clamp = |index: i32| index.clamp(0, size as i32 - 1) as usize;
-        (clamp(i), clamp(i + 1), q & 255)
-    };
-    let (x0, x1, fx) = axis(uv[0], width);
-    let (y0, y1, fy) = axis(uv[1], height);
-    let at = |x: usize, y: usize| pixels[y * width + x][0];
+    let texel = [uv[0] * width as f32, uv[1] * height as f32];
+    let [red] = sample_linear(texel, |x, y| {
+        let x = x.clamp(0, width as i32 - 1) as usize;
+        let y = y.clamp(0, height as i32 - 1) as usize;
+        [pixels[y * width + x][0]]
+    });
+    sample_unorm8_half_rtz(red)
+}
+
+pub(crate) fn sample_linear<const N: usize>(
+    texel: [f32; 2],
+    read: impl Fn(i32, i32) -> [u8; N],
+) -> [u8; N] {
+    let [u, v] = texel.map(|value| (value * 256.).round_ties_even() as i32 - 128);
+    let (x, y) = (u >> 8, v >> 8);
+    let [a, b, c, d] = [
+        read(x, y),
+        read(x + 1, y),
+        read(x, y + 1),
+        read(x + 1, y + 1),
+    ];
     let lerp = |a: u8, b: u8, fraction: i32| {
         (i32::from(a) + ((fraction * (i32::from(b) - i32::from(a)) + 128) >> 8)).clamp(0, 255) as u8
     };
-    sample_unorm8_half_rtz(lerp(
-        lerp(at(x0, y0), at(x1, y0), fx),
-        lerp(at(x0, y1), at(x1, y1), fx),
-        fy,
-    ))
+    std::array::from_fn(|i| {
+        lerp(
+            lerp(a[i], b[i], u & 255),
+            lerp(c[i], d[i], u & 255),
+            v & 255,
+        )
+    })
 }
 
 pub(crate) fn multiply(a: u8, b: u8) -> u8 {
@@ -55,6 +65,21 @@ pub(crate) fn over(destination: [u8; 4], source: [u8; 4]) -> [u8; 4] {
     std::array::from_fn(|channel| {
         source[channel].saturating_add(multiply(destination[channel], inverse_alpha))
     })
+}
+
+pub(crate) fn over_straight(destination: [u8; 4], source: [u8; 4]) -> [u8; 4] {
+    let [r, g, b, a] = source;
+    let alpha = u16::from(a);
+    let blend = |src: u8, dst: u8| {
+        let sum = u16::from(src) * alpha + u16::from(dst) * (255 - alpha);
+        ((sum + 127) / 255) as u8
+    };
+    [
+        blend(r, destination[0]),
+        blend(g, destination[1]),
+        blend(b, destination[2]),
+        blend(255, destination[3]),
+    ]
 }
 
 #[cfg(test)]

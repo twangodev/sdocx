@@ -44,7 +44,7 @@ pub(crate) fn plan_stroke(stroke: &Stroke, inverse_scale: f32) -> Result<usize, 
             "public RGB differs from source ARGB",
         ));
     }
-    validate_channels(stroke)?;
+    validate_channels(stroke, 14)?;
     // Match the sampler's validation before checking its record budget.
     if inverse_scale != 1.0 && inverse_scale != 0.5 {
         return Err(SamplerError::Unsupported("uncaptured inverse scale"));
@@ -58,25 +58,23 @@ pub(crate) fn plan_stroke(stroke: &Stroke, inverse_scale: f32) -> Result<usize, 
     })
 }
 
-pub(super) fn validate_channels(stroke: &Stroke) -> Result<(), SamplerError> {
+pub(super) fn validate_channels(stroke: &Stroke, version: u8) -> Result<(), SamplerError> {
     if stroke.points.len() > super::MAX_SOURCE_POINTS {
         return Err(SamplerError::WorkLimit);
     }
     let count = stroke.points.len();
+    let angle_count = |len| len == count || (version == 15 && len == 0);
     if count < 2
-        || [
-            stroke.pressures.len(),
-            stroke.tilts.len(),
-            stroke.orientations.len(),
-            stroke.timestamps.len(),
-        ]
-        .iter()
-        .any(|&length| length != count)
+        || stroke.pressures.len() != count
+        || stroke.timestamps.len() != count
+        || !angle_count(stroke.tilts.len())
+        || !angle_count(stroke.orientations.len())
     {
         return Err(SamplerError::Invalid("source channel counts"));
     }
-    if stroke.pressures.iter().any(|&pressure| pressure < 0.) {
-        return Err(SamplerError::Invalid("negative source pressure"));
+    let minimum = if version == 15 { -1. } else { 0. };
+    if stroke.pressures.iter().any(|&pressure| pressure < minimum) {
+        return Err(SamplerError::Invalid("source pressure below range"));
     }
     let finite = |v: f64| -> Result<f32, SamplerError> {
         let f = v as f32;
@@ -130,7 +128,13 @@ pub(super) fn curve_input(
     color: u32,
     size: f32,
 ) -> (SavedInput, AlphaState) {
-    let channels = |values: &[f64]| values.iter().map(|&value| value as f32).collect();
+    let angles = |values: &[f64]| {
+        if values.is_empty() {
+            vec![0.; stroke.points.len()]
+        } else {
+            values.iter().map(|&value| value as f32).collect()
+        }
+    };
     let alpha = AlphaState {
         alpha_byte: (color >> 24) as u8,
         square_pressure_flag: 0,
@@ -154,9 +158,9 @@ pub(super) fn curve_input(
                 y: p.y as f32,
             })
             .collect(),
-        pressure: channels(&stroke.pressures),
-        tilt: channels(&stroke.tilts),
-        orientation: channels(&stroke.orientations),
+        pressure: stroke.pressures.iter().map(|&value| value as f32).collect(),
+        tilt: angles(&stroke.tilts),
+        orientation: angles(&stroke.orientations),
         timestamps: stroke.timestamps.clone(),
     };
     (input, alpha)

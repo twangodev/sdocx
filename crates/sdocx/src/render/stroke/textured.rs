@@ -142,7 +142,7 @@ fn tile(
                 y_up: false,
             };
             let plan =
-                device_raster::prepare_with_work_limit(records, context, budget.remaining).ok()?;
+                device_raster::prepare_page(records, context, budget.remaining, None).ok()?;
             budget.try_charge(plan.work())?;
             plan.render(None)?
         }
@@ -184,18 +184,36 @@ struct Texture<'a> {
 }
 
 impl Texture<'_> {
+    fn draw(
+        &self,
+        svg: &mut Scene,
+        request: StrokeRequest<'_>,
+        paint: &mut WorkBudget<'_>,
+    ) -> Option<()> {
+        if *self.sample_ends.last()? != 0 {
+            let replay = request
+                .replay_index
+                .map(|_| &request.page.budgets.textures.replay);
+            let tiles = self.stage(paint, replay)?;
+            if tiles.finished.visible {
+                svg.with_replay_stroke(request.replay_index, |svg, _| tiles.draw(svg));
+                return Some(());
+            }
+        }
+        svg.empty_replay_stroke(request.replay_index);
+        Some(())
+    }
+
     fn stage(
         &self,
         paint: &mut WorkBudget<'_>,
         replay: Option<&Cell<usize>>,
     ) -> Option<StrokeTiles> {
         let mut finished = tile(self.stamps, self.origin, self.color, None, paint)?;
-        if !finished.visible {
-            return None;
-        }
-
         let mut fragments = Vec::new();
-        if let Some(page) = replay {
+        if finished.visible
+            && let Some(page) = replay
+        {
             // A trailing gap does not postpone the last visible mark.
             let total = *self.sample_ends.last()?;
             let last = self.sample_ends.partition_point(|&end| end < total);
@@ -250,48 +268,64 @@ pub(super) enum TexturePlan<'a> {
 }
 
 impl<'a> TexturePlan<'a> {
-    fn stage(self, request: StrokeRequest<'_>) -> Option<StrokeTiles> {
-        let page = &request.page.budgets.textures;
-        let mut paint = WorkBudget::new(&page.paint);
+    fn with_texture(
+        self,
+        theme: RenderTheme,
+        paint: &mut WorkBudget<'_>,
+        draw: impl FnOnce(Texture<'_>, &mut WorkBudget<'_>) -> Option<()>,
+    ) -> Option<()> {
         if paint.remaining < IMAGE_COST {
             return None;
         }
-        let theme = request.page.theme;
-        let replay = request.replay_index.map(|_| &page.replay);
         match self {
             Self::Pencil(plan) => {
                 paint.try_charge(plan.sampling_work)?;
-                let ink = plan.sample()?;
-                Texture {
-                    stamps: Stamps::Pencil(&ink.records),
-                    sample_ends: &ink.sample_ends,
-                    origin: ink.origin,
-                    color: theme.foreground_color(ink.color),
+                let mut ink = plan.sample()?;
+                let color = theme.foreground_color(ink.color);
+                if color != ink.color {
+                    let rgb = [color.r, color.g, color.b].map(|v| f32::from(v) / 255.);
+                    for record in &mut ink.records {
+                        record[11..14].copy_from_slice(&rgb);
+                    }
                 }
-                .stage(&mut paint, replay)
+                draw(
+                    Texture {
+                        stamps: Stamps::Pencil(&ink.records),
+                        sample_ends: &ink.sample_ends,
+                        origin: ink.origin,
+                        color,
+                    },
+                    paint,
+                )
             }
             Self::Brush(plan) => {
                 paint.try_charge(plan.sampling_work)?;
                 let color = theme.foreground_color(plan.color);
                 let first = plan.stroke.points[0];
                 let ink = plan.sample()?;
-                Texture {
-                    stamps: Stamps::Brush(&ink.records),
-                    sample_ends: &ink.sample_ends,
-                    origin: [first.x as f32, first.y as f32],
-                    color,
-                }
-                .stage(&mut paint, replay)
+                draw(
+                    Texture {
+                        stamps: Stamps::Brush(&ink.records),
+                        sample_ends: &ink.sample_ends,
+                        origin: [first.x as f32, first.y as f32],
+                        color,
+                    },
+                    paint,
+                )
             }
         }
     }
 
     pub(super) fn render(self, svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
-        let Some(tiles) = self.stage(request) else {
-            return StrokeDispatch::Fallback;
-        };
-        svg.with_replay_stroke(request.replay_index, |svg, _| tiles.draw(svg));
-        StrokeDispatch::Handled
+        let mut paint = WorkBudget::new(&request.page.budgets.textures.paint);
+        let result = self.with_texture(request.page.theme, &mut paint, |texture, paint| {
+            texture.draw(svg, request, paint)
+        });
+        if result.is_some() {
+            StrokeDispatch::Handled
+        } else {
+            StrokeDispatch::Fallback
+        }
     }
 
     pub(super) fn replay(&self, theme: RenderTheme) -> PreparedStroke<'a> {
