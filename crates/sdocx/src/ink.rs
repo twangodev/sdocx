@@ -17,7 +17,7 @@ mod geometry;
 pub(crate) mod handwriting;
 mod host_half;
 pub(crate) mod host_raster;
-mod host_rgba8;
+pub(crate) mod host_rgba8;
 // Native numeric regression only until caller context and RTV1 paint transport
 // are integrated; production InkPen rendering remains explicitly approximate.
 mod inkpen;

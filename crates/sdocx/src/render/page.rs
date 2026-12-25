@@ -151,6 +151,12 @@ impl PageComposition<'_> {
 
     fn paint_pass(&self, svg: &mut Scene, pass: RenderPass, progress: &mut WorkProgress<'_>) {
         let mut strokes = self.strokes.begin_pass(self.mode == PageRenderMode::Replay);
+        #[cfg(feature = "pdf")]
+        let bitmap_batches = self.slice.is_none() && svg.retains_native_paint();
+        #[cfg(feature = "pdf")]
+        if bitmap_batches {
+            strokes.begin_pdf_batch(&self.page.objects, pass);
+        }
         for (object_index, object) in self.page.objects.iter().enumerate() {
             let Some(selected) = object.render_pass() else {
                 continue;
@@ -160,7 +166,11 @@ impl PageComposition<'_> {
                 continue;
             }
             if pass == RenderPass::Base && object.standard_batch_boundary().is_some() {
-                strokes.finish_batch();
+                strokes.finish_batch(svg);
+                #[cfg(feature = "pdf")]
+                if bitmap_batches {
+                    strokes.begin_pdf_batch(&self.page.objects[object_index + 1..], pass);
+                }
             }
             if let Some(body) = &self.body_text
                 && body.object_index == object_index
@@ -177,6 +187,7 @@ impl PageComposition<'_> {
             }
             self.paint_object(svg, object, ObjectPlacement::Native, &mut strokes, progress);
         }
+        strokes.finish_batch(svg);
     }
 
     fn paint_object(
@@ -191,6 +202,8 @@ impl PageComposition<'_> {
         match object.content.leaf() {
             PageObjectContent::Stroke(stroke) => strokes.paint(svg, stroke, placement),
             PageObjectContent::Element(element) => {
+                #[cfg(feature = "pdf")]
+                strokes.flush_pdf_ink(svg);
                 self.paint_element(svg, element, object.source_offset)
             }
             PageObjectContent::Container(children) => {

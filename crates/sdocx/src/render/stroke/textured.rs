@@ -3,6 +3,10 @@
 //! replay fragments have a separate budget so they cannot displace later ink.
 
 mod crop;
+#[cfg(feature = "pdf")]
+mod standard_pdf;
+#[cfg(feature = "pdf")]
+pub(super) use standard_pdf::BitmapBatch;
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +32,8 @@ const BRUSH_SAMPLE_COST: usize = 8;
 pub(super) struct Budget {
     paint: Cell<usize>,
     replay: Cell<usize>,
+    #[cfg(feature = "pdf")]
+    pdf: Cell<usize>,
 }
 
 impl Default for Budget {
@@ -35,23 +41,30 @@ impl Default for Budget {
         Self {
             paint: Cell::new(MAX_PAGE_WORK),
             replay: Cell::new(MAX_PAGE_WORK),
+            #[cfg(feature = "pdf")]
+            pdf: Cell::new(MAX_PAGE_WORK),
         }
     }
 }
 
 /// Work already spent on sampling or painting stays charged even if a
 /// later tile fails and the stroke falls back to a cheaper representation.
-struct WorkBudget<'a> {
+pub(super) struct WorkBudget<'a> {
     page: &'a Cell<usize>,
     remaining: usize,
 }
 
 impl<'a> WorkBudget<'a> {
-    fn new(page: &'a Cell<usize>) -> Self {
+    pub(super) fn new(page: &'a Cell<usize>) -> Self {
         Self {
             page,
             remaining: page.get().min(MAX_STROKE_WORK),
         }
+    }
+
+    #[cfg(feature = "pdf")]
+    pub(super) fn charge_path_length(&mut self, length: f64) -> Option<()> {
+        self.try_charge(length.ceil() as usize)
     }
 
     fn try_charge(&mut self, work: usize) -> Option<()> {
@@ -142,7 +155,6 @@ fn coverage(
         Some(frame) => Some(LayerProjection::new(frame.edges(), crop.edges())?),
         None => None,
     };
-    budget.try_charge(IMAGE_COST)?;
     let pixels = match stamps {
         Stamps::Pencil(records) => {
             // Both offsets are in bottom-left framebuffer space. The grain
@@ -181,6 +193,7 @@ fn tile(
     part: Option<ReplayPart>,
     budget: &mut WorkBudget<'_>,
 ) -> Option<Tile> {
+    budget.try_charge(IMAGE_COST)?;
     let Coverage { crop, mut pixels } = coverage(stamps, origin, color, None, budget)?;
     let [x, y] = crop.origin();
     let [width, height] = crop.dimensions()?;
@@ -301,9 +314,6 @@ impl<'a> TexturePlan<'a> {
         paint: &mut WorkBudget<'_>,
         draw: impl FnOnce(Texture<'_>, &mut WorkBudget<'_>) -> Option<()>,
     ) -> Option<()> {
-        if paint.remaining < IMAGE_COST {
-            return None;
-        }
         match self {
             Self::Pencil(plan) => {
                 paint.try_charge(plan.sampling_work)?;
@@ -350,6 +360,9 @@ impl<'a> TexturePlan<'a> {
 
     pub(super) fn render(self, svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
         let mut paint = WorkBudget::new(&request.page.budgets.textures.paint);
+        if paint.remaining < IMAGE_COST {
+            return StrokeDispatch::Fallback;
+        }
         let result = self.with_texture(request.page.theme, &mut paint, |texture, paint| {
             texture.draw(svg, request, paint)
         });

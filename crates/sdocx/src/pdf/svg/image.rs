@@ -33,3 +33,34 @@ pub(super) fn render(
 
     Ok(())
 }
+
+pub(in crate::pdf) fn draw_bitmap_ink(
+    group: &usvg::Group,
+    surface: &mut Surface,
+) -> Result<(), String> {
+    let [usvg::Node::Image(image)] = group.children() else {
+        return Err("retained ink layer lost its image".into());
+    };
+    if group.should_isolate() || !image.is_visible() {
+        return Err("retained ink layer has unexpected effects or visibility".into());
+    }
+    let size = Size::from_wh(image.size().width(), image.size().height())
+        .ok_or("invalid ink layer dimensions")?;
+    let bitmap = raster_image(image.kind())?.ok_or("retained ink layer needs a raster image")?;
+    surface.draw_image(bitmap, bitmap_size(size, surface.ctm()).unwrap_or(size));
+    Ok(())
+}
+
+fn bitmap_size(size: Size, matrix: krilla::geom::Transform) -> Option<Size> {
+    if matrix.kx() != 0. || matrix.ky() != 0. || matrix.sx() <= 0. || matrix.sy() <= 0. {
+        return None;
+    }
+    let span = |position: f32, extent: f32, scale: f32| {
+        let end = (position / scale).round() + extent;
+        (end * scale - position) / scale
+    };
+    Size::from_wh(
+        span(matrix.tx(), size.width(), matrix.sx()),
+        span(matrix.ty(), size.height(), matrix.sy()),
+    )
+}

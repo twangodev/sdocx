@@ -1,4 +1,3 @@
-//! Fountain profile dispatch and vector paint.
 use super::{
     StrokeDispatch, StrokeRequest, apply_context_stroke_theme, prepare_context_stroke_with_theme,
     render_prepared_stroke_with_fallback,
@@ -14,6 +13,63 @@ use crate::{PreparedStroke, Stroke};
 use std::collections::HashMap;
 
 const FOUNTAIN_PEN: &str = "com.samsung.android.sdk.pen.pen.preload.FountainPen";
+
+#[cfg(feature = "pdf")]
+pub(super) fn standard_stamps(
+    request: StrokeRequest<'_>,
+    budget: &mut super::textured::WorkBudget<'_>,
+) -> Option<(crate::Color, Vec<[f32; 6]>)> {
+    use crate::ink::handwriting::{LineStyle, SavedStylus};
+
+    let stroke = request.stroke;
+    let rendering = stroke.rendering.as_ref()?;
+    let options = request.page.options;
+    if rendering.pen_name.as_deref() != Some(FOUNTAIN_PEN)
+        || rendering.advanced_settings.as_deref() != Some("18;0;100;")
+        || !request.is_full_page()
+        || options.fountain_v14_output_scale_profile.is_some()
+        || options.fountain_v16_output_scale_profile.is_some()
+        || options.fountain_v17_output_scale_profile.is_some()
+        || options.fountain_v17_rainbow_profile.is_some()
+    {
+        return None;
+    }
+    let saved = SavedStylus::from_stroke(stroke)?;
+    if saved.line != LineStyle::Solid
+        || saved.fixed_opacity
+        || saved.fixed_width.is_some()
+        || saved.color_argb >> 24 != 255
+        || !(2..=16_384).contains(&stroke.points.len())
+    {
+        return None;
+    }
+    let length: f64 = stroke
+        .points
+        .windows(2)
+        .map(|p| (p[1].x - p[0].x).hypot(p[1].y - p[0].y))
+        .sum();
+    if !length.is_finite() || length > 8_192. {
+        return None;
+    }
+    budget.charge_path_length(length)?;
+    let paint = prepare_context_stroke_with_theme(stroke, request.page.theme);
+    let source = V16Source::new(&paint)?;
+    let records = source
+        .stamps()
+        .map(|stamp| {
+            let stamp = stamp?;
+            Some([
+                stamp.x,
+                stamp.y,
+                stamp.extent_x,
+                stamp.extent_y,
+                f32::from_bits(stamp.gradient_key.inner),
+                f32::from_bits(stamp.gradient_key.alpha),
+            ])
+        })
+        .collect::<Option<_>>()?;
+    Some((source.color, records))
+}
 
 pub(super) fn try_render_profile(svg: &mut Scene, request: StrokeRequest<'_>) -> StrokeDispatch {
     let StrokeRequest {
@@ -921,10 +977,6 @@ impl V16Plan {
             None => outer,
         };
         svg.scope(outer, |svg| {
-            // RTV5 submits each instance with source-over blending. Keep the
-            // per-instance ARGB alpha in its radial field so overlaps accumulate
-            // in draw order; applying it to this parent group would apply it once
-            // after the instances have already combined.
             for (index, stamp) in self.stamps.iter().enumerate() {
                 let Some(&gradient_index) = indices.get(&stamp.gradient_key) else {
                     continue;

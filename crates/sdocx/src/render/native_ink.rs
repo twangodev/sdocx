@@ -1,9 +1,3 @@
-//! Typed PDF sidecar for vector ink fields that need native PDF lowering.
-//!
-//! The SVG remains the public visual representation. In retained-PDF scenes,
-//! a stable ID connects a generated group to this data so the PDF converter
-//! can replace only that group's filtered children.
-
 use crate::{BoundingBox, CoverageMesh};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -53,10 +47,26 @@ pub(crate) struct NativeInk {
 
 #[derive(Debug, Default)]
 pub(crate) struct NativeInkRegistry {
+    bitmap_count: usize,
     entries: Vec<NativeInk>,
 }
 
 impl NativeInkRegistry {
+    const BITMAP_PREFIX: &'static str = "sdocx-bitmap-ink-";
+
+    pub(crate) fn register_bitmap(&mut self) -> String {
+        self.bitmap_count += 1;
+        format!("{}{}", Self::BITMAP_PREFIX, self.bitmap_count)
+    }
+
+    pub(crate) fn bitmap_ids(&self) -> impl Iterator<Item = String> {
+        (1..=self.bitmap_count).map(|index| format!("{}{index}", Self::BITMAP_PREFIX))
+    }
+
+    pub(crate) fn is_bitmap_id(id: &str) -> bool {
+        id.starts_with(Self::BITMAP_PREFIX)
+    }
+
     pub(crate) fn register(
         &mut self,
         mesh: &CoverageMesh,
@@ -176,20 +186,20 @@ impl NativeInkRegistry {
         Ok(id)
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (NativeInkId, &NativeInk)> {
+    pub(crate) fn fields(&self) -> impl Iterator<Item = (NativeInkId, &NativeInk)> {
         self.entries
             .iter()
             .enumerate()
             .map(|(index, entry)| (NativeInkId(index), entry))
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
+    pub(crate) fn group_count(&self) -> usize {
+        self.entries.len() + self.bitmap_count
     }
 
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.group_count() == 0
     }
 }
 
@@ -238,7 +248,7 @@ mod tests {
         let second = registry.register(&mesh(), [1, 2, 3], 1.0).unwrap();
         assert_eq!(first.svg_id(), "sdocx-native-ink-0");
         assert_eq!(second.svg_id(), "sdocx-native-ink-1");
-        let entries = registry.iter().collect::<Vec<_>>();
+        let entries = registry.fields().collect::<Vec<_>>();
         assert_eq!(entries.len(), 2);
         assert!(matches!(
             &entries[0].1.payload,
@@ -268,7 +278,7 @@ mod tests {
         registry
             .register_radial(&records, bounds, alpha, false)
             .unwrap();
-        let entries: Vec<_> = registry.iter().collect();
+        let entries: Vec<_> = registry.fields().collect();
         assert_eq!(entries[0].1.opacity, f64::from(alpha));
         assert_eq!(entries[1].1.opacity, 1.);
         for ((_, entry), enhanced) in entries.iter().zip([true, false]) {

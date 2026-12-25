@@ -410,43 +410,97 @@ fn native_ink_registry() -> NativeInkRegistry {
     registry
 }
 
+fn paint_ink_groups(groups: &str, ink: &NativeInkRegistry) -> Result<Vec<u8>, SvgError> {
+    let tree = usvg::Tree::from_str(
+        &format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{groups}</svg>"#
+        ),
+        &usvg::Options::default(),
+    )
+    .unwrap();
+    let size = Size::from_wh(100.0, 100.0).unwrap();
+    let mut document = PdfDocument::new();
+    let mut page = document.start_page_with(PageSettings::new(size));
+    let mut surface = page.surface();
+    let result = draw_retained_page(
+        &mut surface,
+        &tree,
+        size,
+        &NativeTextRegistry::default(),
+        ink,
+        0,
+        &mut NativePdfPainter::new(72.0),
+    );
+    surface.finish();
+    page.finish();
+    let bytes = document.finish().unwrap();
+    result.map(|_| bytes)
+}
+
+#[test]
+fn embedded_svg_and_page_ink_can_use_the_same_group_id() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let mut registry = NativeInkRegistry::default();
+    let id = registry.register_bitmap();
+    let png = crate::ink_raster::encode_rgba8_png(1, 1, &[0, 0, 0, 255]).unwrap();
+    let bitmap = format!(
+        r#"<image id="{id}" width="1" height="1" href="data:image/png;base64,{}"/>"#,
+        STANDARD.encode(png)
+    );
+    let drawing = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="10"><g id="{id}"><path d="M1 1L10 1L1 8Z"/></g></svg>"#
+    );
+    let embedded = format!(
+        r#"<image x="6" width="12" height="10" href="data:image/svg+xml;base64,{}"/>"#,
+        STANDARD.encode(drawing)
+    );
+    for groups in [format!("{bitmap}{embedded}"), format!("{embedded}{bitmap}")] {
+        let bytes = paint_ink_groups(&groups, &registry).unwrap();
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        let page = pdf.get_pages()[&1];
+        let content =
+            lopdf::content::Content::decode(&pdf.get_page_content(page).unwrap()).unwrap();
+        assert_eq!(pdf.get_page_images(page).unwrap().len(), 1);
+        assert!(
+            content
+                .operations
+                .iter()
+                .any(|op| matches!(op.operator.as_str(), "f" | "f*"))
+        );
+    }
+}
+
 #[test]
 fn retained_pdf_requires_exactly_one_svg_node_per_registered_ink_id() {
-    let id = "sdocx-native-ink-0";
-    let duplicate = format!(r#"<g id="{id}"/><g id="{id}"/>"#);
-    for (groups, count, reason) in [
-        (r#"<g id="other"/>"#, 0, "pruned from SVG"),
-        (duplicate.as_str(), 2, "duplicate SVG IDs"),
+    let mut bitmap = NativeInkRegistry::default();
+    let bitmap_id = bitmap.register_bitmap();
+    for (id, ink) in [
+        ("sdocx-native-ink-0", native_ink_registry()),
+        (bitmap_id.as_str(), bitmap),
     ] {
-        let tree = usvg::Tree::from_str(
-            &format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">{groups}</svg>"#
-            ),
-            &usvg::Options::default(),
-        )
-        .unwrap();
-        assert_eq!(SvgNodeIndex::new(tree.root()).count(id), count);
-        let size = Size::from_wh(100.0, 100.0).unwrap();
-        let mut document = PdfDocument::new();
-        let mut page = document.start_page_with(PageSettings::new(size));
-        let mut surface = page.surface();
-        let result = draw_retained_page(
-            &mut surface,
-            &tree,
-            size,
-            &NativeTextRegistry::default(),
-            &native_ink_registry(),
-            0,
-            &mut NativePdfPainter::new(72.0),
-        );
-        assert!(
-            matches!(result, Err(SvgError::Ink(message)) if message.contains(reason)),
-            "{reason}"
-        );
-        surface.finish();
-        page.finish();
-        document.finish().unwrap();
+        let duplicate = format!(r#"<g id="{id}"/><g id="{id}"/>"#);
+        for (groups, reason) in [
+            (r#"<g id="other"/>"#, "pruned from SVG"),
+            (duplicate.as_str(), "duplicate SVG IDs"),
+        ] {
+            let result = paint_ink_groups(groups, &ink);
+            assert!(
+                matches!(result, Err(SvgError::Ink(message)) if message.contains(reason)),
+                "{id} {reason}"
+            );
+        }
     }
+}
+
+#[test]
+fn only_registered_bitmap_groups_require_a_single_image() {
+    let mut registry = NativeInkRegistry::default();
+    let id = registry.register_bitmap();
+    let path = format!(r#"<g id="{id}"><path d="M10 10L30 10L10 30Z"/></g>"#);
+    assert!(paint_ink_groups(&path, &NativeInkRegistry::default()).is_ok());
+    let result = paint_ink_groups(&path, &registry);
+    assert!(matches!(result, Err(SvgError::Ink(message)) if message.contains("lost its image")));
 }
 
 #[test]
@@ -588,7 +642,7 @@ fn retained_pdf_qualifies_local_ink_ids_across_pages() {
     // but their distinct colors must survive marker replacement separately.
     let source_ink = native_ink_registry();
     let crate::render::NativeInkPayload::Mesh { mesh, .. } =
-        &source_ink.iter().next().unwrap().1.payload
+        &source_ink.fields().next().unwrap().1.payload
     else {
         panic!("expected source mesh");
     };
@@ -597,16 +651,16 @@ fn retained_pdf_qualifies_local_ink_ids_across_pages() {
     let mut blue_ink = NativeInkRegistry::default();
     blue_ink.register(mesh, [0, 0, 255], 0.5).unwrap();
     assert_eq!(
-        red_ink.iter().next().unwrap().0.svg_id(),
+        red_ink.fields().next().unwrap().0.svg_id(),
         "sdocx-native-ink-0"
     );
     assert_eq!(
-        blue_ink.iter().next().unwrap().0.svg_id(),
+        blue_ink.fields().next().unwrap().0.svg_id(),
         "sdocx-native-ink-0"
     );
     assert_ne!(
-        red_ink.iter().next().unwrap().0.marker_id(0),
-        blue_ink.iter().next().unwrap().0.marker_id(1)
+        red_ink.fields().next().unwrap().0.marker_id(0),
+        blue_ink.fields().next().unwrap().0.marker_id(1)
     );
 
     let text = NativeTextRegistry::default();

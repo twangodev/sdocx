@@ -13,16 +13,20 @@ pub(super) struct PixelBounds {
 }
 
 impl PixelBounds {
-    fn ellipse(x: f32, y: f32, radius_x: f32, radius_y: f32) -> Self {
+    pub(super) fn ellipse(x: f32, y: f32, radius_x: f32, radius_y: f32) -> Self {
+        Self::from_rect([x - radius_x, y - radius_y, x + radius_x, y + radius_y])
+    }
+
+    pub(super) fn from_rect([left, top, right, bottom]: [f32; 4]) -> Self {
         Self {
-            left: (x - radius_x).floor() as i32,
-            top: (y - radius_y).floor() as i32,
-            right: (x + radius_x).ceil() as i32,
-            bottom: (y + radius_y).ceil() as i32,
+            left: left.floor() as i32,
+            top: top.floor() as i32,
+            right: right.ceil() as i32,
+            bottom: bottom.ceil() as i32,
         }
     }
 
-    fn union(self, other: Self) -> Self {
+    pub(super) fn union(self, other: Self) -> Self {
         Self {
             left: self.left.min(other.left),
             top: self.top.min(other.top),
@@ -33,7 +37,7 @@ impl PixelBounds {
 
     /// Brush Pen derivatives use neighboring 2×2 pixel groups. Align all
     /// four edges outwards, including crops above or left of the page.
-    fn align_to_pixel_pairs(self) -> Option<Self> {
+    pub(super) fn align_to_pixel_pairs(self) -> Option<Self> {
         Some(Self {
             left: self.left & !1,
             top: self.top & !1,
@@ -56,6 +60,66 @@ impl PixelBounds {
             (1..=MAX_TILE_SIDE).contains(&length).then_some(length)
         };
         Some([side(self.left, self.right)?, side(self.top, self.bottom)?])
+    }
+}
+
+#[cfg(feature = "pdf")]
+impl PixelBounds {
+    pub(super) fn standard_batch(
+        objects: &[crate::PageObject],
+        pass: crate::model::composition::RenderPass,
+    ) -> Option<Self> {
+        use crate::model::composition::RenderPass;
+        use crate::{PageElement, PageObjectContent};
+
+        let mut frame: Option<Self> = None;
+        for object in objects {
+            if object.render_pass() != Some(pass) {
+                continue;
+            }
+            if pass == RenderPass::Base && object.standard_batch_boundary().is_some() {
+                break;
+            }
+            let rect = match &object.content {
+                PageObjectContent::Stroke(stroke) => {
+                    let saved = stroke.rendering.as_ref()?;
+                    let rotation = saved.metadata.as_ref().and_then(|m| m.rotation_degrees);
+                    crate::decode::stroke_drawn_rect(
+                        stroke.bbox,
+                        rotation,
+                        Some(saved.pen_name.as_deref()?),
+                        saved.style.pen_size?,
+                    )?
+                }
+                PageObjectContent::Element(element) => {
+                    let metadata = match element {
+                        PageElement::Shape(shape) if shape.drawn_bbox == shape.metadata.bbox => {
+                            &shape.metadata
+                        }
+                        PageElement::Line(line) => &line.metadata,
+                        _ => return None,
+                    };
+                    let b = metadata.bbox;
+                    if metadata.rotation_degrees.unwrap_or(0.) != 0. || !b.is_finite_nonempty() {
+                        return None;
+                    }
+                    [b.x_min, b.y_min, b.x_max, b.y_max].map(|x| x as f32)
+                }
+                _ => return None,
+            };
+            let bounds = Self::from_rect(rect);
+            frame = Some(frame.map_or(bounds, |prev| prev.union(bounds)));
+        }
+        frame
+    }
+
+    pub(super) fn offset(self, crop: Self) -> Option<[usize; 2]> {
+        (self.union(crop).edges() == self.edges()).then(|| {
+            [
+                (crop.left - self.left) as usize,
+                (crop.top - self.top) as usize,
+            ]
+        })
     }
 }
 

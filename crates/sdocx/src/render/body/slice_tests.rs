@@ -159,17 +159,17 @@ fn nonzero_slice_preserves_native_oblique_ink_marker_and_payload() {
         &mut |_| {},
     );
     assert_eq!(
-        scenes[0].ink.len(),
+        scenes[0].ink.group_count(),
         1,
         "full scene registers native oblique ink"
     );
     assert_eq!(
-        scenes[1].ink.len(),
+        scenes[1].ink.group_count(),
         1,
         "intersecting slice retains native ink"
     );
-    let (full_id, full_ink) = scenes[0].ink.iter().next().unwrap();
-    let (slice_id, slice_ink) = scenes[1].ink.iter().next().unwrap();
+    let (full_id, full_ink) = scenes[0].ink.fields().next().unwrap();
+    let (slice_id, slice_ink) = scenes[1].ink.fields().next().unwrap();
     assert_eq!(full_id.marker_id(0), slice_id.marker_id(0));
     assert_eq!(full_ink.bounds, slice_ink.bounds);
     assert_eq!(full_ink.opacity.to_bits(), slice_ink.opacity.to_bits());

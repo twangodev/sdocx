@@ -73,6 +73,8 @@ impl<'a> StrokeRenderer<'a> {
 
     pub(super) fn begin_pass(&self, replay: bool) -> StrokePass<'_> {
         StrokePass {
+            #[cfg(feature = "pdf")]
+            bitmap: None,
             page: self,
             next_replay_index: replay.then_some(0),
             calligraphy: CalligraphySession::new(),
@@ -120,20 +122,55 @@ pub(super) struct StrokePass<'a> {
     page: &'a StrokeRenderer<'a>,
     next_replay_index: Option<usize>,
     calligraphy: CalligraphySession,
+    #[cfg(feature = "pdf")]
+    bitmap: Option<textured::BitmapBatch>,
 }
 
 impl StrokePass<'_> {
+    #[cfg(feature = "pdf")]
+    pub(super) fn begin_pdf_batch(
+        &mut self,
+        objects: &[PageObject],
+        pass: crate::model::composition::RenderPass,
+    ) {
+        self.bitmap = textured::BitmapBatch::new(objects, pass);
+    }
+
+    #[cfg(feature = "pdf")]
+    pub(super) fn flush_pdf_ink(&mut self, svg: &mut Scene) {
+        if let Some(batch) = &mut self.bitmap {
+            batch.flush(svg);
+        }
+    }
+
     pub(super) fn skip_object(&mut self, object: &PageObject) {
         if let Some(index) = &mut self.next_replay_index {
             *index += object.stroke_count();
         }
     }
 
-    pub(super) fn finish_batch(&mut self) {
+    pub(super) fn finish_batch(&mut self, _svg: &mut Scene) {
+        #[cfg(feature = "pdf")]
+        {
+            self.flush_pdf_ink(_svg);
+            self.bitmap = None;
+        }
         self.calligraphy.reset();
     }
 
     pub(super) fn paint(&mut self, svg: &mut Scene, stroke: &Stroke, placement: ObjectPlacement) {
+        #[cfg(feature = "pdf")]
+        if let Some(batch) = &mut self.bitmap {
+            let request = StrokeRequest {
+                page: self.page,
+                stroke,
+                replay_index: self.next_replay_index,
+            };
+            if placement == ObjectPlacement::Native && batch.add(request).is_some() {
+                return;
+            }
+            batch.flush(svg);
+        }
         self.page.render(
             svg,
             stroke,
