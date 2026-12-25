@@ -790,10 +790,10 @@ fn page_list_preserves_paper_size_and_ink_across_mixed_repeated_selections() {
 fn page_list_with_bitmap_ink() -> Document {
     let mut note = mixed_page_list();
     let stroke = note.pages[0].strokes_mut().next().unwrap();
-    stroke.bbox = bbox(945., 672., 1047., 674.);
+    stroke.bbox = bbox(945., 29., 1047., 249.);
     stroke.points = vec![
-        sdocx::Point { x: 945., y: 672. },
-        sdocx::Point { x: 1047., y: 674. },
+        sdocx::Point { x: 945., y: 29. },
+        sdocx::Point { x: 1047., y: 249. },
     ];
     stroke.pen_width = 4.;
     stroke.tilts = vec![0.; 2];
@@ -811,6 +811,61 @@ fn page_list_with_bitmap_ink() -> Document {
     saved.style.pen_size = Some(4.);
     saved.style.particle_density = Some(1);
     note
+}
+
+fn bitmap_ink_matrix(scale: f32, sheet_height: f32) -> [f32; 6] {
+    let [left, top, right, bottom] = [939., 23., 1053., 255.].map(|edge| edge * scale);
+    [
+        right - left,
+        0.,
+        0.,
+        bottom - top,
+        left,
+        sheet_height - bottom,
+    ]
+}
+
+fn form_places_bitmap_ink(pdf: &PdfDocument, page: u32, expected: [f32; 6]) -> bool {
+    page_invokes_xobject(pdf, page, b"Form", |form, _| {
+        let bytes = form
+            .decompressed_content()
+            .unwrap_or_else(|_| form.content.clone());
+        places_image(&Content::decode(&bytes).unwrap(), expected)
+    })
+}
+
+fn places_image(content: &Content, expected: [f32; 6]) -> bool {
+    content.operations.windows(2).any(|pair| {
+        pair[0].operator == "cm"
+            && pair[1].operator == "Do"
+            && pair[0]
+                .operands
+                .iter()
+                .map(|v| number(v).unwrap() as f32)
+                .eq(expected)
+    })
+}
+
+#[test]
+fn fractional_sheet_scales_preserve_the_distance_between_rounded_ink_edges() {
+    for (width, height) in [(1080, 1527), (1848, 2612), (1206, 1705)] {
+        let mut note = page_list_with_bitmap_ink();
+        let page = &mut note.pages[0];
+        page.width = width;
+        page.height = height;
+        page.background.pdf_paper.as_mut().unwrap()[0].rectangle =
+            PdfPaperRectangle::Integer([0, 0, width as i32, height as i32]);
+        note.metadata.archive_resources[0].content = ArchiveResourceContent::Opaque {
+            data: source_pdf_pages(0, 1, &[[600., 848.]]),
+        };
+        let expected = bitmap_ink_matrix(600. / width as f32, 848.);
+        let output = export(&note, &[0], 96.).unwrap();
+        let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+        assert!(
+            form_places_bitmap_ink(&pdf, 1, expected),
+            "{width} × {height}"
+        );
+    }
 }
 
 #[test]
@@ -864,17 +919,9 @@ fn synthetic_bold_keeps_a_quarter_point_stroke_with_and_without_imported_sheet_i
 fn bitmap_ink_scales_both_edges_once_on_imported_and_rotated_paper() {
     let mut note = page_list_with_bitmap_ink();
     let scale = 612.0_f32 / NOTE_WIDTH as f32;
-    let [left, top, right, bottom] = [939., 666., 1053., 680.].map(|edge| edge * scale);
-    assert_ne!(right - left, 114. * scale);
+    assert_ne!(bitmap_ink_matrix(scale, 612.)[0], 114. * scale);
     for (rotation, dpi, source_width) in [(0, 96., 612.), (90, 144., 612.25)] {
-        let expected = [
-            right - left,
-            0.,
-            0.,
-            bottom - top,
-            left,
-            source_width - bottom,
-        ];
+        let expected = bitmap_ink_matrix(scale, source_width);
         note.metadata.archive_resources[0].content = ArchiveResourceContent::Opaque {
             data: source_pdf_pages(rotation, 1, &[[source_width, 612.]]),
         };
@@ -882,21 +929,7 @@ fn bitmap_ink_scales_both_edges_once_on_imported_and_rotated_paper() {
         let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
         assert_eq!(page_box(&pdf, 2), [0., 0., f64::from(source_width), 612.]);
         assert!(page_has_crossing_stroke(&pdf, 1));
-        assert!(page_invokes_xobject(&pdf, 2, b"Form", |form, _| {
-            let bytes = form
-                .decompressed_content()
-                .unwrap_or_else(|_| form.content.clone());
-            let content = Content::decode(&bytes).unwrap();
-            content.operations.windows(2).any(|pair| {
-                pair[0].operator == "cm"
-                    && pair[1].operator == "Do"
-                    && pair[0]
-                        .operands
-                        .iter()
-                        .map(|v| number(v).unwrap() as f32)
-                        .eq(expected)
-            })
-        }));
+        assert!(form_places_bitmap_ink(&pdf, 2, expected));
     }
 }
 

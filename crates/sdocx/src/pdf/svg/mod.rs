@@ -64,7 +64,7 @@ pub(super) trait SurfaceExt {
     fn draw_svg_with_text_and_ink(
         &mut self,
         tree: &Tree,
-        size: Size,
+        scale: f32,
         svg_settings: SvgSettings,
         text_hook: &mut TextHook<'_>,
         ink_groups: &InkGroups,
@@ -266,7 +266,15 @@ pub(super) type InkHook<'a> = dyn FnMut(&usvg::Group, &mut Surface<'_>) -> Resul
 
 impl SurfaceExt for Surface<'_> {
     fn draw_svg(&mut self, tree: &Tree, size: Size, svg_settings: SvgSettings) -> Option<()> {
-        draw_svg(self, tree, size, svg_settings, None, None).ok()
+        draw_svg(
+            self,
+            tree,
+            fit_to_size(tree, size),
+            svg_settings,
+            None,
+            None,
+        )
+        .ok()
     }
 
     #[cfg(test)]
@@ -277,13 +285,20 @@ impl SurfaceExt for Surface<'_> {
         svg_settings: SvgSettings,
         hook: &mut TextHook<'_>,
     ) -> Result<(), SvgError> {
-        draw_svg(self, tree, size, svg_settings, Some(hook), None)
+        draw_svg(
+            self,
+            tree,
+            fit_to_size(tree, size),
+            svg_settings,
+            Some(hook),
+            None,
+        )
     }
 
     fn draw_svg_with_text_and_ink(
         &mut self,
         tree: &Tree,
-        size: Size,
+        scale: f32,
         svg_settings: SvgSettings,
         text_hook: &mut TextHook<'_>,
         ink_groups: &InkGroups,
@@ -292,7 +307,7 @@ impl SurfaceExt for Surface<'_> {
         draw_svg(
             self,
             tree,
-            size,
+            Transform::from_scale(scale, scale),
             svg_settings,
             Some(text_hook),
             Some(NativeInkHook {
@@ -303,10 +318,17 @@ impl SurfaceExt for Surface<'_> {
     }
 }
 
+fn fit_to_size(tree: &Tree, size: Size) -> Transform {
+    Transform::from_scale(
+        size.width() / tree.size().width(),
+        size.height() / tree.size().height(),
+    )
+}
+
 fn draw_svg<'h, 'o>(
     surface: &mut Surface<'_>,
     tree: &Tree,
-    size: Size,
+    transform: Transform,
     svg_settings: SvgSettings,
     hook: Option<&'h mut TextHook<'o>>,
     native_ink: Option<NativeInkHook<'h, 'o>>,
@@ -314,10 +336,6 @@ fn draw_svg<'h, 'o>(
     let old_fill = surface.get_fill().cloned();
     let old_stroke = surface.get_stroke().cloned();
 
-    let transform = Transform::from_scale(
-        size.width() / tree.size().width(),
-        size.height() / tree.size().height(),
-    );
     surface.push_transform(&transform);
     surface.push_clip_path(
         &Rect::from_xywh(0.0, 0.0, tree.size().width(), tree.size().height())
@@ -764,7 +782,7 @@ mod tests {
         surface
             .draw_svg_with_text_and_ink(
                 &tree,
-                Size::from_wh(200.0, 200.0).unwrap(),
+                2.,
                 SvgSettings {
                     reject_rasterized_filters: true,
                     ..Default::default()
@@ -809,7 +827,7 @@ mod tests {
         let ink_groups = registered_ink_group(&tree, "typed-ink");
         let result = surface.draw_svg_with_text_and_ink(
             &tree,
-            Size::from_wh(200.0, 200.0).unwrap(),
+            2.,
             SvgSettings {
                 reject_rasterized_filters: true,
                 ..Default::default()
