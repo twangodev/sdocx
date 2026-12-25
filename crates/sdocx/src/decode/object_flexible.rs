@@ -2,6 +2,7 @@ use super::binary::{MetadataEntryBudget, Reader};
 use crate::error::check_limit;
 use crate::{BoundingBox, Error, ObjectMetadata, ParseLimits, Point, Result};
 
+const EXTRA_DATA_FIELD: usize = 5;
 const RENDER_LAYER_FIELD: usize = 21;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -176,13 +177,35 @@ pub(crate) struct ObjectFlexibleSource<'a> {
 }
 
 impl ObjectFlexibleSource<'_> {
-    pub(crate) fn declares_render_layer(&self) -> bool {
+    fn declares(&self, field: usize) -> bool {
         self.field_mask
-            .get(RENDER_LAYER_FIELD / 8)
-            .is_some_and(|mask| mask & (1 << (RENDER_LAYER_FIELD % 8)) != 0)
+            .get(field / 8)
+            .is_some_and(|mask| mask & (1 << (field % 8)) != 0)
+    }
+
+    pub(crate) fn declares_render_layer(&self) -> bool {
+        self.declares(RENDER_LAYER_FIELD)
+    }
+
+    #[cfg(feature = "render")]
+    pub(crate) fn extra_data(&self) -> Option<ObjectBundle> {
+        if !self.declares(EXTRA_DATA_FIELD) {
+            return None;
+        }
+        self.parse_through(&ParseLimits::default(), Some(EXTRA_DATA_FIELD))
+            .ok()?
+            .extra_data
     }
 
     pub(crate) fn parse(&self, limits: &ParseLimits) -> Result<ObjectFlexibleMetadata> {
+        self.parse_through(limits, None)
+    }
+
+    fn parse_through(
+        &self,
+        limits: &ParseLimits,
+        last_field: Option<usize>,
+    ) -> Result<ObjectFlexibleMetadata> {
         check_limit(
             "object metadata size",
             limits.max_entry_size,
@@ -193,7 +216,7 @@ impl ObjectFlexibleSource<'_> {
             entries: MetadataEntryBudget::object(limits),
             text_units: 0,
         }
-        .parse(self)
+        .parse(self, last_field)
     }
 }
 
@@ -204,11 +227,15 @@ struct ObjectFlexibleDecoder<'a> {
 }
 
 impl ObjectFlexibleDecoder<'_> {
-    fn parse(&mut self, base: &ObjectFlexibleSource<'_>) -> Result<ObjectFlexibleMetadata> {
+    fn parse(
+        &mut self,
+        base: &ObjectFlexibleSource<'_>,
+        last_field: Option<usize>,
+    ) -> Result<ObjectFlexibleMetadata> {
         let mut reader = Reader::new(base.trailing_data, "object flexible data");
         let mut metadata = ObjectFlexibleMetadata::default();
         for bit in 1..base.field_mask.len() * 8 {
-            if base.field_mask[bit / 8] & (1 << (bit % 8)) == 0 {
+            if !base.declares(bit) {
                 continue;
             }
             match bit {
@@ -219,7 +246,7 @@ impl ObjectFlexibleDecoder<'_> {
                     metadata.partial_rectangles = Some(bytes.as_chunks::<16>().0.to_vec());
                 }
                 2 => metadata.sor_info = Some(self.string(&mut reader, "SOR information")?),
-                3 | 5 => {
+                3 | EXTRA_DATA_FIELD => {
                     let Some(bundle) = self.bundle(&mut reader)? else {
                         metadata.first_unparsed_field = Some(bit);
                         break;
@@ -290,8 +317,13 @@ impl ObjectFlexibleDecoder<'_> {
                     break;
                 }
             }
+            if last_field == Some(bit) {
+                break;
+            }
         }
-        metadata.trailing_data = reader.remaining_bytes().to_vec();
+        if last_field.is_none() {
+            metadata.trailing_data = reader.remaining_bytes().to_vec();
+        }
         Ok(metadata)
     }
 
