@@ -24,11 +24,14 @@ const GLV10_OPACITY_TARGET_SMOOTHING: f32 = 0.6;
 const GLV10_OPACITY_PRIOR_WEIGHT: f32 = f32::from_bits(0x3ecc_cccc);
 const GLV10_RADIUS_STATE_FLOOR: f32 = 2.0;
 const GLV10_END_PEN_ALPHA_DISTANCE_SCALE: f32 = 60.0;
+const MAX_MOVEMENT_STAMPS: usize = 1001;
+const MAX_TERMINAL_STAMPS: usize = 201;
+const MIN_TERMINAL_PRESSURE: f32 = 0.001;
+const MIN_STYLUS_TAIL_LENGTH: f32 = 100.;
+const MIN_STYLUS_TAIL_SPEED: f32 = 76.;
+const DEFAULT_HOST_TOLERANCE: f32 = f32::from_bits(0x3fcb_7b12);
 const GLV10_PATH_PARAMETER_SCALE: f32 = f32::from_bits(0x3800_00fd);
 
-/// Settings traced from this fixture's fresh BrushPen constructor. The saved
-/// cases do not call the size setter, so these defaults are deliberately kept
-/// as an explicit profile instead of treating GLV10 as sufficient admission.
 #[derive(Clone, Copy, PartialEq)]
 struct Glv10RuntimeProfile {
     runtime_size: f32,
@@ -42,8 +45,6 @@ struct Glv10RuntimeProfile {
     initial_motion_width: f32,
     first_draw_width: f32,
     steady_draw_width: f32,
-    fixed_width_enabled: bool,
-    fixed_width: f32,
     constructor_pen_angle: f32,
     constructor_pen_tilt: f32,
     neutral_tilt_min: f32,
@@ -68,8 +69,6 @@ const SAVED_GLV10_CONSTRUCTOR_PROFILE: Glv10RuntimeProfile = Glv10RuntimeProfile
     initial_motion_width: 0.77,
     first_draw_width: 0.88,
     steady_draw_width: 1.0,
-    fixed_width_enabled: false,
-    fixed_width: 0.0,
     constructor_pen_angle: -0.05,
     constructor_pen_tilt: 0.68,
     neutral_tilt_min: 0.0001,
@@ -190,16 +189,10 @@ struct AdmittedMotionTransition {
 
 struct AdmittedMotionReplay {
     transitions: Vec<AdmittedMotionTransition>,
-    terminal_flag226: u8,
+    use_cubic_tail: bool,
     fallback_time_counter: f32,
 }
 
-/// Apply drawLine's movement gate to source history transitions. The native
-/// first comparison at 0x5c374..380 rejects only a short move after the first
-/// accepted path has established +225/+227 state. The second comparison at
-/// 0x5c398..3e0 has its own +226 toggle. Accepted paths update the stored
-/// endpoint. A gate rejection returns before the captured point/time/speed
-/// state writes, so the next candidate is measured from the last admission.
 fn admitted_motion_transitions(
     profile: Glv10RuntimeProfile,
     points: &[impl Copy + Into<P>],
@@ -214,10 +207,10 @@ fn admitted_motion_transitions(
     let mut accepted_current = accepted_previous;
     let mut accepted_index = 0;
     let mut prior_speed = 0.0_f32;
-    let mut has_accepted_path = false;
-    let (mut flag225, mut flag226, mut flag227) = (1_u8, 0_u8, 0_u8);
+    let mut has_drawn_path = false;
+    let mut skip_next_short_move = false;
     let mut admitted = Vec::with_capacity(points.len() - 1);
-    let threshold336 = if matches!(tool_type, 1 | 3) {
+    let short_move_threshold = if matches!(tool_type, 1 | 3) {
         50.0
     } else {
         profile.motion_alternation_threshold
@@ -227,41 +220,28 @@ fn admitted_motion_transitions(
         let current = point.into();
         let delta = current.sub(accepted_current);
         let distance = delta.len();
-        let first_path = flag225 != 0;
-        // AArch64 FCMP/CCMP chain: unordered does not trigger this rejection.
-        let first_gate_reject =
-            distance < profile.motion_distance_threshold && flag225 == 0 && flag227 != 0;
-        if first_gate_reject {
+        if has_drawn_path && distance < profile.motion_distance_threshold {
+            continue;
+        }
+        if skip_next_short_move && distance < short_move_threshold {
+            skip_next_short_move = false;
             continue;
         }
 
-        // The captured fresh constructor derives +336 from the same scaled
-        // size profile as +44. Keep a distinct field because the native paths
-        // compare these offsets independently.
-        if distance < threshold336 {
-            let old = flag226;
-            flag226 ^= 1;
-            if old != 0 {
-                continue;
-            }
-        } else {
-            flag226 = 1;
-        }
-
+        let first_path = admitted.is_empty();
         let path = if !curve_enabled {
             DrawLinePath::Line {
                 from: accepted_current,
                 to: current,
             }
-        } else if has_accepted_path {
-            DrawLinePath::Quad(Quad::new(
-                accepted_previous.mid(accepted_current),
-                accepted_current,
-                accepted_current.mid(current),
-            ))
         } else {
+            let start = if first_path {
+                accepted_current
+            } else {
+                accepted_previous.mid(accepted_current)
+            };
             DrawLinePath::Quad(Quad::new(
-                accepted_current,
+                start,
                 accepted_current,
                 accepted_current.mid(current),
             ))
@@ -269,13 +249,15 @@ fn admitted_motion_transitions(
         let previous_time = times[accepted_index];
         let current_time = times[event_index];
         let elapsed_us = if previous_time != 0 && current_time > previous_time {
-            current_time.checked_sub(previous_time)? as f32 * 1000.0_f32
+            current_time.checked_sub(previous_time)?.checked_mul(1000)? as f32
         } else {
             fallback_time_counter *= GLV10_FIRST_TIME_FALLBACK_SCALE;
             (GLV10_FIRST_TIME_FALLBACK_NUMERATOR / fallback_time_counter).trunc()
         };
         let (speed, smoothed_speed) =
             motion_line_scalar_us(profile, accepted_current, current, prior_speed, elapsed_us)?;
+        skip_next_short_move = !first_path;
+        has_drawn_path |= !profile.allow_empty_curved_paths || path.length() > 0.0;
         admitted.push(AdmittedMotionTransition {
             event_index,
             accepted_current,
@@ -287,20 +269,10 @@ fn admitted_motion_transitions(
         accepted_current = current;
         accepted_index = event_index;
         prior_speed = speed;
-        has_accepted_path = true;
-        // The first admitted drawPattern clears the toggle field after its
-        // initial seed; later accepted lines retain the gate's toggle result.
-        flag225 = 0;
-        if first_path {
-            flag226 = 0;
-        }
-        if !profile.allow_empty_curved_paths || admitted.last()?.path.length() > 0.0 {
-            flag227 = 1;
-        }
     }
     Some(AdmittedMotionReplay {
         transitions: admitted,
-        terminal_flag226: flag226,
+        use_cubic_tail: skip_next_short_move,
         fallback_time_counter,
     })
 }
@@ -359,7 +331,7 @@ fn motion_line_scalar_us(
     ]
     .into_iter()
     .all(f32::is_finite)
-        || delta_time_us <= 0.0
+        || delta_time_us < 0.0
     {
         return None;
     }
@@ -371,15 +343,13 @@ fn motion_line_scalar_us(
     // 1440 / min(the two native settings limits). The Drawing caller updates
     // these limits from screen resolution; a fresh constructor retains 1440,
     // 2560. Keep the division and final multiply separate for f32 parity.
-    let rate = (distance * GLV10_MOTION_DISTANCE_SCALE) / delta_time_us;
-    let half_rate = rate * 0.5;
-    let minimum_limit = profile.motion_settings_limits[0].min(profile.motion_settings_limits[1]);
-    let normalization = if minimum_limit == 0 {
-        1.0
+    let rate = if distance == 0. {
+        0.
     } else {
-        1440.0_f32 / minimum_limit as f32
+        (distance * GLV10_MOTION_DISTANCE_SCALE) / delta_time_us
     };
-    let mut next = half_rate * normalization;
+    let half_rate = rate * 0.5;
+    let mut next = half_rate * profile.speed_scale();
     let change = next - previous_scalar;
     if change > GLV10_MOTION_SCALAR_DELTA_MAX {
         next = previous_scalar + GLV10_MOTION_SCALAR_DELTA_MAX;
@@ -389,10 +359,16 @@ fn motion_line_scalar_us(
     Some((next, (previous_scalar + next) * 0.5))
 }
 
-/// Source-side endpoint state selected by RedrawPen's history loop and
-/// endPen's current-event read. For these captured profiles, drawLine has
-/// consumed events through `points[len - 2]`; endPen compares that stored
-/// point with the current event at `points[len - 1]`.
+impl Glv10RuntimeProfile {
+    fn speed_scale(self) -> f32 {
+        let [width, height] = self.motion_settings_limits;
+        match width.min(height) {
+            0 => 1.,
+            short => 1440. / short as f32,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 #[cfg_attr(not(test), allow(dead_code))]
 struct MotionEndState {
@@ -427,10 +403,12 @@ fn motion_end_state(
         tool_type,
         curve_enabled,
     )?;
-    motion_end_state_from_replay(points, times, &history)
+    motion_end_state_from_replay(profile, tool_type, points, times, &history)
 }
 
 fn motion_end_state_from_replay(
+    profile: Glv10RuntimeProfile,
+    tool_type: i32,
     points: &[impl Copy + Into<P>],
     times: &[i64],
     history: &AdmittedMotionReplay,
@@ -439,12 +417,19 @@ fn motion_end_state_from_replay(
     let prior = accepted.speed;
     let last = points.len() - 1;
     let previous = accepted.event_index;
-    let elapsed = times[last].checked_sub(times[previous])? as f32;
-    let delta_us = if times[previous] != 0 && times[last] > times[previous] {
-        elapsed * 1000.0_f32
+    let event_time = if tool_type == 2 {
+        times[last].checked_sub(times[0])?
+    } else {
+        times[last]
+    };
+    let elapsed = event_time.checked_sub(times[previous])?;
+    let delta_us = if times[previous] != 0 && elapsed > 0 {
+        elapsed.checked_mul(1000)? as f32
     } else {
         let counter = history.fallback_time_counter * GLV10_FIRST_TIME_FALLBACK_SCALE;
-        (GLV10_FIRST_TIME_FALLBACK_NUMERATOR / counter).trunc()
+        (GLV10_FIRST_TIME_FALLBACK_NUMERATOR / counter)
+            .trunc()
+            .max(1.)
     };
     if !delta_us.is_finite() || delta_us <= 0.0 {
         return None;
@@ -452,13 +437,17 @@ fn motion_end_state_from_replay(
     let delta = points[last].into().sub(points[previous].into());
     let distance = delta.len();
     let raw_terminal_speed = (distance * GLV10_MOTION_DISTANCE_SCALE) / delta_us * 0.5_f32;
-    let smoothed = (prior + raw_terminal_speed) * 0.5_f32;
+    let smoothed = (prior + raw_terminal_speed * profile.speed_scale()) * 0.5_f32;
     Some(MotionEndState {
         previous: points[previous].into(),
         current: points[last].into(),
-        elapsed_ms: elapsed,
+        elapsed_ms: elapsed as f32,
         prior_speed: prior,
-        terminal_scalar: smoothed * 3.0,
+        terminal_scalar: if matches!(tool_type, 1 | 3) {
+            smoothed * 3.0
+        } else {
+            smoothed
+        },
     })
 }
 
@@ -575,15 +564,18 @@ fn motion_opacity_target(
     if !q.is_finite() || q <= 0.0 {
         return None;
     }
-    let ratio = (speed / q).clamp(15.0, 80.0);
-    let opacity_scale = 1.0_f32 - ((ratio - 15.0_f32) / 65.0_f32);
-    let target = opacity_scale.mul_add(190.0_f32, 65.0_f32).trunc() as i32;
+    let target = opacity_for_speed(speed / q);
     let prior = prior_opacity as f32 * GLV10_OPACITY_PRIOR_WEIGHT;
     Some(
         (target as f32)
             .mul_add(GLV10_OPACITY_TARGET_SMOOTHING, prior)
             .trunc() as i32,
     )
+}
+
+fn opacity_for_speed(speed: f32) -> i32 {
+    let scale = 1. - (speed.clamp(15., 80.) - 15.) / 65.;
+    scale.mul_add(190., 65.) as i32
 }
 
 fn motion_radius_states_from_replay(
@@ -621,9 +613,6 @@ fn motion_radius_states_from_replay(
     Some(states)
 }
 
-/// Native makeEndPenPoint's target before its 0.5 multiplier. The runtime
-/// style size and pressure are explicit because the saved fixture does not
-/// exercise BrushPen's size setter.
 fn motion_end_radius_target(
     profile: Glv10RuntimeProfile,
     half_length_scalar: f32,
@@ -683,7 +672,7 @@ pub fn sample_brushpen_glv10_host(
     screen_width: i32,
     screen_height: i32,
 ) -> Option<Vec<[f32; 11]>> {
-    BrushInput::from_stroke(stroke)?.sample(
+    BrushInput::from_host_stroke(stroke)?.sample(
         [screen_width, screen_height],
         SamplingTarget {
             record_limit: MAX_SAMPLES,
@@ -692,8 +681,6 @@ pub fn sample_brushpen_glv10_host(
     )
 }
 
-/// All five channels share the same number of source events. Convert values
-/// to native precision only when the sampler reads them.
 struct StrokeSamples<'a> {
     points: &'a [crate::Point],
     times: &'a [i64],
@@ -708,8 +695,8 @@ impl<'a> StrokeSamples<'a> {
         if !(2..=MAX_SAMPLES).contains(&count)
             || stroke.timestamps.len() != count
             || stroke.pressures.len() != count
-            || stroke.orientations.len() != count
-            || stroke.tilts.len() != count
+            || !(stroke.orientations.is_empty() || stroke.orientations.len() == count)
+            || !(stroke.tilts.is_empty() || stroke.tilts.len() == count)
         {
             return None;
         }
@@ -733,10 +720,29 @@ struct BrushInput<'a> {
     tool_type: i32,
     curve_enabled: bool,
     size: f32,
+    fixed_radius: Option<f32>,
+    tolerance: f32,
 }
 
 impl<'a> BrushInput<'a> {
-    fn from_stroke(stroke: &'a crate::Stroke) -> Option<Self> {
+    fn from_host_stroke(stroke: &'a crate::Stroke) -> Option<Self> {
+        let rendering = stroke.rendering.as_ref()?;
+        if !matches!(rendering.style.size_level, None | Some(30))
+            || stroke.orientations.is_empty()
+            || stroke.tilts.is_empty()
+            || rendering.properties.fixed_width
+            || rendering.properties.fixed_opacity
+        {
+            return None;
+        }
+        let tolerance = rendering
+            .style
+            .initial_tolerance
+            .unwrap_or(DEFAULT_HOST_TOLERANCE);
+        Self::with_tolerance(stroke, tolerance)
+    }
+
+    fn with_tolerance(stroke: &'a crate::Stroke, tolerance: f32) -> Option<Self> {
         let rendering = stroke.rendering.as_ref()?;
         let properties = rendering.properties;
         let style = &rendering.style;
@@ -749,30 +755,37 @@ impl<'a> BrushInput<'a> {
             || !properties.stylus_channels
             || properties.replay_only
             || properties.eraser
-            || properties.fixed_width
             || properties.top_layer_pen
             || properties.alpha_lock
             || properties.generated
-            || properties.fixed_opacity
             || properties.rainbow_effect
             || properties.straighten
             || properties.reveal_mode
-            || !matches!(style.size_level, None | Some(30))
             || !matches!(style.stroke_type_raw, None | Some(0))
         {
             return None;
         }
         let size = style.pen_size?;
-        if size.to_bits() != stroke.pen_width.to_bits() || !size.is_finite() || size <= 0.0 {
+        if size.to_bits() != stroke.pen_width.to_bits()
+            || !size.is_finite()
+            || size <= 0.0
+            || !tolerance.is_finite()
+            || tolerance < 0.
+        {
             return None;
         }
-        // Only variable width and opacity are admitted here. The captured
-        // fixed-opacity setter is a no-op, so no synthetic alpha step is applied.
+        let fixed_radius = if properties.fixed_width {
+            Some(style.fixed_width? * 0.5)
+        } else {
+            None
+        };
         Some(Self {
             samples: StrokeSamples::from_stroke(stroke)?,
             tool_type: i32::from(rendering.tool_type_raw),
             curve_enabled: properties.compressed,
             size,
+            fixed_radius,
+            tolerance,
         })
     }
 
@@ -784,8 +797,12 @@ impl<'a> BrushInput<'a> {
         motion_tilt(
             profile,
             self.tool_type,
-            self.samples.orientations[index] as f32,
-            self.samples.tilts[index] as f32,
+            self.samples
+                .orientations
+                .get(index)
+                .copied()
+                .unwrap_or_default() as f32,
+            self.samples.tilts.get(index).copied().unwrap_or_default() as f32,
         )
     }
 
@@ -796,7 +813,7 @@ impl<'a> BrushInput<'a> {
         let [width, height] = display;
         let profile = Glv10RuntimeProfile {
             runtime_size: self.size,
-            motion_distance_threshold: f32::from_bits(0x3fcb_7b12),
+            motion_distance_threshold: self.tolerance,
             motion_alternation_threshold: 2.6 * (width.min(height) as f32 / 360.0),
             motion_settings_limits: display,
             allow_empty_curved_paths: true,
@@ -827,9 +844,6 @@ pub(super) struct DrawPointInput<'a> {
     pub(super) opacity_start: i32,
     pub(super) opacity_target: i32,
     pub(super) tilt: [f32; 2],
-    /// GLV10 drawPattern's tilt vector, scaled by max(current radius, 1) and
-    /// applied after SmPath sampling.
-    pub(super) point_offset: [f32; 2],
     /// Native drawable counter at makeDrawPoint entry. It persists across
     /// adjacent drawLine calls rather than restarting for each path.
     pub(super) pattern_start: usize,
@@ -908,7 +922,6 @@ fn sample_draw_point_bounded(
             .fixed_radius
             .is_some_and(|radius| !radius.is_finite() || radius <= 0.0)
         || !input.tilt.into_iter().all(f32::is_finite)
-        || !input.point_offset.into_iter().all(f32::is_finite)
     {
         return None;
     }
@@ -929,16 +942,16 @@ fn sample_draw_point_bounded(
         }) {
             tangent = input.path.normalized_tangent(distance);
         }
-        let offset_scale = radius.max(1.0);
         samples.push(AddPointInput {
-            vector: [
-                input.point_offset[0].mul_add(offset_scale, point.x),
-                input.point_offset[1].mul_add(offset_scale, point.y),
-                input.fixed_radius.unwrap_or(offset_scale),
+            vector: stamp_vector(
+                point,
+                radius,
+                input.fixed_radius,
+                input.tilt,
                 // drawPattern's multiply-high reduction wraps its counter at
                 // seven before passing the texture index to AddPoint.
                 ((input.pattern_start % 7 + samples.len() % 7) % 7) as f32,
-            ],
+            ),
             opacity: opacity as f32,
             tilt: input.tilt,
             direction: [tangent.x, tangent.y],
@@ -949,7 +962,10 @@ fn sample_draw_point_bounded(
         // step; radius += ((target-radius)/(half_length-distance))*step.
         let step = radius * 0.25;
         let next_distance = distance + step;
-        if next_distance + step >= input.half_length || next_distance <= distance {
+        if next_distance + step >= input.half_length
+            || next_distance <= distance
+            || (input.fixed_radius.is_none() && samples.len() == MAX_MOVEMENT_STAMPS)
+        {
             break;
         }
         let slope = (input.radius_target - radius) / (input.half_length - distance);
@@ -961,20 +977,48 @@ fn sample_draw_point_bounded(
     Some(samples)
 }
 
-/// `makeEndPenPoint` has a distinct radius/alpha state machine from the
-/// ordinary drawLine sampler. It uses a quarter-radius step, interpolates the
-/// unscaled radius toward a style-derived target, then applies the native
-/// distance alpha multiplier before the next drawPattern call.
-#[allow(clippy::too_many_arguments)]
+fn stamp_vector(
+    point: P,
+    radius: f32,
+    fixed_radius: Option<f32>,
+    tilt: [f32; 2],
+    tile: f32,
+) -> [f32; 4] {
+    if let Some(radius) = fixed_radius {
+        return [point.x, point.y, radius, tile];
+    }
+    let radius = radius.max(1.);
+    [
+        tilt[0].mul_add(radius, point.x),
+        tilt[1].mul_add(radius, point.y),
+        radius,
+        tile,
+    ]
+}
+
+#[derive(Clone, Copy)]
+struct EndStyle {
+    radius_start: f32,
+    radius_target: f32,
+    fixed_radius: Option<f32>,
+    tilt: [f32; 2],
+    stylus_opacity: Option<[i32; 2]>,
+}
+
 fn sample_end_pen_point_bounded(
     gl_version: u32,
     path: EndPath<'_>,
-    radius_start: f32,
-    radius_target: f32,
-    tilt: [f32; 2],
+    style: EndStyle,
     pattern_start: usize,
     capacity: usize,
 ) -> Option<Vec<AddPointInput>> {
+    let EndStyle {
+        radius_start,
+        radius_target,
+        fixed_radius,
+        tilt,
+        stylus_opacity,
+    } = style;
     let length = path.length();
     if gl_version != GL_VERSION
         || !length.is_finite()
@@ -992,22 +1036,22 @@ fn sample_end_pen_point_bounded(
     let mut distance = 0.0_f32;
     let mut radius = radius_start;
     let mut alpha = 1.0_f32;
-    loop {
-        if output.len() >= 200 || output.len() >= capacity {
+    let [mut opacity, target] = stylus_opacity.unwrap_or([255; 2]);
+    while fixed_radius.is_some() || output.len() < MAX_TERMINAL_STAMPS {
+        if output.len() >= capacity {
             return None;
         }
         let point = path.at(distance);
         let tangent = path.normalized_tangent(distance);
-        let effective_radius = radius * alpha;
-        let stamp_radius = effective_radius.max(1.0);
         output.push(AddPointInput {
-            vector: [
-                tilt[0].mul_add(stamp_radius, point.x),
-                tilt[1].mul_add(stamp_radius, point.y),
-                stamp_radius,
+            vector: stamp_vector(
+                point,
+                radius * alpha,
+                fixed_radius,
+                tilt,
                 ((pattern_start % 7 + output.len() % 7) % 7) as f32,
-            ],
-            opacity: 255.0,
+            ),
+            opacity: opacity as f32,
             tilt,
             direction: [tangent.x, tangent.y],
             auxiliary: [0.0; 3],
@@ -1020,14 +1064,17 @@ fn sample_end_pen_point_bounded(
         }
         let slope = (radius_target - radius) / (length - distance);
         let next_radius = slope.mul_add(step, radius);
-        if next_distance + next_radius * 0.25 >= length {
+        if next_radius <= 0. || next_distance + next_radius * 0.25 >= length {
             break;
         }
 
-        // Native endPen scales each non-initial makeEnd stamp by this
-        // quadratic distance alpha. The denominator is SmPath length * 60.
-        let alpha_numerator = (next_distance - length) * next_distance;
-        alpha = 1.0 - alpha_numerator / (length * GLV10_END_PEN_ALPHA_DISTANCE_SCALE);
+        if stylus_opacity.is_some() {
+            let rate = (target - opacity) as f32 / (length - distance);
+            opacity = rate.mul_add(step, opacity as f32).trunc() as i32;
+        } else {
+            let alpha_numerator = (next_distance - length) * next_distance;
+            alpha = 1.0 - alpha_numerator / (length * GLV10_END_PEN_ALPHA_DISTANCE_SCALE);
+        }
         radius = next_radius;
         distance = next_distance;
     }
@@ -1037,9 +1084,7 @@ fn sample_end_pen_point_bounded(
 fn sample_motion_end_segment_bounded(
     replay: &AdmittedMotionReplay,
     end: MotionEndState,
-    radius_start: f32,
-    radius_target: f32,
-    tilt: [f32; 2],
+    style: EndStyle,
     pattern_start: usize,
     capacity: usize,
 ) -> Option<Vec<AddPointInput>> {
@@ -1048,18 +1093,18 @@ fn sample_motion_end_segment_bounded(
         .last()?
         .accepted_current
         .mid(end.previous);
-    let sample = |path| {
-        sample_end_pen_point_bounded(
-            GL_VERSION,
-            path,
-            radius_start,
-            radius_target,
-            tilt,
-            pattern_start,
-            capacity,
-        )
+    let sample = |path: EndPath<'_>| {
+        let length = path.length();
+        if length == 0.
+            || (style.stylus_opacity.is_some()
+                && length < MIN_STYLUS_TAIL_LENGTH
+                && end.terminal_scalar < MIN_STYLUS_TAIL_SPEED)
+        {
+            return Some(Vec::new());
+        }
+        sample_end_pen_point_bounded(GL_VERSION, path, style, pattern_start, capacity)
     };
-    if replay.terminal_flag226 != 0 {
+    if replay.use_cubic_tail {
         let midpoint = end.previous.mid(end.current);
         let curve = Cubic::new([start, end.previous, midpoint, end.current]);
         sample(EndPath::Cubic(&curve))
@@ -1069,10 +1114,6 @@ fn sample_motion_end_segment_bounded(
     }
 }
 
-/// A saved ObjectStroke sends every row after the first to drawLine, then
-/// reuses its final row for endPen. The terminal event adds no stamps for
-/// tool 2. Keeping history and terminal reads separate avoids copying the
-/// five channels just to append one duplicate row.
 fn sample_motion_events(
     profile: Glv10RuntimeProfile,
     input: &BrushInput<'_>,
@@ -1101,7 +1142,7 @@ fn sample_motion_events(
         } else {
             profile.steady_draw_width
         };
-        let opacity_target = if profile.fixed_width_enabled {
+        let opacity_target = if input.fixed_radius.is_some() {
             255
         } else {
             motion_opacity_target(
@@ -1135,17 +1176,10 @@ fn sample_motion_events(
                 half_length: transition.path.length(),
                 radius_start,
                 radius_target,
-                fixed_radius: profile
-                    .fixed_width_enabled
-                    .then_some(profile.fixed_width * 0.5),
+                fixed_radius: input.fixed_radius,
                 opacity_start: prior_opacity,
                 opacity_target,
                 tilt,
-                point_offset: if profile.fixed_width_enabled {
-                    [0.0; 2]
-                } else {
-                    tilt
-                },
                 pattern_start: samples.len(),
             },
             target.record_limit.checked_sub(samples.len())?,
@@ -1158,22 +1192,59 @@ fn sample_motion_events(
         previous_width = width;
     }
 
-    if input.curve_enabled && matches!(input.tool_type, 1 | 3) {
-        let end = motion_end_state_from_replay(points, times, &replay)?;
-        let terminal = points.len() - 1;
-        let radius_target =
-            motion_end_radius_target(profile, end.terminal_scalar, input.pressure(terminal))?;
-        let radius_start = radius_states.last().copied()? * 0.5;
-        let tilt = input.tilt(profile, terminal)?;
+    let terminal = points.len() - 1;
+    let pressure = input.pressure(terminal);
+    let tilt = input.tilt(profile, terminal)?;
+    let diameter = *radius_states.last()?;
+    let remaining = target.record_limit.checked_sub(samples.len())?;
+    if input.tool_type == 2 && samples.is_empty() {
+        if remaining < 2 {
+            return None;
+        }
+        let candidate = pressure.max(profile.pressure_min) * profile.runtime_size * 5.;
+        let diameter = if candidate <= profile.runtime_size {
+            candidate
+        } else {
+            diameter
+        };
+        let point = P::from(points[0]);
+        for tile in [0., 1.] {
+            samples.push(AddPointInput {
+                vector: stamp_vector(point, diameter * 0.5, input.fixed_radius, tilt, tile),
+                opacity: 255.,
+                tilt,
+                direction: tilt,
+                auxiliary: [0.; 3],
+            });
+        }
+    } else if input.curve_enabled && (input.tool_type != 2 || pressure >= MIN_TERMINAL_PRESSURE) {
+        let end = motion_end_state_from_replay(profile, input.tool_type, points, times, &replay)?;
+        let end_opacity = if input.fixed_radius.is_some() {
+            255
+        } else {
+            opacity_for_speed(end.terminal_scalar)
+        };
+        let style = EndStyle {
+            radius_start: diameter * 0.5,
+            radius_target: if input.fixed_radius.is_some() {
+                diameter * 0.5
+            } else {
+                motion_end_radius_target(profile, end.terminal_scalar, pressure)?
+            },
+            fixed_radius: input.fixed_radius,
+            tilt,
+            stylus_opacity: (input.tool_type == 2).then_some([prior_opacity, end_opacity]),
+        };
         samples.extend(sample_motion_end_segment_bounded(
             &replay,
             end,
-            radius_start,
-            radius_target,
-            tilt,
+            style,
             samples.len(),
-            target.record_limit.checked_sub(samples.len())?,
+            remaining,
         )?);
+    }
+    if let Some(ends) = target.sample_ends {
+        *ends.get_mut(terminal)? = samples.len();
     }
     Some(samples)
 }
@@ -1254,7 +1325,6 @@ mod tests {
             opacity_start: 255,
             opacity_target: 255,
             tilt: [0.0; 2],
-            point_offset: [0.0; 2],
             pattern_start: phase,
         };
         let full =
@@ -1270,44 +1340,25 @@ mod tests {
             full.len()
         );
         let end = || EndPath::Quad(&path);
-        let full_end = sample_end_pen_point_bounded(
-            GL_VERSION,
-            end(),
-            2.0,
-            2.0,
-            [0.0; 2],
-            usize::MAX,
-            MAX_SAMPLES,
-        )
-        .unwrap();
+        let style = EndStyle {
+            radius_start: 2.,
+            radius_target: 2.,
+            fixed_radius: None,
+            tilt: [0.; 2],
+            stylus_opacity: None,
+        };
+        let full_end =
+            sample_end_pen_point_bounded(GL_VERSION, end(), style, usize::MAX, MAX_SAMPLES)
+                .unwrap();
+        assert!(sample_end_pen_point_bounded(GL_VERSION, end(), style, usize::MAX, 0).is_none());
         assert!(
-            sample_end_pen_point_bounded(GL_VERSION, end(), 2.0, 2.0, [0.0; 2], usize::MAX, 0)
+            sample_end_pen_point_bounded(GL_VERSION, end(), style, usize::MAX, full_end.len() - 1)
                 .is_none()
         );
-        assert!(
-            sample_end_pen_point_bounded(
-                GL_VERSION,
-                end(),
-                2.0,
-                2.0,
-                [0.0; 2],
-                usize::MAX,
-                full_end.len() - 1
-            )
-            .is_none()
-        );
         assert_eq!(
-            sample_end_pen_point_bounded(
-                GL_VERSION,
-                end(),
-                2.0,
-                2.0,
-                [0.0; 2],
-                usize::MAX,
-                full_end.len()
-            )
-            .unwrap()
-            .len(),
+            sample_end_pen_point_bounded(GL_VERSION, end(), style, usize::MAX, full_end.len())
+                .unwrap()
+                .len(),
             full_end.len()
         );
     }
@@ -1524,7 +1575,7 @@ mod tests {
         stroke.timestamps = vec![1, 9];
         for curved in [false, true] {
             stroke.rendering.as_mut().unwrap().properties.compressed = curved;
-            let input = BrushInput::from_stroke(&stroke).unwrap();
+            let input = BrushInput::from_host_stroke(&stroke).unwrap();
             let mut ends = [0; 2];
             let records = input
                 .sample(

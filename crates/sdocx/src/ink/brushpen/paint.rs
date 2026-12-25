@@ -2,7 +2,8 @@
 //! The public canvas supplies explicit textures and uniforms to this host model;
 //! saved pages use the calibrated unit-scale approximation below.
 
-use crate::ink::host_rgba8::sample_unorm8_half_rtz;
+use crate::ink::host_raster::{LayerProjection, RasterProfile, StripPlanes};
+use crate::ink::host_rgba8::{quantize, sample_unorm8_half_rtz};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Rgba8<'a> {
@@ -31,15 +32,22 @@ pub(crate) enum Error {
     Record,
 }
 
-#[derive(Clone, Copy)]
 struct ScreenQuad {
     left: f32,
     right: f32,
     bottom: f32,
     top: f32,
-    origin: [f32; 2],
-    s_gradient: [f32; 2],
-    t_gradient: [f32; 2],
+    coordinates: Coordinates,
+}
+
+enum Coordinates {
+    Mesa(StripPlanes<4>),
+    Page {
+        center: [f32; 2],
+        inverse_size: [f32; 2],
+        offset: [f32; 2],
+        step: f32,
+    },
 }
 
 const MASK_COUNT: usize = 7;
@@ -80,6 +88,8 @@ pub(crate) fn paint_page(
     records: &[[f32; 11]],
     origin: [f32; 2],
     crop: [i32; 4],
+    rgb: [f32; 3],
+    layer: Option<LayerProjection>,
 ) -> Option<Vec<[u8; 4]>> {
     let [x0, y0, x1, y1] = crop;
     let width = usize::try_from(x1.checked_sub(x0)?).ok()?;
@@ -97,7 +107,7 @@ pub(crate) fn paint_page(
     let sy = -2. / height as f32;
     let tx = -1. - sx * x0 as f32;
     let ty = 1. - sy * y0 as f32;
-    paint(
+    paint_with_profile(
         records,
         Rgba8 {
             width: ATLAS_SIDE,
@@ -115,12 +125,13 @@ pub(crate) fn paint_page(
             projection: [
                 sx, 0., 0., 0., 0., sy, 0., 0., 0., 0., -1., 0., tx, ty, 0., 1.,
             ],
-            rgb: [0.; 3],
+            rgb,
             grain_period: [GRAIN_WIDTH as f32, -(GRAIN_HEIGHT as f32)],
             grain_offset: [origin[0] - x0 as f32, y1 as f32 - origin[1]],
             num_tiles: ATLAS_COLUMNS as f32,
         },
         pixels.as_flattened_mut(),
+        layer,
     )
     .ok()?;
     // Convert bottom-origin GL rows to the page's top-origin image order.
@@ -142,6 +153,17 @@ pub(crate) fn paint(
     grain: Rgba8<'_>,
     context: Context,
     destination: &mut [u8],
+) -> Result<(), Error> {
+    paint_with_profile(records, atlas, grain, context, destination, None)
+}
+
+fn paint_with_profile(
+    records: &[[f32; 11]],
+    atlas: Rgba8<'_>,
+    grain: Rgba8<'_>,
+    context: Context,
+    destination: &mut [u8],
+    layer: Option<LayerProjection>,
 ) -> Result<(), Error> {
     validate_texture(atlas)?;
     validate_texture(grain)?;
@@ -181,26 +203,22 @@ pub(crate) fn paint(
         if record.iter().any(|v| !v.is_finite()) || record[2] <= 0.0 {
             return Err(Error::Record);
         }
-        let quad = screen_quad(record, context);
-        if quad
-            .s_gradient
-            .iter()
-            .chain(&quad.t_gradient)
-            .any(|v| !v.is_finite())
-        {
-            return Err(Error::Context);
-        }
+        screen_quad(record, context, layer)?;
         let tile = record[3].floor();
         if tile < 0.0 || tile >= context.num_tiles * context.num_tiles {
             return Err(Error::Record);
         }
     }
+    let profile = if layer.is_some() {
+        RasterProfile::SavedPage
+    } else {
+        RasterProfile::Mesa
+    };
+    let [r, g, b] = context.rgb.map(quantize);
+    let (pixels, _) = destination.as_chunks_mut::<4>();
     for record in records {
-        let quad = screen_quad(record, context);
-        let tile = record[3].floor();
+        let quad = screen_quad(record, context, layer)?;
         let opacity = record[3].fract() * 1000.0 / 255.0;
-        let tile_x = tile % context.num_tiles;
-        let tile_y = (tile / context.num_tiles).floor();
         let x0 = (quad.left.floor() as isize)
             .max(0)
             .min(context.width as isize) as usize;
@@ -218,14 +236,10 @@ pub(crate) fn paint(
             for px in x0..x1 {
                 let fx = px as f32 + 0.5;
                 let fy = py as f32 + 0.5;
-                // This is the smooth varying produced by the source vertex shader:
-                // aRectPoint.zw is (0,1),(0,0),(1,1),(1,0) on the four corners.
-                let [s, t] = interpolate_frag_coord(fx, fy, quad);
+                let [s, t, atlas_u, atlas_v] = quad.sample(px, py);
                 if !(0.0..=1.0).contains(&s) || !(0.0..=1.0).contains(&t) {
                     continue;
                 }
-                let atlas_u = s / context.num_tiles + tile_x / context.num_tiles;
-                let atlas_v = (1.0 - t) / context.num_tiles + tile_y / context.num_tiles;
                 let mask = sample_nearest(atlas, atlas_u, atlas_v, false);
                 if mask == 0.0 {
                     continue;
@@ -255,27 +269,31 @@ pub(crate) fn paint(
                 }
 
                 let dist = radial_distance(s, t);
-                let fwidth = quad_fwidth(px, py, quad);
-                if fwidth <= 0.0 {
-                    continue;
-                }
-                let smooth = 1.0 - clamp01((dist - (0.5 - fwidth)) / fwidth);
+                let fwidth = quad.fwidth(px, py, dist);
+                let smooth = if fwidth > 0.0 {
+                    1.0 - clamp01((dist - (0.5 - fwidth)) / fwidth)
+                } else if dist < 0.5 {
+                    1.0
+                } else {
+                    0.0
+                };
                 if smooth <= 0.0 {
                     continue;
                 }
-                blend_rgba8(
-                    destination,
-                    (py * context.width + px) * 4,
-                    context.rgb,
-                    alpha * smooth,
-                );
+                let src = [r, g, b, quantize(alpha * smooth)];
+                let dst = &mut pixels[py * context.width + px];
+                *dst = profile.blend(*dst, src);
             }
         }
     }
     Ok(())
 }
 
-fn screen_quad(record: &[f32; 11], c: Context) -> ScreenQuad {
+fn screen_quad(
+    record: &[f32; 11],
+    c: Context,
+    layer: Option<LayerProjection>,
+) -> Result<ScreenQuad, Error> {
     // Execute the source vertex expression and projection, then use the GL
     // viewport's scale/translate form. This preserves f32 operation order instead
     // of reducing the varying to ideal world-center/radius ratios.
@@ -283,71 +301,111 @@ fn screen_quad(record: &[f32; 11], c: Context) -> ScreenQuad {
     let project = |rx: f32, ry: f32| {
         let world_x = x + rx * radius;
         let world_y = y + ry * radius;
+        if let Some(layer) = &layer {
+            return [layer.project(0, world_x), layer.project(1, world_y)];
+        }
         let clip_x = c.projection[0] * world_x + c.projection[4] * world_y + c.projection[12];
         let clip_y = c.projection[1] * world_x + c.projection[5] * world_y + c.projection[13];
         let half_width = c.width as f32 * 0.5;
         let half_height = c.height as f32 * 0.5;
         [
-            clip_x * half_width + half_width,
-            clip_y * half_height + half_height,
+            clip_x.mul_add(half_width, half_width),
+            clip_y.mul_add(half_height, half_height),
         ]
     };
     let bl = project(-1.0, -1.0);
     let br = project(1.0, -1.0);
     let tl = project(-1.0, 1.0);
     let tr = project(1.0, 1.0);
-    let dx = [br[0] - bl[0], br[1] - bl[1]];
-    let dy = [tl[0] - bl[0], tl[1] - bl[1]];
-    let det = dx[0] * dy[1] - dx[1] * dy[0];
-    ScreenQuad {
-        left: bl[0].min(br[0]).min(tl[0]).min(tr[0]),
-        right: bl[0].max(br[0]).max(tl[0]).max(tr[0]),
-        bottom: bl[1].min(br[1]).min(tl[1]).min(tr[1]),
-        top: bl[1].max(br[1]).max(tl[1]).max(tr[1]),
-        origin: bl,
-        s_gradient: [dy[1] / det, -dy[0] / det],
-        t_gradient: [dx[1] / det, -dx[0] / det],
-    }
+    let left = bl[0].min(br[0]).min(tl[0]).min(tr[0]);
+    let right = bl[0].max(br[0]).max(tl[0]).max(tr[0]);
+    let bottom = bl[1].min(br[1]).min(tl[1]).min(tr[1]);
+    let top = bl[1].max(br[1]).max(tl[1]).max(tr[1]);
+    let tile = record[3].floor();
+    let step = 1. / c.num_tiles;
+    let u = (tile % c.num_tiles) * step;
+    let v = (tile / c.num_tiles).floor() * step;
+    let coordinates = match layer {
+        None => Coordinates::Mesa(
+            StripPlanes::new(
+                [bl, tl, br, tr].map(|[x, y]| (x, y)),
+                [
+                    [0., 0., 1., 1.],
+                    [1., 0., 1., 0.],
+                    [u, u, u + step, u + step],
+                    [v, v + step, v, v + step],
+                ],
+                c.projection[0] * c.projection[5] > c.projection[1] * c.projection[4],
+            )
+            .ok_or(Error::Record)?,
+        ),
+        Some(_) => {
+            if ![left, right, bottom, top].into_iter().all(f32::is_finite)
+                || left >= right
+                || bottom >= top
+            {
+                return Err(Error::Record);
+            }
+            Coordinates::Page {
+                center: [(left + right) * 0.5, (bottom + top) * 0.5],
+                inverse_size: [1. / (right - left), 1. / (top - bottom)],
+                offset: [u, v],
+                step,
+            }
+        }
+    };
+    Ok(ScreenQuad {
+        left,
+        right,
+        bottom,
+        top,
+        coordinates,
+    })
 }
 
-fn interpolate_frag_coord(px: f32, py: f32, q: ScreenQuad) -> [f32; 2] {
-    let dx = px - q.origin[0];
-    let dy = py - q.origin[1];
-    [
-        dx * q.s_gradient[0] + dy * q.s_gradient[1],
-        1.0 + dx * q.t_gradient[0] + dy * q.t_gradient[1],
-    ]
+impl ScreenQuad {
+    fn sample(&self, x: usize, y: usize) -> [f32; 4] {
+        match &self.coordinates {
+            Coordinates::Mesa(planes) => {
+                let first = planes.sample(0, x, y);
+                if first[0] > first[1] {
+                    planes.sample(1, x, y)
+                } else {
+                    first
+                }
+            }
+            Coordinates::Page {
+                center,
+                inverse_size,
+                offset,
+                step,
+            } => {
+                let s = 0.5 + (x as f32 + 0.5 - center[0]) * inverse_size[0];
+                let t = 0.5 + (y as f32 + 0.5 - center[1]) * inverse_size[1];
+                [s, t, s * step + offset[0], (1. - t) * step + offset[1]]
+            }
+        }
+    }
+
+    fn fwidth(&self, x: usize, y: usize, distance: f32) -> f32 {
+        let (x, y, distance) = match &self.coordinates {
+            Coordinates::Mesa(_) => (x, y, distance),
+            Coordinates::Page { .. } => {
+                let (x, y) = (x & !1, y | 1);
+                let [s, t, ..] = self.sample(x, y);
+                (x, y, radial_distance(s, t))
+            }
+        };
+        let difference = |x, y| {
+            let [s, t, ..] = self.sample(x, y);
+            (radial_distance(s, t) - distance).abs()
+        };
+        difference(x ^ 1, y) + difference(x, y ^ 1)
+    }
 }
 
 fn radial_distance(s: f32, t: f32) -> f32 {
     ((s - 0.5) * (s - 0.5) + (0.5 - t) * (0.5 - t)).sqrt()
-}
-
-fn quad_fwidth(px: usize, py: usize, q: ScreenQuad) -> f32 {
-    // Mesa's captured 8-lane lowering has two 2x2 quads. For each quad, ddx
-    // pairs lanes (0,1)/(2,3), while ddy pairs (0,2)/(1,3). Pixel grouping is
-    // assumed aligned to framebuffer origin (x&!1,y&!1), as in this host path.
-    // Neighbor values deliberately extrapolate the smooth varying beyond the stamp;
-    // this represents derivative helper invocations on discarded/outside lanes.
-    let qx = (px & !1) as f32;
-    let qy = (py & !1) as f32;
-    let d_x0 = radial_distance(
-        interpolate_frag_coord(qx + 0.5, py as f32 + 0.5, q)[0],
-        interpolate_frag_coord(qx + 0.5, py as f32 + 0.5, q)[1],
-    );
-    let d_x1 = radial_distance(
-        interpolate_frag_coord(qx + 1.5, py as f32 + 0.5, q)[0],
-        interpolate_frag_coord(qx + 1.5, py as f32 + 0.5, q)[1],
-    );
-    let d_y0 = radial_distance(
-        interpolate_frag_coord(px as f32 + 0.5, qy + 0.5, q)[0],
-        interpolate_frag_coord(px as f32 + 0.5, qy + 0.5, q)[1],
-    );
-    let d_y1 = radial_distance(
-        interpolate_frag_coord(px as f32 + 0.5, qy + 1.5, q)[0],
-        interpolate_frag_coord(px as f32 + 0.5, qy + 1.5, q)[1],
-    );
-    (d_x1 - d_x0).abs() + (d_y1 - d_y0).abs()
 }
 
 fn sample_nearest(tex: Rgba8<'_>, mut u: f32, mut v: f32, repeat: bool) -> f32 {
@@ -377,37 +435,6 @@ fn validate_texture(tex: Rgba8<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-fn blend_rgba8(dst: &mut [u8], offset: usize, rgb: [f32; 3], alpha: f32) {
-    // Mesa 25.0.7 llvmpipe's RGBA8 path converts fragment RGBA to an
-    // 8-bit normalized blend row before applying these captured factors. The
-    // retained V7 frame labels the target RGBA8; if its internal format differs,
-    // this host-source model is not applicable.
-    let src = [
-        unorm8(rgb[0]),
-        unorm8(rgb[1]),
-        unorm8(rgb[2]),
-        unorm8(alpha),
-    ];
-    let inv_alpha = 255 - src[3];
-    for i in 0..3 {
-        let src_term = mul_unorm8(src[i], src[3]);
-        let dst_term = mul_unorm8(dst[offset + i], inv_alpha);
-        dst[offset + i] = src_term.saturating_add(dst_term);
-    }
-    // Separate alpha factors are ONE and ONE_MINUS_SRC_ALPHA.
-    let dst_term = mul_unorm8(dst[offset + 3], inv_alpha);
-    dst[offset + 3] = src[3].saturating_add(dst_term);
-}
-
-fn unorm8(x: f32) -> u8 {
-    (clamp01(x) * 255.0).round_ties_even().clamp(0.0, 255.0) as u8
-}
-
-fn mul_unorm8(a: u8, b: u8) -> u8 {
-    // Exact Mesa lp_build_mul_norm rounding: (ab + (ab >> 8) + 128) >> 8.
-    let ab = a as u16 * b as u16;
-    ((ab + (ab >> 8) + 128) >> 8).min(255) as u8
-}
 fn clamp01(x: f32) -> f32 {
     x.clamp(0.0, 1.0)
 }
@@ -415,11 +442,52 @@ fn clamp01(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stamp_centered_on_a_pixel_quad_keeps_its_interior() {
+        let stamp = [1., 1., 1., 0.255, 0., 0., 0., 0., 0., 0., 0.];
+        let crop = [0, 0, 2, 2];
+        let alpha = |layer| {
+            paint_page(&[stamp], [1., 1.], crop, [0.; 3], layer)
+                .unwrap()
+                .into_iter()
+                .map(|p| p[3])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(alpha(None), [63, 62, 162, 74]);
+        assert_eq!(alpha(LayerProjection::new(crop, crop)), [151, 114, 162, 74]);
+    }
+
+    #[test]
+    fn nearest_atlas_texel_matches_the_brush_shader_at_a_pixel_boundary() {
+        let stamp = [
+            15.,
+            6.75,
+            1.,
+            0.255,
+            0.,
+            0.5,
+            0.970_142_54,
+            0.242_535_64,
+            0.,
+            0.,
+            0.,
+        ];
+        let pixels = paint_page(&[stamp], [12., 6.], [10, 4, 18, 8], [0.; 3], None).unwrap();
+        let alpha = pixels
+            .iter()
+            .enumerate()
+            .filter(|(_, pixel)| pixel[3] > 0)
+            .map(|(i, pixel)| (i % 8, i / 8, pixel[3]))
+            .collect::<Vec<_>>();
+        assert_eq!(alpha, [(4, 2, 196), (5, 2, 77), (4, 3, 47), (5, 3, 47)]);
+    }
+
     #[cfg(feature = "render")]
     #[test]
     fn page_mask_keeps_texture_and_derivative_alignment_across_crops() {
         let record = [15.25, 10.5, 5., 0.255, 0.2, -0.4, 1., 0., 0., 0., 0.];
-        let render = |crop| paint_page(&[record], [15.25, 10.5], crop);
+        let render = |crop| paint_page(&[record], [15.25, 10.5], crop, [0.; 3], None);
         let full = render([0, 0, 32, 32]).unwrap();
         let crop = render([8, 2, 24, 18]).unwrap();
         assert!(full[10 * 32 + 15][3] > 0);

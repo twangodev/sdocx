@@ -32,6 +32,26 @@ pub(crate) struct LayerProjection {
 }
 
 impl LayerProjection {
+    pub(crate) fn new(layer: [i32; 4], crop: [i32; 4]) -> Option<Self> {
+        let [left, top, right, bottom] = layer;
+        let width = right.checked_sub(left)?;
+        let height = bottom.checked_sub(top)?;
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        let half = [width as f32 * 0.5, height as f32 * 0.5];
+        let scale = [1. / half[0], -1. / half[1]];
+        Some(Self {
+            scale,
+            translation: [-1. - scale[0] * left as f32, 1. - scale[1] * top as f32],
+            half,
+            shift: [
+                left.checked_sub(crop[0])? as f32,
+                crop[3].checked_sub(bottom)? as f32,
+            ],
+        })
+    }
+
     pub(crate) fn project(&self, axis: usize, value: f32) -> f32 {
         let clip = self.scale[axis] * value + self.translation[axis];
         let half = self.half[axis];
