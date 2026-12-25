@@ -132,12 +132,6 @@ impl Quad {
         t0 + (d - start) * (t1 - t0) / (end - start)
     }
 
-    pub(super) fn tangent(&self, d: f32) -> P {
-        self.p[1]
-            .sub(self.p[0])
-            .lerp(self.p[2].sub(self.p[1]), self.parameter(d))
-    }
-
     /// SmPath getPosTan's derivative and normalization, including its small
     /// vector threshold. Keep its float32 evaluation order for native parity.
     pub(super) fn normalized_tangent(&self, d: f32) -> P {
@@ -329,7 +323,6 @@ mod tests {
             );
             for (a, b) in [
                 (curve.at(distance), curve.at(boundary)),
-                (curve.tangent(distance), curve.tangent(boundary)),
                 (
                     curve.normalized_tangent(distance),
                     curve.normalized_tangent(boundary),

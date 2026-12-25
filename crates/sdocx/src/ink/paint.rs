@@ -20,7 +20,7 @@ pub(crate) fn stroke_source_color(stroke: &Stroke) -> Option<Color> {
     // Preserve an explicit public color; recover saved RGB for bounded profiles
     // supported by native paint controls or source-derived color forwarding.
     stroke.color.or_else(|| {
-        chinesebrush_source_color(stroke)
+        canonical_pen_color(stroke)
             .or_else(|| super::saved_inkpen_argb(stroke).map(argb_rgb))
             .or_else(|| super::saved_legacy_marker_argb(stroke).map(argb_rgb))
             .or_else(|| super::saved_airbrush_argb(stroke).map(argb_rgb))
@@ -29,20 +29,14 @@ pub(crate) fn stroke_source_color(stroke: &Stroke) -> Option<Color> {
     })
 }
 
-/// Recover ObjectStroke's omitted-color default only for canonical parsed
-/// ChineseBrush records. Public/generic strokes and unsupported profiles keep
-/// the established theme fallback.
-fn chinesebrush_source_color(stroke: &Stroke) -> Option<Color> {
+fn canonical_pen_color(stroke: &Stroke) -> Option<Color> {
     let rendering = stroke.rendering.as_ref()?;
-    if rendering.metadata.is_none()
-        || rendering.pen_name.as_deref()
-            != Some("com.samsung.android.sdk.pen.pen.preload.ChineseBrush")
-        || !matches!(
-            rendering.advanced_settings.as_deref(),
-            None | Some("0;" | "1;" | "2;" | "3;" | "4;")
-        )
-    {
-        return None;
+    rendering.metadata.as_ref()?;
+    let pen = super::saved_pen_name(stroke)?;
+    match (pen, rendering.advanced_settings.as_deref()) {
+        ("ChineseBrush", None | Some("0;" | "1;" | "2;" | "3;" | "4;"))
+        | ("Marker4" | "StraightHighlighter", Some("7;" | "8;")) => {}
+        _ => return None,
     }
     Some(argb_rgb(rendering.style.color_argb.unwrap_or(0xff00_0000)))
 }
