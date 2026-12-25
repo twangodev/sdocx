@@ -39,6 +39,7 @@ mod pencil;
 pub(crate) mod pencil2;
 pub(crate) mod pencil_source;
 pub(crate) mod simplebrush;
+pub(crate) mod tapepen;
 mod type3_random;
 pub(crate) mod watercolor;
 

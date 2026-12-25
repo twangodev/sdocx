@@ -1,72 +1,60 @@
-//! Approximate the union of TapePen's upright nib stamps with one swept
-//! ellipse per segment. Crossing segments keep the nib aligned to the page.
-
+use crate::ink::tapepen;
 use crate::render::vector::{Data, ReplayPath};
 use crate::{BoundingBox, Point, Stroke};
 
 const MAX_POINTS: usize = 16_384;
 
-/// A strip with a fixed, upright elliptical nib. The bounds include both
-/// endpoint ellipses and every sample that the tolerance filter may skip.
 pub(super) struct Strip<'a> {
     points: &'a [Point],
-    radius_x: f64,
-    radius_y: f64,
-    tolerance: f64,
+    radii: [f32; 2],
+    tolerance: f32,
+    pub(super) shadow_offset: [f64; 2],
     pub(super) bounds: BoundingBox,
 }
 
 impl<'a> Strip<'a> {
     pub(super) fn new(stroke: &'a Stroke, tolerance: f32) -> Option<Self> {
-        if !tolerance.is_finite() || tolerance < 0. {
-            return None;
-        }
-        if !(2..=MAX_POINTS).contains(&stroke.points.len())
+        if !tolerance.is_finite()
+            || tolerance < 0.
+            || !(2..=MAX_POINTS).contains(&stroke.points.len())
             || !(8.0..=800.0).contains(&stroke.pen_width)
         {
             return None;
         }
-        let tolerance = f64::from(tolerance);
-        let first = stroke.points[0];
-        let mut has_segment = false;
-        let mut rect = BoundingBox {
-            x_min: first.x,
-            y_min: first.y,
-            x_max: first.x,
-            y_max: first.y,
-        };
-        for (index, &p) in stroke.points.iter().enumerate() {
-            if !(p.x.abs() <= 1e6 && p.y.abs() <= 1e6) {
-                return None;
-            }
-            // Until a segment survives the tolerance filter, the nib is
-            // still at the first point. Reject an entirely empty clip.
-            has_segment =
-                has_segment || accepts(first, p, tolerance, index + 1 == stroke.points.len());
-            rect.x_min = rect.x_min.min(p.x);
-            rect.y_min = rect.y_min.min(p.y);
-            rect.x_max = rect.x_max.max(p.x);
-            rect.y_max = rect.y_max.max(p.y);
-        }
-        if !has_segment {
+        let points = stroke.points.as_slice();
+        if !points.iter().all(|p| p.x.abs() <= 1e6 && p.y.abs() <= 1e6) {
             return None;
         }
+        let (&last, moves) = points.split_last()?;
+        let mut rect = BoundingBox {
+            x_min: last.x,
+            y_min: last.y,
+            x_max: last.x,
+            y_max: last.y,
+        };
+        if !tapepen::only_terminal_stamp(points, tolerance) {
+            for p in moves {
+                rect.x_min = rect.x_min.min(p.x);
+                rect.y_min = rect.y_min.min(p.y);
+                rect.x_max = rect.x_max.max(p.x);
+                rect.y_max = rect.y_max.max(p.y);
+            }
+        }
 
-        // The captured nib is four times taller than it is wide. Inset the
-        // nominal axes by half a page pixel to approximate the coverage fringe.
-        let size = f64::from(stroke.pen_width);
-        let radius_x = size / 8. - 0.5;
-        let radius_y = size / 2. - 0.5;
+        let rx = stroke.pen_width / 8.;
+        let ry = stroke.pen_width / 2.;
+        let shadow_offset = [f64::from(rx * 0.18), f64::from(ry * 0.05)];
+        let edge = (1. - tapepen::aa_width(stroke.pen_width) * 0.5).sqrt();
         Some(Self {
-            points: &stroke.points,
-            radius_x,
-            radius_y,
+            points,
+            radii: [rx * edge, ry * edge],
             tolerance,
+            shadow_offset,
             bounds: BoundingBox {
-                x_min: rect.x_min - radius_x,
-                y_min: rect.y_min - radius_y,
-                x_max: rect.x_max + radius_x,
-                y_max: rect.y_max + radius_y,
+                x_min: rect.x_min - f64::from(rx),
+                y_min: rect.y_min - f64::from(ry),
+                x_max: rect.x_max + f64::from(rx) + shadow_offset[0],
+                y_max: rect.y_max + f64::from(ry) + shadow_offset[1],
             },
         })
     }
@@ -75,62 +63,27 @@ impl<'a> Strip<'a> {
         self.points[0]
     }
 
-    pub(super) fn path(&self, replay: bool) -> Option<ReplayPath> {
+    pub(super) fn path(&self, replay: bool, limit: usize) -> Option<(ReplayPath, usize)> {
+        let stamps = tapepen::sample(self.points, self.tolerance, limit)?;
         let mut path = ReplayPath::default();
-        let mut previous = self.points[0];
-        for (index, &current) in self.points.iter().enumerate() {
-            if accepts(
-                previous,
-                current,
-                self.tolerance,
-                index + 1 == self.points.len(),
-            ) {
-                path.push(
-                    segment(previous, current, self.radius_x, self.radius_y),
-                    replay,
-                );
-                previous = current;
-            } else if replay {
-                // Keep one reveal cutoff per stored sample, including repeats.
-                path.push(Data::new(), true);
+        let [rx, ry] = self.radii;
+        let mut start = 0;
+        for end in stamps.sample_ends {
+            let mut part = Data::new();
+            for &[x, y] in &stamps.centers[start..end] {
+                part = part
+                    .move_to((x - rx, y))
+                    .elliptical_arc_by((rx, ry, 0., false, true, 2. * rx, 0.))
+                    .elliptical_arc_by((rx, ry, 0., false, true, -2. * rx, 0.))
+                    .close();
             }
+            if replay || end != start {
+                path.push(part, replay);
+            }
+            start = end;
         }
-        (!path.is_empty()).then_some(path)
+        Some((path, stamps.centers.len()))
     }
-}
-
-fn accepts(previous: Point, current: Point, tolerance: f64, terminal: bool) -> bool {
-    let distance = (current.x - previous.x).hypot(current.y - previous.y);
-    distance > f64::EPSILON && (distance >= tolerance || terminal)
-}
-
-fn segment(a: Point, b: Point, rx: f64, ry: f64) -> Data {
-    // Find the tangent points in unit-circle coordinates and stretch them
-    // back to the page. Consistent winding makes nonzero fill a union even
-    // when the tape reverses or crosses its own path.
-    let u = (b.x - a.x) / rx;
-    let v = (b.y - a.y) / ry;
-    let len = u.hypot(v);
-    let nx = rx * v / len;
-    let ny = -ry * u / len;
-    let arc = |sign: f64| {
-        (
-            rx as f32,
-            ry as f32,
-            0.,
-            false,
-            true,
-            (sign * nx) as f32,
-            (sign * ny) as f32,
-        )
-    };
-    Data::new()
-        .move_to((a.x + nx, a.y + ny))
-        .line_to((b.x + nx, b.y + ny))
-        .elliptical_arc_by(arc(-2.))
-        .line_to((a.x - nx, a.y - ny))
-        .elliptical_arc_by(arc(2.))
-        .close()
 }
 
 #[cfg(test)]
@@ -147,17 +100,15 @@ mod tests {
             .map(|(x, y)| Point { x, y })
             .into();
         let strip = Strip::new(&stroke, 2.).unwrap();
-        assert_eq!(
-            strip.bounds,
-            BoundingBox {
-                x_min: 3.75,
-                y_min: -6.5,
-                x_max: 56.25,
-                y_max: 86.5
-            }
-        );
+        assert_eq!(strip.bounds.x_min, 3.25);
+        assert_eq!(strip.bounds.y_min, -7.);
+        assert!((strip.bounds.x_max - 57.965).abs() < 1e-6);
+        assert!((strip.bounds.y_max - 88.35).abs() < 1e-6);
+        assert!(strip.path(false, 111).is_none());
+        let (path, count) = strip.path(true, 112).unwrap();
+        assert_eq!(count, 112);
         let mut scene = Scene::new(Svg::new());
-        scene.push(strip.path(true).unwrap().finish());
+        scene.push(path.finish());
         let svg = scene.finish();
         let tree = roxmltree::Document::parse(&svg).unwrap();
         let clip = tree.descendants().find(|n| n.has_tag_name("path")).unwrap();
@@ -170,27 +121,34 @@ mod tests {
             .collect();
         assert_eq!(&lengths[..3], &[0, 0, 0]);
         assert_eq!(lengths.len(), 5);
-        assert!(lengths[3] > 0 && lengths[3] < data.len());
+        assert_eq!(data[..lengths[3]].matches('M').count(), 56);
+        assert_eq!(data.matches('M').count(), 112);
         assert_eq!(lengths[4], data.len());
     }
 
     #[test]
-    fn an_entirely_filtered_loop_has_no_pattern_but_a_short_terminal_segment_does() {
+    fn an_entirely_filtered_loop_and_a_tap_keep_the_terminal_nib() {
         let mut stroke = saved_pen(0);
         stroke.pen_width = 54.;
-        stroke.points[1].x = stroke.points[0].x + 1.;
-        assert!(Strip::new(&stroke, 2.).is_some());
-        stroke.points.push(stroke.points[0]);
-        assert!(Strip::new(&stroke, 2.).is_none());
-        assert!(Strip::new(&stroke, 1.).is_some());
+        let origin = stroke.points[0];
+        for points in [
+            vec![origin, origin],
+            vec![origin, Point { x: 11., y: 20. }, origin],
+        ] {
+            stroke.points = points;
+            let strip = Strip::new(&stroke, 2.).unwrap();
+            assert_eq!(strip.path(false, 1).unwrap().1, 1);
+        }
     }
 
     #[test]
     fn invalid_geometry_falls_back_before_paint() {
         let mut stroke = saved_pen(0);
         stroke.pen_width = 54.;
-        stroke.points[1] = stroke.points[0];
+        assert!(Strip::new(&stroke, -1.).is_none());
+        stroke.points[0].x = f64::NAN;
         assert!(Strip::new(&stroke, 0.).is_none());
+        stroke.points[0].x = 10.;
         stroke.points[1].x = f64::NAN;
         assert!(Strip::new(&stroke, 0.).is_none());
         stroke.points.resize(MAX_POINTS + 1, Point { x: 0., y: 0. });
