@@ -38,9 +38,19 @@ Declared render IDs blocked by preceding unsupported fields remain `Unresolved`
 and produce a diagnostic; they do not become Base objects. A top-layer stroke
 still overrides that common selection value. Opaque container metadata is
 reported while retaining its child sequence.
-The shared SVG top batch uses Darken on light paper and Lighten on dark paper;
-this follows page capture, while Samsung's Standard list PDF path uses Darken.
-The SDK keeps one SVG composition policy for preview and vector PDF output.
+Preview and replay use Darken on light paper and Lighten on dark paper.
+Converting that SVG to PDF keeps the same blend mode. Auto document PDF
+export uses Darken on both backgrounds, as in Samsung's Standard export.
+
+Preview and replay retain individual stroke nodes. In a full-page document
+PDF, supported handwriting can share a transparent image in each paint pass.
+Simple outlines can join handwriting in the base image. Other shapes keep
+their vector geometry and split the image at their position in drawing order.
+The PDF renderer registers these images and scales both edges to the displayed
+paper before computing their width and height. This preserves the sampling
+grid on rotated or resized PDF paper. Ordinary embedded images keep their
+own transforms. See [handwriting support](rendering-support.md) for profiles
+and fallback behavior.
 
 Rust tests cover mixed-object archives, hidden subtrees, root pass selection,
 source offsets and dense replay indices. Independent overlap-color expectations
