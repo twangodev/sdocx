@@ -63,6 +63,8 @@ pub(crate) use paint::{normalized_stroke_width, stroke_source_color};
 mod fountain_v14_composite_tests;
 #[cfg(test)]
 pub(crate) use oblique::prepare_oblique_mesh;
+#[cfg(feature = "pdf")]
+pub(crate) use oblique::prepare_oblique_pdf_mesh;
 #[cfg(test)]
 pub(crate) mod test_strokes;
 #[cfg(test)]
