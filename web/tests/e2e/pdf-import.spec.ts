@@ -4,6 +4,7 @@ import { unzipSync, zipSync } from 'fflate';
 import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream, type PDFPage } from 'pdf-lib';
 import { expect, trackPreviewBlobs, type Page } from '../fixtures/browser';
 import { readImportFile, test, type Measurements } from '../fixtures/pdf-import';
+import { expectPdfImageLayers, pdfImageLayers } from '../fixtures/pdf-objects';
 
 const portrait = { width: 612, height: 792 };
 const landscape = { width: 792, height: 612 };
@@ -188,20 +189,13 @@ test('thumbnail and 2× paper change only the embedded raster', async ({ calibra
 	expect(result.identical).toBe(true);
 });
 
-test('page-list PDF export preserves the four source pages and aligned ink', async ({ calibration }) => {
+test('page-list PDF export preserves the four source pages and Samsung ink layers', async ({ calibration }) => {
 	const bytes = await calibration.evaluate(({ session }) => session.render_pdf(undefined, 'light') as Uint8Array);
 	const exported = await expectPreservedPaper(bytes);
-	const images = exported.context.enumerateIndirectObjects()
-		.map(([, obj]) => obj)
-		.filter((obj): obj is PDFRawStream => obj instanceof PDFRawStream && obj.dict.get(PDFName.of('Subtype')) === PDFName.of('Image'));
-	// The small color strip in the source is the only bitmap in this fixture.
-	expect(images.length).toBeGreaterThan(0);
-	for (const image of images) {
-		expect(image.dict.get(PDFName.of('Width'))?.toString()).toBe('256');
-		expect(image.dict.get(PDFName.of('Height'))?.toString()).toBe('32');
-	}
+	const samsungPdf = readImportFile('page-list.pdf');
+	expectPdfImageLayers(exported, pdfImageLayers(await PDFDocument.load(samsungPdf)));
 	const output = await calibration.evaluate(({ pdf }, data) => pdf(data), bytes);
-	const reference = await calibration.evaluate(({ pdf }, data) => pdf(data), readImportFile('page-list.pdf'));
+	const reference = await calibration.evaluate(({ pdf }, data) => pdf(data), samsungPdf);
 	expectPaper(output);
 	expectInk(output, reference);
 });

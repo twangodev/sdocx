@@ -1,6 +1,6 @@
 import { corpusNotebooks } from '../fixtures/optional-notebooks';
 import { test, expect } from '../fixtures/browser';
-import { pdfObjectText } from '../fixtures/pdf-objects';
+import { expectPdfImageLayers, pdfImageLayers, pdfObjectText } from '../fixtures/pdf-objects';
 import { readFileSync } from 'node:fs';
 import { PDFDocument, PDFName, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
 
@@ -39,10 +39,12 @@ async function rasterizeSvg(svg: string): Promise<Uint8ClampedArray> {
 }
 
 for (const fixture of corpusNotebooks()) {
-	test(`${fixture.name} preserves visible vectors across document themes`, async ({ page }, testInfo) => {
+	test(`${fixture.name} preserves SVG paths and PDF image layers across document themes`, async ({ page }, testInfo) => {
 		const expectedImageCounts = fixture.name === 'image-placement.sdocx' ? [3, 2, 2] : undefined;
 		const marker4Fixture = fixture.name === 'marker4-highlighter.sdocx';
+		const mixedShapes = fixture.name === 'shapes-and-dot-calibration.sdocx';
 		const reference = await PDFDocument.load(readFileSync(fixture.reference));
+		const referenceInk = mixedShapes || marker4Fixture ? pdfImageLayers(reference).filter(layer => layer.mask) : [];
 		const pageCount = reference.getPageCount();
 		expect(pageCount).toBeGreaterThan(0);
 		if (expectedImageCounts) expect(pageCount).toBe(expectedImageCounts.length);
@@ -114,7 +116,7 @@ for (const fixture of corpusNotebooks()) {
 										paths: [...xml.querySelectorAll('path')].map(path => path.getAttribute('d'))
 									};
 								}, svg));
-								const pdf = await test.step('Render vector PDF', () => session.evaluate((session, { pageIndex, mode }) =>
+								const pdf = await test.step('Render PDF', () => session.evaluate((session, { pageIndex, mode }) =>
 									Array.from(session.render_pdf_pages(new Uint32Array([pageIndex]), mode)), { pageIndex, mode }));
 								return { svg, defaultInk: replay.defaultInk, ...pixels, ...vectors, pdf };
 							} finally { await replayPixels.dispose(); }
@@ -135,7 +137,16 @@ for (const fixture of corpusNotebooks()) {
 						const pdf = await PDFDocument.load(new Uint8Array(row.pdf));
 						expect(pdf.getPageCount()).toBe(1);
 						const dictionaries = pdfObjectText(pdf).dictionaries();
-						if (expectImages) expect(dictionaries).toContain('/Subtype /Image');
+						if (mixedShapes) {
+							const penLayers = pdfImageLayers(pdf);
+							expect(penLayers).toHaveLength(4);
+							for (const layer of penLayers) {
+								expect(layer.mask).toBeDefined();
+								expect(layer.width).toBe(referenceInk[0].width);
+								expect(layer.height).toBe(referenceInk[0].height);
+							}
+						} else if (marker4Fixture) expectPdfImageLayers(pdf, referenceInk.slice(0, 1));
+						else if (expectImages) expect(dictionaries).toContain('/Subtype /Image');
 						else expect(dictionaries).not.toContain('/Subtype /Image');
 						const contents = pdf.context.enumerateIndirectObjects().map(([, value]) => value)
 							.filter((v): v is PDFRawStream => v instanceof PDFRawStream && v.dict.get(PDFName.of('Subtype'))?.toString() !== '/Image')
