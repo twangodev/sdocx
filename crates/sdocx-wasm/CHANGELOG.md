@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.4.0](https://github.com/twangodev/sdocx/compare/sdocx-wasm-v1.3.0...sdocx-wasm-v1.4.0) (2026-12-25)
+
+
+### Features
+
+* **pdf:** offer Samsung Notes page sizing for ordinary sheets ([29e01f3](https://github.com/twangodev/sdocx/commit/29e01f32555f5ea8e883bbd4a38dd7c82132a45e))
+* **wasm:** offer Samsung sheet sizing for a single PDF export ([067820f](https://github.com/twangodev/sdocx/commit/067820fb960988fee270d72880ac0aaf9278ab85))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * sdocx bumped from 2.0.0 to 2.1.0
+
 ## [1.3.0](https://github.com/twangodev/sdocx/compare/sdocx-wasm-v1.2.1...sdocx-wasm-v1.3.0) (2026-12-23)
 
 

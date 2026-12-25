@@ -1,5 +1,59 @@
 # Changelog
 
+## [2.1.0](https://github.com/twangodev/sdocx/compare/sdocx-v2.0.0...sdocx-v2.1.0) (2026-12-25)
+
+
+### Features
+
+* **pdf:** offer Samsung Notes page sizing for ordinary sheets ([29e01f3](https://github.com/twangodev/sdocx/commit/29e01f32555f5ea8e883bbd4a38dd7c82132a45e))
+* **pdf:** support Samsung page dimensions for ordinary page-list sheets ([2ed86cc](https://github.com/twangodev/sdocx/commit/2ed86cc5a6eefb41f013c5b089aa0b7afcb953d8))
+* **render:** calibrate five Samsung Notes handwriting tools ([#53](https://github.com/twangodev/sdocx/issues/53)) ([828e441](https://github.com/twangodev/sdocx/commit/828e4414030cc3ebf523cc0b28691bbafed04318))
+
+
+### Bug Fixes
+
+* **brush:** align Calligraphy brush motion and texture sampling ([1d68477](https://github.com/twangodev/sdocx/commit/1d684775693348ea187becb3a8b8ef98a531ab2c))
+* **brush:** preserve motion, pressure and terminal stamps in saved strokes ([b5bc3c3](https://github.com/twangodev/sdocx/commit/b5bc3c3e90cd31aaea3bed88c2865ad4ee50da1d))
+* **brush:** sample the tip and grain on the saved page grid ([d3c6a32](https://github.com/twangodev/sdocx/commit/d3c6a321b3b7cc31d09788110db1bafd2d721620))
+* **calligraphy:** keep the nib fringe on parallel strokes ([97c9ae4](https://github.com/twangodev/sdocx/commit/97c9ae4300753434d938ccbc8c617a02da5e2ce2))
+* **calligraphy:** retain the saved movement threshold and nib fringe ([4bc5263](https://github.com/twangodev/sdocx/commit/4bc5263f32d28d7ad6a211f0a3bb53909fafca8a))
+* **highlighter:** follow saved tolerance and chisel direction ([b1cda6e](https://github.com/twangodev/sdocx/commit/b1cda6e273e0d9ee6f3142c64667e73abb2d96be))
+* **highlighter:** follow saved tolerances, shape points and tip direction ([07e8c7e](https://github.com/twangodev/sdocx/commit/07e8c7eb676b4065dc959f4646598c48d3035a20))
+* **marker:** preserve pen lifts and turns in saved Marker pen strokes ([b6c0519](https://github.com/twangodev/sdocx/commit/b6c0519dad4acbdbbb025e1054aab073c7e15944))
+* **marker:** preserve short pen lifts and sample saved shape points ([be6459a](https://github.com/twangodev/sdocx/commit/be6459aa94adac42ec63679e17346794c307a81a))
+* **marker:** respect saved shape points in the stroke centerline ([adad2c7](https://github.com/twangodev/sdocx/commit/adad2c7b87a933b050996b79a41fb5baf55473f3))
+* **pdf:** accumulate round and chisel stamps in the highlighter layer ([dbf738e](https://github.com/twangodev/sdocx/commit/dbf738e009eb36baa4f6c3adb8a16d9d0af2bf2e))
+* **pdf:** align ink overlays to the original paper dimensions ([ac67162](https://github.com/twangodev/sdocx/commit/ac67162f26852f28a035b32651e3c3d9f0de0866))
+* **pdf:** anchor ink crossing the top edge to its PDF origin ([35c8438](https://github.com/twangodev/sdocx/commit/35c843866db4d2118b43ba290404f7f7dd8d3571))
+* **pdf:** blend the coverage of calligraphy nib triangles on the base layer ([0ca7628](https://github.com/twangodev/sdocx/commit/0ca7628c6ba787c222b53f475a3d01c5569237da))
+* **pdf:** check closing tangents and preserve smooth inner joins ([3684e4d](https://github.com/twangodev/sdocx/commit/3684e4d0113bfaedd21cf5b0cf834f17678afda4))
+* **pdf:** composite adjacent handwriting in a page-aligned ink layer ([06008e2](https://github.com/twangodev/sdocx/commit/06008e23a1fbf81eba260b26bea2a2fb2d32f0f2))
+* **pdf:** draw tape faces and shadows from the same saved mask ([83a46e9](https://github.com/twangodev/sdocx/commit/83a46e9b949236e2cbca575d1218fa5a9af33c38))
+* **pdf:** draw the tape face and shadow from one saved mask ([5589224](https://github.com/twangodev/sdocx/commit/55892245deb14fec3e3bea2ea0e8356f1ee5e3e5))
+* **pdf:** follow Samsung’s quadratic offsets for saved ellipse outlines ([99f0bce](https://github.com/twangodev/sdocx/commit/99f0bce0dbac9dcee124c2c05ba6f56bc8735b41))
+* **pdf:** interpolate Calligraphy pen coverage across the nib ([6a82b93](https://github.com/twangodev/sdocx/commit/6a82b93853e0e87264debd2780fefef6d1776bbc))
+* **pdf:** keep saved polygons and straight lines with handwriting ([a53db62](https://github.com/twangodev/sdocx/commit/a53db622d3cde6c0727defe43402aeb6652d3977))
+* **pdf:** paint saved polygons and straight lines on the handwriting layer ([e6ac9c4](https://github.com/twangodev/sdocx/commit/e6ac9c4460fa988145bf303329be0616af03e5fa))
+* **pdf:** place ink in the imported sheet’s coordinate system ([0cb519b](https://github.com/twangodev/sdocx/commit/0cb519b95591fbf9034da861137c8380739b35c0))
+* **pdf:** place saved ink from independently scaled page edges ([b97861a](https://github.com/twangodev/sdocx/commit/b97861aabd718373bde717ce67dd57e450a78df5))
+* **pdf:** preserve rounded bitmap edges in page coordinates ([b46235f](https://github.com/twangodev/sdocx/commit/b46235f0965fe6fa943c3f3b6186bdff59afceae))
+* **pdf:** preserve the PDF origin of ink crossing the top of a page ([77d97b5](https://github.com/twangodev/sdocx/commit/77d97b570a3d0562469e588556710e4046f3a7f8))
+* **pdf:** rasterize round and chisel highlights in saved order ([fc858e8](https://github.com/twangodev/sdocx/commit/fc858e81b21f169ed8575ea397cd127fc515c085))
+* **pdf:** retain one page-aligned bitmap for adjacent pen and brush strokes ([54c918a](https://github.com/twangodev/sdocx/commit/54c918a0bf6fcbed08a66deb4daf7fb0bce3415b))
+* **pdf:** retain vector diagnostics and clip only texture overhang ([68353c6](https://github.com/twangodev/sdocx/commit/68353c6dcc61a793a150040ba47b9303aaf2a0f9))
+* **pdf:** reuse the width scale on both axes of retained pages ([5d6d7d2](https://github.com/twangodev/sdocx/commit/5d6d7d23b90adbd28c0bb516b87c22a2ba2af517))
+* **pdf:** trace smooth ellipse contours and close the saved seam ([58facc2](https://github.com/twangodev/sdocx/commit/58facc21cce3c53fc5db78356d9b3f9253b7d5d2))
+* **pdf:** use Darken for automatic document highlights ([b1420b9](https://github.com/twangodev/sdocx/commit/b1420b962c3e2a9e8b3350f85ae5e9e34280994d))
+* **pdf:** use Samsung’s darken blend for automatic document export ([5bb5f23](https://github.com/twangodev/sdocx/commit/5bb5f23d55b472a8835fb24c3af76fb7e6e9f3fa))
+* **pencil:** keep grain and pressure consistent through replay ([4457d5b](https://github.com/twangodev/sdocx/commit/4457d5b1e679d0f99f2897562373b7966ae3c1c2))
+* **pencil:** keep grain coverage and opacity consistent through replay ([319a5de](https://github.com/twangodev/sdocx/commit/319a5de0821e502f2a58ee68c3cf32bec05975d6))
+* **pencil:** preserve pressure, tilt and dash timing on saved strokes ([c92339b](https://github.com/twangodev/sdocx/commit/c92339bd2ab82006eab3821fa529772f71ee2051))
+* **pen:** keep short moves in fixed-width shapes ([6aec064](https://github.com/twangodev/sdocx/commit/6aec064da21c382c7466266958fd5b28f77bca39))
+* **pen:** preserve dash timing, thin taps and fixed-width shape turns ([0523a33](https://github.com/twangodev/sdocx/commit/0523a33b5e0c729f2dba3b8915c4f7708c0d9eb7))
+* **pen:** sample variable dashes and dots from the saved size level ([0bf5646](https://github.com/twangodev/sdocx/commit/0bf5646f76ff8b035075101beecd294f2b94bc66))
+* **tape:** follow native sampling, replay timing and pattern spacing ([e11e70e](https://github.com/twangodev/sdocx/commit/e11e70e53dcebbc6f794a273d3cbca4ed5be95e7))
+* **tape:** preserve the last stamp and align pattern spacing ([8301013](https://github.com/twangodev/sdocx/commit/8301013d0d0648aec010feb5f7e3a5d29bc2610d))
+
 ## [2.0.0](https://github.com/twangodev/sdocx/compare/sdocx-v1.2.1...sdocx-v2.0.0) (2026-12-23)
 
 
