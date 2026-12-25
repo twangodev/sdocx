@@ -25,6 +25,17 @@ struct OverlayPage {
     source: Option<ImportedSourcePage>,
 }
 
+impl OverlayPage {
+    fn display_size(&self, scene: &crate::render::RenderedScene) -> Option<[f64; 2]> {
+        let size = self.source.as_ref()?.geometry.display_size;
+        ((scene.ink.has_bitmap_ink() || scene.text.uses_synthetic_bold())
+            && size
+                .iter()
+                .all(|&v| v > 0. && v <= f64::from(crate::pdf::MAX_PDF_PAGE_POINTS)))
+        .then_some(size)
+    }
+}
+
 fn has_compatible_background(page: &Page, first: &PdfPaperRecord) -> bool {
     let background = &page.background;
     if background.rotation.is_some_and(|degrees| degrees != 0)
@@ -192,20 +203,26 @@ impl PageListPaper {
             .collect()
     }
 
-    pub(in crate::pdf) fn assemble(&self, overlays: &[u8], dpi: f32) -> Result<Vec<u8>, PdfError> {
-        let overlay_units = 72.0 / f64::from(dpi);
-        let outputs = self
-            .pages
-            .iter()
+    pub(in crate::pdf) fn render(
+        &self,
+        scenes: &[crate::render::RenderedScene],
+        options: &crate::PdfOptions,
+        observer: &mut dyn FnMut(crate::Progress),
+    ) -> Result<Vec<u8>, PdfError> {
+        let selected = self.pages.iter().zip(scenes);
+        let pages = selected
+            .clone()
+            .map(|(page, scene)| crate::pdf::PdfPage::retained(scene, page.display_size(scene)));
+        let overlays = crate::pdf::render_pages_pdf_with_progress(pages, options, observer)?;
+        let overlay_units = 72.0 / f64::from(options.dpi);
+        let outputs = selected
             .enumerate()
-            .map(|(index, page)| {
-                output_page(
-                    index,
-                    page.note_size,
-                    page.source.as_ref(),
-                    overlays,
-                    overlay_units,
-                )
+            .map(|(index, (page, scene))| {
+                let (size, units) = match page.display_size(scene) {
+                    Some(size) => (size, 1.),
+                    None => (page.note_size.map(f64::from), overlay_units),
+                };
+                output_page(index, size, page.source.as_ref(), &overlays.bytes, units)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let inputs =

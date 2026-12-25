@@ -221,6 +221,44 @@ fn raw_svg_rejects_a_missing_selected_physical_font() {
 }
 
 #[test]
+fn synthetic_bold_stays_a_quarter_point_across_imported_and_ordinary_pages() {
+    let mut scene = scene();
+    let mut block = scene.text.iter().next().unwrap().1.clone();
+    block.runs[0].paint.bold = true;
+    scene.text = NativeTextRegistry::default();
+    scene.text.register(0, block).unwrap();
+
+    for dpi in [96., 144.] {
+        let options = PdfOptions {
+            dpi,
+            ..Default::default()
+        };
+        let bytes = render_pages_pdf(
+            [
+                PdfPage::retained(&scene, Some([60., 60.])),
+                PdfPage::retained(&scene, None),
+                PdfPage::retained(&scene, Some([45., 45.])),
+            ],
+            &options,
+        )
+        .unwrap();
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        let pages = pdf.get_pages();
+        for (number, scale) in [(1, 0.6), (2, 72. / dpi), (3, 0.45)] {
+            let page = pdf.get_page_content(pages[&number]).unwrap();
+            let content = lopdf::content::Content::decode(&page).unwrap();
+            let mut widths = content.operations.iter().filter(|op| op.operator == "w");
+            let width = widths.next().unwrap().operands[0].as_float().unwrap();
+            assert!(widths.next().is_none());
+            assert!(
+                (width * scale - 0.25).abs() < 1e-6,
+                "page {number} at {dpi} DPI"
+            );
+        }
+    }
+}
+
+#[test]
 fn retained_text_keeps_its_font_when_svg_parsing_uses_a_different_database() {
     let scene = scene();
     let bytes = render_pages_pdf(
@@ -231,6 +269,7 @@ fn retained_text_keeps_its_font_when_svg_parsing_uses_a_different_database() {
                 ink: &scene.ink,
             },
             text_error: None,
+            display_size: None,
         }],
         &different_fonts(),
     )

@@ -198,7 +198,7 @@ pub(super) fn render_singlex_pdf_paper_plan(
 
 pub(super) fn output_page<'a>(
     page_index: usize,
-    note_size: [u32; 2],
+    note_size: [f64; 2],
     source: Option<&'a ImportedSourcePage>,
     overlay_bytes: &'a [u8],
     overlay_units: f64,
@@ -211,13 +211,9 @@ pub(super) fn output_page<'a>(
             overlay_page_number,
         });
     };
-    let display_to_source = imported_overlay_placement(
-        &source.geometry,
-        note_size.map(f64::from),
-        0.0,
-        overlay_units,
-    )
-    .map_err(|_| PdfError::InvalidPageSize { page_index })?;
+    let display_to_source =
+        imported_overlay_placement(&source.geometry, note_size, 0.0, overlay_units)
+            .map_err(|_| PdfError::InvalidPageSize { page_index })?;
     Ok(OutputPage::Imported {
         source_key: &source.source_key,
         source_page_index: source.source_page_index,
@@ -242,7 +238,7 @@ impl SingleXPaperPlan {
             .map(|(index, output)| {
                 output_page(
                     index,
-                    [self.note_width, output.scene_height],
+                    [self.note_width, output.scene_height].map(f64::from),
                     output.imported_source.as_ref(),
                     &constrained_overlay_bytes,
                     overlay_units,

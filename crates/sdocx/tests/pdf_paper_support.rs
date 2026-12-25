@@ -787,6 +787,119 @@ fn page_list_preserves_paper_size_and_ink_across_mixed_repeated_selections() {
     }
 }
 
+fn page_list_with_bitmap_ink() -> Document {
+    let mut note = mixed_page_list();
+    let stroke = note.pages[0].strokes_mut().next().unwrap();
+    stroke.bbox = bbox(945., 672., 1047., 674.);
+    stroke.points = vec![
+        sdocx::Point { x: 945., y: 672. },
+        sdocx::Point { x: 1047., y: 674. },
+    ];
+    stroke.pen_width = 4.;
+    stroke.tilts = vec![0.; 2];
+    stroke.orientations = vec![0.; 2];
+    let saved = stroke.rendering.as_mut().unwrap();
+    saved.metadata.as_mut().unwrap().bbox = stroke.bbox;
+    saved.pen_name = Some("com.samsung.android.sdk.pen.pen.preload.InkPen2".into());
+    saved.advanced_settings = Some("9;".into());
+    saved.tool_type_raw = 2;
+    saved.properties.compressed = true;
+    saved.properties.stylus_channels = true;
+    saved.properties.millisecond_timestamps = true;
+    saved.properties.binary_added = true;
+    saved.style = sdocx::StrokeStyle::default();
+    saved.style.pen_size = Some(4.);
+    saved.style.particle_density = Some(1);
+    note
+}
+
+#[test]
+fn bitmap_ink_applies_the_page_limit_to_the_imported_sheet_size() {
+    let note = page_list_with_bitmap_ink();
+    let output = export(&note, &[0], 4.).unwrap();
+    let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+    assert_eq!(page_box(&pdf, 1), [0., 0., 612., 612.]);
+    assert!(matches!(
+        export(&note, &[0, 1], 4.),
+        Err(PdfError::InvalidPageSize { page_index: 1 })
+    ));
+}
+
+#[test]
+fn synthetic_bold_keeps_a_quarter_point_stroke_with_and_without_imported_sheet_ink() {
+    let mut label = rich_text("W", Vec::new());
+    label.bbox = bbox(50., 50., 450., 100.);
+    label.spans.push(RichTextSpan {
+        kind: RichTextSpanType::Bold,
+        start_utf16: 0,
+        end_utf16: 1,
+        interval_type: SpanIntervalType::ClosedOpen,
+        payload: 1_u16.to_le_bytes().to_vec(),
+    });
+    for with_ink in [false, true] {
+        let mut note = page_list_with_bitmap_ink();
+        if !with_ink {
+            note.pages[0].objects.clear();
+        }
+        note.pages[0]
+            .objects
+            .push(PageElement::TextBox(label.clone()).into());
+        for dpi in [96., 144.] {
+            let output = export(&note, &[0], dpi).unwrap();
+            let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+            let form = imported_text_form(&pdf);
+            let mut widths = form.operations.iter().filter(|op| op.operator == "w");
+            let width = number(&widths.next().unwrap().operands[0]).unwrap();
+            assert!(widths.next().is_none());
+            let points = width * 612. / f64::from(NOTE_WIDTH);
+            assert!(
+                (points - 0.25).abs() < 1e-6,
+                "{points} pt at {dpi} DPI, ink {with_ink}"
+            );
+        }
+    }
+}
+
+#[test]
+fn bitmap_ink_scales_both_edges_once_on_imported_and_rotated_paper() {
+    let mut note = page_list_with_bitmap_ink();
+    let scale = 612.0_f32 / NOTE_WIDTH as f32;
+    let [left, top, right, bottom] = [939., 666., 1053., 680.].map(|edge| edge * scale);
+    assert_ne!(right - left, 114. * scale);
+    for (rotation, dpi, source_width) in [(0, 96., 612.), (90, 144., 612.25)] {
+        let expected = [
+            right - left,
+            0.,
+            0.,
+            bottom - top,
+            left,
+            source_width - bottom,
+        ];
+        note.metadata.archive_resources[0].content = ArchiveResourceContent::Opaque {
+            data: source_pdf_pages(rotation, 1, &[[source_width, 612.]]),
+        };
+        let output = export(&note, &[1, 0], dpi).unwrap();
+        let pdf = PdfDocument::load_mem(&output.bytes).unwrap();
+        assert_eq!(page_box(&pdf, 2), [0., 0., f64::from(source_width), 612.]);
+        assert!(page_has_crossing_stroke(&pdf, 1));
+        assert!(page_invokes_xobject(&pdf, 2, b"Form", |form, _| {
+            let bytes = form
+                .decompressed_content()
+                .unwrap_or_else(|_| form.content.clone());
+            let content = Content::decode(&bytes).unwrap();
+            content.operations.windows(2).any(|pair| {
+                pair[0].operator == "cm"
+                    && pair[1].operator == "Do"
+                    && pair[0]
+                        .operands
+                        .iter()
+                        .map(|v| number(v).unwrap() as f32)
+                        .eq(expected)
+            })
+        }));
+    }
+}
+
 #[test]
 fn page_list_reports_the_selected_sheet_with_missing_or_incompatible_paper() {
     let check = |change: fn(&mut sdocx::Page)| {

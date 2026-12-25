@@ -59,6 +59,10 @@ impl NativeInkRegistry {
         format!("{}{}", Self::BITMAP_PREFIX, self.bitmap_count)
     }
 
+    pub(crate) fn has_bitmap_ink(&self) -> bool {
+        self.bitmap_count != 0
+    }
+
     pub(crate) fn bitmap_ids(&self) -> impl Iterator<Item = String> {
         (1..=self.bitmap_count).map(|index| format!("{}{index}", Self::BITMAP_PREFIX))
     }
